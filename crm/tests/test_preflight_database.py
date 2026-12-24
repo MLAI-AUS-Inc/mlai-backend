@@ -208,11 +208,16 @@ class PreflightDatabaseTests(CrmApiMixin, TestCase):
         self.assertEqual(service._reputation({'bad.example'}, self.now, 'link_reputation', 'Link safety', 'message')['status'], 'block')
 
     def test_postmaster_data_needs_a_recent_valid_rate_and_obeys_thresholds(self):
-        row = StreamDay.objects.create(stream=self.news, day=self.now.date() - timedelta(days=1), budget=150, ramp_stage=0)
+        row = StreamDay.objects.create(stream=self.news, day=self.now.date() - timedelta(days=1), budget=150, ramp_stage=0,
+            by_provider={'google': {'sent': 2000}})
         for rate, status in ((0.0, 'pass'), (.001, 'warn'), (.0015, 'block'), ('invalid', 'warn'), (True, 'warn'), (1.1, 'warn')):
             row.postmaster = {'spam_rate': rate}; row.save()
             result = {item['key']: item for item in service.system_checks(self.draft, TEMPLATE, self.now)}
             self.assertEqual(result['postmaster']['status'], status)
+        # One report among a hundred emails is worth a look, never a block.
+        row.by_provider = {'google': {'sent': 100}}; row.postmaster = {'spam_rate': .01}; row.save()
+        result = {item['key']: item for item in service.system_checks(self.draft, TEMPLATE, self.now)}
+        self.assertEqual(result['postmaster']['status'], 'warn')
         row.day = self.now.date() - timedelta(days=8); row.postmaster = {'spam_rate': .002}; row.save()
         result = {item['key']: item for item in service.system_checks(self.draft, TEMPLATE, self.now)}
         self.assertEqual(result['postmaster']['status'], 'warn')

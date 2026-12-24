@@ -18,6 +18,17 @@ logger = logging.getLogger(__name__)
 TARGET = 'crm_lifecycle_refresh'
 
 
+# Permission recorded for a whole list at once. Its date is the day of the
+# import, not a day the person did anything, so it is never shown or ranked on.
+BULK_CONSENT_SOURCES = ('legacy_system_import', 'legacy-system consent')
+
+
+def chosen_consent_at(contact):
+    """When this person opted in themselves; None for a bulk-recorded permission."""
+    source = str(getattr(contact, 'marketing_consent_source', '') or '')
+    return None if source.startswith(BULK_CONSENT_SOURCES) else contact.marketing_consent_at
+
+
 def dormant_suppressed(attributes):
     """Unknown flag values hold marketing; only JSON false explicitly clears it."""
     return not isinstance(attributes, dict) or ('dormant_suppressed' in attributes and attributes['dormant_suppressed'] is not False)

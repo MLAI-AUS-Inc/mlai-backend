@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase, override_settings
 
-from crm.deliverability import hygiene, planner, policy, volume
+from crm.deliverability import hygiene, planner, policy, volume, waves
 
 NOW = datetime(2026, 11, 9, 9, tzinfo=volume.MELBOURNE)
 
@@ -128,6 +128,24 @@ class PlannerTests(SimpleTestCase):
         self.assertEqual(planner.tier_for(contact(last_active_at=NOW + timedelta(days=1)), NOW, stars=0), 'D')
         for stars, tier in ((4, 'A'), (3, 'B'), (2, 'C')):
             self.assertEqual(planner.tier_for(contact(), NOW, stars=stars), tier)
+
+    def test_permission_recorded_for_a_whole_list_is_not_engagement(self):
+        for source in ('legacy_system_import', 'legacy-system consent (all contacts), confirmed by MLAI owner 2026-11-06'):
+            imported = {'marketing_consent_source': source, 'marketing_consent_at': NOW - timedelta(days=1)}
+            self.assertEqual(planner.tier_for(contact(**imported), NOW, stars=0), 'D')
+            self.assertEqual(planner.tier_for(contact(**imported, last_active_at=NOW - timedelta(days=200)), NOW, stars=0), 'C')
+        self.assertEqual(planner.tier_for(contact(marketing_consent_source='community_onboarding:383',
+            marketing_consent_at=NOW - timedelta(days=1)), NOW, stars=0), 'A')
+
+    def test_the_footer_dates_only_a_choice_the_person_made(self):
+        def reason(source, basis='explicit'):
+            return waves.consent_reason(SimpleNamespace(consent_basis=basis,
+                contact=contact(marketing_consent_source=source, marketing_consent_at=NOW)))
+        self.assertIn('you opted in to MLAI emails on 9 November 2026', reason('community_onboarding:383'))
+        for source in ('legacy_system_import', 'legacy-system consent (all contacts), confirmed by MLAI owner 2026-11-06'):
+            self.assertIn("you're on the MLAI mailing list", reason(source))
+            self.assertNotIn('2026', reason(source))
+            self.assertIn('registered for this MLAI event', reason(source, 'event_registration'))
 
     def test_interleaving_preserves_provider_mix_and_each_providers_rank_order(self):
         rows = [SimpleNamespace(provider='google' if index < 8 else 'microsoft', rank=index) for index in range(10)]

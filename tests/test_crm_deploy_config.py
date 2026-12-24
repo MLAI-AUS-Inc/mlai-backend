@@ -111,6 +111,30 @@ class CrmDeployConfigTests(unittest.TestCase):
         deploy = (ROOT / "deploy.sh").read_text()
         self.assertIn('[ "$crm_delivery_secret" = "RESEND_READ_API_KEY" ] && ! [[ "${!crm_delivery_secret}" =~ ^re_[A-Za-z0-9_]+$ ]]', deploy)
 
+    def test_test_inbox_passwords_reach_the_host_and_must_be_app_passwords(self):
+        import shutil
+        import subprocess
+        import tempfile
+        names = ("CRM_SEED_GMAIL_PASSWORD", "CRM_SEED_YAHOO_PASSWORD", "CRM_SEED_ICLOUD_PASSWORD")
+        deploy = (ROOT / "deploy.sh").read_text()
+        workflow = (ROOT / ".github/workflows/deploy.yml").read_text()
+        self.assertIn("for crm_seed_secret in " + " ".join(names) + "; do", deploy)
+        with tempfile.TemporaryDirectory() as folder:
+            script = Path(folder) / "scripts/upsert_env_secret_from_stdin.sh"
+            script.parent.mkdir()
+            shutil.copy(ROOT / "scripts/upsert_env_secret_from_stdin.sh", script)
+            def upsert(key, value):
+                return subprocess.run(["bash", str(script), key], input=value, capture_output=True, text=True)
+            for name in names:
+                self.assertIn(f"{name}: ${{{{ secrets.{name} || '' }}}}", workflow)
+                self.assertEqual(upsert(name, "abcd-efgh-ijkl-mnop").returncode, 0, name)
+                for bad in ("short", "abcd efgh ijkl mnop", "abcdefghijklmnop\nEXTRA=1"):
+                    result = upsert(name, bad)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertNotIn(bad, result.stdout + result.stderr)
+            self.assertEqual((Path(folder) / ".env").read_text(), "".join(f"{name}=abcd-efgh-ijkl-mnop\n" for name in names))
+            self.assertEqual(upsert("CRM_SEED_OTHER_PASSWORD", "abcd-efgh-ijkl-mnop").returncode, 64)
+
     def test_release_validates_early_and_installs_only_set_values(self):
         deploy = (ROOT / "deploy.sh").read_text()
         workflow = (ROOT / ".github/workflows/deploy.yml").read_text()
