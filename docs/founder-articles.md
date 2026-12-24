@@ -18,7 +18,14 @@ a plain page. Publishing belongs to `website_adapter`, which asks `founder_artic
 - A press on "Write an article" is one request, also when it says for the first time whom the article is for:
   `firstAudience: {description}`, 3 to 280 characters. The customer is saved and approved, and the article is written for them
   (`content_first_article.with_described_customer`). So nothing is lost when the founder closes the page right after it. With
-  400 `invalid_audience` the sentence has to be typed again, and 403 `owner_only` says that only the founder adds a customer.
+  400 `invalid_audience` the sentence has to be typed again, and 403 `audience_by_owner` says that only the founder adds a
+  customer.
+- For a saved customer the press carries the plan, which the apps make by themselves (`editorialBrief`). It can be older than
+  the customer: one who was changed since is taken as they are now. A customer from the editor who needs a next step and has
+  none for this country may go without one from this press on, because the page said that the article ends without an offer
+  (`content_first_article.with_current_plan`). Only a person's press does that. An AI app is refused, as before.
+- Every refusal of a press has a `reason`, and `founder_article_errors` has the words for each reason. Everybody on the team
+  reads them. A new refusal needs a line there, or people read "Check your saved progress".
 - Whoever is on a startup's team may have an article written for it, whoever made the startup. There are two kinds of teams:
   a shared startup, where everybody has the same rights (`founder_tools.membership`), and the older list of invited people,
   who need the right to spend the startup's points (`founder_tools.startup_team`). Everything that asks whether somebody may

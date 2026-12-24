@@ -6541,10 +6541,11 @@
     {
       "path": "content_factory/paid_article_commands.py",
       "function": "PaidArticleCommandRefusal.__init__",
-      "function_sha256": "0860331169a91ad6db8ce4911f8eaf5957bb23c5cc0c23df2ab3243513cbad78",
-      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority.",
+      "function_sha256": "e17fa84dd839f9773f3ee7b02bd1778c700a8fab83d6f4179c39708455fe2183",
+      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority. The sentence of each refusal comes from one list, which also names every refusal that exists.",
       "test_refs": [
-        "content_factory/tests_paid_article_http_replay.py"
+        "content_factory/tests_paid_article_http_replay.py",
+        "founder_articles/tests/test_team.py"
       ]
     },
     {
@@ -8521,6 +8522,19 @@
         "content_factory/tests_self_heal_class_before_wall.py"
       ],
       "review": "The two groups of startups are one, so the failure policy applies to every startup. To keep what stopped before that as it is, the sweep takes up only runs that were stamped for the policy at dispatch; it looks at fewer runs than the two groups had together, and no longer at older website setups. The weekly report on the older group, its switch and its own form of the decision are gone. Locks and their order, transactions, fences, the check for the current owner, attempts, refunds and clocks are unchanged."
+    },
+    {
+      "scope": "The words of a refused press",
+      "source_commit": "1b34066856eb5428b78ac2d19a4cb6885d7bcf43",
+      "writer_contexts": [],
+      "control_contexts": [
+        "content_factory/paid_article_commands.py:PaidArticleCommandRefusal.__init__"
+      ],
+      "test_refs": [
+        "founder_articles/tests/test_team.py",
+        "content_factory/tests_paid_article_http_replay.py"
+      ],
+      "review": "Only the sentence of a refusal changed: an order whose points came back, and somebody who may not spend the startup's points, are told what to do. Which presses are refused, with which reason and status, is unchanged."
     }
   ]
 }

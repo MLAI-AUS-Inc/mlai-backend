@@ -5,6 +5,7 @@ founder who made it invites people, and says who may spend the startup's points.
 """
 from contextlib import contextmanager
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest import mock
 from uuid import uuid4
 
@@ -13,11 +14,13 @@ from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APIRequestFactory
 
-from content_factory import editorial_views
+from content_factory import editorial_views, vibe_marketing_views as views
 from content_factory.billing import get_content_factory_article_cost_points
 from content_factory.dispatch_models import ContentFactoryDispatchOutbox
 from content_factory.dispatch_outbox import process_dispatch_outbox
-from content_factory.editorial_catalog import CATALOG_KEY
+from content_factory.editorial_catalog import CATALOG_KEY, review_payload
+from content_factory.founder_article_errors import GENERIC_COPY
+from content_factory.models import WrittenArticle
 from content_factory.portable_drafts import explicit_portable_request
 from content_factory.self_heal_testing import ALL_FLAGS_ON
 from content_factory.service_views import ContentFactoryOrgConfigView
@@ -26,6 +29,7 @@ from founder_articles import runs
 from founder_articles.tests.test_runs import _OnNewPath
 from founder_tools import membership, startup_team
 from founder_tools.models import StartupMembership
+from founder_tools.services import FounderCompanyContext
 from integrations import http_client
 from integrations.services.article_generation import quote_content_factory_article
 from roo.models import Ledger
@@ -240,6 +244,188 @@ class DescribedCustomerTests(_Pressed):
                 self.assertEqual(self.press("People who plan streets").status_code, 202)
                 number = len(self.sent)
                 refused = self.press("Schools with a garden", self.guest)
-                self.assertEqual((refused.status_code, refused.data["reason"], len(self.sent)), (403, "owner_only", number))
+                self.assertEqual((refused.status_code, refused.data["reason"], len(self.sent)), (403, "audience_by_owner", number))
                 self.assertEqual(self.press("People who plan streets", self.guest).status_code, 202)
         self.assertEqual(self.customers(), [("People who plan streets", "approved")])
+        self.assertIn("Choose one of the saved ones", refused.data["articleError"]["failure"]["copy"]["body"])
+
+
+class SavedCustomerTests(_Pressed):
+    """A press for a customer from the editor. The apps make the plan by themselves, from the customers as they read them."""
+    def setUp(self):
+        super().setUp()
+        self.points(self.user, 500)
+        self.made.config.pillar_strategy = {key: value for key, value in self.made.config.pillar_strategy.items() if key != CATALOG_KEY}
+        self.made.config.save(update_fields=["pillar_strategy"])
+        self.context = FounderCompanyContext(profile=self.company.profile, company=self.company, organization=self.organization)
+
+    def catalog(self):
+        self.made.config.refresh_from_db()
+        return review_payload(self.made.config.pillar_strategy)
+
+    def customer(self, **changes):
+        """Save a customer in the editor, new or changed. The founder leaves "helpful advice is enough" as it is: not ticked."""
+        now = self.catalog()
+        before = next((each for each in now["audience_options"] if each["id"] == "planners"), None)
+        entry = {"catalog_schema_version": 2, "id": "planners", "name": "People who plan streets", "description": "People who plan streets",
+                 "reader_task": "Choose trees", "allow_no_offer": False, **(before or {}), "version": before["version"] + 1 if before else 1,
+                 "status": "draft", "approved_by": None, "approved_at": None, **changes}
+        return self.saved(now, "audience", entry)
+
+    def offer(self, name, *countries, **changes):
+        entry = {"id": name, "title": name, "body": "Talk to us.", "button_text": "Book", "button_href": "/book", "status": "draft",
+                 "audience_ids": ["planners"], "countries": list(countries), "version": 1, **changes}
+        return self.saved(self.catalog(), "offer", entry)
+
+    def saved(self, now, kind, entry):
+        field = {"audience": "audience_options", "offer": "cta_options"}[kind]
+        rebound = [{**each, "version": each["version"] + 1, "status": "draft", "approved_by": None, "approved_at": None}
+                   if kind == "audience" else each for each in now["cta_options"]]
+        entries = [*[each for each in (now[field] if field == "audience_options" else rebound) if each["id"] != entry["id"]], entry]
+        answer = editorial_views.mutate_catalog_response(
+            {"pk": self.organization.pk}, {"cta_options": rebound, field: entries, "expected_editorial_catalog_version": now["editorial_catalog_version"],
+                                           "activate_entries": [{"kind": kind, "id": entry["id"], "version": entry["version"]}]},
+            owner_context=self.context, owner_user_id=self.user.pk)
+        self.assertEqual(answer.status_code, 200, answer.data)
+        return next(each for each in self.catalog()[field] if each["id"] == entry["id"])
+
+    def plan(self, customer, **changes):
+        return {"audience_id": customer["id"], "audience_version": customer["version"], "conversion_intent": "none", "offer_id": None,
+                "offer_version": None, "no_offer_reason": "Helpful information only.", "country": "AU", "reader_task": "Choose trees",
+                "distinct_contribution": "What we learnt", "acceptance_criteria": ["Says what to do first"], **changes}
+
+    def press(self, plan, user=None, **data):
+        return super().press(user or self.user, editorialBrief=plan, **data)
+
+    def refused(self, answer, status, reason, *words):
+        self.assertEqual((answer.status_code, answer.data["reason"], self.sent), (status, reason, []), answer.data)
+        said = answer.data["articleError"]["failure"]["copy"]
+        for each in words:
+            self.assertIn(each, f"{said['headline']} {said['body']}")
+
+    def test_a_customer_without_a_next_step_gets_helpful_advice(self):
+        """The page says so, and the press is the founder's word for it. It used to end in a refusal with no way on."""
+        for name in GROUPS:
+            with self.group(name):
+                customer = self.customer(allow_no_offer=False)
+                plan = self.plan(customer)
+                for number in range(1, 3):  # The second press comes from a page that was opened before the first one.
+                    self.assertEqual(self.press(plan).status_code, 202)
+                    self.assertEqual(self.sent[-1]["editorial_brief"], {**plan, "audience_version": customer["version"] + 1})
+                now = self.catalog()["audience_options"]
+                self.assertEqual([(each["status"], each["allow_no_offer"], each["version"], each["description"]) for each in now],
+                                 [("approved", True, customer["version"] + 1, "People who plan streets")])
+
+    def test_what_is_offered_elsewhere_stays_as_it_is(self):
+        customer = self.customer()
+        self.offer("nz-call", "NZ")
+        self.assertEqual(self.press(self.plan(customer)).status_code, 202)
+        [offer] = self.catalog()["cta_options"]
+        self.assertEqual((offer["status"], offer["countries"], offer["audience_ids"], offer["title"]), ("approved", ["NZ"], ["planners"], "nz-call"))
+        now = next(iter(self.catalog()["audience_options"]))
+        there = self.plan(now, conversion_intent="offer", offer_id="nz-call", offer_version=offer["version"], no_offer_reason=None, country="NZ")
+        self.assertEqual(self.press(there, customTitle="How to water a street tree").status_code, 202)
+        self.assertEqual(self.sent[-1]["editorial_brief"], there)
+
+    def test_a_next_step_that_the_page_did_not_know_yet_is_not_left_out(self):
+        customer = self.customer()
+        self.offer("call", "AU")
+        before = self.catalog()
+        self.refused(self.press(self.plan(customer)), 400, "plan_changed", "Look at them again")
+        self.assertEqual(self.catalog(), before)
+
+    def test_a_customer_who_was_changed_since_is_taken_as_they_are_now(self):
+        old = self.customer(allow_no_offer=True)
+        new = self.customer(description="People who plan parks")
+        self.assertEqual(self.press(self.plan(old)).status_code, 202)
+        self.assertEqual(self.sent[-1]["editorial_brief"]["audience_version"], new["version"])
+        self.assertEqual(len(self.catalog()["audience_options"]), 1)
+
+    def test_a_customer_who_is_gone_is_asked_for_again(self):
+        customer = self.customer()
+        self.refused(self.press({**self.plan(customer), "audience_id": "nobody"}), 400, "plan_changed", "Check who this article is for")
+        self.refused(self.press({**self.plan(customer), "country": "Australia"}), 400, "plan_changed")
+        self.assertIs(self.catalog()["audience_options"][0]["allow_no_offer"], False, "a plan of no use changes nothing")
+
+    def test_two_people_who_change_the_customers_at_the_same_moment(self):
+        customer, real, busy = self.customer(), editorial_views.mutate_catalog_response, [True]
+
+        def somebody_was_faster(*args, **more):
+            if busy and busy.pop():
+                self.assertEqual(self.press(self.plan(customer)).status_code, 202)
+            return real(*args, **more)
+
+        with mock.patch.object(editorial_views, "mutate_catalog_response", side_effect=somebody_was_faster):
+            self.assertEqual(self.press(self.plan(customer)).status_code, 202)
+        self.assertEqual([each["editorial_brief"]["audience_version"] for each in self.sent], [2, 2])
+
+    def test_a_team_writes_too_and_whoever_was_only_invited_asks_the_founder(self):
+        customer = self.customer()
+        self.invited()
+        self.refused(self.press(self.plan(customer), self.guest), 403, "next_step_by_owner", "needs a next step", "ask the owner")
+        self.assertIs(self.catalog()["audience_options"][0]["allow_no_offer"], False)
+        self.made.config.pillar_strategy = {key: value for key, value in self.made.config.pillar_strategy.items() if key != startup_team.KEY}
+        self.made.config.save(update_fields=["pillar_strategy"])
+        self.shared()
+        self.assertEqual(self.press(self.plan(customer), self.guest).status_code, 202)
+
+    def test_an_ai_app_changes_no_customer(self):
+        customer = self.customer()
+        with self.captureOnCommitCallbacks(execute=True):
+            answer = views.start_article_generation(user=self.user, context=self.context, request_hash="a" * 64, data={
+                "customTitle": "How to pick a street tree", "editorialBrief": self.plan(customer), "clientRequestId": "from-an-app",
+                "expectedCostPoints": self.price, "costConfirmed": True})
+        self.assertEqual((answer.status_code, answer.data["field"], self.sent), (400, "editorialBrief", []))
+        self.assertIn("no-offer", answer.data["detail"], "an AI app reads what is wrong with its plan")
+        self.assertIs(self.catalog()["audience_options"][0]["allow_no_offer"], False)
+
+
+class RefusedPressTests(_Pressed):
+    """What people read when an article doesn't start. Everybody on the team reads it, not only who made the startup."""
+    def setUp(self):
+        super().setUp()
+        self.points(self.user, 500)
+        self.shared()
+
+    def said(self, answer, status, reason):
+        self.assertEqual((answer.status_code, answer.data.get("reason")), (status, reason), answer.data)
+        copy = answer.data["articleError"]["failure"]["copy"]
+        self.assertNotEqual(copy["headline"], GENERIC_COPY[0], "says what to do")
+        return f"{copy['headline']} {copy['body']}"
+
+    def test_a_topic_that_can_not_be_written(self):
+        for user in (self.user, self.guest):
+            with self.subTest(user.email):
+                gone = self.press(user, topicCandidateId="a-topic-from-yesterday")
+                self.assertIn("no longer on your list", self.said(gone, 409, "topic_gone"))
+                topic = {"id": "a-topic", "title": "How to water a tree", "keyword": "water a tree", "sourceRunId": "a-run"}
+                with mock.patch.object(views, "_resolve_topic_selection_candidate", return_value=topic):
+                    changed = self.press(user, topicCandidateId="a-topic", selectedTitle="How to cut a tree")
+                self.assertIn("Choose it again", self.said(changed, 409, "topic_changed"))
+                self.assertIn("Choose a suggested topic", self.said(self.press(user, customTitle=""), 400, "invalid_topic"))
+
+    def test_a_topic_that_has_its_article_already(self):
+        written = WrittenArticle.objects.create(organization=self.organization, title="How to pick a street tree", slug="street-tree",
+                                                primary_keyword="How to pick a street tree")
+        self.assertIn("You have an article about this", self.said(self.press(self.guest), 400, "topic_written"))
+        with mock.patch.object(views, "match_covered_topic", return_value=SimpleNamespace(article=None)), \
+                mock.patch.object(views, "_serialize_topic_coverage_match", return_value={}):
+            self.assertIn("skipped", self.said(self.press(self.guest), 400, "topic_covered"))
+        self.assertEqual((self.sent, WrittenArticle.objects.get()), ([], written))
+
+    def test_an_order_whose_points_came_back_starts_with_a_new_press(self):
+        """A phone sends the same order again after it lost the connection, maybe hours later."""
+        order = {"client_request_id": f"press-{uuid4().hex}"}
+        self.assertEqual(self.press(self.guest, **order).status_code, 202)
+        spent = Ledger.objects.get(kind="SPEND")
+        PointsService.refund(user=spent.user, delta=self.price, source=spent.source, description="The article stopped.", created_by_slack_id="test",
+                             idempotency_key=f"refund-{uuid4().hex}", original_spend_key=spent.idempotency_key)
+        again = self.press(self.guest, **order)
+        self.assertIn("Its points are back", self.said(again, 409, "refunded"))
+        self.assertEqual(again.data["detail"], "That article stopped, and its points are back. Press again to start a new one.")
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.press(self.guest).status_code, 202)
+
+    def test_nobody_else_learns_anything_about_a_startup(self):
+        stranger = User.objects.create_user(email=f"{uuid4().hex}@guest.example", email_verified_at=timezone.now())
+        self.assertNotIn("articleError", self.press(stranger).data)

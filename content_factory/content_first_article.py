@@ -54,7 +54,9 @@ DETAIL_INVALID_AUDIENCE = "Describe your customer in a short sentence."
 DETAIL_INVALID_PROFILE = "Check your startup's name and one-line description."
 DETAIL_SWITCH_UNAVAILABLE = "You can't switch topics right now."
 DETAIL_OWNER_ONLY = "Only the startup owner can do this."
-DETAIL_CUSTOMER_BY_OWNER = "Only the startup owner can add a customer. Choose one of the saved customers."
+DETAIL_AUDIENCE_BY_OWNER = "Only the startup owner can add an audience. Choose one of the saved ones."
+DETAIL_NEXT_STEP_BY_OWNER = ("This audience needs a next step, and only the startup owner can add one. Choose another "
+                             "audience, or ask the owner.")
 DETAIL_WEBSITE_NOT_CONNECTED = ("Connect your website on GitHub and set up your articles page first. "
                                 "Your first article is on us once it's connected.")
 
@@ -722,7 +724,7 @@ def _approve_with_offer(context, user, config, audience, cta, *, country, topic_
 def _customer_refused(response):
     """Why a customer was not saved: this person may not save one, or the description is of no use."""
     if response.status_code in (403, 404):
-        return FirstArticleRefusal(403, DETAIL_CUSTOMER_BY_OWNER, "owner_only")
+        return FirstArticleRefusal(403, DETAIL_AUDIENCE_BY_OWNER, "audience_by_owner")
     return FirstArticleRefusal(400, DETAIL_INVALID_AUDIENCE, "invalid_audience")
 
 
@@ -776,6 +778,9 @@ def _approve_without_offer(context, user, config, audience, *, country):
             raise _customer_refused(response)
         config.refresh_from_db()
         current = _catalog(config) or current
+    if _allow_without_offer(context, user, config, target_id, country):
+        config.refresh_from_db()
+        current = _catalog(config) or current
     item = next((entry for entry in current["audience_options"] if entry["id"] == target_id), None)
     if item is None or item["status"] != "approved":
         raise FirstArticleRefusal(400, DETAIL_INVALID_AUDIENCE, "invalid_audience")
@@ -783,6 +788,75 @@ def _approve_without_offer(context, user, config, audience, *, country):
     if not brief:
         raise FirstArticleRefusal(400, DETAIL_INVALID_AUDIENCE, "invalid_audience")
     return brief
+
+
+def _allow_without_offer(context, user, config, audience_id, country) -> bool:
+    """Let articles for this customer end without an offer from now on, when there is none that they could end with.
+
+    A customer from the editor needs a next step, unless the founder ticked that helpful advice is enough. An article for
+    one without any was refused after the press, with nothing to press next. The apps say that the article ends without an
+    offer, so the press on it is the founder's word that this is fine. False when the customer needs no change.
+    """
+    from .editorial_views import mutate_catalog_response
+    current = _catalog(config)
+    audience = next((entry for entry in (current or {}).get("audience_options", [])
+                     if entry["id"] == audience_id and entry["status"] == "approved"), None)
+    offers = [entry for entry in (current or {}).get("cta_options", [])
+              if entry["status"] == "approved" and audience_id in entry["audience_ids"]]
+    if audience is None or audience["allow_no_offer"] or any(country in entry["countries"] for entry in offers):
+        return False
+
+    def newer(entry, **changes):
+        return {**entry, **changes, "version": entry["version"] + 1, "status": "draft", "approved_by": None, "approved_at": None}
+
+    response = mutate_catalog_response(
+        {"pk": context.organization.pk},
+        {"audience_options": [newer(entry, allow_no_offer=True) if entry is audience else entry
+                              for entry in current["audience_options"]],
+         # Their offers in other countries stay as they are. The catalogue approves them again together with the customer.
+         "cta_options": [newer(entry) if entry in offers else entry for entry in current["cta_options"]],
+         "expected_editorial_catalog_version": current["editorial_catalog_version"],
+         "activate_entries": [{"kind": "audience", "id": audience_id, "version": audience["version"] + 1}]},
+        owner_context=context, owner_user_id=user.pk)
+    if response.status_code in (403, 404):
+        raise FirstArticleRefusal(403, DETAIL_NEXT_STEP_BY_OWNER, "next_step_by_owner")
+    logger.info("article_audience_without_offer org=%s audience=%s status=%s", context.organization.pk, audience_id,
+                response.status_code)
+    return response.status_code in (200, 409)  # 409: somebody else changed the customers at the same moment.
+
+
+def with_current_plan(context, user, config, data) -> dict:
+    """The request for an article, with a plan that goes with the customers as they are saved now.
+
+    The page that the founder pressed on can be older than the customer: one who was changed since is taken as they are
+    now. What else is wrong with a plan, the start says.
+    """
+    from .editorial_catalog import article_brief_for_catalog, upgrade_superseded_brief
+    from .editorial_contract import ArticleEditorialBrief
+    from .editorial_default_brief import BRIEF_KEYS, has_brief
+    if not has_brief(data):
+        return data
+    for again in (False, True, True):  # For our own change, and for somebody who changes the customers at the same moment.
+        if again:
+            config.refresh_from_db(fields=["pillar_strategy"])
+        try:
+            article_brief_for_catalog(_strategy(config), data)
+            return data
+        except ValueError:
+            pass
+        try:
+            brief = upgrade_superseded_brief(_strategy(config), data)
+        except ValueError:
+            brief = None
+        if brief is not None:
+            return {**{key: value for key, value in data.items() if key not in BRIEF_KEYS}, "editorial_brief": brief}
+        try:
+            plan = ArticleEditorialBrief.model_validate(next(data[key] for key in BRIEF_KEYS if key in data))
+        except ValueError:
+            return data
+        if plan.conversion_intent != "none" or not _allow_without_offer(context, user, config, plan.audience_id, plan.country):
+            return data
+    return data
 
 
 def with_described_customer(context, user, config, data) -> dict:

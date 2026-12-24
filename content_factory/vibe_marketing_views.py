@@ -18791,10 +18791,13 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
                 return Response({"run_id": previous.run_id, "runId": previous.run_id, "status": previous.status},
                     status=status.HTTP_202_ACCEPTED)
             return Response({"detail": "These topic choices changed. Open your saved topics to continue.",
-                "field": "topicCandidateId"}, status=status.HTTP_409_CONFLICT)
-    from .content_first_article import FirstArticleRefusal, with_described_customer
+                "field": "topicCandidateId", "reason": "topic_changed"}, status=status.HTTP_409_CONFLICT)
+    from .content_first_article import FirstArticleRefusal, with_current_plan, with_described_customer
     try:
-        command = ContentCommand(user=command.user, data=with_described_customer(context, user, config, command.data))
+        data = with_described_customer(context, user, config, command.data)
+        if request_hash is None and goal_operation_id is None:  # Pressed by a person, who read what the page says.
+            data = with_current_plan(context, user, config, data)
+        command = ContentCommand(user=command.user, data=data)
     except FirstArticleRefusal as refusal:
         return Response(refusal.body(), status=refusal.status)
     from .portable_drafts import copy_ready_request, has_connected_website, keeps_copy_ready_start, requests_content_only
@@ -18880,6 +18883,7 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
             return Response(
                 {
                     "detail": "That topic is no longer available. Choose another topic or enter a custom one.",
+                    "reason": "topic_gone",
                     "field": "topicCandidateId",
                     "topicCandidateId": topic_candidate_id,
                 },
@@ -18907,7 +18911,8 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
             )
             return Response(
                 {
-                    "detail": "The selected topic no longer matches the submitted article fields. Refresh and choose the topic again.",
+                    "detail": "This topic changed after the page was opened. Choose it again from your topics.",
+                    "reason": "topic_changed",
                     "field": "topicCandidateId",
                     "topicCandidateId": topic_candidate_id,
                     "conflicts": selection_conflicts,
@@ -18923,6 +18928,7 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
         return Response(
             {
                 "detail": "Choose a discovered topic or enter a custom title or keyword before generating an article.",
+                "reason": "invalid_topic",
                 "field": "topicCandidateId",
             },
             status=status.HTTP_400_BAD_REQUEST,
@@ -18949,6 +18955,7 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
                     if written_article
                     else "This topic is not available because it matches a previously skipped or covered topic."
                 ),
+                "reason": "topic_written" if written_article else "topic_covered",
                 "field": "topicCandidateId",
                 "writtenArticle": _serialize_written_article(written_article) if written_article else None,
                 "coveredTopic": _serialize_topic_coverage_match(coverage_match),
@@ -19057,7 +19064,8 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
         country, startup_name = startup_country_and_name(context)
         start = start_brief(config.pillar_strategy, command.data, country=country, startup_name=startup_name)
     except ValueError as exc:
-        return Response({"detail": str(exc), "field": "editorialBrief"}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"detail": str(exc), "reason": "plan_changed", "field": "editorialBrief"},
+                        status=status.HTTP_400_BAD_REQUEST)
     if start.state == "ask":
         from .portable_drafts import portable_starts_for_all
         if portable_starts_for_all() and requests_content_only(command.data):

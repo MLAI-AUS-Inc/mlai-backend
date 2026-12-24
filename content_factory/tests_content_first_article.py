@@ -474,6 +474,25 @@ class StartTests(CardFixture, TestCase):
         self.assertEqual(run.run_request["editorial_brief"]["audience_id"], old)
         self.assertEqual(len(review_payload(self.strategy())["audience_options"]), 1)
 
+    def test_an_audience_that_needs_a_next_step_and_has_none_still_gets_its_article(self):
+        """One that the founder saved in the editor, without the tick that helpful advice is enough."""
+        from founder_tools.services import FounderCompanyContext
+        from .editorial_views import mutate_catalog_response
+        chosen = self.approve_first()
+        current = review_payload(self.strategy())
+        [saved] = current["audience_options"]
+        edited = {**saved, "allow_no_offer": False, "version": 2, "status": "draft", "approved_by": None, "approved_at": None}
+        response = mutate_catalog_response({"pk": self.org.pk}, {
+            "audience_options": [edited], "expected_editorial_catalog_version": current["editorial_catalog_version"],
+            "activate_entries": [{"kind": "audience", "id": chosen, "version": 2}]}, owner_user_id=self.owner.pk,
+            owner_context=FounderCompanyContext(profile=self.company.profile, company=self.company, organization=self.org))
+        self.assertEqual(response.status_code, 200, response.data)
+        run = self.assertStarted(self.press())
+        brief = run.run_request["editorial_brief"]
+        self.assertEqual((brief["audience_id"], brief["audience_version"], brief["conversion_intent"]), (chosen, 3, "none"))
+        [now] = review_payload(self.strategy())["audience_options"]
+        self.assertEqual((now["status"], now["allow_no_offer"], now["description"]), ("approved", True, saved["description"]))
+
     def test_paid_presses_share_a_server_side_id_until_one_reaches_the_outbox(self):
         seen = []
 
