@@ -54,9 +54,13 @@ def may_hold_ours(connection, rows: Sequence[WebsiteChange] = ()) -> bool:
     setup once found a place for articles, which stays written down, or an article of ours reached it."""
     if not rows and connection.targets.exists():
         return True
-    published = WrittenArticle.objects.filter(organization=connection.organization_id, publish_status__in=(ArticlePublishStatus.MERGED, ArticlePublishStatus.LIVE))
     known = {row.article_id for row in rows if row.article_id}.union(_elsewhere(connection))
-    return published.exclude(pk__in=known).exists()
+    return published([connection.organization_id]).exclude(pk__in=known).exists()
+
+
+def published(organizations):
+    """The articles of these startups that reached the code of a website the older way."""
+    return WrittenArticle.objects.filter(organization__in=organizations, publish_status__in=(ArticlePublishStatus.MERGED, ArticlePublishStatus.LIVE))
 
 
 def is_unseen(connection, facts: Mapping[str, Any], rows: Sequence[WebsiteChange]) -> bool:

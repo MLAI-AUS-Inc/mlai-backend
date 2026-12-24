@@ -14,7 +14,7 @@ from django.urls import reverse
 
 from content_factory.founder_journey_cohort import read_marker
 from content_factory.founder_journey_testing import ALL_P1_FLAGS_ON, make_named_legacy_org, make_new_journey_org
-from content_factory.models import OrganizationContentConfig
+from content_factory.models import OrganizationContentConfig, WrittenArticle
 from content_factory.website_contract import WebsiteAuthorityError
 from content_factory.website_models import WebsiteConnection
 from integrations import http_client
@@ -207,6 +207,7 @@ class CallbackBindingTests(TestCase):
         other = make_new_journey_org(domain="other-startup.example")
         other.config.github_repo = "founder/banksia-studio"
         other.config.save(update_fields=["github_repo"])
+        WrittenArticle.objects.create(organization=other.organization, title="How to pitch", slug="how-to-pitch", publish_status="live")
         built = make_new_journey_org(domain="banksia.studio")
         self.assertEqual(self.reason(self.callback(built, [_repo("founder/banksia-studio")])), reasons.OWNED_ELSEWHERE)
         # This org never claims the other startup's repository.

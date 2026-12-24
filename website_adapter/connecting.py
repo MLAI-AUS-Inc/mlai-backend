@@ -49,7 +49,7 @@ class CantConnect(WebsiteAuthorityError):
 class Taken(CantConnect):
     """Another startup has this repository."""
 
-    WORDS = "This code is connected to another startup on MLAI already. Choose another website, or write to us if it is yours."
+    WORDS = "This code is connected to another startup on MLAI already. If that one is yours too, go on there. If not, choose another website, or write to us."
 
 
 # --- a repository is chosen ----------------------------------------------------------------------------------------
@@ -68,9 +68,9 @@ def _taken(connection) -> bool:
     if connection.repository_id is not None:            # A very old one only has a name.
         same |= Q(repository_id=connection.repository_id)
     others = WebsiteConnection.objects.filter(same).exclude(organization=connection.organization_id).exclude(state=_DISCONNECTED)
-    named = OrganizationContentConfig.objects.exclude(organization=connection.organization_id).filter(website_connection=None)
     held = (on_new_path(each) or is_leaving(each) or not comes_here(each) or older.may_hold_ours(each) for each in others)
-    return any(held) or named.filter(github_repo__iexact=connection.github_repo).exists()
+    named = OrganizationContentConfig.objects.filter(website_connection=None, github_repo__iexact=connection.github_repo)       # From before there were connections.
+    return any(held) or older.published(named.exclude(organization=connection.organization_id).values("organization")).exists()
 
 
 @transaction.atomic
