@@ -37,6 +37,7 @@ _LONG = timedelta(minutes=20)           # In the queue, before we say so.
 #: In milliseconds, how soon a screen asks again: while we work, while something may have changed, and otherwise.
 _SOON, _LATER, _SELDOM = 4_000, 15_000, 60_000
 _LIVE = "Your articles page is on your website."
+_SAMPLES = "The pictures show sample articles of ours, which never go online."
 _NOT_OPENED = "We couldn't open your website at {address}, so we went by its code alone."
 _NO_ADDRESS = "We don't know the address of your website yet, so we went by its code alone."
 _SEVERAL = "There is more than one website in this code. Choose the one your articles belong to."
@@ -74,9 +75,11 @@ def read(organization, user, *, may: bool) -> Dict[str, Any]:
         first, other = (each if each and (each["busy"] or each["does"] == "articles") else None for each in (shown.button, shown.other))
         shown = shown._replace(words=_NOT_YOURS if state in (NOT_CONNECTED, NEEDS_YOU, CANNOT) else shown.words, button=first, other=other)
     there = connection is not None and connection.state != WebsiteConnection.State.DISCONNECTED
-    return {"newPath": True, "state": state, "title": shown.title or _TITLES[state], "words": shown.words, "button": shown.button, "other": shown.other,
+    found = _found(website) if state == READY else None
+    words = f"{shown.words} {_SAMPLES}" if found and found["pictures"] else shown.words
+    return {"newPath": True, "state": state, "title": shown.title or _TITLES[state], "words": words, "button": shown.button, "other": shown.other,
             "choices": _choices(job) if may and state == NEEDS_YOU else [], "website": _about(website) if there else None,
-            "found": _found(website) if state == READY else None, "canChange": may,
+            "found": found, "canChange": may,
             "canStartOver": may and there and website.known and state != LEAVING and not holds_ours(connection),
             "pollAfterMs": _SOON if any(each and each["busy"] for each in (shown.button, shown.other)) else _LATER if state in (NEEDS_YOU, WE_ARE_ON_IT) else _SELDOM}
 
