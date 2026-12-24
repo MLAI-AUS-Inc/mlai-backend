@@ -150,7 +150,7 @@ def _packages(organization, asked: Sequence[Mapping[str, str]], day: str) -> Dic
     if len(asked) > _MOST_AT_ONCE:
         raise CantPublish(f"Publish at most {_MOST_AT_ONCE} articles at a time.", 400)
     found, packages = {str(article.pk): article for article in _articles(organization, [each["id"] for each in asked])}, {}
-    today = _today(organization, day)
+    today = day_of(organization, day)
     for each in asked:
         article = found.get(each["id"])
         if article is None:
@@ -164,9 +164,9 @@ def _packages(organization, asked: Sequence[Mapping[str, str]], day: str) -> Dic
     return packages
 
 
-def _today(organization, seen: str) -> str:
+def day_of(organization, seen: str = "") -> str:
     """The day an article is published on, as the founder knows it: the one on their screen, when it is that day somewhere
-    on earth now. Otherwise, as from an older app, the day where the startup is."""
+    on earth now. Otherwise, as from an older app or before anybody pressed, the day where the startup is."""
     now = timezone.now()
     try:
         day = date.fromisoformat(seen)

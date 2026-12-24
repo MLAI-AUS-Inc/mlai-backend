@@ -87,7 +87,8 @@ Older code calls `website_adapter.leave_alone(connection)` before it changes any
 websites that have a `WebsiteSetup`. Older apps see where the website stands in their list of steps (`older_screens.py`).
 
 `start_check(connection, package, user)` tries an article on a copy of the website before anybody presses Publish, and
-`check_for(connection, article_id, version)` says what that showed.
+`check_for(connection, article_id, version)` says what that showed. It is tried with the day it is where the startup is, so
+that a press on the same day puts online the very files that were tried.
 
 ## The queue
 
