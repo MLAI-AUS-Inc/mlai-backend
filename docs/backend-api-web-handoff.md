@@ -92,6 +92,8 @@ migration. A migration deploy that finds it refuses to start, prints that
 release and the marker's time, and leaves it for operator review. A code-only
 deploy carries on but raises a "Stale migration writer pause" warning. Confirm
 every service is up and `migrate --check` is clean before removing the marker.
+Then start the host's watchdog again: the release that failed stopped it, its
+log names the unit, and no later release starts it.
 
 If Nginx workers have not drained after 120 seconds, the deploy leaves the
 candidate running rather than cut off those requests. A later deployment
@@ -102,7 +104,9 @@ connections and remove the stale container safely.
 
 The proxy does not make schema migrations interruption-free. A specifically
 approved migration still pauses all runtime writers, so API requests may fail
-until the new runtime starts. If a migration partially applies, existing
+until the new runtime starts. The web starts first and alone, because beside
+all the other services it took longer than its health check waits (24 December
+2026). If a migration partially applies, existing
 forward-only recovery keeps writers stopped for audited repair. The code-only
 image rollback is not used across an incomplete schema transition.
 

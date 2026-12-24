@@ -421,5 +421,58 @@ class WebHandoffRollbackTests(unittest.TestCase):
         self.assertLess(events.index("health 8001"), events.index("route web"))
 
 
+class RuntimeStartTests(unittest.TestCase):
+    """What starts when, played with stand-ins for Docker, Nginx and the health check."""
+
+    def started(self, *, migrations_pending):
+        begin = DEPLOY.index('    echo "🌐 Starting runtime services:')
+        end = DEPLOY.index('\n    if [ "\\$bridge_worker_enabled" != "1" ]; then\n        echo "🧹', begin)
+        script = "\n".join([
+            "set -euo pipefail",
+            "APP_RELEASE=" + "b" * 40, "previous_app_release=" + "a" * 40,
+            f"migrations_pending={migrations_pending}", "web_proxy_preexisting=1", "web_proxy_script=/unused",
+            "runtime_services=(web scheduler jobs-worker)", 'runtime_start_services=("${runtime_services[@]}")',
+            'docker() { echo "docker $*"; }', 'bash() { echo "route $3"; }',
+            'wait_for_origin_web_health() { echo "health $1"; }',
+            "verify_current_main_release_on_host() { :; }", "systemctl() { :; }", "nginx() { :; }", "python3() { :; }",
+            "nginx_worker_snapshot() { echo 999999; }", "wait_for_nginx_workers_to_drain() { :; }",
+            DEPLOY[begin:end].replace("\\$", "$"),
+        ])
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return [line for line in result.stdout.splitlines() if line.startswith(("docker", "health", "route"))]
+
+    def test_after_a_table_change_the_web_starts_alone_and_answers_first(self):
+        start = "docker compose up -d --no-deps --force-recreate"
+        self.assertEqual(self.started(migrations_pending=1), [
+            f"{start} web", "health 8001", f"{start} scheduler jobs-worker", "health 8001", "health 80",
+        ])
+
+    def test_a_code_release_hands_over_and_replaces_everything_at_once(self):
+        start = "docker compose up -d --no-deps --force-recreate"
+        self.assertEqual(self.started(migrations_pending=0), [
+            "health 80", f"{start} web-candidate", "health 8002", "route candidate", "health 80",
+            f"{start} web scheduler jobs-worker", "health 8001", "route web", "health 80",
+        ])
+
+    def test_a_red_end_after_a_table_change_says_how_its_pause_ends(self):
+        """The host's watchdog stays off until a person starts it, so the log has to name it."""
+        told = DEPLOY[DEPLOY.index("    say_how_the_writer_pause_ends() {"):DEPLOY.index("    pause_runtime_writers_for_migration() {")]
+        begin = DEPLOY.index("    restore_runtime_on_error() {")
+        script = "\n".join([
+            "set -euo pipefail", "runtime_restore_attempted=0", "migrations_pending=1", "migration_started=1",
+            "schema_transition_completed=1", "runtime_pause_started=1", "new_runtime_replacement_started=1",
+            "web_candidate_started=0", "slack_owner_inventory_enabled=true", "runtime_services=(web scheduler)",
+            "writer_pause_sentinel=/run/paused", "writer_watchdog_units_to_restore=(mlai-watchdog.service)",
+            "upsert_env_value() { :; }", "docker() { :; }", "verify_scheduler_recovery_tick() { return 1; }",
+            (told + DEPLOY[begin:DEPLOY.index("\n    # A code-only release", begin)]).replace("\\$", "$"),
+            "restore_runtime_on_error",
+        ])
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=5)
+        self.assertIn("writer watchdog remains paused", result.stderr)
+        self.assertIn("rm /run/paused\n", result.stderr)
+        self.assertIn("systemctl start mlai-watchdog.service\n", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

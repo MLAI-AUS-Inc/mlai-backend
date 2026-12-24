@@ -1507,6 +1507,13 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
         done
         writer_watchdog_units_to_restore=()
     }
+    say_how_the_writer_pause_ends() {
+        # Nothing else starts these units again, not even a release that ends green.
+        echo "   Once every service is up and 'migrate --check' is clean, on this host: rm \$writer_pause_sentinel"
+        if [ "\${#writer_watchdog_units_to_restore[@]}" -gt 0 ]; then
+            echo "   And then: systemctl start \${writer_watchdog_units_to_restore[*]}"
+        fi
+    }
     pause_runtime_writers_for_migration() {
         local service container_ids container_id running
         if [ -e "\$writer_pause_sentinel" ]; then
@@ -1744,9 +1751,11 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
                 rm -f "\$writer_pause_sentinel" || echo "❌ Clear the writer pause sentinel manually after recovery." >&2
             else
                 echo "❌ Host watchdog recovery is incomplete; writer pause sentinel remains." >&2
+                say_how_the_writer_pause_ends >&2
             fi
         else
             echo "❌ New runtime recovery is incomplete; writer watchdog remains paused." >&2
+            say_how_the_writer_pause_ends >&2
         fi
     }
 
@@ -2048,6 +2057,21 @@ PY
             wait_for_origin_web_health 80 "$APP_RELEASE" candidate 5 2 1
             web_proxy_candidate_verified=1
         fi
+    fi
+    if [ "\$migrations_pending" = "1" ]; then
+        # Nothing answers since the pause. Beside eighteen other services that
+        # start, the web took 3 min 6 s and more than 3 min 20 s on 24 December
+        # 2026, and its check gives up after that. So it starts alone.
+        new_runtime_replacement_started=1
+        docker compose up -d --no-deps --force-recreate web
+        wait_for_origin_web_health 8001 "$APP_RELEASE"
+        services_beside_web=()
+        for runtime_service in "\${runtime_start_services[@]}"; do
+            if [ "\$runtime_service" != "web" ]; then
+                services_beside_web+=("\$runtime_service")
+            fi
+        done
+        runtime_start_services=("\${services_beside_web[@]}")
     fi
     if [ "\$migrations_pending" != "1" ]; then
         verify_current_main_release_on_host
