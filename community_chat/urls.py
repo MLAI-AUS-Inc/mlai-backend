@@ -7,6 +7,7 @@ from .slack_channel_mirror import SlackChannelArchiveView, SlackChannelStatusVie
 from .slack_emoji_views import SlackEmojiDirectoryView
 from django.urls import include, path
 from .apple_iap_views import AppleIapView, AppleIapTransactionView, AppleIapNotificationView
+from .play_iap_views import PlayCatalogue, PlayTransaction
 from .privacy_views import AccountDeletionView, AiConsentView
 from .face_check import face_page, face_step
 from .turnstile_widget import email_code_widget
@@ -202,6 +203,8 @@ urlpatterns = [
     path("usage/insights/", TokenInsightsView.as_view(), name="community_chat_token_insights"),
     path("account-bans/", AccountBanView.as_view(), name="community_chat_account_bans"),
     path("account-bans/<int:ban_id>/", AccountBanView.as_view(), name="community_chat_account_ban"),
+    path("play-iap/", PlayCatalogue.as_view(), name="community_chat_play_iap"),
+    path("play-iap/transactions/", PlayTransaction.as_view(), name="community_chat_play_transaction"),
     path("apple-iap/", AppleIapView.as_view(), name="community_chat_apple_iap"),
     path("apple-iap/transactions/", AppleIapTransactionView.as_view(), name="community_chat_apple_transaction"),
     path("apple-iap/notifications/production/", AppleIapNotificationView.as_view(), {"environment": "production"}),
