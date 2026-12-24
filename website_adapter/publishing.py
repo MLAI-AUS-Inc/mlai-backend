@@ -280,6 +280,15 @@ class Website:
         """A first article comes with an articles page that visitors will see. A website that had one gets none."""
         return self.setup is not None and bool(self.setup.made.get("files"))
 
+    @property
+    def page_goes(self) -> Optional[WebsiteJob]:
+        """What took the articles page out of their code, as long as nothing stops it and visitors may still find that page."""
+        pages = {str(row.pk) for row in self.rows if row.kind == WebsiteChange.SETUP}
+        removal = next((row for row in reversed(self.rows) if row.kind == WebsiteChange.REMOVAL), None)
+        if removal is None or removal.state != WebsiteChange.LIVE or pages.isdisjoint(map(str, removal.takes_out)):
+            return None
+        return next((job for job in self.jobs if job.kind == WebsiteJob.REMOVE and not job.problem and not queue.is_ending(job)), None)
+
     def publishing(self) -> List[WebsiteJob]:
         """The newest first."""
         return [job for job in reversed(self.jobs) if job.kind == WebsiteJob.PUBLISH and not queue.is_ending(job)]

@@ -76,13 +76,15 @@ def article(website: "Website", article_id: str, version: str, *, not_ready: str
 
 
 def articles_page(website: "Website", *, may: bool) -> Optional[Dict[str, Any]]:
-    """The page that lists all articles. None before we know the website. One they always had is live from the start."""
+    """The page that lists all articles. None before we know the website. One they always had is live from the start. The last
+    article takes it along, and until no visitor finds it any more it is being taken off like that one."""
     row = website.setup or next((row for row in reversed(website.on) if row.kind == WebsiteChange.SETUP), None)
     if row is None:
         return None
     live = None if website.brings_page else row
     thing = _Thing(queue.of_setup(row.pk), live, live is not None, live and view("View your articles page", website.to_open(live)))
-    return {"id": str(row.pk), **_as_sent(thing, _of(website, thing), may)}
+    goes = website.page_goes if live is None else None
+    return {"id": str(row.pk), **_as_sent(thing, on_its_way(website, goes) if goes else _of(website, thing), may)}
 
 
 def ask_again_in(website: "Website", things: Iterable[Optional[Mapping[str, Any]]]) -> int:

@@ -215,6 +215,22 @@ class Press(_OnTheirWebsite, TestCase):
         self.assertEqual(self.app.leaving()["last"]["words"], "2 articles are no longer on example.test.")
         self.assertEqual([way["title"] for way in self.app.leaving()["ways"]], ["Disconnect your website"])
 
+    def test_the_articles_page_is_being_taken_off_until_no_visitor_finds_it(self):
+        page = lambda: [self.app.see()["articlesPage"][each] for each in ("state", "label", "button")]
+        for article, last in ((self.two, False), (self.one, True)):
+            with self.subTest(last=last):
+                self.app.leave("remove_article", article)
+                job = self.worker.claim()
+                self.worker.beat(job, step="Taking it off your website")
+                self.assertEqual(page()[:2], ["live", "Live"], "it is there until then")
+                self.worker.beat(job, step="Waiting for your website to update",
+                                 changes=[self.gone(article, page=last), *([{**change("setup"), "state": "waiting"}] if last else [])])
+                state, label, button = page()
+                self.assertEqual((state, label, button["text"], button["busy"]),
+                                 ("removing", "Being taken off", "Waiting…", True) if last else ("live", "Live", "View your articles page", False))
+                self.worker.finish(job, "done", result=self.told(article, articles_page="gone" if last else "stays"))
+                self.assertEqual(page()[:2], ["ready", "Not published"] if last else ["live", "Live"])
+
     def test_what_was_on_its_way_to_the_website_does_not_go_there(self):
         three = self.written.write("How to sell")
         for everything in (False, True):
