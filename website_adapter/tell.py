@@ -15,8 +15,8 @@ from django.utils import timezone
 from . import leaving, older, queue, registry, ways_out
 from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
-from .shown import ENDED, to_open
-from .words import BESIDE, WITH_THE_FIRST, not_seen, said
+from .shown import ENDED, looks_different, to_open
+from .words import BESIDE, NOT_SHOWN, WITH_THE_FIRST, not_seen, said
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +92,8 @@ def _tell_founder(job: WebsiteJob, news: str) -> None:
         subject, body, button, link = _is_live(job, titles)
     else:
         words = next((words for how, words in ENDED.items() if how in job.result), "") if news == _CANCELLED else said(job.problem, host=_host(job), off=off)["words"]
+        if job.problem in NOT_SHOWN and not off:
+            words = f"{words} {looks_different(_facts(job) or {}, _changes(job), inside=True)}".strip()
         if job.kind == WebsiteJob.PUBLISH and not job.request.get("articles"):
             subject = "Your articles page isn't on your website yet"
         elif job.kind == WebsiteJob.PUBLISH and (changed := _only_changes(job)):
@@ -104,7 +106,8 @@ def _tell_founder(job: WebsiteJob, news: str) -> None:
 
 
 def _is_ready(job: WebsiteJob) -> Tuple[str, str, str, str]:
-    return "Your website is ready for articles", WITH_THE_FIRST if job.result.get("changes_code") and not job.result.get("had_articles") else BESIDE, "Write an article", ""
+    words = WITH_THE_FIRST if job.result.get("changes_code") and not job.result.get("had_articles") else BESIDE
+    return "Your website is ready for articles", f"{words} {looks_different(_facts(job) or {}, _changes(job))}".strip(), "Write an article", ""
 
 
 def _went_in(job: WebsiteJob) -> List[str]:
@@ -140,10 +143,13 @@ def _is_live(job: WebsiteJob, titles: Sequence[str]) -> Tuple[str, str, str, str
 
 def _to_open(job: WebsiteJob) -> str:
     """The page that this job is about, and no older copy of it."""
-    link, links = str(job.result.get("link") or ""), job.result.get("links") or {}
-    rows = list(WebsiteChange.objects.filter(connection_id=job.connection_id).defer("contents", "checked"))
+    link, links, rows = str(job.result.get("link") or ""), job.result.get("links") or {}, _changes(job)
     row = next((row for row in rows if link and links.get(str(row.pk)) == link), None)
     return to_open(link, row, rows) if row else link
+
+
+def _changes(job: WebsiteJob) -> List[WebsiteChange]:
+    return list(WebsiteChange.objects.filter(connection_id=job.connection_id).defer("contents", "checked"))
 
 
 def _facts(job: WebsiteJob) -> Optional[Dict[str, Any]]:

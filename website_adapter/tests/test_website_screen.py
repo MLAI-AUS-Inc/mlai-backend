@@ -144,6 +144,30 @@ class WebsiteScreen(TestCase):
         now = self.app.website()
         self.assertEqual((now["other"]["text"], now["website"]["address"], now["found"]["articlesAt"]), ("Add the address", "", "/"))
 
+    def test_a_ready_website_whose_visitors_see_another_one(self):
+        """They may have chosen the wrong code, or changed their website elsewhere since. Nothing waits for that."""
+        differs, page = {"live_differs": True}, {"kind": "setup"}
+        by_hand = {**differs, "host": "chatgpt", "publishes_by_hand": True}
+        for facts, reads in ((differs, "If Vercel makes it from other code, choose that code instead."), ({**differs, "host": ""}, "If your host makes it from other code, choose that code instead."),
+                             (by_hand, "Make sure that ChatGPT and GitHub have the same version before you publish, or choose the code it comes from.")):
+            with self.subTest(reads):
+                self.site(facts=facts, changes=[page])
+                now = self.app.website()
+                self.assertEqual((now["state"], *self.pressed(now)), ("ready", "articles", "choose_repository"))
+                self.assertEqual(now["words"], f"{words.WITH_THE_FIRST} When we looked, your website at banksia.example was different from this code. {reads}")
+        for facts, changes in (({"live_differs": False}, [page]), ({"live_differs": None}, [page]), (differs, [{**page, "state": "live"}]), (differs, [{**page, "state": "publishing"}]),
+                               (differs, [{**page, "state": "live", "landed": {"seen_live_at": "2026-12-23T05:02:00+00:00"}}])):
+            with self.subTest(changes=changes, facts=facts):
+                self.site(facts=facts, changes=changes)
+                now = self.app.website()
+                self.assertEqual((now["state"], *self.pressed(now)), ("ready", "articles", None), "nobody could tell, or it is the right code, or something of ours is in it")
+                self.assertNotIn("different", now["words"])
+        self.site(facts=differs, changes=[page])
+        self.app.say(address="new.banksia.example")
+        self.worker.finish(self.worker.claim(), "done", setup={"facts": {"address": "https://new.banksia.example"}}, result={"address": "https://new.banksia.example"})
+        now = self.app.website()
+        self.assertEqual((now["website"]["address"], *self.pressed(now)), ("new.banksia.example", "articles", None), "that was another address")
+
     def test_pictures_of_what_we_found_and_none_when_storage_is_away(self):
         self.site()
         pictures = [{"page": page, "width": "computer", "address": "website-adapter/a/b/c.jpg"} for page in ("/blog", "/", "/blog/one")]
@@ -263,6 +287,8 @@ class WebsiteScreen(TestCase):
         for turn, subject, body in (({**ready, "result": {"articles_at": "/blog", "changes_code": True}}, "Your website is ready for articles", words.WITH_THE_FIRST),
                                     ({**ready, "result": {"articles_at": "/blog", "changes_code": False}}, "Your website is ready for articles", words.BESIDE),
                                     ({**ready, "result": {"articles_at": "/blog", "changes_code": True, "had_articles": True}}, "Your website is ready for articles", words.BESIDE),
+                                    ({"state": "done", "setup": {"facts": {"live_differs": True}}, "result": {"articles_at": "/blog", "changes_code": True}}, "Your website is ready for articles",
+                                     f"{words.WITH_THE_FIRST} When we looked, your website at banksia.example was different from this code. If Vercel makes it from other code"),
                                     ({"state": "needs_founder", "problem": "no_public_site"}, "Your website isn't ready for articles yet", "Nothing answers"),
                                     ({"state": "needs_us", "problem": "our_machine"}, "Your website isn't ready for articles yet", "we are on it"),
                                     ({"state": "done", "problem": "outside_system", "result": {"detail": "They are in Webflow."}}, "We can't add articles to your website", "Webflow"),

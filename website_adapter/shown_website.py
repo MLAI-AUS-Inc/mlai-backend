@@ -21,7 +21,7 @@ from . import comes_here, files, queue, trips
 from .connecting import Taken, holds_ours
 from .models import WebsiteChange, WebsiteJob
 from .publishing import Website, connection_of
-from .shown import Button, busy, button, leads, on_its_way
+from .shown import Button, busy, button, leads, looks_different, on_its_way
 from .state import CANNOT, GETTING_READY, LEAVING, NEEDS_YOU, NOT_CONNECTED, READY, WE_ARE_ON_IT, last_connect
 from .trying import place_of
 from .words import BESIDE, CHOOSE, HOSTS, RECONNECT, WITH_THE_FIRST
@@ -156,6 +156,8 @@ def _ready(website: Website, job: Optional[WebsiteJob]) -> _Shown:
     elif not website.facts.get("address"):
         words += " " + (_NOT_OPENED.format(address=_short(website.site)) if website.site else _NO_ADDRESS)
         other = button("Correct the address" if website.site else "Add the address", "address")
+    elif differs := looks_different(website.facts, website.rows):
+        words, other = f"{words} {differs}", _REPOSITORY
     return _Shown(words, button("Write an article", "articles"), other)
 
 
