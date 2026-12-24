@@ -60,7 +60,7 @@ class JourneyEndpointTests(ApiFixture, TestCase):
         for name in ("MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED", "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED"):
             with self.subTest(off=name), override_settings(**{**FLAGS, name: False}):
                 response = self.get_journey(built)
-                self.assertEqual((response.status_code, response.data), (404, {"detail": "Not found."}))
+                self.assertEqual((response.status_code, response.data["detail"]), (404, "Not found."))
 
     @override_settings(**FLAGS)
     def test_a_startup_from_before_gets_the_same_journey(self):

@@ -68,6 +68,14 @@ class Choices(_OnTheirWebsite, TestCase):
                                                    {"title": "Your articles page", "link": "https://example.test/blog"}])
         self.assertEqual((seen["article"], seen["now"], seen["last"], seen["website"]["state"]), (None, None, None, "ready"))
 
+    def test_an_article_from_before_has_no_page_of_its_own_here(self):
+        self.begin()
+        self.assertIn("Your website stays connected, and you still have your articles here.", self.way("remove_all")["words"])
+        WebsiteChange.objects.filter(pk=self.rows[str(self.one.pk)]).update(imported=True)
+        self.assertIn("Your newer articles stay here, and the older ones stay in the history of your code on GitHub.", self.way("remove_all")["words"])
+        WebsiteChange.objects.filter(pk__in=self.rows.values()).update(imported=True)
+        self.assertIn("Your website stays connected. The articles stay in the history of your code on GitHub.", self.way("remove_all")["words"])
+
     def test_the_articles_page_goes_with_the_last_article(self):
         self.begin()
         one = self.way("remove_article", self.one)

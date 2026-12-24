@@ -13,7 +13,7 @@ from content_factory.founder_draft_views import POSTED_KEY
 from content_factory.founder_journey_testing import _connect
 from content_factory.founder_transitions import item_state
 from content_factory.models import OrganizationContentConfig, WrittenArticle
-from content_factory.p2_foundation import stamp_run_request
+from content_factory.p2_foundation import STAMP_KEY
 from content_factory.run_cancellation import DRAFT_DELETED_AT_KEY
 from content_factory.system_stopped_runs import run_system_stopped_run_sweep
 from content_factory.website_connections import contract_for, transition_connection
@@ -169,7 +169,7 @@ class MovingTests(_FromBefore):
 
     def test_nobody_is_reminded_to_read_an_earlier_version(self):
         first = self.draft()
-        stamp_run_request(first.run_request, organization=self.organization)    # Nobody is written to about a run without it.
+        first.run_request[STAMP_KEY] = {"cohort": "p2"}      # Nobody is written to about a run without it.
         first.save(update_fields=["run_request"])
         self.draft(of=first)
 

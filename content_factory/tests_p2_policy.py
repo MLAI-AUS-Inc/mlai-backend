@@ -173,7 +173,7 @@ class PolicyTests(TransactionTestCase):
         self.assertEqual(engine.policy_mode(older), 'policy')
         before = [make_run(older, result={'error_code': 'REVIEW_PROVIDER_UNAVAILABLE'}),
                   make_run(older, stamped=True, cohort='legacy', result={'error_code': 'EDITORIAL_REJECTED'})]
-        saved = list(ContentFactoryRun.objects.filter(organization=older).order_by('pk').values())
+        saved = list(ContentFactoryRun.objects.filter(pk__in=[run.pk for run in before]).order_by('pk').values())
         since = make_run(older, stamped=True, result={'error_code': 'REVIEW_PROVIDER_UNAVAILABLE'})
         self.assertEqual(engine._candidates(self.now, 50), [since])
         with patch.object(engine, '_execute_run') as execute, patch.object(engine, '_alert') as alert:

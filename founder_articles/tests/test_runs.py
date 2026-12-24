@@ -20,6 +20,7 @@ from content_factory.founder_journey import project_founder_journey
 from content_factory.founder_journey_testing import ALL_P1_FLAGS_ON, _article, _connect, make_named_legacy_org, make_new_journey_org
 from content_factory.founder_transitions import item_state
 from content_factory.models import KeywordStatus, ResearchedKeyword, WrittenArticle
+from content_factory.p2_foundation import STAMP_KEY
 from content_factory.publish_reviewed_draft import publish_offer
 from content_factory.run_cancellation import DRAFT_DELETED_AT_KEY
 from content_factory.self_heal_testing import ALL_FLAGS_ON
@@ -301,8 +302,8 @@ class NoticeTests(_OnNewPath):
     def test_a_startup_with_an_older_history_is_told_as_well(self):
         older = make_named_legacy_org("talathrive")
         self.organization, self.company, self.user = older.organization, older.company, older.owner
+        ContentFactoryRun.objects.filter(organization=self.organization).update(created_at=timezone.now() - 2 * outbox.READY_WINDOW)
         self.kept()
-        self.run_(marked=False)
         self.minute()
         self.assertEqual(len(self.sent), 1)
 
@@ -531,8 +532,9 @@ class TeamTests(_OnNewPath):
 
 class OlderScreensTests(_OnNewPath):
     def test_a_draft_that_is_here_counts_as_delivered_for_good(self):
-        run = self.kept(status="failed", ended=LONG_AGO)
-        failed = self.run_(status="failed", document=False, ended=LONG_AGO)
+        request = {STAMP_KEY: {"cohort": "p2"}}         # Nothing tries a run without it.
+        run = self.kept(status="failed", ended=LONG_AGO, request=request)
+        failed = self.run_(status="failed", document=False, ended=LONG_AGO, request=request)
         self.assertEqual((useful_delivery(run), useful_delivery(failed)), (True, False))
         with mock.patch("content_factory.founder_journey_alerts.alerts_since", return_value=timezone.now() - timedelta(days=1)):
             tried_again = {candidate.pk for candidate in failure_policy_engine._candidates(timezone.now(), 50)}

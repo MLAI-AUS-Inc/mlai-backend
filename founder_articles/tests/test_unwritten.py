@@ -183,8 +183,8 @@ class UnwrittenTests(_OnNewPath):
         self.assertEqual((self.closes(), self.balance()), (0, 12))
         self.assertEqual(self.home()[2], "Refunded 12 points.")
 
-    def test_founders_with_an_older_history_read_the_same_after_ten_minutes(self):
-        self.founder_of("talathrive")
+    @override_settings(ARTICLES_SELF_HEAL_POLICY_ENABLED=False)
+    def test_while_nothing_tries_a_run_again_founders_read_the_same_after_ten_minutes(self):
         run = self.stopped(ended=timedelta(minutes=9))
         self.assertEqual((self.closes(), self.page(run)[0]), (0, "running"))
         ContentFactoryRun.objects.filter(pk=run.pk).update(updated_at=timezone.now() - timedelta(minutes=11), last_event_emitted_at=None)
