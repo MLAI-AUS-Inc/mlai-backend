@@ -169,6 +169,8 @@ def sync_event_guests(
         guest_record(raw, consent_labels=consent_labels, whatsapp_labels=whatsapp_labels)
         for raw in raw_guests
     ]
+    if getattr(service, "preserve_preferences", False) is True and parsed and not any(parsed):
+        raise LumaAPIError("Luma returned a nonempty guest list without usable registrations.")
     from .email_aliases import canonical_emails
     aliases = canonical_emails(record.email for record in parsed if record)
     records = one_guest_per_email(replace(record, email=aliases.get(record.email, record.email)) for record in parsed if record)

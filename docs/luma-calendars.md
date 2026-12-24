@@ -33,7 +33,9 @@ and room records.
 Before retiring MLAI, reconcile remaining events, approvals, check-ins, active
 coupons, refunds, reporting and recap windows. Reconnect the pinned account
 with the verified Australian AI key before removing its old credential.
-Review any separately selected CRM sources. Set `LUMA_LEGACY_SYNC_ENABLED=false`
+If this creates a new connection, update the configured connection ID and
+verify the selected reporting and organisation memory accounts. Review any
+separately selected CRM sources. Set `LUMA_LEGACY_SYNC_ENABLED=false`
 in each applicable runtime, leave room scope unchanged, check the first
 complete runs and then retire the old subscription and key. Historical records
 must remain available even after live queries stop.
