@@ -19,7 +19,7 @@ from integrations.services.github_installations import user_github_installations
 from . import comes_here, files, queue, trips
 from .connecting import Taken, holds_ours
 from .models import WebsiteChange, WebsiteJob
-from .publishing import Website
+from .publishing import Website, connection_of
 from .shown import Button, busy, button, leads, on_its_way
 from .state import CANNOT, GETTING_READY, LEAVING, NEEDS_YOU, NOT_CONNECTED, READY, WE_ARE_ON_IT, last_connect
 from .words import BESIDE, CHOOSE, HOSTS, RECONNECT, WITH_THE_FIRST
@@ -52,15 +52,16 @@ class _Shown(NamedTuple):
     words: str
     button: Button = None
     other: Button = None
+    title: str = ""                     # When it isn't the one of the state.
 
 
 def read(organization, user, *, may: bool) -> Dict[str, Any]:
     """``newPath`` is no when the older screens are the ones for this website. ``may`` is whether this person may change
     anything about it, and ``canStartOver`` whether another repository, another folder or a wish is still possible."""
-    website = Website(organization)
-    connection = website.connection
-    if not comes_here(connection, user):
+    if not comes_here(connection_of(organization), user):
         return {"newPath": False}
+    website = Website(organization, older=True)
+    connection = website.connection
     if connection:
         queue.founder_is_back(connection)
     state, job = website.standing["state"], website.job
@@ -70,13 +71,13 @@ def read(organization, user, *, may: bool) -> Dict[str, Any]:
     if shown is _FIRST:
         shown = _first(organization, user)
     if not may:
-        kept = [each if each and (each["busy"] or each["does"] == "articles") else None for each in (shown.button, shown.other)]
-        shown = _Shown(_NOT_YOURS if state in (NOT_CONNECTED, NEEDS_YOU, CANNOT) else shown.words, *kept)
+        first, other = (each if each and (each["busy"] or each["does"] == "articles") else None for each in (shown.button, shown.other))
+        shown = shown._replace(words=_NOT_YOURS if state in (NOT_CONNECTED, NEEDS_YOU, CANNOT) else shown.words, button=first, other=other)
     there = connection is not None and connection.state != WebsiteConnection.State.DISCONNECTED
-    return {"newPath": True, "state": state, "title": _TITLES[state], "words": shown.words, "button": shown.button, "other": shown.other,
+    return {"newPath": True, "state": state, "title": shown.title or _TITLES[state], "words": shown.words, "button": shown.button, "other": shown.other,
             "choices": _choices(job) if may and state == NEEDS_YOU else [], "website": _about(website) if there else None,
             "found": _found(website) if state == READY else None, "canChange": may,
-            "canStartOver": may and there and state != LEAVING and not holds_ours(connection),
+            "canStartOver": may and there and website.known and state != LEAVING and not holds_ours(connection),
             "pollAfterMs": _SOON if any(each and each["busy"] for each in (shown.button, shown.other)) else _LATER if state in (NEEDS_YOU, WE_ARE_ON_IT) else _SELDOM}
 
 
@@ -84,6 +85,9 @@ def read(organization, user, *, may: bool) -> Dict[str, Any]:
 
 _FIRST = _Shown(_CONNECT, _GITHUB)
 _ASK_WHICH = _Shown(_WHICH, _REPOSITORY, _GITHUB)
+#: They connected it before there was this app, and its setup never got ready.
+_ONE_PRESS = _Shown("We get websites ready in a better way now. One press, and we find the right place for your articles. Nothing on your website "
+                    "changes before you publish.", button("Get it ready", "try_again"), _REPOSITORY, title="Let's get your website ready")
 _NO_ANSWER = "GitHub didn't answer just now. Wait a minute, then try again."
 _NOT_FINISHED = _Shown("GitHub didn't finish connecting. Please try again.", button("Try again", "sign_in"), _GITHUB)
 #: How a trip to GitHub ended that brought no website. Any other end leaves them with the question which repository it is.
@@ -100,7 +104,7 @@ _STILL_NOT = {**dict.fromkeys((github.NO_REPO, github.MULTIPLE_REPOS, github.REP
 def _not_connected(website: Website, job: Optional[WebsiteJob]) -> _Shown:
     if action := website.standing["action"]:
         return _access(website, website.standing["words"], leads(action))
-    return _FIRST
+    return _ONE_PRESS if website.older and website.connection.state == WebsiteConnection.State.CONNECTED else _FIRST
 
 
 def _first(organization, user) -> _Shown:

@@ -216,14 +216,13 @@ class WebsiteConnectionActionView(APIView):
             from .website_goal_audit import observe_owner_http
             if action != "prepare" and not reviewed_reset and not (action == "github-revoke" and request.data.get("phase", "plan") == "plan"):
                 observe_owner_http(request, context, config, action="connection:" + action)
-            import website_adapter
+            from website_adapter import connecting
             connection = getattr(config, "website_connection", None)
             if action == "disconnect":
                 operation = _disconnect(context, config, request)
-            elif action != "github-revoke" and website_adapter.on_new_path(connection):
-                from website_adapter.connecting import older_button
+            elif action != "github-revoke" and connecting.takes_older_button(connection, request.user, action):
                 operation = None
-                older_button(connection, request.user, action)
+                connecting.older_button(connection, request.user, action)
             elif reviewed_reset:
                 from .website_reset import request_reset
                 operation = request_reset(config, context=context, user=request.user, data=request.data,

@@ -7,7 +7,9 @@ decision log, `docs/decisions.md`, 23 December 2026.
 A website is looked after here when it has a `WebsiteSetup` row, and nothing else decides that. Older code asks
 `website_adapter.on_new_path(connection)` and leaves the website alone when the answer is yes.
 `WEBSITE_ADAPTER_NEW_CONNECTIONS` (`off`, `staff`, `on`) says which newly connected websites get a row. A release can set
-it. It is for the rollout only and goes when every website is on this path.
+it. With `staff` it is open to our staff and to the founders they invite: in the Django admin, make a group with the name
+`New website path` (`INVITED`) and put the founder's user in it. Nobody needs a release for that. Taking them out again
+changes nothing for a website that has begun. The switch is for the rollout only and goes when every website is on this path.
 
 | Table | One row for |
 |---|---|
@@ -213,9 +215,14 @@ uses it too. The founder is told where to remove it.
 
 ### Websites that were connected before this app
 
-They have no record here and the older code looks after them, but their owners take the same ways out (`older.py`). That
-begins with the switch for new websites, `WEBSITE_ADAPTER_NEW_CONNECTIONS`. A disconnect or a removal that began in the older
-code ends there.
+A website whose older setup never found a place for articles, and that has no article of ours on it, begins here like a new
+one (`older.never_ready`). That waits for its owner. The page has one button for it, and that press, "Try again" in an older
+app, a trip to GitHub or a repository they choose brings it over (`connecting.press`). What the older code still had going
+for it ends.
+
+The others have no record here and the older code looks after them, but their owners take the same ways out (`older.py`).
+That begins with the switch for new websites, `WEBSITE_ADAPTER_NEW_CONNECTIONS`. A disconnect or a removal that began in the
+older code ends there.
 
 - Nobody wrote down what MLAI changed in their code. So the first `GET` has a worker look, a `check` job about `look_back`:
   it finds our changes in the history of the repository and adds them to the list, marked `imported`. It changes nothing in

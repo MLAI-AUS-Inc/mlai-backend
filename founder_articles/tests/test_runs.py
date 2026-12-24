@@ -36,7 +36,7 @@ LONG_AGO = timedelta(minutes=30)
 
 def adapter(on=True, **more):
     """The connect stage as this app sees it, for a startup that is on the new path or not."""
-    return SimpleNamespace(on_new_path=lambda connection: on, new_path_open=lambda user: on, start_check=mock.Mock(return_value=None),
+    return SimpleNamespace(on_new_path=lambda connection: on, comes_here=lambda connection, user: on, start_check=mock.Mock(return_value=None),
                            state_of=lambda connection: {"state": "ready", "words": "", "action": None}, **more)
 
 

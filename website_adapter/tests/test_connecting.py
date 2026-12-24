@@ -166,7 +166,7 @@ class FromGitHub(_Founder):
             self.app.connect(self.github, way=way)
             self.assertFalse(on_new_path(self.connection))
         self.assertEqual((WebsiteJob.objects.count(), WebsiteSetup.objects.count()), (0, 0))
-        self.assertEqual(self.app.website(), {"newPath": False}, "a website that is connected the older way stays there when the switch goes on")
+        self.assertEqual(self.app.website()["title"], "Let's get your website ready", "when the switch goes on, it waits for one press of theirs")
 
 
 @override_settings(**ON)

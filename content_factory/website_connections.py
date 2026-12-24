@@ -1420,10 +1420,10 @@ def bind_verified_website(config, prepared, *, user, reconnect=False, expected=N
                 connecting.linked_again(current, user, branch=branch or metadata["branch"])
                 return current
             connecting.make_room(current)
-        as_new = current is None or current.state == "disconnected"
+        as_new = website_adapter.comes_here(current, user)
         same = bool(current and current.repository_id == metadata["repository_id"] and current.app_root == app_root
                     and current.branch == (branch or metadata["branch"]) and current.site_url == (site_url or config.organization.domain))
-        if same and current.state == "connected":
+        if same and current.state == "connected" and not as_new:
             # The same repository (by permanent id) and target: this only
             # refreshes GitHub's current name and authorization. Running it as
             # a lifecycle transition cancelled in-flight runs and held goals
@@ -1434,7 +1434,7 @@ def bind_verified_website(config, prepared, *, user, reconnect=False, expected=N
         if same and current.state != "connected" and not reconnect:
             # Choosing the same repository again is the explicit reconnect.
             reconnect = True
-        if same and current.state == "paused" and _same_owner(current, metadata, user):
+        if same and current.state == "paused" and _same_owner(current, metadata, user) and not as_new:
             # B20: resume keeps generation, proof, targets and runs. Pushes were
             # tracked while paused, so the verified source is still current.
             return _resume_paused(config, current, metadata, user=user)

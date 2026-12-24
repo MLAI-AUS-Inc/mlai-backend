@@ -7,6 +7,10 @@ from __future__ import annotations
 
 from typing import Any, Dict, Mapping
 
+#: While this app is open to our staff only, the founders in this group of users come here too. Our staff puts them there, in
+#: the admin.
+INVITED = "New website path"
+
 
 # --- which websites are ours ---------------------------------------------------------------------------------------
 
@@ -26,12 +30,22 @@ def new_path_open(user) -> bool:
     from django.conf import settings
 
     who = settings.WEBSITE_ADAPTER_NEW_CONNECTIONS
-    return who == "on" or who == "staff" and bool(getattr(user, "is_staff", False))
+    return who == "on" or who == "staff" and (bool(getattr(user, "is_staff", False)) or _invited(user))
+
+
+def _invited(user) -> bool:
+    groups = getattr(user, "groups", None)              # Nobody may be signed in.
+    return groups is not None and groups.filter(name=INVITED).exists()
 
 
 def comes_here(connection, user) -> bool:
-    """Whether what ``user`` does to connect a startup's website is for this app. ``connection`` is the one it has, or None."""
-    return on_new_path(connection) or (connection is None or connection.state == "disconnected") and new_path_open(user)
+    """Whether what ``user`` does to connect a startup's website is for this app. ``connection`` is the one it has, or None.
+    One from before comes here too when its setup never got ready: the older code has nothing there to look after."""
+    from .older import never_ready
+
+    if on_new_path(connection):
+        return True
+    return new_path_open(user) and (connection is None or connection.state == "disconnected" or never_ready(connection))
 
 
 def is_leaving(connection) -> bool:

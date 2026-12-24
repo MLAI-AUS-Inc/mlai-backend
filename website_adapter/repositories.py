@@ -21,7 +21,7 @@ from integrations.services import github_callback_reasons as github
 from integrations.services.github_installations import upsert_github_installation, user_github_installations
 from integrations.services.github_owner_requests import clear_request
 
-from . import access, comes_here, on_new_path, trips
+from . import access, comes_here, older, on_new_path, trips
 from .connecting import CantConnect
 from .publishing import connection_of
 from .shown import Button, button
@@ -152,9 +152,11 @@ def choose(organization, user, name: str) -> None:
 # --- and then ------------------------------------------------------------------------------------------------------
 
 def linked(config) -> Optional[WebsiteConnection]:
-    """The website that this startup has already, when it is one of ours."""
+    """The website that this startup has already, when it is one of ours or becomes one now."""
     known = config.website_connection
-    return known if on_new_path(known) and known.state != WebsiteConnection.State.DISCONNECTED else None
+    if known is None or known.state == WebsiteConnection.State.DISCONNECTED:
+        return None
+    return known if on_new_path(known) or older.never_ready(known) else None
 
 
 def take(config, user, repository: Mapping[str, Any], installation_id) -> None:

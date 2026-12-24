@@ -145,7 +145,4 @@ def progress_of(article) -> Optional[Dict[str, str]]:
 def writes_on_new_path(organization, user) -> bool:
     """Whether a new article for this startup is written and reviewed here rather than on the older path."""
     adapter = _adapter()
-    if adapter is None:
-        return False
-    connection = connection_of(organization)
-    return bool(adapter.on_new_path(connection) if connection else adapter.new_path_open(user))
+    return adapter is not None and adapter.comes_here(connection_of(organization), user)
