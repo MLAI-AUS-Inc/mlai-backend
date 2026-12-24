@@ -25,10 +25,12 @@ REASONS = (INACTIVE, DELETING, BANNED, STAFF, PLACEHOLDER, SYNTHETIC, TEST_ORG)
 def synthetic_ids():
     """Account tokens (``community_chat_profile_id``) of synthetic and test accounts.
 
-    Today that is the App Store review and sandbox list. Any other configured
-    synthetic account list joins it here, so there is one place to look.
+    Both store test lists are synthetic, independent of purchase activity.
     """
-    tokens = getattr(settings, "APPLE_IAP_SANDBOX_ACCOUNT_TOKENS", ()) or ()
+    tokens = (
+        *(getattr(settings, "APPLE_IAP_SANDBOX_ACCOUNT_TOKENS", ()) or ()),
+        *(getattr(settings, "MLAI_PLAY_TEST_ACCOUNT_TOKENS", ()) or ()),
+    )
     return frozenset(str(token).strip().lower() for token in tokens if str(token).strip())
 
 

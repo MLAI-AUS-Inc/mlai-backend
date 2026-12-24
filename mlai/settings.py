@@ -828,6 +828,13 @@ COMMUNITY_CHAT_PASSWORD_AUTH_ENABLED = _env_is_true(
     'COMMUNITY_CHAT_PASSWORD_AUTH_ENABLED',
     False,
 )
+MLAI_PLAY_CREDENTIALS_FILE = os.getenv("MLAI_PLAY_CREDENTIALS_FILE", "").strip()
+MLAI_PLAY_TEST_SALES_ENABLED = _env_is_true("MLAI_PLAY_TEST_SALES_ENABLED", False)
+MLAI_PLAY_SALES_ENABLED = _env_is_true("MLAI_PLAY_SALES_ENABLED", False)
+MLAI_PLAY_TEST_ACCOUNT_TOKENS = tuple(
+    v.strip() for v in os.getenv("MLAI_PLAY_TEST_ACCOUNT_TOKENS", "").split(",") if v.strip()
+)
+
 APPLE_IAP_ENABLED = _env_is_true('APPLE_IAP_ENABLED', False)
 APPLE_IAP_SANDBOX_ACCOUNT_TOKENS = tuple(
     value.strip() for value in os.getenv('APPLE_IAP_SANDBOX_ACCOUNT_TOKENS', '').split(',') if value.strip()

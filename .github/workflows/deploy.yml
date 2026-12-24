@@ -609,6 +609,7 @@ jobs:
           roo.tests.CoworkingBookingAdminSafetyTests \
           roo.tests_kimi_usage \
           roo.tests_apple_iap \
+          roo.tests_play_iap \
           roo.test_apple_verification \
           roo.tests_meeting_rooms \
           core.tests.test_auth_contract \
@@ -1281,6 +1282,7 @@ jobs:
           community_chat.tests.test_deletion_slack_copy \
           community_chat.tests.test_deletion_startup \
           roo.tests_apple_iap.AppleConcurrencyTests \
+          roo.tests_play_iap.PlayConcurrencyTests \
           roo.tests_review_delivery \
           community_chat.tests.test_onboarding.MemberOnboardingConcurrencyTests \
           integrations.tests_coworking_handoff.CoworkingConsentConcurrencyTests \

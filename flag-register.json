@@ -1792,6 +1792,20 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "MLAI_PLAY_SALES_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Pause new commercial Google Play offers while preserving transaction recovery and refunds."
+    },
+    {
+      "name": "MLAI_PLAY_TEST_SALES_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Control licence testing independently of commercial Android sales."
+    },
+    {
       "name": "MONTHLY_UPDATE_REMINDERS_ENABLED",
       "default": "false",
       "owner": "platform",
