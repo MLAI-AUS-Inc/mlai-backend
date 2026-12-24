@@ -23,6 +23,7 @@ from rest_framework.response import Response
 from .editorial_catalog import OFFER_PAGE_CHECKS_KEY, article_brief_for_catalog, catalog_payload, review_payload
 from .models import OrganizationContentConfig
 from .offer_page_checks import offer_page_check_payload
+from .startup_words import readers
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +119,7 @@ def _reader_task(description: str) -> str:
 
 def _default_name(description: str) -> str:
     """Who they are, without what is said about them: a founder reads "Writing for Visitors to Sydney"."""
-    words = description.split()
+    words = readers(description).split()
     if len(words) > NAME_WORDS:
         words = words[:NAME_WORDS]
         ends = next((at for at, word in enumerate(words) if at and word.strip(",;:").casefold() in _SAYS_MORE), len(words))

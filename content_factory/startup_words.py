@@ -7,7 +7,8 @@ the thing itself ("guided kayak tours of the harbour"), and "How to …" needs
 what somebody does ("book a physio").
 
 :func:`phrase` finds one of the two, :func:`audience` finds whom the startup is
-for. Both read only the words that are there. When a description fits neither,
+for, and :func:`readers` finds that in a list of them with notes. They read
+only the words that are there. When a description fits neither,
 they say so, and the caller falls back to words that are always right: a title
 that is wrong English costs a founder's trust, a plain one doesn't.
 """
@@ -94,6 +95,17 @@ _CLAUSES = "that which who so while where because when".split()
 _JOINT = re.compile(rf"(?:[,;]|\s+(?:{'|'.join(_CLAUSES)}|with|without|by|using|across|and|plus|including))\s+", re.IGNORECASE)
 _ANOTHER_THOUGHT = re.compile(r"(?:[,;]\s+(?:and|but|or)?|\s+(?:and|but))\s*(?=(?:[\w'’-]+\s+){1,3}(?:is|are|was|were|can|will|has|have)\b)", re.IGNORECASE)
 _WAY_TO = re.compile(r"^(?:the|a|an)\s+(?:[\w#'-]+\s+){0,2}way\s+to\s+(?P<rest>.+)$", re.IGNORECASE)
+
+
+# The marks of a layout, and where a point of a list begins. A list is often saved as one long line.
+_MARKS = re.compile(r"\*\*|__|`|^\s*#{1,6}\s+", re.MULTILINE)
+_POINT = r"(?:^|(?<=\s))({})\s+(?=\S)"
+_BULLET, _NUMBER = r"[-*•·–]", r"\d{1,2}[.)]"
+_ANNOUNCES = re.compile(
+    r"\b(?:such as|like|including|includes?|are|for|readers|customers|clients|users|audiences?|people|personas?|segments?|"
+    r"groups?|markets?)\s*(?::\s*|\n\s*)$", re.IGNORECASE)
+_NAME_ENDS = re.compile(r"[:.;(]|\s[–—-]\s|,?\s(?:who|that|which|where|because)\s", re.IGNORECASE)
+_NAMES_MAX, _NAME_WORDS_MAX = 4, 8
 
 
 def _base(word) -> str:
@@ -337,3 +349,22 @@ def audience(text, name="") -> str:
     if says:
         return (NEED if says[0] == "noun" else WANT) + _of_them(says[1])
     return f"{NEED}what {' '.join(str(name or '').split()) or 'this startup'} offers"
+
+
+def readers(text) -> str:
+    """Whom a founder writes for. A list of them with notes becomes their names, as words for a sentence.
+
+    "Write for readers such as: - **Locum doctors:** they look for shifts … - **Clinics:** …" gives "Locum doctors and
+    clinics". Any other text stays as the founder wrote it, without the marks of its layout.
+    """
+    text, points = _MARKS.sub("", str(text or "")), []
+    first = re.search(_POINT.format(f"{_BULLET}|{_NUMBER}"), text)
+    if first and (not text[:first.start()].strip() or _ANNOUNCES.search(text[:first.start()])):
+        each = _NUMBER if first[1][0].isdigit() else re.escape(first[1])     # "* Founders - early ones * Investors"
+        points = re.split(_POINT.format(f"?:{each}"), text[first.start():])
+    names = [" ".join(_NAME_ENDS.split(point.strip(), maxsplit=1)[0].split()).strip(" ,\"'“”") for point in points]
+    names = [name for name in names if name and len(name.split()) <= _NAME_WORDS_MAX][:_NAMES_MAX]
+    if not names:
+        return " ".join(text.split())
+    *others, last = [names[0], *map(lower_first, names[1:])]
+    return f"{', '.join(others)} and {last}" if others else last

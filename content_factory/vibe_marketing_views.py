@@ -91,6 +91,7 @@ from content_factory.article_system import (
     react_article_system_target_from_setup_cache,
     resolve_article_system,
 )
+from content_factory import startup_words
 from content_factory.activation import article_capabilities, github_account_state, integration_evidence
 from content_factory.authors import (
     author_profile_for_renderer,
@@ -8763,6 +8764,7 @@ def _serialize_startup_profile(organization):
             "shortDescription": "",
             "problemSolved": "",
             "targetAudience": "",
+            "readers": "",
             "founderNames": [],
             "stage": "",
             "organizationKind": "",
@@ -8775,6 +8777,7 @@ def _serialize_startup_profile(organization):
         "shortDescription": profile.short_description,
         "problemSolved": profile.problem_solved,
         "targetAudience": profile.target_audience,
+        "readers": startup_words.readers(profile.target_audience),      # The same, as words for a sentence.
         "founderNames": list(profile.founder_names or []),
         "stage": profile.stage,
         "organizationKind": getattr(profile, "organization_kind", ""),

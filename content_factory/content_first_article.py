@@ -133,7 +133,7 @@ def profile_facts(company, organization, config) -> dict:
     return {
         "name": _clean(getattr(company, "name", "") or getattr(organization, "name", ""), NAME_MAX),
         "oneLiner": _clean(getattr(profile, "short_description", ""), ONE_LINER_MAX) or None,
-        "targetAudience": _clean(getattr(profile, "target_audience", ""), AUDIENCE_MAX) or None,
+        "targetAudience": _clean(startup_words.readers(getattr(profile, "target_audience", "")), AUDIENCE_MAX) or None,
         "logoUrl": _https(getattr(company, "avatar_url", None)),
         "authorName": _author_name(config) if config is not None else None,
     }

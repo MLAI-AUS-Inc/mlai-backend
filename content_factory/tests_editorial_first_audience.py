@@ -262,6 +262,7 @@ class DefaultNameTests(TestCase):
             ("Parents of young children with allergies in the outer suburbs", "Parents of young children with allergies"),
             ("Managers of aged care homes and their nursing teams", "Managers of aged care homes"),
             ("Growers in the north of the state that sell at markets", "Growers in the north"),
+            ('Use this as the "home base" for readers such as: - **Australian locum doctors:** they look for shifts', "Australian locum doctors"),
             # Six words or fewer are the founder's own name for them, whatever they are.
             ("People who run", "People who run"), ("Cafe owners.", "Cafe owners"),
             ("x" * 100 + " and many more words than six in here", "x" * 80),
