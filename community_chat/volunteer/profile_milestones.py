@@ -27,7 +27,7 @@ from .policy import MELBOURNE, roo
 logger = logging.getLogger(__name__)
 LIMIT = 10
 FILTERS = frozenset({"all", "earned", "spent", "levels", "badges", "events"})
-PURCHASES = ("POINTS_PURCHASE", "APPLE_IAP")
+PURCHASES = ("POINTS_PURCHASE", "APPLE_IAP", "PLAY_IAP")
 NON_EARNED = (*PURCHASES, "ACCOUNT_MERGE", "VOLUNTEER_CORRECTION")
 SPEND_TITLES = {
     "COWORKING": "Booked coworking",

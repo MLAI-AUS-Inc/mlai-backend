@@ -1,0 +1,12 @@
+[Unit]
+Description=Reconcile Google Play refunds for MLAI Chat
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/mlai-backend
+ExecStart=/usr/bin/docker compose exec -T web python manage.py reconcile_play_purchases
+TimeoutStartSec=15min
+UMask=0077

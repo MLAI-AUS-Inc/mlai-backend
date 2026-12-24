@@ -463,6 +463,9 @@ class Command(BaseCommand):
             )
         # App Store account tokens are immutable purchase ownership. Never
         # discard that lineage through a generic identity merge.
+        from roo.play_models import GooglePlayPurchase
+        if GooglePlayPurchase.objects.filter(user__in=(source, target)).exists():
+            raise CommandError("Accounts with Play purchases require purchase-aware support before merging.")
         from roo.apple_models import AppleIapTransaction
         if AppleIapTransaction.objects.filter(user__in=(source, target)).exists():
             raise CommandError("Accounts with Apple purchases require purchase-aware support before merging.")

@@ -186,6 +186,8 @@ rollout sequence.
 
 ## Roo
 
+- [Google Play Billing](google-play-billing.md) — Android points purchases, account binding, recovery and refunds.
+
 - [MLAI Arcade](mlai-arcade.md) — Pulse and level-up pulls, prize policy and account API.
 - [Roo awards to members without Slack](roo-chat-only-points.md)
 
