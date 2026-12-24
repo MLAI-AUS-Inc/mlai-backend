@@ -98,7 +98,7 @@ def sparse_proposal(start, *, config, context):
             or catalog.get("audience_options") or catalog.get("cta_options")):
         return start
     facts = profile_facts(context.company, context.organization, config)
-    audience = facts["targetAudience"] or infer_audience(facts["oneLiner"])
+    audience = facts["targetAudience"] or infer_audience(facts["oneLiner"], facts["name"])
     if not audience:
         return start
     return replace(start, extra={"suggestedAudience": audience,

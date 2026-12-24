@@ -7,6 +7,7 @@
   const BECOMES = [["text", "Text", {}], ["heading", "Heading", { level: 2 }], ["heading", "Small heading", { level: 3 }],
     ["list", "List", {}], ["list", "Numbered list", { ordered: true }], ["quote", "Quote", {}]];
   const ADDS = [["text", "Text"], ["heading", "Heading"], ["list", "List"], ["quote", "Quote"], ["question", "Question and answer"]];
+  const AROUND = ["title", "description", "main-picture", "author"];
   const HINTS = { title: "Title", description: "A sentence that says what this article is about", text: "Write here", question: "Question",
     name: "Name of the author", role: "Role", bio: "A few words about the author" };
 
@@ -32,7 +33,7 @@
     if ((event.source !== window.parent && event.source !== window) || !data || data.source !== "mlai-app" || data.key !== start.key) return;
     if (data.type === "answer" && waiting.has(data.id)) waiting.get(data.id)({ status: data.status || 0, body: data.body || {} });
     else if (data.type === "undo" || data.type === "redo") step(data.type);
-    else if (data.type === "save") save();
+    else if (data.type === "save") save({ at_once: true });
     else if (data.type === "show") reveal(data.part);
     else if (data.type === "check") check();
     else if (data.type === "look") bar.host.dataset.appearance = data.appearance || "";
@@ -43,14 +44,16 @@
   let details = start.details;
   let notes = start.notes;
   let about = { version: start.version, notReady: start.notReady }; // What publishing asks for.
-  let can = { undo: start.undo, redo: start.redo };
+  let around = start.around; // What stands around the body, as the page shows it.
   let working = start.working || {};
   const fresh = new Set(); // Parts on the page that hold no words yet, so nothing is saved for them.
+  let typed = 0; // When something was typed last. Whoever types is not taken to another place of the page.
   const dirty = new Set(); // Parts with words that are not saved yet.
   const all = (selector, root = document) => [...root.querySelectorAll(selector)];
   const quoted = (id) => `[data-part="${CSS.escape(id)}"]`;
   const outer = (id) => all(quoted(id));
-  const pieces = (id) => outer(id).flatMap((element) => [...(element.dataset.at ? [element] : []), ...all("[data-at]", element)]);
+  const piecesIn = (elements) => elements.flatMap((element) => [...(element.dataset.at ? [element] : []), ...all("[data-at]", element)]);
+  const pieces = (id) => piecesIn(outer(id));
   const partOf = (node) => (node && (node.nodeType === 1 ? node : node.parentElement)?.closest("[data-part]")) || null;
   const pieceOf = (node) => (node && (node.nodeType === 1 ? node : node.parentElement)?.closest("[data-at]")) || null;
   const idOf = (node) => partOf(node)?.dataset.part || "";
@@ -98,33 +101,100 @@
     holder.innerHTML = html;
     return holder.content;
   }
-  /* Draw again what stands between two marks, wherever the website has such a place. */
-  function drawBetween(name, htmls) {
+  function marksOf(name) {
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_COMMENT), marks = [];
     while (walker.nextNode()) if (walker.currentNode.data === `mlai:${name}`) marks.push(walker.currentNode);
-    marks.slice(0, htmls.length).forEach((mark, index) => {
+    return marks;
+  }
+  /* Draw again what stands between two marks, wherever the website has such a place. */
+  function drawBetween(name, htmls) {
+    marksOf(name).slice(0, htmls.length).forEach((mark, index) => {
       while (mark.nextSibling && mark.nextSibling.data !== `mlai:${name}-end`) mark.nextSibling.remove();
       mark.after(fragment(htmls[index]));
     });
   }
+  /* The body in units that are drawn on their own: a part, or the list that its sources stand in. */
+  function unitsOf(nodes) {
+    const units = [];
+    for (const element of nodes) {
+      if (element.nodeType !== 1) continue;
+      const own = element.dataset.part, last = units[units.length - 1];
+      if (own && last && last.own === own) last.elements.push(element);
+      else units.push({ id: own || element.querySelector("[data-part]")?.dataset.part || "", own, elements: [element] });
+    }
+    return units;
+  }
+  function unitsHere() {
+    const nodes = [];
+    for (let node = marksOf("body")[0]?.nextSibling; node && node.data !== "mlai:body-end"; node = node.nextSibling) nodes.push(node);
+    return unitsOf(nodes);
+  }
+  /* Their HTML, without what this page adds to it. */
+  const OURS = / (?:contenteditable|spellcheck|draggable|data-(?:hint|was|note|working|new|chosen))="[^"]*"/g;
+  const drawnAs = (elements) => elements.map((element) => element.outerHTML.replace(/<[a-z](?:"[^"]*"|[^">])*>/gi, (tag) => tag.replace(OURS, ""))).join("");
+  const rowOf = (units) => units.map(({ id, elements }) => ({ id, html: drawnAs(elements) }));
+  /* The same to a reader: browsers write bold and spaces their own way while someone types. */
+  const read = (html) => html.replace(/&nbsp;/g, " ").replace(/<(\/?)b>/g, "<$1strong>").replace(/<(\/?)i>/g, "<$1em>").replace(/\s*(<[^>]*>)\s*/g, " $1 ").replace(/\s+/g, " ");
+  const looks = (elements, html) => { const now = drawnAs(elements); return now === html || read(now) === read(html); };
+  /* Make the body show these units. Only what differs is drawn, in its place, so that the page stays where it is and no picture
+   * loads again. Units that `stay` are left as they are, and so are `new_ones` the row doesn't know. Returns the parts that were drawn. */
+  function drawRow(row, stay, new_ones) {
+    const mark = marksOf("body")[0], wanted = new Set(row.map((unit) => unit.id)), there = new Map(), others = [], drawn = [];
+    if (!mark) return drawn;
+    for (const unit of unitsHere()) {
+      if (wanted.has(unit.id)) there.set(unit.id, unit);
+      else if (new_ones(unit.id)) others.push(unit);
+      else unit.elements.forEach((element) => element.remove());
+    }
+    let last = mark;
+    for (const { id, html } of row) {
+      let elements = there.get(id)?.elements;
+      fresh.delete(id);
+      if (!elements || (!stay(elements) && !looks(elements, html))) {
+        const made = [...fragment(html).children];
+        drawn.push(id);
+        if (!elements || !rewritten(elements, made)) {
+          if (elements) { elements[0].before(...made); elements.forEach((element) => element.remove()); }
+          elements = made;
+        }
+      }
+      for (let other; (other = others.find((unit) => unit.elements[0] === last.nextElementSibling)); ) last = other.elements[other.elements.length - 1];
+      if (last.nextElementSibling !== elements[0]) last.after(...elements);
+      last = elements[elements.length - 1];
+    }
+    return drawn;
+  }
+  /* The place someone is in gets its new words without leaving the page: a phone would put its keyboard away. */
+  function rewritten(old, made) {
+    if (!old.some((element) => element.contains(document.activeElement)) || old.length !== made.length) return false;
+    const from = piecesIn(made), to = piecesIn(old);
+    if (from.length !== to.length || to.some((piece, index) => piece.tagName !== from[index].tagName || piece.dataset.at !== from[index].dataset.at)) return false;
+    to.forEach((piece, index) => { if (piece.innerHTML !== from[index].innerHTML) piece.innerHTML = from[index].innerHTML; });
+    old.forEach((element, index) => { for (const { name, value } of made[index].attributes) element.setAttribute(name, value); });
+    return looks(old, drawnAs(made));
+  }
+  const inLine = () => [...onTheWay, ...queue];
+  const aboutPart = (command) => command.part?.id || command.part;
+  const unsaved = (id) => dirty.has(id) || inLine().some((command) => aboutPart(command) === id);
+  const isNew = (id) => fresh.has(id) || inLine().some((command) => command.do === "add" && command.part.id === id);
+  const partsIn = (elements) => elements.flatMap((element) => [element, ...all("[data-part]", element)]).map((element) => element.dataset.part).filter(Boolean);
   function drawBody(html) {
     const held = hold();
-    drawBetween("body", [html]);
-    fresh.clear();
+    drawRow(rowOf(unitsOf(fragment(html).childNodes)), (elements) => partsIn(elements).some(unsaved), isNew);
     ready();
     held();
   }
-  /* Remember where the founder is typing and what they typed, across a redraw. */
+  /* Remember where the founder is typing, for when that place is drawn again. */
   function hold() {
     const piece = pieceOf(document.activeElement);
     if (!piece || !piece.isContentEditable) return () => {};
-    const id = idOf(piece), at = piece.dataset.at, html = piece.innerHTML, unsaved = dirty.has(id), place = caretAt(piece);
+    const id = idOf(piece), at = piece.dataset.at, html = piece.innerHTML, caret = caretAt(piece);
     return () => {
-      const again = pieces(id).find((other) => other.dataset.at === at);
-      if (!again) return;
-      if (unsaved) again.innerHTML = html;
+      const again = piece.isConnected ? piece : pieces(id).find((other) => other.dataset.at === at) || pieces(id).pop();
+      if (!again || (again === document.activeElement && again.innerHTML === html)) return;
       again.focus({ preventScroll: true });
-      putCaret(again, place);
+      if (!dirty.has(id)) again.dataset.was = again.innerHTML;
+      putCaret(again, caret);
     };
   }
   function drawPart(id, html) {
@@ -134,7 +204,7 @@
       return;
     }
     if (dirty.has(id) || old.some((element) => element.contains(document.activeElement))) { stale.add(id); return; }
-    if (!old.length) return;
+    if (!old.length || unsaved(id)) return;
     const made = fragment(html);
     old[0].before(made);
     old.forEach((element) => element.remove());
@@ -148,10 +218,13 @@
       if (/^(UL|OL)$/.test(parent.tagName) && !parent.children.length && !parent.dataset.part) parent.remove();
     }
   }
-  function drawAround(around) {
-    for (const [name, value] of Object.entries(around || {})) {
+  /* Returns what was drawn. With `all` also the words someone is in, unless they typed since. */
+  function drawAround(values, all = false) {
+    const drawn = new Set();
+    for (const [name, value] of Object.entries(values || {})) {
       const [id, at = "text"] = name.split(".");
       if (id === "main-picture") {
+        if (around[name] !== value) drawn.add(id);
         const spare = at === "url" && value && document.querySelector('template[data-mlai-spare="main-picture"]');
         if (spare) spare.replaceWith(spare.content);
         const painted = outer(id).find((element) => "mlaiPainted" in element.dataset); // The website shows it behind its words.
@@ -164,33 +237,47 @@
         continue;
       }
       for (const piece of pieces(id)) {
-        if (piece.dataset.at === at && piece !== document.activeElement && !dirty.has(id) && piece.textContent !== value) piece.textContent = value;
+        if (piece.dataset.at !== at || piece.textContent === value || (all ? dirty.has(id) : unsaved(id) || piece === document.activeElement)) continue;
+        piece.textContent = value;
+        drawn.add(id);
       }
     }
+    around = { ...around, ...values };
+    return [...drawn];
   }
-  function takeIn(body, { flash = false } = {}) {
+  /* What the server says goes on the page. `mine` is the answer to what this page sent, and `now` shows it although more is in line. */
+  function takeIn(body, { flash = false, go = true, mine = false, now = false, all = false } = {}) {
     if (typeof body.number !== "number") return;
+    const rows = body.number - number, whole = typeof body.body === "string";
+    if (rows < 0) { // A newer answer was faster.
+      working = { ...working, ...body.working };
+      if (mine) { behind = true; forget(); }
+      ready();
+      return;
+    }
+    const ahead = !now && queue.some(isStep); // The page shows what is in line already, and this answer doesn't know of it.
     number = body.number;
-    can = { undo: body.undo, redo: body.redo };
     details = body.details || details;
     notes = body.notes || notes;
     about = { version: body.version, notReady: body.notReady };
     working = body.working || {};
-    if (typeof body.body === "string") drawBody(body.body);
+    if (ahead || (whole && !now && queue.length) || (mine && rows > 1 && !whole)) behind = true;
+    if (whole && (now || !queue.length)) { drawBody(body.body); behind = false; }
+    else if (!whole && !ahead) for (const [id, html] of Object.entries(body.parts || {})) drawPart(id, html);
     if (body.contents) drawBetween("contents", body.contents);
-    for (const [id, html] of Object.entries(body.parts || {})) if (typeof body.body !== "string") drawPart(id, html);
-    drawAround(body.around);
-    all("[data-working]").forEach((element) => { if (!working[element.dataset.part]) delete element.dataset.working; });
+    if (!ahead) drawAround(body.around, all);
+    for (const element of document.querySelectorAll("[data-working]")) if (!working[element.dataset.part]) delete element.dataset.working;
     ready();
-    if (flash) show(body.changed || Object.keys(body.parts || {}));
+    learn(body, rows, mine);
+    if (flash) show(body.changed || Object.keys(body.parts || {}), go);
     bar.draw();
   }
-  function show(ids) {
+  function show(ids, go = true) {
     const found = ids.flatMap(outer);
     found.forEach((element) => { element.dataset.new = ""; setTimeout(() => delete element.dataset.new, 1700); });
-    if (found[0]) {
-      const box = found[0].getBoundingClientRect();
-      if (box.top < 60 || box.bottom > innerHeight - 60) bring(found[0]);
+    if (found[0] && go) {
+      const box = found[0].getBoundingClientRect(), tall = box.height > innerHeight - 120;
+      if (tall ? box.top > innerHeight - 160 || box.bottom < 160 : box.top < 60 || box.bottom > innerHeight - 60) bring(found[0]);
     }
   }
   /* The page goes there by itself, so the bar looks for its place again once the page stands still. */
@@ -219,18 +306,23 @@
 
   /* ---------------------------------------------------------------- saving */
   let queue = [];
+  let onTheWay = []; // The changes that are being sent right now.
   let sending = null;
   let timer = 0;
   let trouble = "";
   let composing = false;
+  let carrying = 0; // Pictures of the founder's own on their way to the server.
   const wait = (time) => new Promise((resolve) => setTimeout(resolve, time));
+  /* Worth another try: nothing came back, the server is busy, or a sign-in ran out and the app asks for a new one. */
+  const passes = (status) => status === 0 || status === 401 || status === 408 || status === 429 || status >= 500;
   function tell() {
-    const busy = Boolean(sending) || queue.length > 0 || dirty.size > 0;
-    send({ type: "state", number, saved: !busy && !trouble, saving: busy, trouble, undo: can.undo || busy, redo: can.redo && !busy,
+    const busy = Boolean(sending) || queue.length > 0 || dirty.size > 0 || carrying > 0;
+    send({ type: "state", number, saved: !busy && !trouble, saving: busy, trouble, undo: here > oldest || dirty.size > 0, redo: here < latest && !dirty.size,
       title: wordsOf(pieces("title")[0] || document.createElement("i")), working: Object.keys(working), notes: notes.length, ...about });
   }
   function touch(id) {
     if (!id) return;
+    typed = Date.now();
     dirty.add(id);
     clearTimeout(timer);
     timer = setTimeout(save, 900);
@@ -247,8 +339,8 @@
     return found;
   }
   function before(id) {
-    const known = order();
-    return known.slice(0, known.indexOf(id)).filter((other) => !fresh.has(other)).pop() || "";
+    const known = order(), index = known.indexOf(id);
+    return (index < 0 ? known : known.slice(0, index)).filter((other) => !fresh.has(other)).pop() || "";
   }
   function collect() {
     for (const id of [...dirty]) {
@@ -279,53 +371,160 @@
     }
   }
   const escaped = (text) => { const holder = document.createElement("i"); holder.textContent = text; return holder.innerHTML; };
-  async function save() {
+  /* Some keyboards hold every word open until the next one begins, so words are only waited for while they are being typed. */
+  async function save({ at_once = false } = {}) {
     clearTimeout(timer);
-    if (composing) { timer = setTimeout(save, 500); return; }
+    if (composing && !at_once && Date.now() - typed < 2500) { timer = setTimeout(save, 500); return; }
     collect();
+    mark();
     if (sending || !queue.length) { tell(); return sending; }
-    sending = deliver();
+    sending = isStep(queue[0]) ? deliverStep() : deliver();
     tell();
     await sending;
     sending = null;
     if (queue.length || dirty.size) await save();
+    else if (behind) await renew();
     else tell();
   }
+  /* Until every word typed so far is on the server. */
+  async function allSaved() {
+    await save();
+    while (sending || queue.length) { await wait(100); await save(); }
+  }
   async function deliver() {
-    let commands = queue.splice(0, 50), name = press(), pause = 1000;
+    let name = press(), pause = 1000, refused = 0;
+    const step = queue.findIndex(isStep);
+    onTheWay = queue.splice(0, step < 0 ? 50 : Math.min(step, 50));
+    if (!queue.length) open = false;
+    else if (!isStep(queue[0])) forget(); // Too many for one change, so there will be more of them than this page thinks.
     for (;;) {
-      const { status, body } = await ask("edits", { number, press: name, commands });
-      if (status >= 200 && status < 300) { trouble = ""; takeIn(body); return; }
+      const { status, body } = await ask("edits", { number, press: name, commands: onTheWay });
+      if (status >= 200 && status < 300) { trouble = ""; onTheWay = []; takeIn(body, { mine: true }); return; }
       if (status === 409 && typeof body.number === "number") {
         // Somebody else changed the same words. Theirs are in the history; the ones being typed now are kept.
-        takeIn(body);
-        commands = commands.filter((command) => command.do === "add" || !inBody(command.part) || outer(command.part).length);
-        if (!commands.length) return;
+        forget();
+        takeIn(body, { now: true });
+        refused += 1;
+        const wanted = onTheWay.length, gone = (command) => command.do !== "add" && !AROUND.includes(command.part) && !outer(command.part).length;
+        onTheWay = refused > 2 && wanted === 1 ? [] : onTheWay.filter((command) => !gone(command));
+        bar.say(onTheWay.length < wanted ? "Someone else took out what you were changing. You can bring it back with Undo."
+          : "Someone else changed this just now. Your words were kept, and theirs are under Undo.");
+        behind = true; // Whatever was moved or taken out here stands in its old place again until the last answer.
+        if (!onTheWay.length) return;
+        if (refused > 1) queue.unshift(...onTheWay.splice(1)); // One of them has no place any more. One by one, only that one is lost.
+        for (const command of onTheWay) if (command.after && !outer(command.after).length) command.after = before(aboutPart(command));
         name = press();
-        bar.say("Someone else changed this just now. Your words were kept, and theirs are under Undo.");
         continue;
       }
-      if (status === 0 || status === 401 || status === 408 || status === 429 || status >= 500) {
-        trouble = "waiting"; // Also after a sign-in ran out: the app asks for a new one.
+      if (passes(status)) {
+        trouble = "waiting";
         tell();
         await wait(pause);
         pause = Math.min(pause * 2, 15000);
         continue;
       }
       bar.say(body.detail || "That change could not be kept.");
+      onTheWay = [];
+      forget();
       const latest = await ask("latest", {});
-      if (latest.status === 200) takeIn(latest.body);
+      if (latest.status === 200) takeIn(latest.body, { all: true });
       trouble = "";
       return;
     }
   }
-  async function step(verb) {
-    await save();
-    if (sending) await sending;
-    const { status, body } = await ask(verb, { press: press() });
-    if (status >= 200 && status < 300) takeIn(body, { flash: true });
-    else bar.say(body?.detail || "That did not work. Check your connection and try again.");
+
+  /* ---------------------------------------------------------------- undo and redo */
+  const isStep = (command) => command.do === "undo" || command.do === "redo";
+  /* The article as this page showed it, by its place in the history: an undo goes one back, a redo one on. So both show at once. */
+  const states = new Map();
+  let here = 0, oldest = start.undo ? -Infinity : 0, latest = start.redo ? Infinity : 0;
+  let open = false; // The newest change in line isn't on its way yet, so that what comes next is still part of it.
+  let marked = null; // The newest command that has its place in the history.
+  let behind = false; // The page has to be drawn once more when nothing is in line.
+  function stateNow() {
+    const known = new Map((states.get(here) || states.get(here - 1))?.row.map((unit) => [unit.id, unit])), values = { ...around };
+    const row = rowOf(unitsHere().filter(({ id }) => !fresh.has(id))).map((unit) => (known.get(unit.id)?.html === unit.html ? known.get(unit.id) : unit));
+    for (const name of Object.keys(values)) {
+      const [id, at = "text"] = name.split("."), piece = id !== "main-picture" && pieces(id).find((other) => other.dataset.at === at);
+      if (piece) values[name] = wordsOf(piece);
+    }
+    return { row, around: values };
+  }
+  function forget() { states.clear(); oldest = -Infinity; latest = here; }
+  /* A new change stands after what is shown now, and what was undone can't be redone after it. */
+  function next() {
+    here += 1;
+    latest = here;
+    for (const place of states.keys()) if (place >= here || place < here - 200) states.delete(place);
+  }
+  function mark() {
+    const newest = queue[queue.length - 1];
+    if (!newest || isStep(newest) || newest === marked) return;
+    if (!open) next();
+    open = true;
+    marked = newest;
+    states.set(here, stateNow());
+  }
+  const quiet = () => !onTheWay.length && !queue.length && !dirty.size;
+  /* What an answer tells about the history: how many changes there are now, and whether something can be undone or redone. */
+  function learn(body, rows, mine) {
+    if (!mine && rows === 1 && quiet()) next();
+    else if (rows > 1 || (rows && !mine)) forget();
+    else if (mine && !rows && quiet()) { states.delete(here); here -= 1; } // It changed nothing.
+    else if (mine && !rows) forget();
+    if (!quiet()) return;
+    if (!body.undo) oldest = here; else if (oldest >= here) oldest = -Infinity;
+    if (!body.redo) latest = here; else if (latest <= here) latest = Infinity;
+    states.set(here, stateNow());
+  }
+  function step(verb) {
+    const by = verb === "undo" ? -1 : 1;
+    collect();
+    mark();
+    if (by < 0 ? here <= oldest : here >= latest) { save(); return; }
+    here += by;
+    const state = states.get(here), command = { do: verb, shown: Boolean(state) };
+    if (state) {
+      const held = hold(), typing = (elements) => partsIn(elements).some((id) => dirty.has(id));
+      const drawn = [...drawRow(state.row, typing, (id) => fresh.has(id)), ...drawAround(state.around, true)];
+      ready();
+      held();
+      bar.draw();
+      show(drawn);
+      command.shown = drawn.length > 0;
+    } else bar.say(by < 0 ? "Undoing\u2026" : "Redoing\u2026");
+    queue.push(command);
+    open = false;
+    save();
+  }
+  async function deliverStep() {
+    onTheWay = queue.splice(0, 1);
+    const [{ do: verb, shown }] = onTheWay, name = press();
+    for (let pause = 1000; ; pause = Math.min(pause * 2, 15000)) {
+      const { status, body } = await ask(verb, { press: name });
+      if (passes(status)) { trouble = "waiting"; tell(); await wait(pause); continue; }
+      trouble = "";
+      onTheWay = [];
+      if (!shown) bar.hush();
+      if (status >= 200 && status < 300) { takeIn(body, { mine: true, all: true, flash: !shown }); return; }
+      forget();
+      takeIn(typeof body?.number === "number" ? body : (await ask("latest", {})).body || {}, { all: true });
+      bar.say(body?.detail || "That did not work. Please try again.");
+      return;
+    }
+  }
+  /* The whole article once more, when more happened than the last answer told. */
+  async function renew() {
+    const body = await newest({});
+    if (body) takeIn(body);
     tell();
+  }
+  const calm = () => !sending && quiet();
+  /* The article as the server has it, or nothing while someone types: then their words are newer. */
+  async function newest(about) {
+    if (!calm()) return null;
+    const last = typed, was = number, { status, body } = await ask("latest", about);
+    return status === 200 && calm() && typed === last && number === was ? body : null;
   }
   /* A change someone asked for is made elsewhere and takes a while. */
   let looking = false;
@@ -334,25 +533,99 @@
     looking = true;
     for (let pause = 2500; Object.keys(working).length; pause = Math.min(pause + 500, 8000)) {
       await wait(pause);
-      if (dirty.size || sending) continue;
-      const { status, body } = await ask("latest", { number });
-      if (status !== 200) continue;
+      const body = await newest({ number });
+      if (!body) continue;
       const hoped = Object.keys(working);
-      takeIn(body, { flash: true });
+      takeIn(body, { flash: true, go: Date.now() - typed > 8000 });
       hoped.forEach((id) => { if (body.failed && body.failed[id]) bar.say(body.failed[id]); });
       tell();
     }
     looking = false;
   }
 
+  /* ---------------------------------------------------------------- a founder's own picture */
+  const SIZES = [[1600, 0.86], [1300, 0.8], [1000, 0.7]]; // Width and quality. Each new try sends less, for a slow connection.
+  const NO_PICTURE = "That file can't be used as a picture. Try a JPG or a PNG.";
+  const picturesIn = (data) => [...(data?.files || [])].filter((file) => file.type.startsWith("image/"));
+  const loaded = (target, begin) => new Promise((resolve, reject) => { target.onload = () => resolve(target); target.onerror = reject; begin(target); });
+  async function readPicture(file) {
+    const { result } = await loaded(new FileReader(), (reader) => reader.readAsDataURL(file));
+    return loaded(new Image(), (picture) => { picture.src = result; });
+  }
+  /* The picture as this browser shows it: upright, small enough to send, and without the place where it was taken. */
+  function drawn(picture, type, [most, quality]) {
+    const { naturalWidth: width, naturalHeight: height } = picture;
+    if (!width) return "";
+    const largest = type === "image/svg+xml" ? Infinity : 1, by = Math.min(largest, most / width, (3 * most) / height);
+    const canvas = document.createElement("canvas"), pen = canvas.getContext("2d");
+    canvas.width = Math.max(1, Math.round(width * by));
+    canvas.height = Math.max(1, Math.round(height * by));
+    pen.drawImage(picture, 0, 0, canvas.width, canvas.height);
+    if (type !== "image/jpeg") {
+      const { data } = pen.getImageData(0, 0, canvas.width, canvas.height);
+      let clear = false;
+      for (let at = 3; at < data.length && !clear; at += 4) clear = data[at] < 255;
+      const exact = canvas.toDataURL("image/png");
+      if (clear || exact.length < 2e6) return exact; // See-through, or a drawing or a screenshot that stays sharp.
+    }
+    return canvas.toDataURL("image/jpeg", quality);
+  }
+  /* Shows it in place of the picture in a part, or after that part. Returns the part it is in now, or nothing. */
+  async function bringOwn(file, id, add) {
+    carrying += 1;
+    tell();
+    try { return await carry(await readPicture(file).catch(() => null), file, id, add, Date.now()); } finally { carrying -= 1; tell(); }
+  }
+  async function carry(picture, file, id, add, since) {
+    const name = press(), draw = (size) => { try { return drawn(picture, file.type, size); } catch { return ""; } };
+    await allSaved();
+    for (let turn = 0; ; turn += 1) {
+      let data = draw(SIZES[turn]);
+      while (data.length > 7e6 && SIZES[turn + 1]) data = draw(SIZES[++turn]);
+      if (!data) { bar.say(NO_PICTURE); return ""; }
+      const { status, body } = await ask("picture", { press: name, number, part: id, words: "", add, own: { name: file.name, data } });
+      if ((passes(status) || status === 413) && SIZES[turn + 1]) { await wait(1000 * (turn + 1)); continue; }
+      if (status >= 200 && status < 300) return bringIn(body, id, add, since);
+      takeIn(body || {});
+      bar.say(body?.detail || "Your picture could not be added. Check your connection and try again.");
+      return "";
+    }
+  }
+  /* Only the picture is drawn, so that someone who is typing by now is not disturbed. */
+  async function bringIn(body, id, add, since) {
+    const there = add ? Object.keys(body.parts || {})[0] : id;
+    if (body.number < number) { // Words that were typed meanwhile were saved after it.
+      const latest = await ask("latest", { parts: [there] });
+      body = { ...body, number, ...latest.body };
+    }
+    takeIn(body);
+    if (add && body.parts?.[there] && !outer(there).length) {
+      putAfter(id ? [id] : [], { id: there, elements: [...fragment(body.parts[there]).children] });
+      if (quiet()) states.set(here, stateNow());
+      bar.draw();
+    }
+    show([there], typed < since);
+    return there;
+  }
+  /* The part after which something new goes. An empty new paragraph isn't known to the server. */
+  const placeOf = (id) => (fresh.has(id) && isEmpty(id) ? before(id) : id);
+  /* Pasted or dropped: in the place of a picture, else after the words it was put on. */
+  async function putDown(files, id) {
+    if (id === "author") { bar.say("Put it on the words it belongs to."); return; }
+    const inPlace = kindOf(id) === "picture", to = inPlace ? id : inBody(id) ? placeOf(id) : "main-picture";
+    if (inPlace) document.activeElement?.blur?.(); // Out of its caption, so that it can be drawn again.
+    bar.close();
+    bar.say(files.length > 1 ? "One picture at a time. The first one is being added." : "Your picture is being added.");
+    if (await bringOwn(files[0], to, !inPlace && inBody(id))) bar.say("Your picture is in the article. Choose it and press Describe to say what it shows.");
+  }
+
   /* Someone who comes back here sees what was changed on another device meanwhile. */
   let seen = Date.now();
   async function catchUp() {
-    const calm = () => !sending && !dirty.size && !queue.length;
     if (!calm() || Date.now() - seen < 20000) return;
     seen = Date.now();
-    const { status, body } = await ask("latest", { number });
-    if (status !== 200 || body.number === number || !calm()) return;
+    const body = await newest({ number });
+    if (!body || body.number === number) return;
     takeIn(body);
     tell();
   }
@@ -415,6 +688,12 @@
     if (after) mark.after(...made.elements); else mark.before(...made.elements);
     made.elements.forEach((element) => { element.removeAttribute("id"); ready(element); });
     return pieces(made.id)[0];
+  }
+  /* After the first of these parts that is still there, or before all others. */
+  function putAfter(parts, made) {
+    const there = parts.find((id) => outer(id).length), first = order()[0];
+    if (there || first) place(there || first, made, Boolean(there));
+    else drawBetween("body", [made.elements.map((element) => element.outerHTML).join("")]);
   }
   function restAfterCaret(piece) {
     const range = getSelection().getRangeAt(0);
@@ -491,7 +770,7 @@
     dirty.delete(id);
     const saved = !fresh.has(id);
     fresh.delete(id);
-    if (id === "main-picture") outer(id).forEach((element) => { element.hidden = true; }); else takeAway(id);
+    if (id === "main-picture") { outer(id).forEach((element) => { element.hidden = true; }); around = { ...around, "main-picture.url": "" }; } else takeAway(id);
     if (saved) { queue.push({ do: "remove", part: id }); save(); }
   }
   function become(id, kind, more) {
@@ -504,7 +783,7 @@
     collect();
     queue.push({ do: "become", part: id, kind, ...more });
     document.activeElement?.blur?.();
-    save().then(() => ask("latest", {})).then(({ status, body }) => {
+    allSaved().then(() => ask("latest", {})).then(({ status, body }) => {
       if (status === 200) takeIn(body);
       go(pieces(id)[0], place);
     });
@@ -525,7 +804,7 @@
     if (own[0].parentElement === others[0].parentElement) {
       if (by < 0) others[0].before(...own); else others[others.length - 1].after(...own);
       save();
-    } else save().then(() => ask("latest", {})).then(({ status, body }) => { if (status === 200) takeIn(body); });
+    } else allSaved().then(() => ask("latest", {})).then(({ status, body }) => { if (status === 200) takeIn(body); });
     own[0].scrollIntoView({ block: "nearest" });
     bar.draw();
   }
@@ -555,9 +834,17 @@
     getSelection().removeAllRanges();
     getSelection().addRange(range);
   }
+  /* Words copied from Word or Excel come with a picture of themselves, and a copied file comes with its name. */
+  function pastedPictures(data, id) {
+    const pictures = picturesIn(data), lines = (data?.getData("text/plain") || "").split(/[\r\n]+/).map((line) => line.trim()).filter(Boolean);
+    const found = pictures.length > 0 && lines.every((line) => pictures.some((file) => line.endsWith(file.name)));
+    if (found) putDown(pictures, id);
+    return found;
+  }
   function paste(event, piece) {
     event.preventDefault();
     const data = event.clipboardData, text = (data?.getData("text/plain") || "").replace(/\r\n?/g, "\n"), id = idOf(piece), kind = kindOf(id);
+    if (pastedPictures(data, id)) return;
     if (kind === "code") { document.execCommand("insertText", false, text); return; }
     const address = text.trim();
     if (!plainOnly(piece) && !getSelection().isCollapsed && /^https?:\/\/\S+$/.test(address)) { document.execCommand("createLink", false, address); touch(id); return; }
@@ -599,22 +886,26 @@
       .bar[hidden],.panel[hidden],.say[hidden]{display:none}.bar[data-aside]{visibility:hidden}
       button{appearance:none;border:0;background:transparent;color:inherit;min-width:36px;height:36px;padding:0 9px;border-radius:6px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none}
       button:hover{background:#3a3a38}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid #fefc22;outline-offset:1px}
-      button[aria-pressed=true],button[aria-expanded=true]{background:#f5f0e6;color:#1a1a1a}button:disabled{opacity:.35;cursor:default}
+      button[aria-pressed=true],button[aria-expanded=true]{background:#f5f0e6;color:#1a1a1a}button:disabled{cursor:default}button:disabled:not([data-busy]){opacity:.35}
       i{width:1px;height:22px;background:#55554f;flex:none;margin:0 3px}.b{font-weight:800}.it{font-style:italic;font-family:Georgia,serif}
       .panel{position:absolute;background:#1a1a1a;color:#f5f0e6;padding:8px;border-radius:9px;box-shadow:0 6px 22px rgba(0,0,0,.28);display:flex;flex-direction:column;gap:6px;width:min(340px,calc(100vw - 16px))}
       .panel.menu{width:auto;min-width:180px;gap:0;padding:4px}.panel.menu button{justify-content:flex-start;height:38px}
       label{display:flex;flex-direction:column;gap:5px;font-weight:600}small{font-weight:400;font-size:13px;line-height:1.4;color:#cfc9bd}
       input,textarea{font-weight:400;font-size:16px;line-height:1.4;width:100%;background:#f5f0e6;color:#1a1a1a;border:0;border-radius:5px;padding:8px 9px}
-      textarea{min-height:76px;resize:vertical}.row{display:flex;gap:6px;justify-content:flex-end}.main{background:#f5f0e6;color:#1a1a1a}.main:hover{background:#fff}
+      [data-busy]::before{content:"";width:14px;height:14px;border:2px solid;border-right-color:transparent;border-radius:50%;animation:turn .8s linear infinite}@keyframes turn{to{transform:rotate(1turn)}}
+      @media (prefers-reduced-motion:reduce){[data-busy]::before{animation:none}}
+      textarea{min-height:76px;resize:vertical}.row{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}.main{background:#f5f0e6;color:#1a1a1a}.main:hover{background:#fff}
       .say{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;background:#1a1a1a;color:#f5f0e6;padding:10px 14px;border-radius:9px;max-width:min(520px,calc(100vw - 24px));font-weight:500;line-height:1.4;box-shadow:0 6px 22px rgba(0,0,0,.28)}
       :host([data-appearance=kindness]) .bar,:host([data-appearance=kindness]) .panel,:host([data-appearance=kindness]) .say,:host([data-appearance=kindness]) button,:host([data-appearance=kindness]) input,:host([data-appearance=kindness]) textarea{border-radius:0}
       @media (max-width:699px){.bar{position:fixed;left:0;right:0;max-width:none;border-radius:0;overflow-x:auto;padding:6px max(6px,env(safe-area-inset-left)) calc(6px + env(safe-area-inset-bottom));scrollbar-width:none}
-        button{min-width:44px;height:44px}.panel{position:fixed;left:8px;right:8px;width:auto}.say{bottom:84px}}`;
+        button{min-width:44px;height:44px}.panel{position:fixed;left:8px;right:8px;width:auto}}`;
     const strip = document.createElement("div"), panel = document.createElement("div"), note = document.createElement("div");
     strip.className = "bar"; strip.setAttribute("role", "toolbar"); strip.setAttribute("aria-label", "Change this part");
     panel.className = "panel"; note.className = "say"; note.setAttribute("role", "status");
-    strip.hidden = panel.hidden = note.hidden = true;
-    root.append(style, strip, panel, note);
+    const picker = document.createElement("input");
+    picker.type = "file"; picker.accept = "image/*";
+    strip.hidden = panel.hidden = note.hidden = picker.hidden = true;
+    root.append(style, strip, panel, note, picker);
     document.documentElement.append(host);
     let kept = null, quiet = 0, opened = "";
 
@@ -659,6 +950,31 @@
     const linkHere = () => (getSelection().anchorNode?.nodeType === 1 ? getSelection().anchorNode : getSelection().anchorNode?.parentElement)?.closest("[data-at] a");
     const row = (...buttons) => { const holder = document.createElement("div"); holder.className = "row"; holder.append(...buttons); return holder; };
 
+    /* The panel stays until the picture is in its place, and then asks what it shows. */
+    const ownPicture = (id, add = false) => {
+      const own = button("Use your own", () => {
+        picker.value = "";
+        picker.onchange = async () => {
+          if (!picker.files.length) return;
+          const usable = [...own.parentElement.children].filter((each) => !each.disabled);
+          const busy = (yes) => {
+            usable.forEach((each) => { each.disabled = yes; });
+            own.toggleAttribute("data-busy", yes);
+            own.textContent = yes ? "Adding it\u2026" : "Use your own";
+            own.setAttribute("aria-label", yes ? "Adding your picture" : own.title);
+          };
+          busy(true);
+          const there = await bringOwn(picker.files[0], id, add);
+          if (!own.isConnected || panel.hidden) return;
+          if (there && !outer(there).length) { close(); say("Your picture is kept, but your website doesn't show it on this page."); return; }
+          if (there) { choose(there); describePanel(there); return; }
+          busy(false);
+        };
+        picker.click();
+      }, { title: "Use your own picture", disabled: !add && Boolean(working[id]) });
+      own.dataset.own = "";
+      return own;
+    };
     const isPicture = (id) => id === "main-picture" || kindOf(id) === "picture";
     const missing = (id) => (details.pictures || {})[id]?.made === false;
     function notePanel(note) {
@@ -667,7 +983,7 @@
       close();
       const right = () => { close(); queue.push({ do: "settle", part: note.part, words: note.words }); save(); };
       open("note", [words, isPicture(note.part) && missing(note.part)
-        ? row(button("Leave it out", () => { remove(note.part); choose(""); }), button("Make the picture", () => askFor(note.part, "", { picture: true }), { cls: "main", disabled: Boolean(working[note.part]) }))
+        ? row(button("Leave it out", () => { remove(note.part); choose(""); }), ownPicture(note.part), button("Make the picture", () => askFor(note.part, "", { picture: true }), { cls: "main", disabled: Boolean(working[note.part]) }))
         : row(button("This is right", right, { cls: "main" }))]);
       // A website that does not show this part, such as the author, still lets its note be read.
       if (strip.hidden) panel.style.cssText = "position:fixed;left:50%;right:auto;top:auto;bottom:18px;transform:translateX(-50%)";
@@ -695,7 +1011,7 @@
     }
     async function askFor(id, words, { picture = false, add = false } = {}) {
       close();
-      await save();
+      await allSaved();
       const { status, body } = await ask(picture ? "picture" : "change", { press: press(), number, part: id, words, ...(add ? { add } : {}) });
       if (status >= 200 && status < 300) { takeIn(body); lookAgain(); } else say(body?.detail || "That did not work. Please try again.");
       tell();
@@ -711,7 +1027,7 @@
         else askFor(id, words, { picture, add });
       };
       input.addEventListener("keydown", (event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) go_on(); });
-      open("ask", [holder, row(button(picture ? "Make the picture" : "Change it", go_on, { cls: "main" }))]);
+      open("ask", [holder, row(...(picture ? [ownPicture(id, add)] : []), button(picture ? "Make the picture" : "Change it", go_on, { cls: "main" }))]);
     }
     function describePanel(id) {
       const about = (details.pictures || {})[id] || { alt: "", caption: "" };
@@ -755,7 +1071,7 @@
       if (kind === "table") parts.push(...rowTools(id));
       if (isPicture(id)) parts.push(button("New picture", () => askPanel(id), { disabled: busy }), ...(missing(id) ? [] : [button("Describe", () => describePanel(id))]));
       if (inBody(id)) parts.push(button("Add", () => menuOf("add", [...ADDS.map(([what, label]) => [label, () => go(place(id, make(what)))]),
-        ...(busy || fresh.has(id) ? [] : [["Picture", () => askPanel(id, { add: true })]])])), line(),
+        ...(placeOf(id) && !working[placeOf(id)] ? [["Picture", () => askPanel(placeOf(id), { add: true })]] : [])])), line(),
         button("\u2191", () => move(id, -1), { title: "Move up", disabled: index <= 0 || fresh.has(id) }),
         button("\u2193", () => move(id, 1), { title: "Move down", disabled: index < 0 || index >= known.length - 1 || fresh.has(id) }), line());
       if (whole) parts.push(button("Delete", () => { const next = beside(pieces(id).pop() || document.body, 1); remove(id); choose(""); if (next && piece) go(next); }));
@@ -766,11 +1082,13 @@
       settle();
     }
     /* Beside the part on a wide screen, above the keyboard on a phone. */
-    function settle() {
+    function settle() { putTools(); putNote(); }
+    /* How much of the bottom the keyboard covers. */
+    const covered = () => { const view = window.visualViewport; return view ? Math.max(0, innerHeight - view.height - view.offsetTop) : 0; };
+    function putTools() {
       if (strip.hidden) return;
-      const view = window.visualViewport;
       if (innerWidth < 700) {
-        const low = view ? Math.max(0, innerHeight - view.height - view.offsetTop) : 0;
+        const low = covered();
         strip.style.cssText = `top:auto;bottom:${low}px`;
         panel.style.cssText = `top:auto;bottom:${low + strip.offsetHeight + 8}px`;
         return;
@@ -788,18 +1106,29 @@
       const at = over >= 6 ? over : Math.min(under, innerHeight - panel.offsetHeight - 6);
       panel.style.cssText = `left:${x + scrollX}px;top:${at + scrollY}px`;
     }
+    /* What is said in passing stands at the bottom, or above the tools that are there: the founder may want the same button again. */
+    function putNote() {
+      if (note.hidden) return;
+      note.style.bottom = "";
+      const { left, right, bottom, height } = note.getBoundingClientRect();
+      const tools = [strip, panel].filter((each) => !each.hidden).map((each) => each.getBoundingClientRect()).filter((box) => box.left < right && box.right > left);
+      let low = bottom - covered();
+      for (const box of tools.sort((one, other) => other.top - one.top)) if (box.top < low && box.bottom > low - height) low = Math.max(box.top - 8, height + 6);
+      note.style.bottom = `${innerHeight - low}px`;
+    }
     /* While someone types, the tools don't cover the line above. They come back when the pointer moves or words are selected. */
     function aside(yes) { strip.toggleAttribute("data-aside", yes && !opened && innerWidth >= 700); }
     const tools = () => [...strip.querySelectorAll("button:not(:disabled)")];
     function focus() { aside(false); kept = selected(); tools()[0]?.focus(); }
     function hush() { note.hidden = true; }
-    function say(text) { note.textContent = text; note.hidden = false; clearTimeout(quiet); quiet = setTimeout(hush, 7000); }
+    function say(text) { note.textContent = text; note.hidden = false; putNote(); clearTimeout(quiet); quiet = setTimeout(hush, 7000); }
     root.addEventListener("keydown", (event) => {
       const at = tools().indexOf(root.activeElement), next = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
       if (event.key === "Escape" && (opened || at >= 0)) { event.stopPropagation(); close(); back(); }
       else if (at >= 0 && next) { event.preventDefault(); tools().at((at + next) % tools().length).focus(); }
     });
-    return { host, draw, settle, aside, focus, say, hush, close, linkPanel, note: notePanel, holds: (event) => event.composedPath().includes(host) };
+    const asksForPicture = () => opened === "ask" && Boolean(panel.querySelector("[data-own]"));
+    return { host, draw, settle, aside, focus, say, hush, close, linkPanel, asksForPicture, note: notePanel, holds: (event) => event.composedPath().includes(host) };
   })();
 
   /* ---------------------------------------------------------------- what the founder does */
@@ -813,11 +1142,18 @@
   }, true);
   document.addEventListener("submit", (event) => event.preventDefault(), true);
   document.addEventListener("dragstart", (event) => event.preventDefault());
-  document.addEventListener("drop", (event) => event.preventDefault());
+  document.addEventListener("dragover", (event) => { if (event.dataTransfer?.types.includes("Files")) event.preventDefault(); });
+  document.addEventListener("drop", (event) => {
+    event.preventDefault();
+    if (!event.dataTransfer?.files.length) return;
+    const pictures = picturesIn(event.dataTransfer), above = (id) => outer(id)[0].getBoundingClientRect().top < event.clientY;
+    if (pictures.length) putDown(pictures, bar.holds(event) ? chosen : idOf(event.target) || order().filter(above).pop() || "");
+    else bar.say(NO_PICTURE);
+  });
   document.addEventListener("focusin", (event) => {
     const piece = pieceOf(event.target);
     if (!piece) return;
-    piece.dataset.was = piece.innerHTML;
+    if (!dirty.has(idOf(piece))) piece.dataset.was = piece.innerHTML;
     if (chosen !== idOf(piece)) choose(idOf(piece));
   });
   document.addEventListener("focusout", (event) => {
@@ -833,6 +1169,7 @@
         stale.delete(id);
         const { status, body } = await ask("latest", { parts: [id] });
         if (status === 200 && body.parts) drawPart(id, body.parts[id] ?? null);
+        if (quiet()) states.set(here, stateNow());
       }
     }, 0);
   });
@@ -860,7 +1197,11 @@
   document.addEventListener("pointerdown", () => bar.aside(false), { passive: true });
   document.addEventListener("compositionstart", () => { composing = true; });
   document.addEventListener("compositionend", () => { composing = false; });
-  document.addEventListener("paste", (event) => { const piece = pieceOf(event.target); if (piece) paste(event, piece); });
+  document.addEventListener("paste", (event) => {
+    const piece = pieceOf(event.target);
+    if (piece) paste(event, piece);
+    else if (chosen && (!bar.holds(event) || bar.asksForPicture())) pastedPictures(event.clipboardData, chosen);
+  });
   document.addEventListener("keydown", (event) => {
     if (bar.holds(event)) return;
     const piece = pieceOf(event.target), command = event.metaKey || event.ctrlKey;
@@ -912,13 +1253,14 @@
   addEventListener("resize", bar.settle);
   window.visualViewport?.addEventListener("resize", bar.settle);
   window.visualViewport?.addEventListener("scroll", bar.settle);
-  document.addEventListener("visibilitychange", () => { if (document.hidden) save(); else catchUp(); });
-  addEventListener("pagehide", () => save());
+  document.addEventListener("visibilitychange", () => { if (document.hidden) save({ at_once: true }); else catchUp(); });
+  addEventListener("pagehide", () => save({ at_once: true }));
 
-  /* A date on the page is the day of reading, written the way the website writes it. */
+  /* A date on the page is the day the article went live with, or today, written the way the website writes it. */
+  const day = start.day ? new Date(`${start.day}T12:00`) : new Date();
   function dayPiece(locale, padded, [kind, size, sample]) {
-    const now = new Date(), count = { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate() }[kind];
-    let text = size ? new Intl.DateTimeFormat(locale, { weekday: size, day: "numeric", month: size, year: "numeric" }).formatToParts(now).find((piece) => piece.type === kind).value.replace(/\.$/, "")
+    const count = { year: day.getFullYear(), month: day.getMonth() + 1, day: day.getDate() }[kind];
+    let text = size ? new Intl.DateTimeFormat(locale, { weekday: size, day: "numeric", month: size, year: "numeric" }).formatToParts(day).find((piece) => piece.type === kind).value.replace(/\.$/, "")
       : String(count).padStart(padded || sample[0] === "0" ? 2 : 1, "0");
     if (!size && /\D/.test(sample)) text += { one: "st", two: "nd", few: "rd" }[new Intl.PluralRules("en", { type: "ordinal" }).select(count)] || "th";
     return sample === sample.toLowerCase() ? text.toLowerCase() : sample === sample.toUpperCase() ? text.toUpperCase() : text;
@@ -932,11 +1274,14 @@
 
   try { document.execCommand("styleWithCSS", false, "false"); } catch { /* Not in this browser. */ }
   ready();
+  states.set(here, stateNow());
   const hello = () => { send({ type: "ready", number }); tell(); };
   hello();
   addEventListener("flutterInAppWebViewPlatformReady", hello);
   if (Object.keys(working).length) lookAgain();
-  if (!number) { // Nobody has changed anything yet.
+  const [why] = Object.values(start.failed || {}); // Something that was asked for could not be made while the founder was away.
+  if (why) bar.say(why);
+  else if (!number) { // Nobody has changed anything yet.
     bar.say(`${matchMedia("(pointer: coarse)").matches ? "Tap" : "Click"} any words to change them.`);
     document.addEventListener("focusin", bar.hush, { once: true });
   }

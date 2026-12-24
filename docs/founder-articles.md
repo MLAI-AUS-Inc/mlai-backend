@@ -66,7 +66,7 @@ through messages. The app passes each request on with the founder's own sign-in.
 | `GET articles/<id>` | one article: `page` (`url`, a path on this server that works for 15 minutes, and `key`), `notice` (why the page doesn't look like their website, or nothing), `notes`, `number`, `undo`, `redo`, `working`, `failed`, `version`, `notReady`, `canDelete` |
 | `GET articles/<id>/copy` | the article for the clipboard: `html`, and `text` as Markdown |
 | `DELETE articles/<id>` | 204, or 409 with `detail` while the website has it. Only the owner may |
-| `POST articles/<id>/page/<verb>` | what the page asks for: `edits`, `undo`, `redo`, `latest`, `change`, `picture` |
+| `POST articles/<id>/page/<verb>` | what the page asks for: `edits`, `undo`, `redo`, `latest`, `change`, `picture` (made for them, or their own) |
 | `POST articles/<id>/prepare` | the founder stopped typing: a connected website starts to build and check the real page |
 | `GET article-page/<token>/` | the page itself. Its address is the permission |
 
@@ -93,8 +93,15 @@ the apps put "Check your website" before the founder's article.
 A frame checks `event.source` and `key`. The phone app receives the same messages through the handler `mlaiArticle`.
 
 **A picture that could not be made** keeps its place in the article: its `url` is empty and `asked` says what belongs there.
-The page shows a grey box, and the founder makes the picture at no cost or leaves it out. Until then it is one of the
-`notes`. Only the founder sees that place: it is left out of what is copied, published or given to an agent.
+The page shows a grey box, and the founder makes the picture at no cost, uses one of their own, or leaves it out. Until then
+it is one of the `notes`. Only the founder sees that place: it is left out of what is copied, published or given to an agent.
+
+**A picture the founder has** (`own_picture.py`) comes with the verb `picture`: `{press, number, part, own: {name, data}}`, and
+`add` when it gets a new place after `part`. `data` is a data address. "Use your own" stands beside "Make the picture", and a
+picture can be pasted or dropped. It costs no points. The page makes it smaller before it is sent, and smaller again when the
+connection is slow. The server reads it once more and writes it anew, without where and when a photo was taken: at most 1,600
+pixels wide and 400 KB. All pictures of an article together weigh 4.5 MB at most, because they travel to the founder's
+repository in one change of their website, and that holds 6 MB. What doesn't fit is refused with 409 and a sentence.
 
 **A change asked for in words** is made in content-factory (`POST /api/article-changes`). It gets the part, a few parts around
 it, the title and the description, and nothing about the website. `result.parts` is what goes in the place of that part, in the
@@ -104,6 +111,15 @@ which fact is missing, or which button does what they asked for.
 
 **A save** names what it changes and carries a `press` of its own, so sending it twice saves it once. It is refused only when
 somebody else changed the same parts since `number`. The answer then holds the article as it is, and nothing typed is lost.
+Saves, undo and redo go to the server one after the other, in the order in which the founder made them.
+
+**Undo and redo** show at once: the page remembers every state it has seen on this visit, and the server follows. What the
+founder did before this visit is known to the server only, so the page says "Undoing…" until the answer is there. The page
+draws only what differs, in its place, and never moves the words the founder is reading, unless the change is out of sight.
+`around` in what the page starts with, and in every answer, holds what stands outside the text (title, main picture, author).
+
+**The day** that an article carries on its website is `day` in what the page starts with (`website.live_since`). An article
+that isn't online shows today, because that is what it would get.
 
 ## The look of a website
 

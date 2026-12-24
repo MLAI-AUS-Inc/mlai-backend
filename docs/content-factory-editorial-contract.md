@@ -257,6 +257,17 @@ Ordinary service and legacy draft writes cannot create approval, including by co
 
 The worker's catalogue and older CTA-only APIs both require the caller's expected revision and confirm content/revision by read-back. They expose backend 400/404/409 responses without fetching a fresh version and retrying a stale request. Failed or uncertain read-back means reload before retrying; it is not a promise that an already accepted write was rolled back.
 
+## The founder's own words
+
+The same `GET` answers with `startup`: `name`, `description`, `problem_solved` and
+`target_audience`, as the founder typed them on their startup's profile. It is `{}`
+without a description, and `name` is empty while it is only the website's address.
+`company_context` is an overview made later and is empty for a new founder, so a
+writer that reads only that one knows nothing of the startup. The worker lets an
+article say what the startup offers with these words, and nobody else's. They are
+read again for every run and can't be written here. A worker that doesn't know the
+key ignores it.
+
 ## Owner Save API
 
 Local update, 27 September 2026: the editor uses **Add/Edit → Save**. There is no

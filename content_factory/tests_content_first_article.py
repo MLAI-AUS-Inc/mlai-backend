@@ -210,6 +210,18 @@ class CardTests(CardFixture, TestCase):
         self.assertEqual([item["title"] for item in cards.description_topics(facts, inferred)],
                          ["Acme: a beginner's guide", "Common questions about Acme, answered", "How Acme works"])
 
+    def test_two_plain_sentences_become_titles_and_an_audience_that_read_well(self):
+        facts = {"name": "Harbour Kayaks", "oneLiner": (
+            "Runs guided kayak tours of the harbour. Tours leave at nine every morning from Pier 4, "
+            "and beginners are welcome")}
+        audience = cards.audience_for(self.org, self.config, facts)
+        whom = "People who need guided kayak tours of the harbour"
+        self.assertEqual((audience["name"], audience["description"], audience["status"]), (whom, whom, "inferred"))
+        self.assertEqual([item["title"] for item in cards.description_topics(facts, audience)],
+                         ["A beginner's guide to guided kayak tours of the harbour",
+                          "Common mistakes to avoid with guided kayak tours of the harbour",
+                          "Questions to ask before choosing guided kayak tours of the harbour"])
+
     def test_researched_candidates_come_first(self):
         self.pool.return_value = [
             {"id": "cand-low", "title": "Clinic waitlists explained", "keyword": "clinic waitlist", "volume": 10,

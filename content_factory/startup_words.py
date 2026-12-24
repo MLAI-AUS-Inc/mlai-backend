@@ -1,0 +1,339 @@
+"""A startup's own description, put into words that fit into a sentence.
+
+Founders describe their startup as they like: "Runs guided kayak tours of the
+harbour. Tours leave at nine", "Helping tradies get paid faster", "Acme | The
+easiest way to book a physio". A title such as "A beginner's guide to …" needs
+the thing itself ("guided kayak tours of the harbour"), and "How to …" needs
+what somebody does ("book a physio").
+
+:func:`phrase` finds one of the two, :func:`audience` finds whom the startup is
+for. Both read only the words that are there. When a description fits neither,
+they say so, and the caller falls back to words that are always right: a title
+that is wrong English costs a founder's trust, a plain one doesn't.
+"""
+from __future__ import annotations
+
+import re
+
+# Longer than this, a description is cut where a new thought begins.
+PHRASE_MAX = 70
+AUDIENCE_MIN = 3
+NEED, WANT = "People who need ", "People who want to "
+
+# What a business does with the thing it offers: that thing is what readers look for.
+_OFFERS = frozenset(
+    "bakes brews builds buys crafts creates curates delivers designs develops hosts imports installs makes manufactures "
+    "offers operates organises organizes prints produces provides publishes rents roasts runs sells stocks "
+    "supplies".split())
+# What a business does for somebody. Words that are also common plural nouns ("books",
+# "plans", "tools") are left out, so those read as a thing.
+_DOES = frozenset(
+    "allows automates boosts brings captures cleans collects combines compares connects converts detects digitises digitizes "
+    "empowers enables equips finds fixes generates gets gives grows handles helps hires improves increases keeps lets "
+    "maintains manages monitors predicts prevents protects puts recommends recruits reduces removes replaces saves sends shares "
+    "simplifies solves streamlines summarises summarizes supports takes teaches transforms translates turns unlocks "
+    "verifies writes".split())
+# "Helps tradies get paid": what the helped do, after a word for several people.
+_THEY_DO = frozenset(
+    "access answer attract avoid be become book buy choose close compare cut do earn fill focus get hit learn launch "
+    "live look measure meet move order pay plan prepare quit raise reach report respond run sell spend start stay stop "
+    "track train travel understand use win work".split())
+# Nobody starts a description with one of these unless it says what to do: "Find work nearby".
+_ORDERS = frozenset(
+    "attract automate avoid become bring build buy choose collect connect convert create discover find generate get grow "
+    "hire improve keep learn make manage organise organize prevent protect reduce remove replace save sell send simplify "
+    "solve streamline take transform translate turn understand unlock write".split())
+# These say something about the business: "Caters for weddings", "Works with schools".
+_TELLS = frozenset(
+    "acts aims believes brings cares caters comes connects creates exists focuses goes integrates invests lives looks makes "
+    "operates partners plugs provides sells serves sits stands strives thinks wants works".split())
+_SEVERAL = frozenset("people men women children staff everyone anyone folk".split())
+_SUCH = frozenset(
+    "busy early first growing independent large local medium new older regional remote rural small young".split())
+_LINKS = frozenset(
+    "about across after against along among and around as at before behind beyond but by during for from in inside into "
+    "like near of on onto or outside over per since than through to toward towards under until using via when while with "
+    "within without".split())
+_WHOSE = frozenset("a an any anything every everything her his its more my our the their this your".split())
+# One of these alone needs an article: "a marketplace for tools", but "software for cafes".
+_ONE = frozenset(
+    "accountant agency agent app architect assistant bakery bar bot brand brewery builder business cafe calculator card "
+    "caterer charity clinic club community companion company conference consultancy consultant cooperative course database "
+    "designer developer device directory electrician event exchange festival firm florist fund gallery game generator "
+    "grocer gym helper hotel hub installer kit lab label library magazine maker manufacturer market marketplace network "
+    "newsletter photographer planner platform plugin plumber podcast practice product program programme provider pub "
+    "restaurant retailer roaster scheduler school service shop site solution space startup store studio supplier system "
+    "team therapist tool toolkit trainer tracker tutor venue website winery workspace".split())
+_LONG_NAMED = "AEFHILMNORSX"                          # "an SEO tool": how the first letter is said.
+# First words that keep their capital: "A beginner's guide to Sydney kayak tours", "… to Uber for dogs".
+_NAMES = frozenset(
+    "aboriginal adelaide africa african airbnb amazon america american asian australia australian ballarat bendigo brisbane "
+    "british cairns canberra canva chinese darwin english europe european facebook french geelong german google greek "
+    "hobart indian indigenous instagram irish italian japanese korean melbourne mexican netflix newcastle perth queensland "
+    "scottish shopify slack spanish spotify swedish sydney tasmania tasmanian thai tiktok tinder uber victorian vietnamese "
+    "wollongong xero youtube".split())
+_EASIER = frozenset(
+    "accessible affordable better cheap cheaper easier easy effortless fast faster fun painless possible quick quicker "
+    "safe safer simple simpler".split())
+# Plural words that stand before another noun: "analytics software", "sports coaching".
+_PLURAL_FIRST = frozenset(
+    "accounts antiques arts beauty business communications contacts events fitness games graphics human kids logistics "
+    "mens news operations parts payments sales savings series services sports systems telecommunications textiles "
+    "wellness womens".split())
+# A description that starts like this is a sentence of its own.
+_SPEAKS = frozenset(
+    "are because can click coming could did do does hello hi how if imagine is it let's looking need need: please "
+    "she he there these they was we welcome what when where who why will would you".split())
+_SENTENCE = frozenset("are can has have is was were will".split())
+_SHORT = frozenset("approx co corp dr e.g etc i.e inc ltd mr mrs ms no prof pty st vs".split())
+_NOT_PEOPLE = re.compile(
+    r"^(?:\d|(?:a|an|one|two|three|four|five|six|ten|over|up)\s+(?:\d|day|week|month|year|hour|minute|few|to\b)|"
+    r"(?:free|hire|rent|sale|good|life|less|more|example|instance|now|today|you|your|us|"
+    r"the\s+(?:day|week|first|best|future|internet|web|world|planet|environment))\b)", re.IGNORECASE)
+_CLAUSES = "that which who so while where because when".split()
+_JOINT = re.compile(rf"(?:[,;]|\s+(?:{'|'.join(_CLAUSES)}|with|without|by|using|across|and|plus|including))\s+", re.IGNORECASE)
+_ANOTHER_THOUGHT = re.compile(r"(?:[,;]\s+(?:and|but|or)?|\s+(?:and|but))\s*(?=(?:[\w'’-]+\s+){1,3}(?:is|are|was|were|can|will|has|have)\b)", re.IGNORECASE)
+_WAY_TO = re.compile(r"^(?:the|a|an)\s+(?:[\w#'-]+\s+){0,2}way\s+to\s+(?P<rest>.+)$", re.IGNORECASE)
+
+
+def _base(word) -> str:
+    """'helps' -> 'help', 'supplies' -> 'supply', 'teaches' -> 'teach'."""
+    if word.endswith("ies"):
+        return word[:-3] + "y"
+    if word.endswith(("sses", "shes", "ches", "xes", "zzes")):
+        return word[:-2]
+    return word[:-1]
+
+
+def _doing(base) -> set[str]:
+    forms = {base + "ing"}
+    if base.endswith("e") and not base.endswith("ee"):
+        forms.add(base[:-1] + "ing")
+    if len(base) >= 3 and base[-1] in "tpgnm" and base[-2] in "aeiou" and base[-3] not in "aeiou":
+        forms.add(base + base[-1] + "ing")
+    return forms
+
+
+_OFFER, _DO = frozenset(map(_base, _OFFERS)), frozenset(map(_base, _DOES))
+_LED_BY = {**{word: _base(word) for word in _OFFERS | _DOES},
+           **{form: base for base in _OFFER | _DO for form in _doing(base)}}
+
+
+def _bare(word) -> str:
+    return word.lower().strip(".,;:!?()\"'“”‘’")
+
+
+def lower_first(text) -> str:
+    """The first letter small, unless the word is an acronym such as 'AI' or somebody's name."""
+    first = text.split(" ", 1)[0]
+    name = _bare(first) in _NAMES or first.endswith(("'s", "’s"))
+    ordinary = text[:1].isupper() and (text[1:2].islower() or first == "A") and not name
+    return text[:1].lower() + text[1:] if ordinary else text
+
+
+def sentences(text) -> list[str]:
+    """The sentences of a description, without their full stops."""
+    text, found, start = " ".join(str(text or "").split()), [], 0
+    for end in re.finditer(r"[.!?]+\s+(?=[\"'“‘(]?[A-Z0-9])", text):
+        before = text[start:end.start()].rsplit(" ", 1)[-1].lower().strip("(\"'")
+        if before not in _SHORT and len(before) > 1:
+            found.append(text[start:end.start()])
+            start = end.end()
+    return [each for each in (part.strip(" .!?;:,") for part in [*found, text[start:]]) if each]
+
+
+def _without_name(text, name) -> str:
+    """'Acme | Payroll for cafes' and 'Acme is payroll for cafes' -> 'Payroll for cafes'."""
+    name = " ".join(str(name or "").split())
+    parts = [part.strip() for part in re.split(r"\s+[|•·–—-]+\s+|:\s+", text) if part.strip()]
+    others = [part for part in parts if part.lower() != name.lower()]
+    text = next((part for part in others if " " in part), (others or parts or [""])[0])
+    if name and text.lower().startswith(name.lower()) and not text[len(name):len(name) + 1].isalnum():
+        text = re.sub(r"^(?:is|are)\s+", "", text[len(name):].strip(" :,|–—-"), flags=re.IGNORECASE)
+    return text
+
+
+def _short(text):
+    """The first thought of a text, or None when that is still too long for a title."""
+    another = _ANOTHER_THOUGHT.search(text)
+    text = text[:another.start()] if another else text
+    for joint in _JOINT.finditer(text) if len(text) > PHRASE_MAX else ():
+        if " " in text[:joint.start()]:
+            text = text[:joint.start()]
+            break
+    return text if len(text) <= PHRASE_MAX else None
+
+
+def _with_article(text) -> str:
+    """'share trading app' -> 'a share trading app', and 'booking software' as it is."""
+    words, head = text.split(), ""
+    for word in words:
+        if _bare(word) in _LINKS or _bare(word) in _CLAUSES:
+            break
+        head = _bare(word)
+        if word[-1:] in ",;":
+            break
+    first = words[0]
+    if head not in _ONE or _bare(first) in _WHOSE or first[:1].isdigit() or first.endswith(("'s", "’s", "s'", "s’")):
+        return text
+    if first[:2].isupper():
+        vowel = first[0] in _LONG_NAMED
+    else:
+        vowel = first[0].lower() in "aeiou" and not re.match(r"(?:uni|use|usa|eu|one)", first, re.IGNORECASE)
+    return f"{'an' if vowel else 'a'} {text}"
+
+
+def _thing(words):
+    """A thing readers look for, or None when these words are not one."""
+    if not words or _bare(words[0]) in _LINKS or _bare(words[0]) in _SPEAKS:
+        return None
+    if len(words) == 1 and re.search(r"[./@\d]", words[0]):
+        return None                                    # An address, not a description.
+    text = _short(lower_first(" ".join(words)))
+    return ("noun", _with_article(text)) if text else None
+
+
+def _act(base, words):
+    text = _short(" ".join([base, *words]))
+    return ("action", text) if words and text else None
+
+
+def _offered(base, words):
+    """What a business offers: 'sells coffee to cafes' -> 'coffee for cafes'."""
+    plain = [_bare(word) for word in words]
+    if base == "make" and any(word in _EASIER or word.endswith("er") for word in plain[1:]):
+        return _act(base, words)                       # "Makes invoicing easy for tradies"
+    if base in ("provide", "supply") and "with" in plain:
+        return None                                    # Whom with what, or what with what: the words don't tell.
+    for index in range(1, min(4, len(words))):
+        if plain[index] in ("a", "an", "the") and plain[index - 1] not in _LINKS and words[index - 1][-1:] != ",":
+            return _thing(words[index:])               # "Offers cafes a better way to order"
+    if "to" in plain[1:-1]:
+        index = plain.index("to", 1)
+        if plain[index + 1] not in _THEY_DO | _DO | _OFFER and base in ("sell", "supply", "deliver", "rent"):
+            words = [*words[:index], *(("delivered", "to") if base == "deliver" else ("for",)), *words[index + 1:]]
+    return _thing(words)
+
+
+def _led(word, words):
+    """What a verb and the words after it say."""
+    base = _LED_BY.get(word, word)
+    if base in ("help", "let", "enable", "allow", "get") and words and _bare(words[0]) == "you":
+        rest = words[2:] if _bare(words[1] if len(words) > 1 else "") == "to" else words[1:]
+        if rest and _bare(rest[0]) in _THEY_DO | _DO | _OFFER:
+            return _act(_bare(rest[0]), rest[1:])      # "Lets you book a physio"
+        return None
+    if base == "allow":
+        return None
+    return _offered(base, words) if base in _OFFER else _act(base, words)
+
+
+def phrase(text, name=""):
+    """What a description says: ``("action", "book a physio")``, ``("noun", "kayak tours")`` or None."""
+    first = next(iter(sentences(text)), "")
+    first = _without_name(first, name)
+    way = _WAY_TO.match(first)
+    if way:
+        words = way.group("rest").split()
+        return _act(words[0], words[1:])
+    words = first.split()
+    if not words:
+        return None
+    lead, rest = _bare(words[0]), words[1:]
+    if lead in ("we", "i"):
+        lead = _bare(rest[0]) if rest else ""
+        return _led(lead, rest[1:]) if lead in _OFFER | _DO else None
+    if lead in ("we're", "i'm", "we’re", "i’m"):
+        return None
+    while len(rest) > 1 and lead in _LED_BY:           # "Designs, builds and installs kitchens"
+        ahead = 1 if _bare(rest[0]) in ("and", "&", "") else 0 if words[0][-1:] == "," else None
+        if ahead is None or not _bare(rest[ahead]).endswith(("s", "ing")) or len(rest) < ahead + 2:
+            break
+        words = rest[ahead:]
+        lead, rest = _bare(words[0]), words[1:]
+        if lead not in _LED_BY:
+            return _act(_base(lead), rest) if lead.endswith("s") else None
+    after = _bare(rest[0]) if rest else ""
+    if lead in _LED_BY and after not in _LINKS:
+        return _led(lead, rest)
+    if lead in ("specialises", "specializes", "specialising", "specializing", "deals", "dealing") and after == "in":
+        return _thing(rest[1:])
+    if lead in _TELLS and after in _LINKS:
+        return None
+    if rest and (lead in _ORDERS or lead in _OFFER | _DO | _THEY_DO and after in _WHOSE):
+        return _act(lead, rest)                        # "Book a physio in 30 seconds"
+    for index, word in enumerate(map(_bare, words[1:]), start=1):
+        if word in _CLAUSES:
+            break
+        if _bare(words[index - 1]) in _LINKS or words[index - 1][-1:] in ",&":
+            continue
+        if word in _OFFERS | _DOES and index + 1 < len(words) and _bare(words[index + 1]) not in _LINKS:
+            return _led(word, words[index + 1:])       # "This app helps tradies get paid"
+        if word in ("is", "are") and index <= 4 and index + 1 < len(words) and _bare(words[index + 1]) in ("a", "an", "the"):
+            return _thing(words[index + 1:])           # "Banksia Studio is a garden design studio"
+        if word in _SENTENCE:
+            return None
+        if _bare(words[index - 1]).endswith("s") and index + 1 < len(words):
+            if word in _DO | _OFFER and _bare(words[index + 1]) not in _LINKS:
+                return _led(word, words[index + 1:])   # "Our physios help runners recover"
+            if word in ("leave", "start", "include", "go", "come", "take", "need", "want"):
+                return None                            # "Kayak tours leave at nine"
+    if lead in ("our", "my", "this", "these"):
+        return None
+    if lead.endswith("s") and not lead.endswith(("ss", "us", "is", "ics", "'s", "’s")) and lead not in _PLURAL_FIRST \
+            and after and after not in _LINKS and after not in _CLAUSES:
+        return None                                    # Perhaps a verb we don't know: "Grooms dogs at your home".
+    return _thing(words)
+
+
+def _served(text) -> str:
+    """'Helps tradies get paid faster' -> 'tradies', and 'Sells surfboards to beginners' -> 'beginners'."""
+    words = text.split()
+    plain = [_bare(word) for word in words]
+    lead = next((index for index, word in enumerate(plain) if word in _LED_BY or index == 1 and plain[0] in ("we", "i")), None)
+    if lead is None:
+        return ""
+    base, plain, words = _LED_BY.get(plain[lead], plain[lead]), plain[lead + 1:], words[lead + 1:]
+    several = [index > 0 and (plain[index - 1].endswith("s") or plain[index - 1] in _SEVERAL) for index in range(len(plain))]
+    if base in ("sell", "supply", "deliver", "rent", "teach", "offer", "provide") and "to" in plain[1:-1]:
+        index = plain.index("to", 1)
+        buyers = [word.endswith("s") or word in _SEVERAL for word in plain[index + 1:index + 3]]
+        if buyers[0] or plain[index + 1] in _SUCH and any(buyers):
+            served = words[index + 1:]                 # "Teaches guitar to adults"
+        else:
+            served = words[:index] if several[index] and base == "teach" else []   # "Teaches adults to swim"
+    elif base in ("help", "let", "enable", "allow", "empower", "support", "connect"):
+        stops = _THEY_DO | _DO | _OFFER | {"to", "with", "through", "by", "during", "after", "before", "without", "and"}
+        end = next((index for index in range(len(plain)) if several[index] and plain[index] in stops), None)
+        whole = {"empower": 6, "support": 6, "help": 2}.get(base, 0)
+        served = words[:end] if end is not None or len(words) <= whole else []
+    else:
+        served = []
+    return "" if not served or _bare(served[0]) in ("you", "your", "it", "them") else " ".join(served).strip(" .,;:")
+
+
+def _of_them(text) -> str:
+    """'manage your cafe while you sleep' -> 'manage their cafe while they sleep'."""
+    text = re.sub(r"\byour\b", "their", text)
+    text = re.sub(r"\b(for|to|with|by|of|from|about|around|near) you\b|\byou$", lambda each: f"{each.group(1) or ''} them".strip(), text)
+    return re.sub(r"\byou\b", "they", text)
+
+
+def audience(text, name="") -> str:
+    """Whom a startup is for, as its description says it, or what such people need. Empty without a description."""
+    found = [_without_name(each, name) for each in sentences(text)]
+    if not found:
+        return ""
+    for each in found:
+        tail = each.rpartition(" for ")[2].strip(" .,;:!?") if " for " in each else ""
+        if len(tail) >= AUDIENCE_MIN and not _NOT_PEOPLE.match(tail):
+            return tail
+    served = _served(found[0])
+    if len(served) >= AUDIENCE_MIN:
+        return served
+    says = phrase(text, name)
+    if says and says[1].startswith(("help ", "support ", "enable ", "empower ", "let ")):
+        says = None                                    # That is what the startup does, not what its readers want.
+    if says:
+        return (NEED if says[0] == "noun" else WANT) + _of_them(says[1])
+    return f"{NEED}what {' '.join(str(name or '').split()) or 'this startup'} offers"
