@@ -468,6 +468,10 @@ class StartupProfileDraftUnitTests(unittest.TestCase):
             self.user, company_id="company", persist_active=False)
 
 
+    def test_a_draft_is_researched_where_it_says_that_the_startup_is(self):
+        self.request(draftOnly=True, location="Orchard Road, Singapore")
+        self.assertEqual(self.queue.call_args.kwargs["payload"]["country"], "SG")
+
     def test_draft_only_domain_change_requires_save_including_name_only_startup(self):
         for saved_domain in ("acme.example", ""):
             with self.subTest(saved_domain=saved_domain):

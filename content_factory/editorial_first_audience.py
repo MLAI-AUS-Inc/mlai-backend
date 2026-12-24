@@ -101,12 +101,16 @@ def country_from_location(location, default=DEFAULT_COUNTRY) -> str:
     return default
 
 
-def market_of(context) -> str:
+def market(location, domain) -> str:
     """Where a startup's readers are until its founder says otherwise: where the startup says it is, else the country in
     the ending of its website's address, else Australia."""
-    ending = str(getattr(getattr(context, "organization", None), "domain", "") or "").casefold().rpartition(".")[2]
-    return country_from_location(getattr(getattr(context, "company", None), "location", ""),
-                                 default=_WEBSITE_ENDINGS.get(ending, DEFAULT_COUNTRY))
+    ending = str(domain or "").casefold().rpartition(".")[2]
+    return country_from_location(location, default=_WEBSITE_ENDINGS.get(ending, DEFAULT_COUNTRY))
+
+
+def market_of(context) -> str:
+    return market(getattr(getattr(context, "company", None), "location", ""),
+                  getattr(getattr(context, "organization", None), "domain", ""))
 
 
 def _reader_task(description: str) -> str:

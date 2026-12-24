@@ -430,6 +430,7 @@ class VibeMarketingAutofillTests(TestCase):
             self.assertEqual(json["brand_name"], "MLAI")
             self.assertEqual(json["company_linkedin_url"], "https://www.linkedin.com/company/mlai-aus-inc")
             self.assertEqual(json["location"], "Melbourne, Australia")
+            self.assertEqual(json["country"], "AU")
             self.assertEqual(json["abn"], "94 807 394 137")
             self.assertEqual(json["existing_fields"]["companyContext"], "AI workflow automation for founders.")
             self.assertEqual(json["existing_fields"]["competitors"], ["buildclub.ai", "aussiefoundersclub.com"])

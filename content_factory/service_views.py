@@ -492,6 +492,7 @@ class ContentFactoryOrgConfigView(APIView):
                 article_component_library.append(_entry)
 
         from .content_first_article import own_words
+        from .editorial_first_audience import market
         from .incident_guards import safe_template_seed
         from .portable_drafts import website_preview_delivery_mode
         response_data = {
@@ -513,6 +514,8 @@ class ContentFactoryOrgConfigView(APIView):
             # The founder's own description, apart from the overview above that we make
             # ourselves: content-factory lets an article name what the startup offers with it.
             'startup': own_words(org, config),
+            # A research of topics asks what people search for there.
+            'country': market(org.founder_companies.exclude(location='').values_list('location', flat=True).first(), org.domain),
             'github_repo': config.github_repo if config else None,
             'article_delivery_mode': website_preview_delivery_mode(config, config.article_delivery_mode) if config else None,
             'brand_name': config.brand_name if config else None,

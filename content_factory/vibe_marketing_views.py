@@ -17576,6 +17576,9 @@ class VibeMarketingAutofillView(APIView):
             first_profile_meta = dispatch_homepage_meta(organization)
         else:
             first_profile_company = None
+        # The worker looks for competitors and search words there. A draft can name another place than the saved one.
+        from content_factory.editorial_first_audience import market
+        payload["country"] = market(payload["location"], organization.domain)
         _mark_roo_points_gate_authorized(
             payload,
             domain=organization.domain,
