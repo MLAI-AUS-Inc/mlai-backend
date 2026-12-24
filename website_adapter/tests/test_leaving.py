@@ -325,6 +325,17 @@ class Press(_OnTheirWebsite, TestCase):
         WebsiteJob.objects.update(ended_at=timezone.now() - timedelta(hours=2), result=self.told(self.one))
         self.assertIsNone(self.app.leaving()["last"], "with nothing left to do it is old news soon")
 
+    def test_what_nobody_could_look_at_is_not_said_to_be_off_the_website(self):
+        self.app.leave("remove_article", self.one)
+        self.turn("done", changes=[self.gone(self.one)], result=self.told(self.one, opened=False))
+        code = "How to pitch is no longer in your website's code. "
+        for facts, words in (({}, ""), ({"host": "lovable", "publishes_by_hand": True}, "Lovable shows the change once you press Publish there. ")):
+            WebsiteSetup.objects.filter(pk=self.website.pk).update(facts=facts)
+            last = self.app.leaving()["last"]
+            self.assertEqual((last["title"], last["words"]), ("Your article is out of your website's code", f"{code}{words}We couldn't open example.test to look at it."))
+        WebsiteJob.objects.update(result=self.told(self.one, opened=False, pull_request=""))
+        self.assertEqual(self.app.leaving()["last"]["words"], "How to pitch is no longer on example.test.", "they had taken it out themselves before")
+
     def test_an_article_that_is_back_on_the_website_is_not_said_to_be_off(self):
         self.app.leave("remove_all")
         self.turn("done", changes=[self.gone(self.one, self.two, page=True)], result=self.told(self.one, self.two, articles_page="gone"))

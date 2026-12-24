@@ -8,7 +8,7 @@ import website_adapter
 from content_factory.models import ContentFactoryCallbackEvent, OrganizationContentConfig
 
 from .. import queue, tell, words
-from ..models import WebsiteJob
+from ..models import WebsiteJob, WebsiteSetup
 from .support import KEY, Worker, founder, later, website
 
 
@@ -117,6 +117,12 @@ class Told(TestCase):
         _, letters = self.turn(state="done", result={"link": "https://example.test/blog/how-to-pitch", "opened": False})
         self.assertEqual([(letter["subject"], letter["body"]) for letter in letters],
                          [("Your article is published", "How to pitch is in your website's code. We couldn't open example.test to look at it.")])
+
+    def test_where_the_founder_publishes_by_hand_the_letter_says_so_too(self):
+        WebsiteSetup.objects.update_or_create(connection=self.website, defaults={"facts": {"host": "lovable", "publishes_by_hand": True}})
+        _, letters = self.turn(state="done", result={"link": "https://example.test/blog/how-to-pitch", "opened": False})
+        self.assertEqual(letters[0]["body"], "How to pitch is in your website's code. Lovable shows the change once you press Publish there. "
+                                             "We couldn't open example.test to look at it.")
 
     def test_our_staff_hears_what_is_ours(self):
         staff, letters = self.turn(state="needs_us", problem="not_seen_live", again_in=900)

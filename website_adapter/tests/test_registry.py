@@ -17,7 +17,7 @@ from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun
 
 from .. import publishing, registry, tell
-from ..models import WebsiteChange
+from ..models import WebsiteChange, WebsiteSetup
 from ..put_back import heard_from_github
 from .support import KEY, change, later, startup
 from .test_leaving import _OnTheirWebsite
@@ -160,6 +160,9 @@ class Registry(_Registry, TestCase):
         self.app.press(self.one)
         self.turn("done", result={"opened": False}, changes=[self.article_change(self.one, state="live", landed={"commit": "c1", "address": "https://example.test/blog/how-to-pitch"})])
         self.assertEqual((self.app.see(self.one)["state"], self.says(self.one)), ("live", ("written", None)))
+        self.assertEqual(self.app.see(self.one)["words"], "It is in your website's code. We couldn't open your website to look at it.")
+        WebsiteSetup.objects.filter(pk=self.website.pk).update(facts={"host": "replit", "publishes_by_hand": True})
+        self.assertIn("Replit shows the change once you press", self.app.see(self.one)["words"])
 
     def test_a_draft_of_a_run_that_stopped_gets_a_row_when_it_is_live(self):
         three, other = self.written.write("How to sell"), self.written.write("How to sell")

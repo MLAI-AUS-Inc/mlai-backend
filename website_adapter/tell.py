@@ -13,9 +13,9 @@ from django.db.models import F, Q
 from django.utils import timezone
 
 from . import leaving, older, queue, registry, ways_out
-from .models import WebsiteJob
+from .models import WebsiteJob, WebsiteSetup
 from .shown import ENDED
-from .words import BESIDE, WITH_THE_FIRST, said
+from .words import BESIDE, WITH_THE_FIRST, not_seen, said
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +76,7 @@ def _tell_founder(job: WebsiteJob, news: str) -> None:
         return                          # They only opened a screen, or changed their own code, and read it here.
     off = job.kind in (WebsiteJob.REMOVE, WebsiteJob.DISCONNECT)
     if off and news in (_DONE, _CANCELLED):
-        subject, body = ways_out.ended(job)
+        subject, body = ways_out.ended(job, _facts(job) or {})
         if ways_out.is_left(job):
             body += " Something in your own pages may need a look: MLAI shows you where."
         button, link = "Open MLAI", ""
@@ -117,12 +117,14 @@ def _is_live(job: WebsiteJob, titles: Sequence[str]) -> Tuple[str, str, str, str
     else:
         whose, what, button = "Your articles page is", "It is", "View your articles page"
     if not job.result.get("opened", True):          # Their host says so, and we can't look for ourselves.
-        return f"{whose} published", f"{what} in your website's code. We couldn't open {where} to look at it.", button, link
+        return f"{whose} published", f"{what} in your website's code. {not_seen(_facts(job) or {}, where)}", button, link
     return f"{whose} live!", f"{what} now on {where}.", button, link
 
 
-def _host(job: WebsiteJob) -> str:
-    from .models import WebsiteSetup
+def _facts(job: WebsiteJob) -> Optional[Dict[str, Any]]:
+    return WebsiteSetup.objects.filter(pk=job.connection_id).values_list("facts", flat=True).first()
 
-    facts = WebsiteSetup.objects.filter(pk=job.connection_id).values_list("facts", flat=True).first()
+
+def _host(job: WebsiteJob) -> str:
+    facts = _facts(job)
     return older.host_of(job.connection) if facts is None else str(facts.get("host") or "")
