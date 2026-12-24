@@ -71,7 +71,7 @@ class State(TestCase):
 
     def test_every_problem_has_one_plain_sentence(self):
         for problem in words.PROBLEMS:
-            for host in ("vercel", "", "other", "replit", "emergent"):
+            for host in ("vercel", "", "other", "replit", "chatgpt", "emergent"):
                 said = words.said(problem, host=host, link="https://example.test/x")
                 self.assertRegex(said["words"], r"^[A-Z][^{}\u2013\u2014]*\.$")
                 self.assertEqual(said["action"] is not None, problem in words.FOUNDER - {"needs_setting"})
@@ -79,6 +79,12 @@ class State(TestCase):
         self.assertEqual(words.said("press_publish_at_host", host="lovable")["action"], {"does": "link", "text": "Open Lovable", "link": "https://lovable.dev/projects"})
         self.assertIn("once you press Pull in the Git pane and then Publish there", words.said("press_publish_at_host", host="replit")["words"])
         self.assertIn("without it once you press Publish and then Update there", words.after_leaving("press_publish_at_host", host="bolt"))
+        self.assertEqual(words.said("press_publish_at_host", host="chatgpt"), {
+            "words": "It is in your code. ChatGPT shows it to visitors once you ask it to get the newest code from GitHub and publish your website.",
+            "action": {"does": "link", "text": "Open ChatGPT", "link": "https://chatgpt.com/sites"}})
+        without = "ChatGPT shows your website without it once you ask it to get the newest code from GitHub and publish your website."
+        self.assertEqual((words.said("press_publish_at_host", host="chatgpt", off=True)["words"], words.after_leaving("press_publish_at_host", host="chatgpt")),
+                         (f"It is out of your code. {without}", without))
         self.assertIsNone(words.said("needs_review_on_github")["action"], "a button that leads nowhere is worse than none")
         self.assertEqual([words.said("publish_it_yourself", host=host)["action"] for host in ("netlify", "")],
                          [{"does": "link", "text": "Open Netlify", "link": "https://app.netlify.com/"}, None], "a website somebody puts online by hand")
@@ -120,10 +126,13 @@ class Told(TestCase):
                          [("Your article is published", "How to pitch is in your website's code. We couldn't check it on example.test.")])
 
     def test_where_the_founder_publishes_by_hand_the_letter_says_so_too(self):
-        WebsiteSetup.objects.update_or_create(connection=self.website, defaults={"facts": {"host": "lovable", "publishes_by_hand": True}})
-        _, letters = self.turn(state="done", result={"link": "https://example.test/blog/how-to-pitch", "opened": False})
-        self.assertEqual(letters[0]["body"], "How to pitch is in your website's code. Lovable shows the change once you press Publish there. "
-                                             "We couldn't check it on example.test.")
+        for host, words_there in (("lovable", "Lovable shows the change once you press Publish there."),
+                                  ("chatgpt", "ChatGPT shows the change once you ask it to get the newest code from GitHub and publish your website.")):
+            with self.subTest(host):
+                WebsiteSetup.objects.update_or_create(connection=self.website, defaults={"facts": {"host": host, "publishes_by_hand": True}})
+                _, letters = self.turn(state="done", result={"link": "https://example.test/blog/how-to-pitch", "opened": False})
+                self.assertEqual(letters[-1]["body"], f"How to pitch is in your website's code. {words_there} We couldn't check it on example.test.")
+                self.job = queue.ask(self.website, "publish", about=("article-1:v2",), user=self.founder, request={"articles": [{"title": "How to pitch"}]})
 
     def test_our_staff_hears_what_is_ours(self):
         staff, letters = self.turn(state="needs_us", problem="not_seen_live", again_in=900)
