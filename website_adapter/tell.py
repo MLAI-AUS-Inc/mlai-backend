@@ -15,7 +15,7 @@ from django.utils import timezone
 from . import leaving, older, queue, registry, ways_out
 from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
-from .shown import ENDED
+from .shown import ENDED, to_open
 from .words import BESIDE, WITH_THE_FIRST, not_seen, said
 
 logger = logging.getLogger(__name__)
@@ -24,7 +24,7 @@ _DONE, _CANCELLED = "done", "cancelled"
 _TOO_LATE = timedelta(days=2)           # Older news is no news.
 _NOBODY_CAME = 20                       # Minutes, before our staff hears that work is left waiting.
 _NOT_YET = {WebsiteJob.PUBLISH: "Your article isn't on your website yet", WebsiteJob.CONNECT: "Your website isn't ready for articles yet",
-            WebsiteJob.REMOVE: "Your article is still on your website", WebsiteJob.DISCONNECT: "Your website isn't disconnected yet"}
+            WebsiteJob.DISCONNECT: "Your website isn't disconnected yet"}
 #: A founder pressed a button and may have left. They hear that it isn't done, also when only we can do something.
 _PRESSED = (WebsiteJob.CONNECT, WebsiteJob.PUBLISH, WebsiteJob.REMOVE, WebsiteJob.DISCONNECT)
 
@@ -97,14 +97,14 @@ def _tell_founder(job: WebsiteJob, news: str) -> None:
         elif job.kind == WebsiteJob.PUBLISH and (changed := _only_changes(job)):
             subject = "Your changes aren't on your website yet" if changed > 1 else "Your change isn't on your website yet"
         else:
-            subject = _NOT_YET.get(job.kind, "Your website needs you")
+            subject = ways_out.still_there(job) if job.kind == WebsiteJob.REMOVE else _NOT_YET.get(job.kind, "Your website needs you")
         body, button, link = words, "Open MLAI", ""
     about = "article" if job.kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE) else "website"        # Decides who on a team may hear it.
     notify_website_work(job.connection.organization, f"{about}:{job.pk}:{news}", subject=subject, body=body, button=button, link=link, user=job.asked_by)
 
 
 def _is_ready(job: WebsiteJob) -> Tuple[str, str, str, str]:
-    return "Your website is ready for articles", WITH_THE_FIRST if job.result.get("changes_code") else BESIDE, "Write an article", ""
+    return "Your website is ready for articles", WITH_THE_FIRST if job.result.get("changes_code") and not job.result.get("had_articles") else BESIDE, "Write an article", ""
 
 
 def _went_in(job: WebsiteJob) -> List[str]:
@@ -121,8 +121,8 @@ def _only_changes(job: WebsiteJob) -> int:
 
 
 def _is_live(job: WebsiteJob, titles: Sequence[str]) -> Tuple[str, str, str, str]:
-    where = (job.connection.site_url or job.connection.organization.domain or "your website").split("://")[-1].strip("/")
-    link = str(job.result.get("link") or "")
+    facts = _facts(job) or {}
+    where, link = ways_out.where(job, facts), _to_open(job)
     if len(titles) > 1 and _only_changes(job):
         whose, what, button = "Your changes are", f"The new versions of {len(titles)} articles are", "View your articles"
     elif len(titles) > 1:
@@ -134,8 +134,16 @@ def _is_live(job: WebsiteJob, titles: Sequence[str]) -> Tuple[str, str, str, str
     else:
         whose, what, button = "Your articles page is", "It is", "View your articles page"
     if not job.result.get("opened", True):          # As far as their host or their code tells. We couldn't see it ourselves.
-        return f"{whose} published", f"{what} in your website's code. {not_seen(_facts(job) or {}, where)}", button, link
+        return f"{whose} published", f"{what} in your website's code. {not_seen(facts, where)}", button, link
     return f"{whose} live!", f"{what} now on {where}.", button, link
+
+
+def _to_open(job: WebsiteJob) -> str:
+    """The page that this job is about, and no older copy of it."""
+    link, links = str(job.result.get("link") or ""), job.result.get("links") or {}
+    rows = list(WebsiteChange.objects.filter(connection_id=job.connection_id).defer("contents", "checked"))
+    row = next((row for row in rows if link and links.get(str(row.pk)) == link), None)
+    return to_open(link, row, rows) if row else link
 
 
 def _facts(job: WebsiteJob) -> Optional[Dict[str, Any]]:

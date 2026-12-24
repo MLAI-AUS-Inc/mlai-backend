@@ -1,5 +1,5 @@
 """What a founder looks at of a change to their website: pictures of its pages, and those pages themselves, as they were
-built with it. All of it is private, and kept beside the job."""
+built with it. All of it is private, and kept beside the job. It goes when the founder leaves (``ending.tidy_up``)."""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -7,7 +7,7 @@ import gzip
 import io
 import logging
 import re
-from typing import Dict, Iterable, List, Mapping
+from typing import Any, Dict, Iterable, List, Mapping
 import zlib
 
 from django.core.cache import cache
@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 MOST_BYTES = 5 * 1024 * 1024
 MOST_PAGE, MOST_OPEN = 7 * 1024 * 1024, 40 * 1024 * 1024        # Packed, and as it is shown.
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,80}")
+KEPT = ("pictures", "pages")            # What a check or a connect says was kept, each with its ``address``.
 _OPEN = timedelta(hours=3)
 
 
@@ -28,11 +29,35 @@ def keep(job, name: str, *, jpeg: str = "", page: str = "") -> Dict[str, str]:
     data = read_bytes(page or jpeg, most=MOST_PAGE if page else MOST_BYTES)
     if not _NAME.fullmatch(str(name)) or not (_unpacked(data).startswith("<") if page else data.startswith(b"\xff\xd8")):
         raise NotAllowed("A picture is a JPEG, and a page is packed HTML. Each has a plain name")
-    address = f"website-adapter/{job.connection_id}/{job.pk}/{name}.{'html.gz' if page else 'jpg'}"
+    address = f"{folder_of(job)}{name}.{'html.gz' if page else 'jpg'}"
     from core.firebase_utils import get_storage_bucket
 
     get_storage_bucket().blob(address).upload_from_string(data, content_type="application/gzip" if page else "image/jpeg")
     return {"name": name, "address": address}
+
+
+def folder_of(job) -> str:
+    return f"website-adapter/{job.connection_id}/{job.pk}/"
+
+
+def forget(job) -> None:
+    """Delete everything that was kept beside a job, for good."""
+    from core.firebase_utils import delete_storage_folder
+
+    delete_storage_folder(folder_of(job))
+
+
+def without(found: Mapping[str, Any], folder: str) -> Dict[str, Any]:
+    """What a check or a connect said, less what was kept in this folder."""
+    left = dict(found)
+    for name in KEPT:
+        there = found.get(name) or ()
+        rest = [each for each in there if not str(each.get("address")).startswith(folder)]
+        if rest:
+            left[name] = rest
+        elif there:
+            del left[name]
+    return left
 
 
 def _unpacked(data: bytes) -> str:

@@ -589,8 +589,9 @@ def seed_draft_audience(organization, audience) -> str | None:
     from .editorial_first_audience import _audience_id, _default_name, _reader_task
     from .editorial_views import mutate_catalog_response
     from .models import OrganizationContentConfig
+    from .startup_words import readers
 
-    description = _clean(audience, 280)
+    description = _clean(readers(audience), 280)
     if len(description) < 3:
         return None
     config = OrganizationContentConfig.objects.filter(organization_id=organization.pk).first()

@@ -5,7 +5,13 @@ answer, so that the web app, the desktop app and the phone say the same.
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+from operator import itemgetter
 from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, TYPE_CHECKING, Tuple
+from urllib.parse import urlsplit, urlunsplit
+
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from . import queue
 from .models import WebsiteChange, WebsiteJob
@@ -29,12 +35,15 @@ _IN_SHORT = {"Checking it with your newest code": "Checking", "Adding it to a co
 _DOING = {WebsiteJob.PUBLISH: (PUBLISHING, "Publishing"), WebsiteJob.REMOVE: (REMOVING, "Taking it off"), WebsiteJob.DISCONNECT: (LEAVING, "Disconnecting")}
 #: Milliseconds until a screen asks again. It also asks when the founder comes back to it.
 SOON, WHILE, LATER = 3_000, 20_000, 60_000
+#: Longer than a browser keeps a page. How long that is, its host says. At GitHub Pages it is ten minutes.
+_KEPT = timedelta(hours=1)
 NOT_YOURS = "Ask the owner of your startup to publish this."
 TAKE_OFF, STAY = "remove_article", "stay"
 #: While it goes on by itself.
 _LEAVE = {PUBLISHING: "You can leave this page. We'll tell you when it's live.", REMOVING: "You can leave this page. We'll tell you when it's done.",
           LEAVING: "You can leave this page. We'll tell you when it's done."}
 LONGER = "This takes longer than usual. We keep trying, and you can leave this page."
+_BACK = "It is back in your website's code and is going live again."
 _BEHIND = "Something else on your website is being finished first. This one follows by itself."
 _EARLIER = "The version from before your last change is going live now. Publish again for this one."
 _WITH_PAGE = "This also puts your articles page on your website."
@@ -61,19 +70,23 @@ class _Thing(NamedTuple):
 
 def article(website: "Website", article_id: str, version: str, *, not_ready: str, may: bool) -> Dict[str, Any]:
     name, live = queue.of_article(article_id, version), website.newest(article_id)
-    thing = _Thing(name, live, website.is_live(name), live and view("View article", website.address(live)),
+    thing = _Thing(name, live, website.is_live(name), live and view("View article", website.to_open(live)),
                    button("See that page", "articles_page") if website.brings_page else None, not_ready)
     return {"version": version, "liveVersion": live.article_version if live and not website.left else "", **_as_sent(thing, _of(website, thing), may)}
 
 
 def articles_page(website: "Website", *, may: bool) -> Optional[Dict[str, Any]]:
-    """The page that lists all articles. None before we know the website. One they always had is live from the start."""
+    """The page that lists all articles. None before we know the website. One they always had is live from the start. The last
+    article takes it along, and until no visitor finds it any more it is being taken off like that one."""
     row = website.setup or next((row for row in reversed(website.on) if row.kind == WebsiteChange.SETUP), None)
     if row is None:
         return None
+    if website.brings_page and website.lists_its_own:           # Nothing to publish or to take off. What we add goes in with an article.
+        return {"id": str(row.pk), "state": LIVE, "label": _LABELS[LIVE], "words": "", "button": view("View your articles page", website.to_open(row)), "other": None}
     live = None if website.brings_page else row
-    thing = _Thing(queue.of_setup(row.pk), live, live is not None, live and view("View your articles page", website.address(live)))
-    return {"id": str(row.pk), **_as_sent(thing, _of(website, thing), may)}
+    thing = _Thing(queue.of_setup(row.pk), live, live is not None, live and view("View your articles page", website.to_open(live)))
+    goes = website.page_goes if live is None else None
+    return {"id": str(row.pk), **_as_sent(thing, on_its_way(website, goes) if goes else _of(website, thing), may)}
 
 
 def ask_again_in(website: "Website", things: Iterable[Optional[Mapping[str, Any]]]) -> int:
@@ -99,7 +112,8 @@ def _of(website: "Website", thing: _Thing) -> _Shown:
     if removal := next((job for job in same_article if job.kind == WebsiteJob.REMOVE and not queue.is_ending(job)), None):
         return on_its_way(website, removal, name=thing.name, view=thing.view)
     publishing = [job for job in website.publishing() if job in same_article]
-    if job := next((job for job in publishing if thing.name in job.about), None):
+    page = queue.id_in(thing.name) == "setup"           # There is only one. When a worker has to mend it on its way, it gets another name.
+    if job := next((job for job in publishing if thing.name in job.about or page and not job.problem), None):
         return on_its_way(website, job, name=thing.name, view=thing.view)
     if thing.is_live:
         opened = thing.live.landed.get("seen_live_at") or thing.live.imported or not thing.live.made.get("files")
@@ -112,7 +126,7 @@ def _of(website: "Website", thing: _Thing) -> _Shown:
         words = _EARLIER
     else:
         ended = {} if publishing else website.not_there.get(queue.id_in(thing.name), {})
-        words = next((words for how, words in ENDED.items() if how in ended), _OLDER_LIVE if thing.live else _WITH_PAGE if thing.page else "")
+        words = next((words for how, words in ENDED.items() if how in ended), _OLDER_LIVE if thing.live else _WITH_PAGE if thing.page and not website.lists_its_own else "")
     other = thing.view or (thing.page if words in (_WITH_PAGE, ENDED["look_again"]) else None)
     return CHANGED if thing.live else READY, words, button("Publish changes" if thing.live else "Publish", "publish"), other
 
@@ -144,11 +158,12 @@ def on_its_way(website: "Website", job: WebsiteJob, *, name: str = "", view: But
         working = next((other for other in website.jobs if other.state == WebsiteJob.WORKING), None)
         if working and name in working.about:         # It is being checked. That counts.
             return state, _LEAVE[state], busy("Checking", working.step), None
-        first = [other for other in website.jobs if other.kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE) and other.created_at < job.created_at]
+        first = [other for other in website.jobs if other.kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE) and other.created_at < job.created_at
+                 and queue.THERE_AGAIN not in other.about]
         if working or any(not other.problem for other in first):
             return state, _BEHIND, busy("Waiting"), None
         return state, _LEAVE[state], busy("Starting"), None
-    return state, _LEAVE[state], working_on_it, None
+    return state, _BACK if queue.THERE_AGAIN in job.about else _LEAVE[state], working_on_it, None
 
 
 def _stopped(website: "Website", job: WebsiteJob, view: Button) -> _Shown:
@@ -183,6 +198,28 @@ def leads(action: Mapping[str, str]) -> Dict[str, Any]:
 
 def busy(text: str, step: str = "") -> Dict[str, Any]:
     return button(f"{text}…", "", busy=True, step=step)
+
+
+def to_open(address: str, row: WebsiteChange, rows: Iterable[WebsiteChange]) -> str:
+    """Where a button leads that opens the page of ``row``. Whoever looked at it before its last change may still have the older one in
+    their browser, and would think that nothing happened. So for an hour the address says when it changed, and under that one no browser
+    has anything yet. What visitors have for the first time keeps its plain address, because founders copy that and send it round."""
+    lists_all = row.kind == WebsiteChange.SETUP                 # The articles page changes with every article.
+    about = [each for each in rows if lists_all or each.article_id == row.article_id]
+    when, last = max(((when, each) for each in about if (when := _seen(each))), key=itemgetter(0), default=(None, None))
+    if not address or when is None or when < timezone.now() - _KEPT:
+        return address
+    others = [each for each in about if each.landed.get("pull_request") != last.landed.get("pull_request")]
+    if not any(_seen(each) or each.imported or not each.made.get("files") for each in others):
+        return address
+    parts, mark = urlsplit(address), f"updated={when:%H%M%S}"
+    return urlunsplit(parts._replace(query=f"{parts.query}&{mark}" if parts.query else mark))
+
+
+def _seen(row: WebsiteChange) -> Optional[datetime]:
+    """When a visitor found it, or found it gone."""
+    when = parse_datetime(str(row.landed.get("seen_live_at") or ""))
+    return when if when and timezone.is_aware(when) else None
 
 
 def view(text: str, link: str) -> Button:

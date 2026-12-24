@@ -4,7 +4,7 @@ import uuid
 
 from django.test import override_settings
 
-from content_factory import founder_journey_alerts, founder_setup_state
+from content_factory import founder_journey, founder_journey_alerts, founder_setup_state
 from content_factory.models import OrganizationContentConfig, WrittenArticle
 from content_factory.website_connections import contract_for, transition_connection
 from content_factory.website_models import WebsiteConnection, WebsiteConnectionOperation, WebsiteConnectionTarget
@@ -96,6 +96,15 @@ class NeverReady(_Before):
         self.assertEqual(self.app.say().status_code, 202)
         self.begun()
         self.assertEqual((heard(failed), heard(going)), (["codeless_terminal", "run_terminal"], []))
+
+    def test_home_speaks_of_no_setup_that_failed_the_older_way(self):
+        """One press begins anew, so nothing of that is left for our team to fix."""
+        def says():
+            return founder_journey.project_founder_journey(self.company.organization, user=self.user, company=self.company)["headline"]
+
+        self.run_("run-1", "failed")
+        with override_settings(ARTICLES_FAILURE_POLICY_V2_ENABLED=True, MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True):
+            self.assertNotEqual(says(), "We're fixing this")
 
     def test_what_they_correct_with_the_first_press_counts(self):
         self.assertEqual(self.app.say(address="www.banksia.example/shop").status_code, 202)
@@ -240,6 +249,8 @@ class ThatWasReady(_Before):
                            result={"address": FOUND["address"], "articles_at": "/articles", "had_articles": True})
         now = self.app.website()
         self.assertEqual((now["state"], now["canStartOver"], now["found"]["articlesAt"]), ("ready", False, "banksia.example/articles"))
+        self.assertEqual({way["does"]: way["pages"] for way in self.app.leaving()["ways"]}, {"remove_all": 3, "disconnect_keep": 0, "disconnect_take_out": 3},
+                         "the articles that it had are ours, and so is the page that lists them")
         self.assertEqual(self.app.leaving(self.pitch)["article"]["words"], "1 page will stop working: this article. Everything else on your website stays as it is.")
         self.assertEqual(self.app.leave("remove_article", self.pitch).status_code, 202)
         job = self.worker.claim()

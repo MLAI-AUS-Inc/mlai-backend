@@ -131,7 +131,8 @@ class Registry(_Registry, TestCase):
         self.turn("done", changes=[self.gone(self.one, self.two, page=True)], result=self.told(self.one, self.two, articles_page="gone"))
         self.assertEqual(self.everybody(), set())
 
-    def test_one_that_somebody_put_back_on_github_is_live_there_again(self):
+    def test_one_that_somebody_put_back_on_github_is_live_there_again_once_we_saw_its_page(self):
+        self.presses(self.one)
         registry.follow(self.website.pk)
         before = self.says(self.one)
         self.app.leave("remove_article", self.one)
@@ -139,21 +140,27 @@ class Registry(_Registry, TestCase):
         self.assertEqual(self.everybody(), {"How to hire"})
         with self.captureOnCommitCallbacks(execute=True):
             heard_from_github("pull_request", {"action": "closed", "repository": {"id": 42}, "pull_request": {"merged": True, "body": "Reverts ada/site#9", "base": {"ref": "main"}}})
-        self.assertEqual((self.everybody(), self.says(self.one)), ({"How to pitch", "How to hire"}, before))
+        self.assertEqual(self.everybody(), {"How to hire"}, "their host has yet to build it")
+        self.is_found(self.one, says=before)
+
+    def is_found(self, article, *, says):
+        self.turn("done", changes=[{"id": self.rows[str(article.pk)], "landed": {"seen_live_at": "2026-12-24T01:02:00+00:00"}}])
+        self.assertEqual((self.everybody(), self.says(article)), ({"How to pitch", "How to hire"}, says))
 
     def test_one_that_went_with_an_earlier_version_is_live_nowhere_until_it_is_back(self):
         """A worker saw in their code that it went, and that it came again."""
+        self.presses(self.one)
         registry.follow(self.website.pk)
         before = self.says(self.one)
-        for state, everybody in (("taken_back", {"How to hire"}), ("live", {"How to pitch", "How to hire"})):
+        for how in ({"state": "taken_back"}, {"state": "live", "landed": {"seen_live_at": ""}}):
             heard_from_github("push", {"repository": {"id": 42}, "ref": "refs/heads/main", "after": "f" * 40, "commits": [
                 {"message": f"Reverted to commit {'d' * 40}", "removed": ["blog/one.webp"]}]})
             job = self.worker.claim()
-            self.worker.beat(job, changes=[{"id": self.rows[str(self.one.pk)], "state": state}])
             with self.captureOnCommitCallbacks(execute=True):
+                self.worker.beat(job, changes=[{"id": self.rows[str(self.one.pk)], **how}])
                 self.worker.finish(job, "done", result={"looked_at": "f" * 40})
-            self.assertEqual(self.everybody(), everybody)
-        self.assertEqual(self.says(self.one), before)
+            self.assertEqual(self.everybody(), {"How to hire"})
+        self.is_found(self.one, says=before)
 
     def test_a_page_that_we_could_not_open_is_not_called_live(self):
         WebsiteChange.objects.all().delete()

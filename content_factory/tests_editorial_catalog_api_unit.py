@@ -179,6 +179,13 @@ class EditorialCatalogAPIUnitTests(unittest.TestCase):
         self.assertEqual(result.data["cta_options"][0]["approved_by"], "user:owner-1")
         self.resolve.assert_called_with(self.user, company_id="company-1")
 
+    def test_the_app_learns_which_country_a_startup_writes_for(self):
+        self.assertEqual(self.request("get").data["country"], "AU")
+        self.org.domain = "harbour-clinic.com.sg"
+        self.assertEqual(self.request("get").data["country"], "SG")
+        self.company.location = "Auckland"
+        self.assertEqual(self.request("get").data["country"], "NZ")
+
     def test_anonymous_missing_foreign_and_ambiguous_company_requests_cannot_write(self):
         for kwargs, expected in (({"authenticated": False}, 403), ({"company": None}, 400), ({"company": "company-2"}, 404)):
             with self.subTest(kwargs=kwargs):

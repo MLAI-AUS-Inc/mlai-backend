@@ -157,6 +157,10 @@ Reading needs the right to read the startup, and the press needs the right to pu
   `choose_website`, `address`, or `articles_page`, to look at the page a first article brings along. It is empty when the
   button can't be pressed. `busy` means: show a spinner with this text. It is a word or two, so that a button never gets
   wider than it was, and `step` has all of it for a screen reader.
+- `button.link` is there to be opened. Hosts let a browser keep a page for a while, GitHub Pages for ten minutes, and whoever
+  looked at an article before their last change would see the older words again. So for an hour after a change the link of a page
+  that was there before ends in `updated=<when>`, in letters too (`shown.to_open`). After a first publish it is the plain address,
+  because founders copy that one and send it round.
 - `pollAfterMs` is how long a screen can wait before it asks again: seconds while something is on its way, a minute when
   nothing is. A screen also asks when the founder comes back to it, and then we look at once whether they did their part.
 - A new version replaces an older one that isn't in their code yet, and follows one that is. Presses that no worker began
@@ -171,6 +175,11 @@ Reading needs the right to read the startup, and the press needs the right to pu
   so beside it, the articles page waits as it was, and the next press puts both in again. When it happens before the article
   shows, the publish ends as `cancelled` with `taken_out`, instead of asking them for days to publish at their host. When they
   go forward again the article is `live` again, and nothing is put in twice.
+- What came back that way isn't on their website before their host has built it, and at Lovable not before they press Publish
+  there. So its `landed.seen_live_at` is empty until a visitor finds it, and as long as it is, a `publish` job about
+  `there_again` waits for that (`publishing.wait_for_visitors`). Nobody pressed for it: it puts nothing in, nobody gets a letter
+  about it, and what a founder does press for never waits behind it. The app shows it like any other article on its way. When
+  nobody can tell from outside, `seen_live_at` becomes `null`, and nobody looks again.
 - `publishing.holds(organization, article_id)` says whether an article is on the website or on its way there or out of
   there. One that is can't be deleted here before it is taken off.
 
@@ -210,8 +219,8 @@ press is and how the one before ended. `?article=<id>` adds the way out for that
 - Whoever keeps their articles needs nobody for that. When no worker takes the job in ten minutes, `leaving.sweep`
   disconnects them. The minute sweep `tell.sweep` calls it first.
 - A founder may undo something of ours in their own code, and then nobody presses anything here. GitHub's events tell
-  (`put_back.py`). When one says that a removal was undone, the articles are live here at once, and there is a way to take
-  them off again: the button on our pull request, `git revert`, a branch that was set back, or a push that brings back every
+  (`put_back.py`). When one says that a removal was undone, the articles count as in their code at once, and there is a way to
+  take them off again: the button on our pull request, `git revert`, a branch that was set back, or a push that brings back every
   file that the removal had deleted, as Lovable does when somebody goes back to an earlier version. What still waited for the
   pages to go ends as `cancelled` with `undone_on_github`.
 - When somebody else touches a file of ours, or sets their branch to something else, a worker looks whether the list of changes
@@ -224,10 +233,11 @@ press is and how the one before ended. `?article=<id>` adds the way out for that
 
 `leaving.py` is the press, `ways_out.py` what the screens show, and `ending.py` the end of a connection. That end is the
 older code's `start_disconnect`: it forgets the keys, stops what runs on this website and gives the points back. After it
-the list of changes is still there, and what we knew about the website is forgotten. When the same code is connected again
-under a new connection, because another website came in between say, the list comes along with the folder and the branch it
-is in (`ending.follow`). Our GitHub app is never uninstalled by us, because Security uses it too. The founder is told where
-to remove it.
+the list of changes is still there, and what we knew about the website is forgotten. The pictures that were kept of its
+pages are deleted in the minutes after that (`ending.tidy_up`), a few jobs in each minute's sweep, and not when our access
+is only gone. When the same code is connected again under a new connection, because another website came in between say, the
+list comes along with the folder and the branch it is in (`ending.follow`). Our GitHub app is never uninstalled by us,
+because Security uses it too. The founder is told where to remove it.
 
 ### Websites that were connected before this app
 

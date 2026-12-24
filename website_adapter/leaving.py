@@ -20,7 +20,7 @@ from django.utils import timezone
 from content_factory.publish_reviewed_draft import may_publish
 from founder_tools.services import user_may_use_organization
 
-from . import by_yourself, older, on_new_path, publishing, queue, ways_out
+from . import by_yourself, ending, older, on_new_path, publishing, queue, ways_out
 from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob
 from .shown import STAY, is_out
@@ -58,7 +58,7 @@ def read(organization, user, *, article: str = "") -> Dict[str, Any]:
         now = {**now, "buttons": []}
     return {"here": website.known or website.older, "website": {**website.standing, "host": website.host},
             "ways": [way for way in ways if not now or way["does"] != now["does"]], "article": ways_out.article(website, article, titles) if one else None,
-            "now": now, "last": ways_out.last(website) if owner else None, "pollAfterMs": ways_out.ask_again_in(now)}
+            "now": now, "last": ways_out.last(website) if owner and now is None else None, "pollAfterMs": ways_out.ask_again_in(now)}
 
 
 def offers_removal(connection) -> bool:
@@ -180,6 +180,8 @@ def _make_way(website: publishing.Website, articles: Set[str], *, everything: bo
         elif not everything and its.isdisjoint(articles):
             if job.kind == WebsiteJob.CHECK and job.state == WebsiteJob.WORKING:
                 queue.stop(job, for_now=True)
+        elif queue.THERE_AGAIN in job.about:
+            publishing.let_go(job)
         elif job.kind == WebsiteJob.PUBLISH and any(map(website.is_live, job.about)):
             if job.problem:
                 queue.stop(job)         # It is in their code. Whatever it waits for, nobody needs that any more.
@@ -230,7 +232,7 @@ def _about(package: Mapping[str, Any]) -> Dict[str, str]:
 
 def sweep(now: Optional[datetime] = None) -> Dict[str, Any]:
     """Whoever leaves and keeps their articles needs nobody for that. When no worker comes, they are disconnected without.
-    ``tell.sweep`` calls this first."""
+    The pictures of websites that were left are deleted here too. ``tell.sweep`` calls this first."""
     late, ended = (now or timezone.now()) - _NOBODY_CAME, 0
     waiting = WebsiteJob.objects.filter(kind=WebsiteJob.DISCONNECT, about__contains=[queue.KEEP], created_at__lt=late).exclude(state__in=queue.ENDED)
     for job in waiting.select_related("connection__organization").defer("saved")[:20]:
@@ -242,4 +244,8 @@ def sweep(now: Optional[datetime] = None) -> Dict[str, Any]:
                 ended += 1
         except Exception:
             logger.exception("website_not_disconnected job=%s", job.pk)
+    try:
+        ending.tidy_up()
+    except Exception:
+        logger.exception("website_pictures_not_deleted")            # The next minute tries again.
     return {"status": "completed", "ended": ended}

@@ -1,6 +1,6 @@
 """One press puts an article on a founder's website, and every screen says how far it is."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 import hmac
 import json
@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from django.db import connection as database
 from django.test import TestCase, TransactionTestCase, override_settings
+from django.utils import timezone
 
 from content_factory.models import OrganizationContentConfig
 from founder_tools.models import VibeRaisingCompany
@@ -99,6 +100,59 @@ class Press(_Startup, TestCase):
         self.assertEqual(self.app.see()["articlesPage"]["button"]["link"], "https://example.test/blog")
         self.assertEqual((self.app.see(self.two)["words"], self.app.see(self.two)["other"]), ("", None), "the next article brings no page")
 
+    def test_a_button_never_opens_an_older_copy(self):
+        """GitHub Pages lets a browser keep a page for ten minutes. What visitors have for the first time keeps its plain address, because
+        founders copy that one and send it round."""
+        now = timezone.now()
+
+        def seen(minutes_ago, pull_request):
+            return {"pull_request": pull_request, "seen_live_at": (now - timedelta(minutes=minutes_ago)).isoformat()}
+
+        def goes_live(article, *when, **values):
+            there = self.live(article, **values)
+            self.record({**there, "landed": {**there["landed"], **seen(*when)}})
+            return there["id"]
+
+        def leads():
+            shows = self.app.see()
+            there = [shows["articles"][str(article.pk)]["button"] for article in (self.one, self.two)]
+            return [each["link"].removeprefix("https://example.test") for each in (*there, shows["articlesPage"]["button"])]
+
+        def marked(address, minutes_ago):
+            return f"{address}?updated={now - timedelta(minutes=minutes_ago):%H%M%S}"
+
+        self.record(change("setup", state="live", made={"addresses": ["/blog"], "files": change()["made"]["files"]}, landed=seen(41, 1)))
+        goes_live(self.one, 40, 1)
+        self.assertEqual(leads(), ["/blog/how-to-pitch", "", "/blog"])
+        two = goes_live(self.two, 30, 2)
+        self.assertEqual(leads(), ["/blog/how-to-pitch", "/blog/how-to-hire", marked("/blog", 30)], "their list has another article now")
+        self.edit(self.one)
+        goes_live(self.one, 20, 3, kind="article_edit")
+        self.assertEqual(leads(), [marked("/blog/how-to-pitch", 20), "/blog/how-to-hire", marked("/blog", 20)])
+        self.record(change("removal", article_id=str(self.two.pk), state="live", takes_out=[two], landed=seen(10, 4)))
+        self.assertEqual(leads(), [marked("/blog/how-to-pitch", 20), "", marked("/blog", 10)])
+        goes_live(self.two, 5, 5)
+        self.assertEqual(leads()[1:], [marked("/blog/how-to-hire", 5), marked("/blog", 5)], "it was there before, and then it was gone")
+        with patch.object(shown, "_KEPT", timedelta(minutes=15)):
+            self.assertEqual(leads(), ["/blog/how-to-pitch", marked("/blog/how-to-hire", 5), marked("/blog", 5)], "no browser has the older one any more")
+        with patch.object(shown, "_KEPT", timedelta(minutes=4)):
+            self.assertEqual(leads(), ["/blog/how-to-pitch", "/blog/how-to-hire", "/blog"])
+
+    def test_a_page_that_they_always_had_may_be_in_their_browser_before_our_first_article(self):
+        now, own = timezone.now(), WebsiteChange(kind="setup", state="live", made={"addresses": ["/news"], "files": []}, landed={"commit": "c0"})
+        ours, older = (WebsiteChange(kind="article", article_id="a", imported=imported, made=change()["made"], landed=landed) for imported, landed in (
+            (False, {"pull_request": 9, "seen_live_at": now.isoformat()}), (True, {"pull_request": 2})))
+        mark = f"updated={now:%H%M%S}"
+        for address, row, rows, expected in (
+                ("https://example.test/news", own, [own, ours], f"https://example.test/news?{mark}"),
+                ("https://example.test/news/a", ours, [own, ours], "https://example.test/news/a"),
+                ("https://example.test/news/a", ours, [own, older, ours], f"https://example.test/news/a?{mark}"),
+                ("https://example.test/?news=a", ours, [older, ours], f"https://example.test/?news=a&{mark}"),
+                ("https://example.test/#/news/a", ours, [older, ours], f"https://example.test/?{mark}#/news/a"),
+                ("", ours, [older, ours], "")):
+            with self.subTest(address, rows=len(rows)):
+                self.assertEqual(shown.to_open(address, row, rows), expected)
+
     def test_pressing_twice_publishes_once(self):
         for _ in range(3):
             self.assertEqual(self.app.press(self.one).status_code, 202)
@@ -151,6 +205,37 @@ class Press(_Startup, TestCase):
             self.app.press(*articles, page=new["id"])
             self.turn("done", changes=[{"id": new["id"], "state": "live", "landed": {"seen_live_at": "2026-12-23T05:02:00+00:00"}}, *map(self.live, articles)])
             self.assertEqual({each["words"] for each in (self.app.see()["articlesPage"], *self.app.see()["articles"].values())}, {""})
+
+    def test_an_articles_page_that_was_mended_on_its_way_is_not_offered_once_more(self):
+        """It looks as before, so it goes live with this very press, under a name that the press didn't know."""
+        for articles in ((self.one,), ()):
+            WebsiteJob.objects.all().delete()
+            WebsiteChange.objects.all().delete()
+            self.record(page := change("setup"))
+            self.app.press(*articles, page=page["id"])
+            job, new = self.worker.claim(), change("setup")
+            self.worker.beat(job, step="Looking at every page", changes=[{"id": page["id"], "state": "dropped"}, new])
+            seen = self.app.see()["articlesPage"]
+            self.assertEqual((seen["id"], seen["state"], seen["button"]["text"], seen["button"]["busy"]), (new["id"], "publishing", "Checking…", True))
+            went_in = [{"id": new["id"], "state": "live"}, *(self.article_change(each, state="live") for each in articles)]
+            self.worker.finish(job, "later", again_in=15, changes=went_in)
+            self.assertEqual(self.app.see()["articlesPage"]["state"], "publishing", "it is in their code, and no visitor has it yet")
+            later(seconds=15)
+            self.turn("done", changes=[{"id": each["id"], "landed": {"seen_live_at": "2026-12-23T05:02:00+00:00"}} for each in went_in])
+            self.assertEqual(self.app.see()["articlesPage"]["state"], "live")
+
+    def test_a_website_with_articles_of_its_own_has_its_page_from_the_start(self):
+        """What we add to its code goes in with the first article, and is no page that anybody could publish or miss."""
+        self.record(page := change("setup"))
+        WebsiteJob.objects.create(connection=self.website, kind="connect", state="done", result={"had_articles": True})
+        theirs = {"id": page["id"], "state": "live", "label": "Live", "words": "", "other": None,
+                  "button": {"text": "View your articles page", "does": "link", "link": "https://example.test/blog/one", "busy": False, "step": ""}}
+        seen = self.app.see(self.one)
+        self.assertEqual((seen["state"], seen["words"], self.app.see()["articlesPage"]), ("ready", "", theirs))
+        self.assertEqual(self.app.press(self.one).status_code, 409, "whoever hasn't seen this change can't publish it")
+        self.assertEqual(self.app.press(self.one, page=page["id"]).status_code, 202)
+        self.assertIn(f"setup:{page['id']}", self.jobs()[0].about)
+        self.assertEqual(self.app.see()["articlesPage"], theirs, "nothing about it is on its way")
 
     def test_what_they_take_out_of_their_code_before_it_shows_can_be_published_again(self):
         """At Lovable they went back to an earlier version, while we waited for them to press Publish there."""
@@ -624,6 +709,23 @@ class Afterwards(_Startup, TestCase):
         self.assertEqual(letters_after([self.one], state="done", result={**link, "opened": False}),
                          {("Your change is published", "The new version of How to pitch is in your website's code. We couldn't check it on example.test.")})
         self.assertEqual(letters_after([three], state="done", changes=[self.live(three)], result=link), {("Your article is live!", "How to sell is now on example.test.")})
+
+    def test_the_letter_about_a_change_opens_the_new_words(self):
+        def links(article, number, **values):
+            WebsiteJob.objects.all().delete()
+            OrganizationContentConfig.objects.filter(organization=self.website.organization).update(pillar_strategy={})
+            self.app.press(article)
+            there, now = self.live(article, **values), timezone.now()
+            there["landed"].update(pull_request=number, seen_live_at=now.isoformat())
+            address = there["landed"]["address"]
+            self.turn("done", changes=[there], result={"link": address, "links": {there["id"]: address}})
+            self.told()
+            kept = OrganizationContentConfig.objects.get(organization=self.website.organization).pillar_strategy["founder_notices"]["outbox"]
+            return {each["link"].replace(f"{now:%H%M%S}", "<now>") for each in kept.values()}
+
+        self.assertEqual(links(self.one, 1), {"https://example.test/blog/how-to-pitch"})
+        self.one.version = "v2"
+        self.assertEqual(links(self.one, 2, kind="article_edit"), {"https://example.test/blog/how-to-pitch?updated=<now>"})
 
     def test_one_that_we_ended_ourselves_is_no_news(self):
         self.app.press(self.one)

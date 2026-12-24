@@ -3,6 +3,7 @@ from rest_framework import serializers
 from . import membership
 from .models import VibeRaisingCompany, VibeRaisingProfile
 from .profile_fields import company_avatar_url, profile_details, validate_profile_fields, visible_companies
+from .read_together import ReadTogether, with_no_other_claim
 from .services import ensure_company_organization, normalize_company_domain, normalize_company_linkedin_url
 from content_factory.startup_words import people
 from vibe_raising.serializer_fields import AudienceVisibilityField
@@ -32,7 +33,18 @@ class AliasInputSerializer(serializers.Serializer):
         return super().to_internal_value(normalized)
 
 
+class FounderCompanyListSerializer(serializers.ListSerializer):
+    """A list of startups, with what each of them needs read for all of them together."""
+
+    def to_representation(self, data):
+        companies = list(data.all() if hasattr(data, "all") else data)
+        self.child.together = ReadTogether(companies)
+        return super().to_representation(companies)
+
+
 class FounderCompanySerializer(serializers.ModelSerializer):
+    together = None  # what was read for a whole list; a startup by itself is read by itself
+
     organizationId = serializers.SerializerMethodField()
     organizationDomain = serializers.SerializerMethodField()
     companyLinkedInUrl = serializers.SerializerMethodField()
@@ -45,6 +57,7 @@ class FounderCompanySerializer(serializers.ModelSerializer):
 
     class Meta:
         model = VibeRaisingCompany
+        list_serializer_class = FounderCompanyListSerializer
         fields = [
             "id",
             "name",
@@ -68,11 +81,14 @@ class FounderCompanySerializer(serializers.ModelSerializer):
     def to_representation(self, instance):
         value = super().to_representation(instance)
         organization = instance.organization if instance.organization_id else None
-        value.update(_serialize_startup_profile(organization) or {})
+        value.update(_serialize_startup_profile(organization, self._settings_of(instance)) or {})
         value["avatar_url"] = value["avatarUrl"]
         if instance.membership_policy == VibeRaisingCompany.SHARED_ACCESS:
             value["accessPolicy"] = "shared"
         return value
+
+    def _settings_of(self, obj):
+        return self.together.settings_of(obj) if self.together else None
 
     def get_entityTypeName(self, obj):
         from vibe_raising.validators import entity_type_display
@@ -94,7 +110,7 @@ class FounderCompanySerializer(serializers.ModelSerializer):
         return obj.organization.company_linkedin_url if obj.organization_id else ""
 
     def get_avatarUrl(self, obj):
-        return company_avatar_url(obj)
+        return company_avatar_url(obj, self._settings_of(obj))
 
     def get_monthlyUpdatesEnabled(self, obj):
         # Opt-in lives on the founder's (user, organization) binding. Absent a
@@ -102,6 +118,8 @@ class FounderCompanySerializer(serializers.ModelSerializer):
         # are simply off.
         if not obj.organization_id:
             return False
+        if self.together:
+            return obj.pk in self.together.monthly
         from startup_updates.models import UserStartupBinding
 
         bindings = UserStartupBinding.objects.filter(
@@ -135,8 +153,8 @@ class FounderProfileSerializer(serializers.ModelSerializer):
 
             rows = visible_companies(membership.companies_for_user(obj.user))
             if self.context.get("startup_owner_only"):
-                rows = [company for company in rows if not company.organization_id or
-                        user_may_use_organization(obj.user, company.organization)]
+                rows = [company for company in with_no_other_claim(rows) if not company.organization_id or
+                        company.no_other_claim or user_may_use_organization(obj.user, company.organization)]
             self._startup_company_rows = list(rows)
         return self._startup_company_rows
 
@@ -319,8 +337,8 @@ def serialize_founder_bootstrap(user, profile):
     }
 
 
-def _serialize_startup_profile(organization):
-    extra = profile_details(organization)
+def _serialize_startup_profile(organization, strategy=None):
+    extra = profile_details(organization, strategy)
     try:
         profile = organization.startup_profile
     except Exception:

@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any, Dict, Mapping, NamedTuple, Optional
 
 HOSTS = {"vercel": "Vercel", "netlify": "Netlify", "cloudflare": "Cloudflare", "github_pages": "GitHub Pages", "render": "Render",
-         "lovable": "Lovable", "replit": "Replit", "bolt": "Bolt", "base44": "Base44", "emergent": "Emergent"}
+         "lovable": "Lovable", "replit": "Replit", "bolt": "Bolt", "base44": "Base44", "chatgpt": "ChatGPT", "emergent": "Emergent"}
 
 #: Where new articles go on a website that is ready for them: with a page that we made, or beside the ones that are there.
 WITH_THE_FIRST = "We made an articles page in the style of your website. It goes on your website together with your first article."
@@ -36,7 +36,7 @@ PROBLEMS: Mapping[str, _Said] = {
     "no_public_site": _Said("Nothing answers at your website's address. Check the address and try again.", ADDRESS, "Check the address"),
     "needs_review_on_github": _Said("GitHub wants a review or a passing check before your website's code may change. "
                                     "Once that is done, we carry on by ourselves.", LINK, "Open on GitHub"),
-    "press_publish_at_host": _Said("It is in your code. {host} shows it to visitors once you press {publish} there.", LINK, "Open {host}"),
+    "press_publish_at_host": _Said("It is in your code. {host} shows it to visitors once you {publish}.", LINK, "Open {host}"),
     "publish_it_yourself": _Said("It is in your website's code, but the page doesn't show yet. If you usually publish your website yourself, do that now. "
                                  "We keep looking and tell you when it is live.", LINK, "Open {host}"),
     "site_does_not_build": _Said("The newest version of your own code doesn't build at {host}, so nothing new can go online. "
@@ -67,7 +67,7 @@ _OFF: Mapping[str, str] = {
     # Then it is never one of several. The branch has another name, or is gone.
     "choose_website": "We can't find your website's code where it was on GitHub, so we can't take anything out of it. Choose your website once more and "
                       "we carry on from here.",
-    "press_publish_at_host": "It is out of your code. {host} shows your website without it once you press {publish} there.",
+    "press_publish_at_host": "It is out of your code. {host} shows your website without it once you {publish}.",
     "publish_it_yourself": "It is out of your website's code, but visitors can still open it. If you usually publish your website yourself, do that "
                            "now. We keep looking and tell you when it is gone.",
     "site_does_not_build": "It is out of your code. The newest version of your own code doesn't build at {host}, so visitors still see your "
@@ -78,7 +78,7 @@ _OFF: Mapping[str, str] = {
 }
 #: The same once more, for a founder who is disconnected by now. Nobody of ours looks there any more.
 _AFTER_LEAVING: Mapping[str, str] = {
-    "press_publish_at_host": "{host} shows your website without it once you press {publish} there.",
+    "press_publish_at_host": "{host} shows your website without it once you {publish}.",
     "publish_it_yourself": "Visitors can still open the pages until your website is published again. If you usually do that yourself, do it now.",
     "site_does_not_build": "Your newest code doesn't build at {host}. Until it does, visitors see your website as it was before.",
     "host_refused": "{host} didn't take this change from your GitHub account. Until your next update, visitors see your website as it was before.",
@@ -87,9 +87,11 @@ _AFTER_LEAVING: Mapping[str, str] = {
 #: Where a founder finds their website at a host, when the host gave us no link of its own.
 _AT_HOST = {"vercel": "https://vercel.com/dashboard", "netlify": "https://app.netlify.com/", "cloudflare": "https://dash.cloudflare.com/",
             "lovable": "https://lovable.dev/projects", "render": "https://dashboard.render.com/", "replit": "https://replit.com/", "bolt": "https://bolt.new/",
-            "base44": "https://base44.com/"}
-#: What a founder presses there before visitors see what is in the code. Elsewhere it is Publish alone.
-_PUBLISH = {"replit": "Pull in the Git pane and then Publish", "bolt": "Publish and then Update"}
+            "base44": "https://base44.com/", "chatgpt": "https://chatgpt.com/sites"}
+#: What a founder does there before visitors see what is in the code. Elsewhere they press Publish, and that is all. ChatGPT has no button
+#: that takes anything from GitHub.
+_PUBLISH = {"replit": "press Pull in the Git pane and then Publish there", "bolt": "press Publish and then Update there",
+            "chatgpt": "ask it to get the newest code from GitHub and publish your website"}
 
 
 def host_name(host: str) -> str:
@@ -114,12 +116,12 @@ def not_seen(facts: Mapping[str, Any], where: str = "your website") -> str:
     """For what is in their code, or out of it, when nobody can tell whether visitors see that: their website keeps us out, or the page
     looks the same. Where the founder puts everything online themselves, their host doesn't tell either. ``facts`` are the ones about
     their website."""
-    theirs = _fill("{host} shows the change once you press {publish} there. ", str(facts.get("host") or "")) if facts.get("publishes_by_hand") else ""
+    theirs = _fill("{host} shows the change once you {publish}. ", str(facts.get("host") or "")) if facts.get("publishes_by_hand") else ""
     return f"{theirs}We couldn't check it on {where}."
 
 
 def _fill(text: str, host: str) -> str:
-    text = text.replace("{host}", host_name(host)).replace("{publish}", _PUBLISH.get(host, "Publish"))
+    text = text.replace("{host}", host_name(host)).replace("{publish}", _PUBLISH.get(host, "press Publish there"))
     return text[:1].upper() + text[1:]
 
 

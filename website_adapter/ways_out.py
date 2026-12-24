@@ -59,12 +59,14 @@ def articles_of(on: Iterable[WebsiteChange]) -> Dict[str, WebsiteChange]:
 
 def going(website: "Website", article_id: str = "", *, disconnects: bool = False) -> Going:
     """With this article, or with all of them. One that is on its way off doesn't count as one that stays. The articles page
-    of an older website is looked after by the older code, so it only goes when its owner disconnects."""
+    of an older website is looked after by the older code, so it only goes when its owner disconnects. One that listed articles
+    before ours is theirs, and always stays. What we made on the older path is ours, and those articles are ours too."""
     there = articles_of(website.on)
     leaving = {queue.id_in(name) for job in website.jobs if job.kind == WebsiteJob.REMOVE and not queue.is_ending(job) for name in job.about}
     chosen = [row for each, row in there.items() if not article_id or each == article_id]
     stays = there.keys() - {row.article_id for row in chosen} - leaving
-    page = next((row for row in website.on if row.kind == WebsiteChange.SETUP and row.made.get("files") and row.made.get("addresses")), None)
+    page = next((row for row in website.on if row.kind == WebsiteChange.SETUP and row.made.get("files") and row.made.get("addresses")
+                 and (row.imported or not website.lists_its_own)), None)
     return Going(chosen, None if stays or website.older and not disconnects else page)
 
 
@@ -97,7 +99,9 @@ def everything(website: "Website", titles: Mapping[str, str]) -> List[Dict[str, 
     ours, own, one = named(what), f" {_OWN}" if what.page else "", what.pages == 1
     off = going(website)
     remove_all = _way(website, REMOVE_ALL, "Take all articles off", f"{_so_many(off)}: {named(off)}. {_kept(off)}"
-                      f"{own if off.page else ' Your articles page stays too.' if what.page else ''}", "Take all off", off, titles)
+                      f"{own if off.page else ' Your articles page stays too.' if what.page else ''}", "Take all off", off, titles) if off.articles else \
+        _way(website, REMOVE_ALL, "Take your articles page off", f"{_so_many(off)}: {named(off)}. Your website stays connected, and the page comes back with your "
+             f"next article.{own}", "Take it off", off, titles)
     pictures = f" {_PICTURES}" if any(row.imported for row in what.articles) else ""
     return [
         *([remove_all] if off.pages else []),
@@ -108,9 +112,9 @@ def everything(website: "Website", titles: Mapping[str, str]) -> List[Dict[str, 
 
 
 def _way(website: "Website", does: str, title: str, words: str, text: str, what: Going, titles: Mapping[str, str]) -> Dict[str, Any]:
-    rows = [{"title": titles.get(row.article_id) or _named_by(website.address(row)), "link": website.address(row)} for row in what.articles]
+    rows = [{"title": titles.get(row.article_id) or _named_by(website.address(row)), "link": website.to_open(row)} for row in what.articles]
     if what.page:
-        rows.append({"title": "Your articles page", "link": website.address(what.page)})
+        rows.append({"title": "Your articles page", "link": website.to_open(what.page)})
     return {"does": does, "title": title, "words": words, "pages": what.pages, "list": rows, "button": text}
 
 
@@ -164,6 +168,11 @@ def does(job: WebsiteJob) -> str:
     return REMOVE_ALL if "setup" in job.about else REMOVE_ARTICLE
 
 
+def is_page_alone(job: WebsiteJob) -> bool:
+    """A founder may have an articles page and no article, and take it off."""
+    return does(job) == REMOVE_ALL and not job.request.get("articles")
+
+
 def now(website: "Website", article_id: str = "") -> Optional[Dict[str, Any]]:
     """The one that is on its way: how far it is, or what stops it and what to press."""
     job = leaving_job(website, article_id)
@@ -178,8 +187,8 @@ def now(website: "Website", article_id: str = "") -> Optional[Dict[str, Any]]:
         buttons.append(button("Take it out yourself", BY_HAND))
     if job.problem and not is_out(job):
         buttons.append(button("Stay connected" if job.kind == WebsiteJob.DISCONNECT else "Leave them there" if which == REMOVE_ALL else "Leave it there", STAY))
-    return {"does": which, "title": {REMOVE_ARTICLE: "Taking an article off your website", REMOVE_ALL: "Taking all articles off your website"}.get(
-        which, "Disconnecting your website"), "state": state, "words": words, "buttons": buttons}
+    what = {REMOVE_ARTICLE: "an article", REMOVE_ALL: "your articles page" if is_page_alone(job) else "all articles"}.get(which)
+    return {"does": which, "title": f"Taking {what} off your website" if what else "Disconnecting your website", "state": state, "words": words, "buttons": buttons}
 
 
 def ask_again_in(now: Optional[Mapping[str, Any]]) -> int:
@@ -208,9 +217,12 @@ def last(website: "Website") -> Optional[Dict[str, Any]]:
         return None
     notes = [{"title": title, "items": [_line(each) for each in job.result[name]]} for name, title in _AFTERWARDS.items() if job.result.get(name)]
     gone = job.kind == WebsiteJob.DISCONNECT and website.connection.state == WebsiteConnection.State.DISCONNECTED
+    if job.kind == WebsiteJob.DISCONNECT and job.state == WebsiteJob.DONE and not gone:
+        return None                     # They have connected it again since.
     removed = job.result.get("removed") or []
     off = [each for each in removed if not website.newest(str(each.get("article_id")))]         # The others are published again, or put back on GitHub.
-    if not gone and (removed and not off or job.ended_at < timezone.now() - (_LONG if notes else _SHORT)):
+    back = removed and not off or not removed and job.result.get("articles_page") == "gone" and any(row.kind == WebsiteChange.SETUP for row in website.on)
+    if not gone and (back or job.ended_at < timezone.now() - (_LONG if notes else _SHORT)):
         return None
     if not gone:
         job.result = {**job.result, "removed": off}
@@ -229,22 +241,37 @@ def last(website: "Website") -> Optional[Dict[str, Any]]:
 
 def ended(job: WebsiteJob, facts: Mapping[str, Any]) -> Tuple[str, str]:
     """``(title, sentence)`` for a removal or a disconnect that ended. ``facts`` are the ones about their website."""
-    where = (job.connection.site_url or job.connection.organization.domain or "your website").split("://")[-1].strip("/")
+    at, alone = where(job, facts), is_page_alone(job)
     if job.state == WebsiteJob.CANCELLED:
-        return {REMOVE_ARTICLE: "Your article is still on your website", REMOVE_ALL: "Your articles are still on your website"}.get(
-            does(job), "Your website isn't disconnected"), PUT_BACK if job.result.get("undone_on_github") else CLOSED
+        return still_there(job), PUT_BACK if job.result.get("undone_on_github") else CLOSED
     removed, result = job.result.get("removed") or [], job.result
     if job.kind == WebsiteJob.DISCONNECT:
         kept = int(result.get("kept") or 0)
         words = "All that MLAI had added is out of your code." if "removed" in result else \
-            f"Your {'article stays' if kept == 1 else f'{kept} articles stay'} on {where}, in your own code." if kept else f"Nothing changed on {where}."
+            f"Your {'article stays' if kept == 1 else f'{kept} articles stay'} on {at}, in your own code." if kept else f"Nothing changed on {at}."
         return "Your website is disconnected", _with(words, result)
-    if not removed:                 # The founder had taken them out already.
-        return "Your articles are off your website", f"None of them was on {where} any more."
-    whose, what = ("Your article is", f"{str(removed[0].get('title') or 'It')[:180]} is") if len(removed) == 1 else ("Your articles are", f"{len(removed)} articles are")
+    if alone and result.get("articles_page") == "theirs":
+        return "Your articles page stays on your website", "There is something of your own on it."
+    if not removed and not alone:                   # The founder had taken them out already.
+        return "Your articles are off your website", f"None of them was on {at} any more."
+    whose, what = ("Your articles page is", "It is") if alone else ("Your article is", f"{str(removed[0].get('title') or 'It')[:180]} is") if len(removed) == 1 else (
+        "Your articles are", f"{len(removed)} articles are")
+    again = ", and comes back with your next article" if alone else ""
     if result.get("pull_request") and not result.get("opened", True):       # Out of the code, and that is all we know.
-        return f"{whose} out of your website's code", _with(f"{what} no longer in your website's code. {not_seen(facts, where)}", result)
-    return f"{whose} off your website", _with(f"{what} no longer on {where}.", result)
+        return f"{whose} out of your website's code", _with(f"{what} no longer in your website's code{again}. {not_seen(facts, at)}", result)
+    return f"{whose} off your website", _with(f"{what} no longer on {at}{again}.", result)
+
+
+def still_there(job: WebsiteJob) -> str:
+    """The title for one that took nothing off, or not yet."""
+    all_of_it = "Your articles page is still on your website" if is_page_alone(job) else "Your articles are still on your website"
+    return {REMOVE_ARTICLE: "Your article is still on your website", REMOVE_ALL: all_of_it}.get(does(job), "Your website isn't disconnected")
+
+
+def where(job: WebsiteJob, facts: Mapping[str, Any]) -> str:
+    """What to call their website in a sentence: the address that visitors use, or what we were told before we knew that one."""
+    connection = job.connection
+    return str(facts.get("address") or connection.site_url or connection.organization.domain or "your website").split("://")[-1].strip("/")
 
 
 def is_left(job: WebsiteJob) -> bool:

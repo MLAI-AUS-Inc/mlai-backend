@@ -5,6 +5,7 @@ throwaway test database. No network IO is allowed.
 """
 from copy import deepcopy
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -19,7 +20,7 @@ from content_factory.editorial_catalog import (
 from content_factory.editorial_contract import (
     ArticleEditorialBrief, AudienceOption, normalize_cta_options, resolve_editorial_brief,
 )
-from content_factory.editorial_first_audience import country_from_location
+from content_factory.editorial_first_audience import _default_name, country_from_location, market_of
 from content_factory.models import OrganizationContentConfig
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 from organizations.models import Organization
@@ -94,7 +95,7 @@ class EditorialFirstAudienceTests(TestCase):
         self.assertTrue(audience["approved_at"])
         self.assertTrue(audience["allow_no_offer"])
         self.assertEqual(audience["description"], SENTENCE)
-        self.assertEqual(audience["name"], "Small cafe owners in Melbourne who")
+        self.assertEqual(audience["name"], "Small cafe owners in Melbourne")
         self.assertEqual(audience["reader_task"], f"Understand {SENTENCE[0].lower()}{SENTENCE[1:]}")
         receipt = catalog["approval_receipts"]["audience"][audience["id"]]
         self.assertEqual(receipt["approved_by"], f"user:{self.owner.pk}")
@@ -255,3 +256,32 @@ class CountryFromLocationTests(TestCase):
         ):
             with self.subTest(location=location):
                 self.assertEqual(country_from_location(location), expected)
+
+    def test_a_startup_that_names_no_place_is_where_its_website_is_at_home(self):
+        for location, domain, expected in (
+            ("", "harbour-clinic.com.sg", "SG"), ("", "kiwi-kayaks.nz", "NZ"), ("Online", "shop.co.uk", "GB"),
+            ("", "mlai.au", "AU"), ("", "example.com", "AU"), ("", "studio.vercel.app", "AU"), ("", "", "AU"), ("", None, "AU"),
+            # What a startup says about itself counts for more than its address.
+            ("Melbourne", "harbour-clinic.com.sg", "AU"), ("Singapore", "example.com.au", "SG"),
+        ):
+            with self.subTest(location=location, domain=domain):
+                startup = SimpleNamespace(company=SimpleNamespace(location=location), organization=SimpleNamespace(domain=domain))
+                self.assertEqual(market_of(startup), expected)
+
+
+class DefaultNameTests(TestCase):
+    def test_a_long_sentence_gives_the_name_of_the_people_and_not_its_first_six_words(self):
+        for description, expected in (
+            ("Visitors to Sydney who have never been in a kayak before", "Visitors to Sydney"),
+            (SENTENCE, "Small cafe owners in Melbourne"),
+            ("Busy founders, looking for their first ten customers in Australia", "Busy founders"),
+            ("Parents of young children with allergies in the outer suburbs", "Parents of young children with allergies"),
+            ("Managers of aged care homes and their nursing teams", "Managers of aged care homes"),
+            ("Growers in the north of the state that sell at markets", "Growers in the north"),
+            ('Use this as the "home base" for readers such as: - **Australian locum doctors:** they look for shifts', "Australian locum doctors"),
+            # Six words or fewer are the founder's own name for them, whatever they are.
+            ("People who run", "People who run"), ("Cafe owners.", "Cafe owners"),
+            ("x" * 100 + " and many more words than six in here", "x" * 80),
+        ):
+            with self.subTest(description=description):
+                self.assertEqual(_default_name(description), expected)

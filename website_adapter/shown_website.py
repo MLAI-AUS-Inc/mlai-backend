@@ -40,8 +40,10 @@ _LONGER = "This takes longer than usual. We keep trying, and you can leave this 
 _LONG = timedelta(minutes=20)           # In the queue, before we say so.
 #: In milliseconds, how soon a screen asks again: while we work, while something may have changed, and otherwise.
 _SOON, _LATER, _SELDOM = 4_000, 15_000, 60_000
-_LIVE = "Your articles page is on your website."
-_SAMPLES = "The pictures show sample articles of ours, which never go online."
+_LIVE, _IN_CODE = "Your articles page is on your website.", "Your articles page is in your website's code."       # Until a visitor finds it.
+#: Their website is built without their keys, so a home page may say "Map disabled" in its picture.
+_SAMPLES = ("The pictures show sample articles of ours, which never go online. A map or a login can look different in them, because "
+            "your keys stay with you.")
 _NOT_OPENED = "We couldn't open your website at {address}, so we went by its code alone."
 _NO_ADDRESS = "We don't know the address of your website yet, so we went by its code alone."
 _SEVERAL = "There is more than one website in this code. Choose the one your articles belong to."
@@ -142,8 +144,12 @@ def _getting_ready(website: Website, job: WebsiteJob) -> _Shown:
 
 
 def _ready(website: Website, job: Optional[WebsiteJob]) -> _Shown:
-    page = next((row for row in website.on if row.kind == WebsiteChange.SETUP), None)
-    words, other = WITH_THE_FIRST if website.brings_page else _LIVE if page and page.made.get("files") else BESIDE, None
+    page = next((row for row in website.on if row.kind == WebsiteChange.SETUP and row.made.get("files")), None)
+    if not (website.brings_page or page) or website.lists_its_own:
+        words = BESIDE
+    else:
+        words = WITH_THE_FIRST if website.brings_page else _LIVE if page.imported or page.landed.get("seen_live_at") else _IN_CODE
+    other = None
     last = last_connect(website.connection)
     if last and last.state not in queue.ENDED:              # They corrected the address.
         other = busy("Opening your website")
@@ -207,7 +213,8 @@ def _about(website: Website) -> Dict[str, str]:
 
 def _found(website: Website, user, company_id) -> Dict[str, Any]:
     """Where the articles go, and how that looks: pictures, and the pages themselves to open, as they were built."""
-    connects = WebsiteJob.objects.filter(connection=website.connection, kind=WebsiteJob.CONNECT, state=WebsiteJob.DONE)
+    # One that only looked at a corrected address has none.
+    connects = WebsiteJob.objects.filter(connection=website.connection, kind=WebsiteJob.CONNECT, state=WebsiteJob.DONE, result__has_key="pictures")
     pictures, pages = connects.order_by("-created_at").values_list("result__pictures", "result__pages").first() or ((), ())
     listing = str(website.facts.get("articles_at") or "")
     names = {"": "Your home page", listing.rstrip("/"): "Your articles page"}
