@@ -140,6 +140,11 @@ Reading needs the right to read the startup, and the press needs the right to pu
 - When the articles page had to change to fit the founder's newest code, nothing is published. The job ends as `cancelled`
   with `look_again`, the new page waits in the list of changes with its pictures, and the founder looks at it and presses
   once more.
+- A founder may take an article out of their code again: on GitHub, or by going back to an earlier version where they build
+  their website. A worker sees that before it does anything else, and what came with the article is `taken_back`. The app says
+  so beside it, the articles page waits as it was, and the next press puts both in again. When it happens before the article
+  shows, the publish ends as `cancelled` with `taken_out`, instead of asking them for days to publish at their host. When they
+  go forward again the article is `live` again, and nothing is put in twice.
 - `publishing.holds(organization, article_id)` says whether an article is on the website or on its way there or out of
   there. One that is can't be deleted here before it is taken off.
 

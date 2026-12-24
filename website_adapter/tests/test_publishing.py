@@ -135,6 +135,85 @@ class Press(_Startup, TestCase):
             self.turn("done", changes=[{"id": new["id"], "state": "live", "landed": {"seen_live_at": "2026-12-23T05:02:00+00:00"}}, *map(self.live, articles)])
             self.assertEqual({each["words"] for each in (self.app.see()["articlesPage"], *self.app.see()["articles"].values())}, {""})
 
+    def test_what_they_take_out_of_their_code_before_it_shows_can_be_published_again(self):
+        """At Lovable they went back to an earlier version, while we waited for them to press Publish there."""
+        self.record(page := change("setup"))
+        self.app.press(self.one, page=page["id"])
+        there, again = self.article_change(self.one, state="live"), change("setup")
+        self.turn("needs_founder", problem="press_publish_at_host", again_in=300, changes=[{**page, "state": "live"}, there])
+        self.assertEqual(self.app.see(self.one)["state"], "needs_you")
+        later(minutes=5)
+        self.turn("cancelled", result={"taken_out": "https://github.com/ada/site/pull/1"},
+                  changes=[*({"id": row["id"], "state": "taken_back"} for row in (page, there)), again])
+        article = self.app.see(self.one)
+        self.assertEqual((article["state"], article["label"], article["words"], article["button"]["does"]), ("ready", "Not published", shown.ENDED["taken_out"], "publish"))
+        self.assertEqual(self.app.press(self.one, page=again["id"]).status_code, 202)
+        self.turn("done", changes=[{"id": again["id"], "state": "live"}, self.live(self.one)])
+        self.assertEqual(self.app.see(self.one)["state"], "live")
+
+        self.edit(self.one)                                 # And the same with a change of it, which leaves the version before there.
+        self.app.press(self.one)
+        newer = self.article_change(self.one, kind="article_edit", state="live")
+        self.turn("needs_founder", problem="press_publish_at_host", again_in=300, changes=[newer])
+        later(minutes=5)
+        self.turn("cancelled", result={"taken_out": "https://github.com/ada/site/pull/2"}, changes=[{"id": newer["id"], "state": "taken_back"}])
+        article = self.app.see(self.one)
+        self.assertEqual((article["state"], article["words"], article["button"]["text"], article["liveVersion"]), ("changed", shown.ENDED["taken_out"], "Publish changes", "v1"))
+
+    def test_what_they_take_out_of_their_code_after_it_was_live_can_be_published_again(self):
+        """They went back to an earlier version of their website, and forward again. A worker sees in their code what is there."""
+        def look(*changes):
+            queue.ask(self.website, CHECK, about=[queue.LOOK, "f" * 40], request={"look": True})
+            self.turn("done", changes=[{"id": change["id"], "state": state} if change["id"] in known else {**change, "state": state} for change, state in changes])
+
+        def shows(article, *expected):
+            now = self.app.see(article)
+            self.assertEqual((now["label"], now["words"], now["button"]["text"]), expected)
+
+        three, words = self.written.write("How to sell"), shown.ENDED["taken_out"]
+        page, one, two, again = change("setup", state="live"), self.live(self.one), self.live(self.two), change("setup")
+        known = {each["id"] for each in (page, one, two)}
+        self.record(page, one, two)
+        look((page, "taken_back"), (one, "taken_back"), (two, "taken_back"), (again, "waiting"))
+        listed = self.app.see()["articlesPage"]
+        self.assertEqual((listed["id"], listed["label"], listed["words"], listed["button"]["does"]), (again["id"], "Not published", words, "publish"))
+        shows(self.one, "Not published", words, "Publish")
+        shows(three, "Not published", "This also puts your articles page on your website.", "Publish")
+        self.assertFalse(publishing.holds(self.website.organization, str(self.one.pk)))
+
+        self.app.press(self.one, page=again["id"])
+        self.turn("cancelled", result={"look_again": True})
+        shows(self.one, "Not published", shown.ENDED["look_again"], "Publish")
+        self.app.press(self.one, page=again["id"])
+        self.turn("done", changes=[{"id": again["id"], "state": "live"}, once_more := self.live(self.one)])
+        shows(self.one, "Live", "", "View article")
+        shows(self.two, "Not published", words, "Publish")
+        look((two, "live"))
+        shows(self.two, "Live", "", "View article")
+
+        self.edit(self.one)
+        self.app.press(self.one)
+        self.turn("done", changes=[edit := self.live(self.one, kind="article_edit")])
+        known |= {edit["id"]}
+        look((edit, "taken_back"))
+        shows(self.one, "Live, without your last changes", words, "Publish changes")
+        look((edit, "live"))
+        shows(self.one, "Live", "", "View article")
+        self.record(change("removal", state="live", takes_out=[edit["id"], once_more["id"], two["id"]]))
+        for article in (self.one, self.two):
+            shows(article, "Not published", "", "Publish")          # They took these off in the app.
+
+    def test_what_we_took_back_ourselves_has_a_reason_of_its_own(self):
+        """Their host could not build it. An edit may mend that, and nobody took anything out of their code."""
+        self.record(page := change("setup"))
+        self.app.press(self.one, page=page["id"])
+        self.turn("needs_founder", problem="site_does_not_build", changes=[
+            {**page, "state": "taken_back"}, self.article_change(self.one, state="taken_back"), change("setup")])
+        self.assertIn("doesn't build", self.app.see(self.one)["words"])
+        self.edit(self.one)
+        now = self.app.see()
+        self.assertEqual((now["articles"][str(self.one.pk)]["words"], now["articlesPage"]["words"]), ("This also puts your articles page on your website.", ""))
+
     def edited_meanwhile(self, app, page):
         body = {"company_id": str(self.company.pk), "articlesPage": page, "articles": [{"id": str(self.one.pk), "version": "v0"}]}
         return app.http.post("/api/v1/my-startup/publishing/", body, format="json")
@@ -478,7 +557,7 @@ class Afterwards(_Startup, TestCase):
             self.turn("cancelled", result={how: True})
             self.assertEqual((self.app.see(self.one)["state"], self.app.see(self.one)["words"]), ("ready", words))
             staff, letters = self.told()
-        self.assertEqual((staff, letters), ([], ["Your article isn't on your website yet"] * 2))
+        self.assertEqual((staff, letters), ([], ["Your article isn't on your website yet"] * len(shown.ENDED)))
         self.record(page := change("setup"))
         self.app.press(page=page["id"])
         self.turn("needs_founder", problem="host_refused")
