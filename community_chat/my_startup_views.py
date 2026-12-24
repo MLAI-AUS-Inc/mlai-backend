@@ -44,6 +44,7 @@ MEMBER_ACCESS = {
     ('founder_articles.views', 'ArticleCopyView'): {'GET': 'read', 'HEAD': 'read'},
     ('founder_articles.views', 'ArticlePageActionView'): {'POST': 'write_articles'},
     ('founder_articles.views', 'ArticlePrepareView'): {'POST': 'write_articles'},
+    ('founder_articles.views', 'ArticleBuiltView'): {'GET': 'read', 'HEAD': 'read', 'POST': 'write_articles'},
     ('content_factory.publish_reviewed_draft_views', 'PublishReviewedDraftView'): {'POST': 'publish'},
     ('website_adapter.founder_views', 'PublishingView'): {'GET': 'read', 'HEAD': 'read', 'POST': 'publish'},
     ('website_adapter.founder_views', 'WebsiteView'): {'GET': 'read', 'HEAD': 'read'},

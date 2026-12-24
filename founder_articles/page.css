@@ -1,16 +1,17 @@
-/* Only what shows that the words can be changed. Everything else on the page is the website's own. */
+/* Only what shows that the words can be changed. Everything else on the page is the website's own. The blue of the outlines
+ * can be seen on a white website and on a black one. */
 html body [data-at],html body [data-part]{-webkit-user-select:text!important;user-select:text!important}
 html body [data-at]{cursor:text!important;outline:2px solid transparent;outline-offset:4px;border-radius:2px;transition:outline-color .12s;pointer-events:auto!important}
-html body [data-at]:hover{outline-color:rgba(54,55,220,.28)}
-html body [data-at]:focus{outline-color:#3637dc}
+html body [data-at]:hover{outline-color:rgba(99,100,241,.45)}
+html body [data-at]:focus{outline-color:#6364f1}
 html body [data-at]:empty::before{content:attr(data-hint);opacity:.45;pointer-events:none}
 html body a[data-at],html body [data-at] a{cursor:text!important}
 html body [data-part][data-kind=picture] img,html body [data-part=main-picture] img,html body img[data-part=main-picture]{cursor:pointer!important;pointer-events:auto!important}
-html body [data-chosen]{outline:3px solid #3637dc!important;outline-offset:4px}
+html body [data-chosen]{outline:3px solid #6364f1!important;outline-offset:4px}
 html body [data-note]{text-decoration:underline wavy #b45309 1px;text-underline-offset:.25em}
 html body img[data-note],html body [data-kind=picture][data-note] img,html body [data-part=main-picture][data-note] img{outline:2px dashed #b45309;outline-offset:-2px}
 html body [data-working]{opacity:.45;transition:opacity .3s}
-html body [data-mlai-coming]{display:block!important;margin:1.5rem 0;padding:3.5rem 1rem;border:2px dashed rgba(54,55,220,.45);border-radius:4px;text-align:center;font:500 1rem/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:inherit;opacity:.8}
+html body [data-mlai-coming]{display:block!important;margin:1.5rem 0;padding:3.5rem 1rem;border:2px dashed rgba(99,100,241,.6);border-radius:4px;text-align:center;font:500 1rem/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:inherit;opacity:.8}
 html body [data-new]{animation:mlai-new 1.6s ease-out}
 @keyframes mlai-new{0%{background-color:rgba(254,252,34,.65)}100%{background-color:transparent}}
 @media (prefers-reduced-motion:reduce){html body [data-at],html body [data-new],html body [data-working]{transition:none;animation:none}}

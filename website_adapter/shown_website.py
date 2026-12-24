@@ -9,6 +9,7 @@ from datetime import timedelta
 from typing import Any, Dict, List, NamedTuple, Optional
 from urllib.parse import urlsplit
 
+from django.apps import apps
 from django.utils import timezone
 
 from content_factory.models import OrganizationContentConfig
@@ -22,6 +23,7 @@ from .models import WebsiteChange, WebsiteJob
 from .publishing import Website, connection_of
 from .shown import Button, busy, button, leads, on_its_way
 from .state import CANNOT, GETTING_READY, LEAVING, NEEDS_YOU, NOT_CONNECTED, READY, WE_ARE_ON_IT, last_connect
+from .trying import place_of
 from .words import BESIDE, CHOOSE, HOSTS, RECONNECT, WITH_THE_FIRST
 
 _TITLES = {NOT_CONNECTED: "Connect your website", GETTING_READY: "We are getting your website ready", READY: "Your website is ready for articles",
@@ -60,7 +62,7 @@ class _Shown(NamedTuple):
     title: str = ""                     # When it isn't the one of the state.
 
 
-def read(organization, user, *, may: bool) -> Dict[str, Any]:
+def read(organization, user, *, may: bool, company_id="") -> Dict[str, Any]:
     """``newPath`` is no while the older code takes articles off this website, which only the older screens show. ``may`` is
     whether this person may change anything about it, and ``canStartOver`` whether another repository, another folder or a
     wish is still possible."""
@@ -80,7 +82,7 @@ def read(organization, user, *, may: bool) -> Dict[str, Any]:
         first, other = (each if each and (each["busy"] or each["does"] == "articles") else None for each in (shown.button, shown.other))
         shown = shown._replace(words=_NOT_YOURS if state in (NOT_CONNECTED, NEEDS_YOU, CANNOT) else shown.words, button=first, other=other)
     there = connection is not None and connection.state != WebsiteConnection.State.DISCONNECTED
-    found = _found(website) if state == READY else None
+    found = _found(website, user, company_id) if state == READY else None
     words = f"{shown.words} {_SAMPLES}" if found and found["pictures"] else shown.words
     return {"newPath": True, "state": state, "title": shown.title or _TITLES[state], "words": words, "button": shown.button, "other": shown.other,
             "choices": _choices(job) if may and state == NEEDS_YOU else [], "website": _about(website) if there else None,
@@ -209,15 +211,25 @@ def _about(website: Website) -> Dict[str, str]:
             "folder": connection.app_root or str(seen.get("folder") or ""), "host": HOSTS.get(website.host, "")}
 
 
-def _found(website: Website) -> Dict[str, Any]:
-    """Where the articles go, and pictures of how that looks."""
+def _found(website: Website, user, company_id) -> Dict[str, Any]:
+    """Where the articles go, and how that looks: pictures, and the pages themselves to open, as they were built."""
     # One that only looked at a corrected address has none.
     connects = WebsiteJob.objects.filter(connection=website.connection, kind=WebsiteJob.CONNECT, state=WebsiteJob.DONE, result__has_key="pictures")
-    pictures = connects.order_by("-created_at").values_list("result__pictures", flat=True).first() or ()
+    pictures, pages = connects.order_by("-created_at").values_list("result__pictures", "result__pages").first() or ((), ())
     listing = str(website.facts.get("articles_at") or "")
     names = {"": "Your home page", listing.rstrip("/"): "Your articles page"}
     return {"articlesAt": f"{_short(website.site)}/{listing.strip('/')}".rstrip("/") if website.site else listing,
-            "pictures": [{**each, "text": names.get(each["page"].rstrip("/"), "How an article looks")} for each in files.shown(pictures)]}
+            "pictures": [{**each, "text": names.get(each["page"].rstrip("/"), "How an article looks")} for each in files.shown(pictures or ())],
+            "pages": _to_open(website, pages or (), user, company_id)}
+
+
+def _to_open(website: Website, pages, user, company_id) -> List[Dict[str, Any]]:
+    """The app that shows an article shows these as well. Without it, or on a bad day, there are the pictures."""
+    if not (pages and company_id and apps.is_installed("founder_articles")):
+        return []
+    from founder_articles import built
+
+    return built.links(pages, place_of(website), user=user, company_id=company_id)
 
 
 def _short(address: str) -> str:

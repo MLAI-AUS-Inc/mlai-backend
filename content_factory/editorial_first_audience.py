@@ -23,7 +23,7 @@ from rest_framework.response import Response
 from .editorial_catalog import OFFER_PAGE_CHECKS_KEY, article_brief_for_catalog, catalog_payload, review_payload
 from .models import OrganizationContentConfig
 from .offer_page_checks import offer_page_check_payload
-from .startup_words import readers
+from .startup_words import lower_first, people, readers
 
 logger = logging.getLogger(__name__)
 
@@ -111,10 +111,7 @@ def market_of(context) -> str:
 
 def _reader_task(description: str) -> str:
     """Deterministic, non-empty reader task: 'Understand <description>'."""
-    text = description.rstrip(" .")
-    if text[:1].isupper() and text[1:2].islower():
-        text = text[:1].lower() + text[1:]
-    return f"Understand {text}"
+    return f"Understand {lower_first(description.rstrip(' .'))}"
 
 
 def _default_name(description: str) -> str:
@@ -142,7 +139,9 @@ def _parse(data):
     description = data.get("description")
     if not isinstance(description, str) or not DESCRIPTION_MIN <= len(description.strip()) <= DESCRIPTION_MAX:
         return None, "Describe your typical customer in a short sentence."
-    description = " ".join(description.split())
+    description = " ".join(people(description).split())
+    if len(description) < DESCRIPTION_MIN:
+        return None, "Describe your typical customer in a short sentence."
     name = data.get("name")
     if name is not None and (not isinstance(name, str) or len(name.strip()) > NAME_MAX):
         return None, "Use a customer profile name of up to 80 characters."

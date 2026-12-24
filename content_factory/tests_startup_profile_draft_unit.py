@@ -13,6 +13,8 @@ from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from content_factory.startup_words import people
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -128,6 +130,7 @@ class StartupProfileDraftUnitTests(unittest.TestCase):
             "_get_config": Mock(return_value=self.config),
             "_active_startup_autofill_run_for_domain": Mock(return_value=None),
             "_camel_list": lambda value: list(value or []),
+            "people": people,
             "CONTENT_FACTORY_REQUEST_SOURCE": "founder_tools",
             "_mark_roo_points_gate_authorized": Mock(),
             "_record_free_setup_research": Mock(),

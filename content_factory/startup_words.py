@@ -95,6 +95,9 @@ _CLAUSES = "that which who so while where because when".split()
 _JOINT = re.compile(rf"(?:[,;]|\s+(?:{'|'.join(_CLAUSES)}|with|without|by|using|across|and|plus|including))\s+", re.IGNORECASE)
 _ANOTHER_THOUGHT = re.compile(r"(?:[,;]\s+(?:and|but|or)?|\s+(?:and|but))\s*(?=(?:[\w'’-]+\s+){1,3}(?:is|are|was|were|can|will|has|have)\b)", re.IGNORECASE)
 _WAY_TO = re.compile(r"^(?:the|a|an)\s+(?:[\w#'-]+\s+){0,2}way\s+to\s+(?P<rest>.+)$", re.IGNORECASE)
+# The words of the form that overviews of startups are written on, and a name in a list there: "- **Locum doctors:** …".
+_FORM = re.compile(r"^.{0,40}?\buse this company as the \W?home base\W? in articles for readers such as\s*:?\s*", re.IGNORECASE)
+_LISTED = re.compile(r"(?:^|\s)(?:[-*•]|\d+[.)])\s+\*\*([^*]+)\*\*")
 
 
 # The marks of a layout, and where a point of a list begins. A list is often saved as one long line.
@@ -329,6 +332,25 @@ def _of_them(text) -> str:
     text = re.sub(r"\byour\b", "their", text)
     text = re.sub(r"\b(for|to|with|by|of|from|about|around|near) you\b|\byou$", lambda each: f"{each.group(1) or ''} them".strip(), text)
     return re.sub(r"\byou\b", "they", text)
+
+
+def people(text) -> str:
+    """Whom a startup is for, as its profile says it, in plain words.
+
+    Profiles are often filled in from an overview that is Markdown on a form. A founder then read "Use this company
+    as the "home base" in articles for readers such as: - **Locum doctors:**" as the name of their customer. The
+    names in such a list are the people. What a founder wrote stays as it is.
+    """
+    words = " ".join(str(text or "").split())
+    plain = _FORM.sub("", words)
+    if plain == words and "**" not in words:
+        return str(text or "").strip()
+    names = [name.strip(" .,;:") for name in _LISTED.findall(plain)]
+    if not names or not _LISTED.match(plain):
+        plain = re.sub(r"^(?:[-*•]|\d+[.)])\s+", "", plain.replace("**", "")).strip(" :")
+        return "" if plain.startswith("[") else plain
+    names = list(dict.fromkeys([names[0], *map(lower_first, names[1:])]))
+    return "" if names[0].startswith("[") else " and ".join(filter(None, (", ".join(names[:-1]), names[-1])))
 
 
 def audience(text, name="") -> str:

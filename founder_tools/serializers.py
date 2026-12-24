@@ -5,6 +5,7 @@ from .models import VibeRaisingCompany, VibeRaisingProfile
 from .profile_fields import company_avatar_url, profile_details, validate_profile_fields, visible_companies
 from .read_together import ReadTogether, with_no_other_claim
 from .services import ensure_company_organization, normalize_company_domain, normalize_company_linkedin_url
+from content_factory.startup_words import people
 from vibe_raising.serializer_fields import AudienceVisibilityField
 
 
@@ -349,7 +350,7 @@ def _serialize_startup_profile(organization, strategy=None):
         "organizationKind": getattr(profile, "organization_kind", ""),
         "shortDescription": getattr(profile, "short_description", ""),
         "problemSolved": getattr(profile, "problem_solved", ""),
-        "targetAudience": getattr(profile, "target_audience", ""),
+        "targetAudience": people(getattr(profile, "target_audience", "")),
         "notes": profile.notes,
         "companyAliases": list(profile.company_aliases or []),
         "domainAliases": list(profile.domain_aliases or []),

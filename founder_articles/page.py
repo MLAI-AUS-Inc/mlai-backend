@@ -247,9 +247,9 @@ def fresh_parts(document: Mapping, look: Look) -> Dict[str, str]:
 
 def page(document: Mapping, *, look: Look, state: Mapping, nonce: str) -> str:
     """The whole page. ``state`` is what the script starts from."""
-    start = {**state, "notes": current_notes(document), "fresh": fresh_parts(document, look), "details": details(document),
+    start = {**state, "look": look.name, "notes": current_notes(document), "fresh": fresh_parts(document, look), "details": details(document),
              "around": around(document)}
-    ours = (f'<style nonce="{nonce}">{_ours("page.css")}</style>'
+    ours = (f'<style id="mlai-style" nonce="{nonce}">{_ours("page.css")}</style>'
             f'<script type="application/json" id="mlai-start" nonce="{nonce}">{_data(start)}</script>'
             f'<script nonce="{nonce}">{_ours("page.js")}</script>')
     shell = _shell(document, look)
@@ -279,6 +279,11 @@ def _described(document: Mapping, key: str) -> Dict[str, Any]:
     return {"alt": picture["alt"], "caption": picture["caption"], "asked": picture["asked"], "made": bool(picture["url"])}
 
 
+def redrawn(document: Mapping, look: Look) -> Dict[str, Any]:
+    """The same page in another look, for one that is open. Its script goes on, and puts this in the place of what it shows."""
+    return {"look": look.name, "page": _shell(document, look), "fresh": fresh_parts(document, look)}
+
+
 def changed_parts(document: Mapping, touched: Iterable[str], look: Look) -> Dict[str, Any]:
     """The parts a change touched, drawn again. ``None`` stands for a part that is gone."""
     result: Dict[str, Any] = {}
@@ -294,7 +299,7 @@ def changed_parts(document: Mapping, touched: Iterable[str], look: Look) -> Dict
 def answer(document: Mapping, *, state: Mapping, look: Look, touched: Iterable[str] = (), whole: bool = False) -> Dict[str, Any]:
     """What the page needs after a change: the parts that changed, or the whole body."""
     touched = set(touched)
-    result = {**state, "details": details(document), "notes": current_notes(document), "around": around(document)}
+    result = {**state, "look": look.name, "details": details(document), "notes": current_notes(document), "around": around(document)}
     if look.of_website and "<!--mlai:if contents-->" in look.page:
         result["contents"] = _drawn(document, look)[1]
     if whole:

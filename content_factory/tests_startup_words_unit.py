@@ -154,3 +154,30 @@ class SentenceTests(SimpleTestCase):
     def test_a_full_stop_in_a_name_ends_nothing(self):
         self.assertEqual(words.sentences("Cafe in St. Kilda. Open all day, e.g. for lunch."),
                          ["Cafe in St. Kilda", "Open all day, e.g. for lunch"])
+
+
+class PeopleTests(SimpleTestCase):
+    FORM = 'Use this company as the "home base" in articles for readers such as:'
+
+    def test_the_words_of_our_own_form_are_never_somebodys_customer(self):
+        for text, people in {
+            f"{self.FORM} - **Australian locum doctors:**": "Australian locum doctors",
+            f"{self.FORM}\n\n- **Australian locum doctors:** Doctors who want flexible shifts.\n- **Practice managers:** They fill gaps.":
+                "Australian locum doctors and practice managers",
+            f"{self.FORM} - **Clinics:** a - **GPs** b - **Hospital teams:** c - **Pract": "Clinics, GPs and hospital teams",
+            f"Primary audience {self.FORM} busy clinic owners": "busy clinic owners",
+            self.FORM: "",
+            f"{self.FORM} - **[Persona 1]:** [Brief description]": "",
+            f"{self.FORM} **Locum doctors:**": "Locum doctors",
+            "1. **Clinics** want **quick** help 2. **Trainers**": "Clinics and trainers",
+            "**Parents** who plan a **party** at home": "Parents who plan a party at home",
+            "Parents who plan a **party** at home": "Parents who plan a party at home",
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(words.people(text), people)
+
+    def test_what_a_founder_wrote_stays_as_it_is(self):
+        for text in ("", "Parents - mostly mums", "- Cafes\n- Bars", "2 to 5 person teams * with a budget", "People who use this company as a home"):
+            with self.subTest(text=text):
+                self.assertEqual(words.people(text), text)
+        self.assertEqual(words.people(None), "")

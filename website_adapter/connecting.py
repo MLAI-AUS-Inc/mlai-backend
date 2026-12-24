@@ -80,7 +80,7 @@ def _bring_over(connection, user) -> None:
     finds them first."""
     config = OrganizationContentConfig.objects.get(website_connection=connection)
     daily = config.daily_discovery_enabled
-    transition_connection(config, action="reconnect", expected=contract_for(connection), verified_reconnect=True, keep_drafts=True)
+    transition_connection(config, action="reconnect", expected=contract_for(connection), verified_reconnect=True)
     OrganizationContentConfig.objects.filter(pk=config.pk).update(daily_discovery_enabled=daily)
     connection.refresh_from_db()
     begin(connection, user)

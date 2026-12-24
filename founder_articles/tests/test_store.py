@@ -1,6 +1,8 @@
 """Keeping, changing and opening articles, on a real database."""
 from base64 import b64encode
 from datetime import timedelta
+from functools import partial
+import gzip
 from io import BytesIO
 import json
 import random
@@ -17,11 +19,12 @@ from content_factory.website_models import WebsiteConnection
 from founder_articles import asked, lease, own_picture, publishing, runs, store, website
 from founder_articles.edits import changed
 from founder_articles.models import Article, ArticleEdit
-from founder_articles.tests.sample import MISSING, STORE, article, part, without_pictures
+from founder_articles.tests.sample import MISSING, STORE, article, covered, part, without_pictures
+from founder_articles.tests.test_page import site
 from founder_articles.writer import Answer
 from PIL import Image, ImageDraw
 from roo.permissions import InsufficientBalanceError
-from website_adapter.models import WebsiteChange, WebsiteSetup
+from website_adapter.models import WebsiteChange, WebsiteJob, WebsiteSetup
 from workflow_runs.models import ContentFactoryRun
 
 
@@ -81,6 +84,23 @@ class SavingTests(_WithArticle):
         self.assertEqual(ArticleEdit.objects.count(), 1)
         self.assertIn("Mine.", second.data["parts"]["intro"])
 
+    def test_a_change_beside_an_e_mail_address_never_saves_a_cover_of_it(self):
+        """On a real website a paragraph lost its address that way, and a dead link took its place."""
+        us = "ada@trees.example"
+        places = {("intro", "text"): f"Write to {us}. ", ("why", "text"): f"Ask {us} ", ("points", "items.1"): f"Or {us} ", ("sizes", "rows.0.1"): f"{us} ",
+                  ("often", "items.0"): f'<a href="mailto:{us}">Ada</a> knows. ', ("often", "question"): f"May I write to {us}? ",
+                  ("code", "text"): f"to {us} ", ("book", "text"): f"Write to {us} ", ("shade", "caption"): f"By {us} "}
+        parts = {"shade": "map"}
+        commands = [{"do": "words", "part": parts.get(name, name), "at": at, "html": covered(html) + "And more."} for (name, at), html in places.items()]
+        saved = self.ask("edits", number=0, press=press(), commands=commands)
+        self.assertEqual(saved.status_code, 200, saved.data)
+        self.article.refresh_from_db()
+        kept = json.dumps(self.article.document)
+        self.assertEqual((kept.count(us), kept.count("And more.")), (len(places), len(places)), kept)
+        self.assertNotIn("protect", kept)
+        self.assertEqual(part(self.article.document, "often")["items"][0], f"[Ada](mailto:{us}) knows. And more.")
+        self.assertIn(us, saved.data["parts"]["intro"], "and the page that sent it gets the address back")
+
     def test_two_people_on_different_parts_both_count_and_on_the_same_part_the_second_is_told(self):
         self.assertEqual(self.words("Theirs.").status_code, 200)
         self.assertEqual(self.words("Mine", part_id="why").status_code, 200)
@@ -136,7 +156,11 @@ class OpeningTests(_WithArticle):
         self.assertIn("Councils plant <strong>thousands</strong>", html)
         self.assertIn(described["page"]["key"], html)
         self.assertIn("sandbox allow-scripts", opened["Content-Security-Policy"])
-        self.assertEqual((opened["Cache-Control"], opened["Referrer-Policy"]), ("private, no-store", "no-referrer"))
+        self.assertEqual((opened["Cache-Control"], opened["Referrer-Policy"]), ("private, no-store, no-transform", "no-referrer"))
+        self.assertNotIn("Content-Encoding", opened)
+        packed = APIClient().get(address, HTTP_ACCEPT_ENCODING="gzip, br")
+        self.assertEqual(packed["Content-Encoding"], "gzip", "nobody packs it on the way, when nobody may change it")
+        self.assertIn("Councils plant <strong>thousands</strong>", gzip.decompress(packed.content).decode())
         self.assertNotIn("X-Frame-Options", opened)
         with mock.patch.object(lease, "LIFETIME", -1):
             self.assertEqual(APIClient().get(address).status_code, 410)
@@ -180,6 +204,8 @@ class OpeningTests(_WithArticle):
             self.assertEqual(self.words("Still saved.").status_code, 200)
             prepared = self.client_.post(self.url("/prepare"), {}, format="json")
             self.assertEqual((prepared.status_code, prepared.data["check"]), (200, None))
+            latest = self.ask("latest", number=1, look="of-the-day-before", dress=True)
+            self.assertEqual((latest.status_code, latest.data["renewing"], "page" in latest.data), (200, False, False), "it stays as it is")
 
     def test_a_marked_sentence_waits_for_the_founder_and_nothing_else_does(self):
         self.assertIn("One place", publishing.not_ready(self.article))
@@ -230,6 +256,80 @@ class OpeningTests(_WithArticle):
                          (str(self.article.pk), self.run_.run_id, "How to pick a street tree", STORE + "hero.webp"))
         Article.objects.filter(pk=self.article.pk).update(document=without_pictures())
         self.assertEqual(publishing.listed(self.organization)[0]["picture"], "", "the main picture could not be made")
+
+
+class AnotherDesignTests(_WithArticle):
+    """The founder changes how their website looks, and an article shows in it a little later, also one that is open."""
+
+    def setUp(self):
+        super().setUp()
+        self.connection = WebsiteConnection.objects.create(organization=self.organization, repository_id=42, github_repo="ada/site", installation_id="123",
+                                                           branch="main", site_url="https://example.test")
+        OrganizationContentConfig.objects.update_or_create(organization=self.organization, defaults={"website_connection": self.connection})
+        WebsiteSetup.objects.create(connection=self.connection, method_version=1)
+        self.has("before")
+
+    def has(self, design):
+        """A worker brings how the website looks now."""
+        setup = WebsiteSetup.objects.get()
+        setup.look = site(f'<html><body class="{design}"><h1>%%MLAI:TITLE%%</h1>%%MLAI:BODY%%</body></html>') if design else None
+        setup.save()
+        WebsiteJob.objects.update(state=WebsiteJob.DONE)
+
+    def opened(self):
+        html = APIClient().get(self.client_.get(self.url()).data["page"]["url"]).content.decode()
+        return json.loads(html.split('id="mlai-start"', 1)[1].split(">", 1)[1].split("</script>", 1)[0])
+
+    def test_an_open_article_gets_the_new_design_and_keeps_its_words(self):
+        start = self.opened()
+        self.assertEqual((start["renewing"], [job.about for job in WebsiteJob.objects.all()]), (True, [["preview"]]))
+        self.words("Mine.")
+        waits = self.ask("latest", number=1, look=start["look"], dress=True).data
+        self.assertEqual((waits["renewing"], waits["look"], "page" in waits, "body" in waits), (True, start["look"], False, False))
+        self.has("after")
+        told = self.words("Mine as well.", number=1, part_id="why").data
+        self.assertNotIn(told["look"], ("", start["look"]), "every answer names the design that its parts are drawn in")
+        busy = self.ask("latest", number=1, look=start["look"], dress=False).data
+        self.assertEqual((busy["renewing"], busy["look"], "page" in busy, "body" in busy), (False, told["look"], False, True), "someone is typing there")
+        new = self.ask("latest", number=1, look=start["look"], dress=True).data
+        self.assertEqual((new["renewing"], new["look"], new["number"], "body" in new), (False, told["look"], 2, False))
+        for words in ('<body class="after">', "Mine.", "Mine as well."):
+            self.assertIn(words, new["page"])
+        self.assertNotIn("page", self.ask("latest", number=2, look=new["look"], dress=True).data)
+        self.assertEqual(self.opened()["look"], new["look"])
+
+    def test_a_plain_page_gets_their_design_once_the_website_is_ready(self):
+        """They write while the website is being prepared. What the app says above the page keeps up with it."""
+        self.has("")
+        WebsiteSetup.objects.update(method_version=0)
+        connecting = WebsiteJob.objects.create(connection=self.connection, kind=WebsiteJob.CONNECT)
+        start = self.opened()
+        self.assertEqual((start["renewing"], start["look"]), (True, ""))
+        latest = partial(self.ask, "latest", number=0, look="", dress=True)
+        waits = latest().data
+        self.assertEqual((waits["renewing"], waits["notice"], "page" in waits), (True, website.PLAIN_PAGE["getting_ready"], False))
+        WebsiteJob.objects.filter(pk=connecting.pk).update(state=WebsiteJob.NEEDS_FOUNDER, problem="no_public_site")
+        stuck = latest().data
+        self.assertEqual((stuck["renewing"], stuck["notice"], "page" in stuck), (False, website.PLAIN_ELSE, False), "nobody knows for how long")
+        WebsiteSetup.objects.update(method_version=1)
+        self.has("theirs")
+        ready = latest().data
+        self.assertEqual((ready["notice"], ready["look"] == self.opened()["look"], "body" in ready), ("", True, False))
+        self.assertIn('<body class="theirs">', ready["page"])
+        older = self.ask("latest", number=0).data
+        self.assertEqual([name for name in ("page", "renewing", "notice") if name in older], [], "an app that can't take back what it says")
+
+    def test_nothing_is_drawn_in_another_design_that_nobody_can_put_on(self):
+        """An older page names no design, and one that shows the website's never falls back to the plain page."""
+        start = self.opened()
+        self.has("after")
+        older = self.ask("latest", number=0).data
+        self.assertEqual(("page" in older, "renewing" in older), (False, False))
+        self.has("")
+        gone = self.ask("latest", number=0, look=start["look"], dress=True).data
+        self.assertEqual(("page" in gone, gone["look"]), (False, ""))
+        for unknown in (None, 7, ["x"]):
+            self.assertNotIn("page", self.ask("latest", number=0, look=unknown, dress=True).data)
 
 
 class AskedTests(_WithArticle):

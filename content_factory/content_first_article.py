@@ -54,6 +54,7 @@ DETAIL_INVALID_AUDIENCE = "Describe your customer in a short sentence."
 DETAIL_INVALID_PROFILE = "Check your startup's name and one-line description."
 DETAIL_SWITCH_UNAVAILABLE = "You can't switch topics right now."
 DETAIL_OWNER_ONLY = "Only the startup owner can do this."
+DETAIL_CUSTOMER_BY_OWNER = "Only the startup owner can add a customer. Choose one of the saved customers."
 DETAIL_WEBSITE_NOT_CONNECTED = ("Connect your website on GitHub and set up your articles page first. "
                                 "Your first article is on us once it's connected.")
 
@@ -133,7 +134,7 @@ def profile_facts(company, organization, config) -> dict:
     return {
         "name": _clean(getattr(company, "name", "") or getattr(organization, "name", ""), NAME_MAX),
         "oneLiner": _clean(getattr(profile, "short_description", ""), ONE_LINER_MAX) or None,
-        "targetAudience": _clean(startup_words.readers(getattr(profile, "target_audience", "")), AUDIENCE_MAX) or None,
+        "targetAudience": _clean(startup_words.people(getattr(profile, "target_audience", "")), AUDIENCE_MAX) or None,
         "logoUrl": _https(getattr(company, "avatar_url", None)),
         "authorName": _author_name(config) if config is not None else None,
     }
@@ -156,7 +157,7 @@ def own_words(organization, config=None) -> dict:
         "name": real_name(getattr(config, "brand_name", ""), domain) or real_name(organization.name, domain),
         "description": description,
         "problem_solved": _clean(profile.problem_solved, OWN_WORDS_MAX),
-        "target_audience": _clean(profile.target_audience, OWN_WORDS_MAX),
+        "target_audience": _clean(startup_words.people(profile.target_audience), OWN_WORDS_MAX),
     }
 
 
@@ -718,6 +719,13 @@ def _approve_with_offer(context, user, config, audience, cta, *, country, topic_
     return brief
 
 
+def _customer_refused(response):
+    """Why a customer was not saved: this person may not save one, or the description is of no use."""
+    if response.status_code in (403, 404):
+        return FirstArticleRefusal(403, DETAIL_CUSTOMER_BY_OWNER, "owner_only")
+    return FirstArticleRefusal(400, DETAIL_INVALID_AUDIENCE, "invalid_audience")
+
+
 def _approve_without_offer(context, user, config, audience, *, country):
     """P0 IF-08: approve the audience at press time and return its brief, or raise.
 
@@ -747,7 +755,7 @@ def _approve_without_offer(context, user, config, audience, *, country):
             "name": _clean(audience.get("name"), 80) or None,
             "expected_editorial_catalog_version": current["editorial_catalog_version"]})
         if response.status_code not in (200, 201):
-            raise FirstArticleRefusal(400, DETAIL_INVALID_AUDIENCE, "invalid_audience")
+            raise _customer_refused(response)
         brief = _mapping(response.data).get("editorial_brief")
         if not brief:
             raise FirstArticleRefusal(400, DETAIL_INVALID_AUDIENCE, "invalid_audience")
@@ -765,7 +773,7 @@ def _approve_without_offer(context, user, config, audience, *, country):
              "activate_entries": activate},
             owner_context=context, owner_user_id=user.pk)
         if response.status_code != 200:
-            raise FirstArticleRefusal(400, DETAIL_INVALID_AUDIENCE, "invalid_audience")
+            raise _customer_refused(response)
         config.refresh_from_db()
         current = _catalog(config) or current
     item = next((entry for entry in current["audience_options"] if entry["id"] == target_id), None)
@@ -775,6 +783,36 @@ def _approve_without_offer(context, user, config, audience, *, country):
     if not brief:
         raise FirstArticleRefusal(400, DETAIL_INVALID_AUDIENCE, "invalid_audience")
     return brief
+
+
+def with_described_customer(context, user, config, data) -> dict:
+    """The request for an article, with a brief for the customer whom the founder described in it.
+
+    A press on "Write an article" approves that customer, so both come in one request. The apps used to save the customer
+    first and to ask for the article after it: who closed the page in between had a customer and no article, and nothing
+    said so. A request without a description, or with a brief of its own, stays as it is.
+    """
+    from .editorial_default_brief import has_brief, startup_country_and_name
+    from .startup_words import people
+    wanted = data.get("firstAudience", data.get("first_audience"))
+    if wanted is None or has_brief(data):
+        return data
+    description = people(wanted.get("description")) if isinstance(wanted, dict) and isinstance(wanted.get("description"), str) else ""
+    description = _text_field({"description": description}, "description", AUDIENCE_MIN, AUDIENCE_MAX, reason="invalid_audience",
+                              detail=DETAIL_INVALID_AUDIENCE)
+    if not description:
+        raise FirstArticleRefusal(400, DETAIL_INVALID_AUDIENCE, "invalid_audience")
+    country, _name = startup_country_and_name(context)
+    for last in (False, True):
+        config.refresh_from_db(fields=["pillar_strategy"])
+        audience = _resolve_audience({"audienceId": None, "audienceDescription": description}, None, config)
+        try:
+            brief = _approve_without_offer(context, user, config, audience, country=country)
+        except FirstArticleRefusal as refusal:
+            if last or refusal.reason != "invalid_audience":
+                raise
+            continue  # Somebody else changed the customers at the same moment. Once more, with what they are now.
+        return {**{key: value for key, value in data.items() if key not in ("firstAudience", "first_audience")}, "editorial_brief": brief}
 
 
 def _with_existing_posts(brief, config) -> dict:

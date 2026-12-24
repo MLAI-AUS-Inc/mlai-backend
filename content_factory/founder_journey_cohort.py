@@ -442,6 +442,15 @@ def _profile_companies(user):
                 .select_related("organization"))
 
 
+def _open_to(user):
+    """Every startup ``user`` can open: the ones they made, the shared ones, and those whose founder invited them."""
+    from founder_tools.membership import companies_for_user
+    from founder_tools.models import VibeRaisingCompany
+    from founder_tools.startup_team import member_company_ids
+    return [*companies_for_user(user).filter(organization__isnull=False),
+            *VibeRaisingCompany.objects.filter(pk__in=member_company_ids(user), organization__isnull=False).select_related("organization")]
+
+
 def _configs_by_org(companies):
     """Each startup's config with nothing but its strategy: the rest of a row can be very long."""
     from .models import OrganizationContentConfig
@@ -452,12 +461,12 @@ def _configs_by_org(companies):
 def account_payload(user):
     """The founder profile's ``founderJourney`` object, or None when V2 is off.
 
-    ``companies`` lists every new-journey company of this account; a company
-    absent from it is legacy.
+    ``companies`` lists every new-journey company this account can open, a
+    team member's too; a company absent from it is legacy.
     """
     if not v2_enabled():
         return None
-    companies = _profile_companies(user)
+    companies = _open_to(user)
     configs = _configs_by_org(companies)
     admitted = {str(company.pk): NEW_JOURNEY for company in companies
         if cohort(company.organization, configs.get(company.organization_id, _EmptyConfig)) == NEW_JOURNEY}

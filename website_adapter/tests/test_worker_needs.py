@@ -1,6 +1,7 @@
 """What a worker asks for besides work: a key to the founder's repository, and a place for pictures."""
 import base64
 from datetime import timedelta
+import gzip
 from unittest.mock import Mock, patch
 
 from django.core.cache import cache
@@ -78,7 +79,7 @@ class Keys(TestCase):
             for github in (GitHub(installation=trouble), GitHub(key=trouble)):
                 self.assertEqual(self.ask(github).status_code, 503)
 
-    def test_a_picture_is_kept_in_private(self):
+    def test_a_picture_and_a_page_are_kept_in_private(self):
         queue.ask(website(founder()), "check", about=("article-1:v1",))
         job, bucket = self.worker.claim(), Mock()
         with patch("core.firebase_utils.get_storage_bucket", return_value=bucket):
@@ -89,6 +90,20 @@ class Keys(TestCase):
         self.assertEqual(said.json(), {"name": "after-1", "address": address})
         bucket.blob.assert_called_once_with(address)
         bucket.blob().upload_from_string.assert_called_once_with(b"\xff\xd8picture", content_type="image/jpeg")
+
+        page = gzip.compress(b"<!doctype html><p>Ada\xe2\x80\x99s blog</p>")
+        with patch("core.firebase_utils.get_storage_bucket", return_value=bucket):
+            said = self.worker.post(f"{job['id']}/files/", name="article-phone", page=base64.b64encode(page).decode())
+            for wrong in (b"<p>not packed</p>", gzip.compress(b"\xff\xd8"), gzip.compress(b"{}"), page[:-9], gzip.compress(b"<" + bytes(files.MOST_OPEN))):
+                self.assertEqual(self.worker.post(f"{job['id']}/files/", name="a", page=base64.b64encode(wrong).decode()).status_code, 400)
+        kept = address.replace("after-1.jpg", "article-phone.html.gz")
+        self.assertEqual(said.json(), {"name": "article-phone", "address": kept})
+        bucket.blob().upload_from_string.assert_called_with(page, content_type="application/gzip")
+        with patch("core.firebase_utils.download_storage_object_bytes", return_value=page):
+            self.assertEqual(files.page_at(kept), "<!doctype html><p>Ada’s blog</p>")
+            for wrong in ("founders/passports/1.html.gz", address):
+                with self.assertRaises(ValueError):
+                    files.page_at(wrong)
         with patch("core.firebase_utils.create_signed_read_url", return_value="https://signed.test/x") as sign:
             self.assertEqual(files.to_open(address), "https://signed.test/x")
             with self.assertRaises(ValueError):
