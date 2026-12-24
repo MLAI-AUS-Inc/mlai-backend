@@ -1129,6 +1129,7 @@ jobs:
           content_factory.tests_background_alert_audience \
           content_factory.tests_golden_alert_scenarios \
           content_factory.tests_self_heal_class_before_wall \
+          founder_tools.tests_read_together \
           founder_tools.tests_shared_startup_membership \
           founder_tools.tests_startup_email_invitations \
           founder_articles.tests.test_store \
