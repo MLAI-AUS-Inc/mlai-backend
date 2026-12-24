@@ -541,3 +541,65 @@ class IslandDispatchMetadataRoundTripTests(ContentIslandBootstrapTestCase):
 
         self.assertNotIn("contentIsland", _serialize_run(run, mode="status"))
         self.assertNotIn("content_island", _serialize_run(run, mode="full"))
+
+
+# =============================================================================
+# The titles that a research wrote
+# =============================================================================
+
+class ResearchedTitleTests(ContentIslandBootstrapTestCase):
+    """A research stores bare search words and writes a title for each of the best twenty into its result."""
+
+    def _research(self, run_id, *, options=(), others=()):
+        return ContentFactoryRun.objects.create(
+            run_id=run_id, workflow="auto_discovery", domain=self.organization.domain,
+            status=ContentFactoryRunStatus.AWAITING_CONFIRMATION, run_request={"domain": self.organization.domain},
+            result={
+                "selection": {"options": [
+                    {"keyword": keyword, "suggested_title": title, "display_title": title, "volume": 400, "difficulty": 20}
+                    for keyword, title in options
+                ]},
+                "all_opportunities": ["not a topic", *({"keyword": keyword, "suggested_title": title} for keyword, title in others)],
+            },
+        )
+
+    def _titles(self, payload):
+        return {topic["keyword"]: topic["title"] for topic in payload}
+
+    def test_the_topics_beside_the_chosen_ones_have_their_titles_too(self):
+        for keyword in ("division 7a loan", "fbt exemptions", "base rate entity"):
+            self.make_keyword(keyword)
+        self._research("older", others=[("fbt exemptions", "An older title"), ("base rate entity", "")])
+        self._research(
+            "newest", options=[("division 7a loan", "What Division 7A means when you borrow from your company")],
+            others=[("FBT exemptions", "Which staff benefits are exempt from fringe benefits tax?"), ("base rate entity", None)],
+        )
+        told = {
+            "division 7a loan": "What Division 7A means when you borrow from your company",
+            "fbt exemptions": "Which staff benefits are exempt from fringe benefits tax?",
+            # Nobody wrote one for these: the search words, written like a sentence.
+            "base rate entity": "Base rate entity",
+        }
+
+        self.assertEqual(self._titles(self.bootstrap("summary")["topicCandidates"]), told)
+        self.assertEqual(self._titles(self.bootstrap("full")["topicCandidates"]), told)
+
+    def test_the_title_stays_when_the_keyword_belongs_to_a_cluster(self):
+        self.make_cluster("company tax", ["division 7a loan"])
+        self._research("research", options=[("division 7a loan", "What Division 7A means when you borrow from your company")])
+
+        payload = self.bootstrap("summary")
+
+        title = "What Division 7A means when you borrow from your company"
+        self.assertEqual(self._titles(payload["topicCandidates"]), {"division 7a loan": title})
+        self.assertEqual(self._titles(payload["topicPillars"][0]["topicCandidates"]), {"division 7a loan": title})
+
+    @override_settings(CONTENT_ISLANDS_ENABLED=True)
+    def test_a_content_island_offers_the_same_titles(self):
+        self.make_island("company-tax", keywords=["fbt exemptions", "psi rules ato"])
+        self._research("research", others=[("fbt exemptions", "Which staff benefits are exempt from fringe benefits tax?")])
+
+        self.assertEqual(self._titles(self.bootstrap("summary")["topicPillars"][0]["topicCandidates"]), {
+            "fbt exemptions": "Which staff benefits are exempt from fringe benefits tax?",
+            "psi rules ato": "Psi rules ato",
+        })
