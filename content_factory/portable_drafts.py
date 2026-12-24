@@ -138,6 +138,11 @@ def portable_run_update_allowed(run, payload, *, event_type=""):
 
 
 
+# How a run keeps that its founder chose a draft without a website. A change to such a draft keeps it too: the worker makes
+# it from its saved source, and its reports are let in by what our own row says, never by what they claim.
+PORTABLE_CONSENT = {"delivery_mode": "content_only", "delivery_mode_confirmed": True, "delivery_mode_explicit": True}
+
+
 def explicit_portable_request(payload):
     """Require an explicit confirmed draft choice; saved defaults are not consent."""
     mode = payload.get("delivery_mode", payload.get("deliveryMode"))

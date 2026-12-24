@@ -14,6 +14,7 @@ rename that keeps steps, pk, and history intact.
 """
 import logging
 from copy import deepcopy
+from types import SimpleNamespace
 
 from django.db import transaction
 
@@ -167,6 +168,34 @@ def bind_portable_dispatch_snapshot(*, remote_run_id, payload):
             bound.run_request.pop("pending_billing_refund", None)
             bound.save(update_fields=["run_request", "updated_at"])
         return bound
+
+
+def sent_portable_revision(*, remote_run_id, payload):
+    """The change to a draft without a website that a founder just asked for, when its first report comes before our row.
+
+    The worker reports a revision while our request for it still waits for its answer, and the row is written only after
+    that answer. Without this, the report was refused for want of a website and the founder waited for a change that was
+    never made. The report proves nothing by itself. Our own records do: the draft it names never had a website, and
+    exactly this batch was sent for it and has no other run. What comes back stands for the row, so that the report is
+    then checked like every later one.
+    """
+    from content_factory.models import VibeMarketingComponentComment, VibeMarketingComponentCommentStatus
+    from .portable_drafts import original_portable_run
+    request = payload.get("run_request") if isinstance(payload, dict) else None
+    if not remote_run_id or not isinstance(request, dict) or payload.get("workflow") != "article_revision":
+        return None
+    batch = str(request.get("feedback_batch_id") or "")
+    parent = ContentFactoryRun.objects.filter(run_id=str(request.get("source_run_id") or "")).first() if batch else None
+    if parent is None or not original_portable_run(parent):
+        return None
+    update = ((parent.result or {}).get("article_review_updates") or {}).get(batch) or {}
+    if update.get("revisionRunId") not in (None, "", remote_run_id):
+        return None
+    if update.get("status") != "submitted" and not VibeMarketingComponentComment.objects.filter(
+            run=parent, batch_id=batch, status=VibeMarketingComponentCommentStatus.SUBMITTED).exists():
+        return None
+    return SimpleNamespace(run_id=remote_run_id, domain=parent.domain, workflow="article_revision",
+                           github_repo=parent.github_repo, run_request=parent.run_request)
 
 
 def _merge_provisional_into_real(token_run, real_run) -> None:

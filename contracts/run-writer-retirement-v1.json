@@ -3777,7 +3777,7 @@
       "identity": "content_factory/website_connections.py:guarded_service_write.decorate.wrapped:8bb0750b0de2ad47b399c13f699efd876458b4d44dc8dde729a69d9d61990bcb:1",
       "path": "content_factory/website_connections.py",
       "function": "guarded_service_write.decorate.wrapped",
-      "line": 744,
+      "line": 1115,
       "kind": "inferred_run_save",
       "fields": [
         "run_request",
@@ -3790,13 +3790,14 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "f061e042422e8fa48a1e83f9c9c8e4ae66b97126463edf94813ae06ce768becb",
+      "function_sha256": "06697ae9692e60ecbbb40836e8dcbfe29a8523bb3fd51878df21fd0df98b84b8",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_retired_writers.py",
-        "content_factory/tests_callback_contract_from_run.py"
+        "content_factory/tests_callback_contract_from_run.py",
+        "content_factory/tests_website_portable.py"
       ],
-      "reason": "Old worker-owned writes refuse event-owned Run before handler/original-request enrichment. Read/observation/control seams have separately scoped authority. Callback consent fill (18 Nov 2026): before authority_guard, a config_write payload with no connection tuple takes only missing keys from its own run's saved request (fill_callback_contract_from_run); no Run write.",
+      "reason": "Old worker-owned writes refuse event-owned Run before handler/original-request enrichment. Read/observation/control seams have separately scoped authority. Callback consent fill (18 Nov 2026): before authority_guard, a config_write payload with no connection tuple takes only missing keys from its own run's saved request (fill_callback_contract_from_run); no Run write. The first report of a change to a portable draft is let in when our own records say that this very change was just sent for it (dispatch_binding.sent_portable_revision); portable_run_update_allowed still checks the report.",
       "guard": "Actual canonical current/admitted lookup, authoritative_run refusal; not inferred from worker JSON.",
       "pending_owner": null
     },
@@ -7937,6 +7938,15 @@
       "reason": "Closes a run of the saved-article path that stopped without a draft. Under the organization and run locks it checks again that the run stopped, was given up and has no kept article. It writes only the settlement receipt, the pending-refund mark and resume_available, never the status. The credit stays with _refund_failed_run and its idempotent ledger key.",
       "test_refs": [
         "founder_articles/tests/test_unwritten.py"
+      ]
+    },
+    {
+      "path": "founder_articles/older.py",
+      "function": "_keep",
+      "function_sha256": "a0d6b07ecac7043028278ece395c60c3eac447a3f9bce105b0c2f22ce9dc00c6",
+      "reason": "Marks an ended, unmarked draft of a startup that is on the new website path as one of the saved-article path, after its article was saved. Under the organization and run locks it checks again that the run ended, still has its draft, was not deleted and was not put online. It writes only the run_request mark, never the status, and points the row of the older article table to the same run.",
+      "test_refs": [
+        "founder_articles/tests/test_older.py"
       ]
     }
   ],

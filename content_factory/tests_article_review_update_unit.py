@@ -13,6 +13,7 @@ from rest_framework.response import Response
 from . import article_review_views as review
 from . import article_preview_lease as preview
 from . import article_review_callbacks as callbacks
+from .portable_drafts import explicit_portable_request
 
 
 class CommentQuery(list):
@@ -301,6 +302,18 @@ class ArticleReviewUpdateTests(SimpleTestCase):
         self.assertEqual(review.views._create_local_run.call_args.kwargs["remote_data"]["run_id"], "setup-child")
         self.assertEqual(review.views._create_local_run.call_args.kwargs["workflow"], "article_system_setup")
         self.assertTrue(review.views._create_local_run.call_args.kwargs["preserve_existing"])
+
+    def test_a_change_to_a_draft_without_a_website_keeps_that_choice(self):
+        self.remote.return_value = {**self.snapshot, "revisionRunId": "review-1"}
+        self.run.workflow, self.run.status = "article_generation", "completed"
+        for consent in ({"delivery_mode": "content_only", "delivery_mode_confirmed": True}, {"delivery_mode": "review_draft"}):
+            self.run.run_request, self.run.result = consent, {}
+            self.comment.status, self.comment.batch_id = "draft", ""
+            with self.subTest(consent=consent), patch.object(review, "_review_update_comment", return_value={"body": "Shorter"}):
+                self.assertLess(self.post(self.body(textEdits=[], commentIds=[str(self.comment.id)])).status_code, 300)
+                sent = review.views._create_local_run.call_args.kwargs["payload"]
+                # Later reports about the change are let in by what this row says.
+                self.assertEqual(explicit_portable_request(sent), consent["delivery_mode"] == "content_only")
 
     def test_completed_merged_setup_can_start_new_combined_revision(self):
         self.run.status = "completed"
