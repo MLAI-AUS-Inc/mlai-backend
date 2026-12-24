@@ -187,9 +187,21 @@ class Looking(_Older):
     def test_a_website_that_is_connected_anew_is_looked_back_at_too(self):
         queue.ask(self.website, CONNECT)
         self.assertEqual(self.worker.claim()["request"]["look_back"]["pull_requests"], [7, 11, 12])
-        new = website(founder(), repository_id=43)
+
+    def test_a_setup_that_never_finished_is_looked_for_although_nobody_wrote_it_down(self):
+        """It may have been merged all the same, and then our articles page would count as the founder's."""
+        new = website(founder(), repository_id=43, ready=False)
         queue.ask(new, CONNECT)
-        self.assertNotIn("look_back", self.worker.claim()["request"])
+        job = self.worker.claim()
+        known = job["request"]["look_back"]
+        self.assertEqual((known["website"], known["articles"], known["pull_requests"]), (str(new.pk), [], []))
+        self.worker.finish(job, "done")
+        for kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE, WebsiteJob.DISCONNECT):
+            with self.subTest(kind):
+                queue.ask(new, kind)
+                job = self.worker.claim()
+                self.assertEqual((job["kind"], "look_back" in job["request"]), (kind, False), "what we did since is on the list")
+                self.worker.finish(job, "cancelled")
 
 
 @override_settings(ROO_API_KEY=KEY, WEBSITE_ADAPTER_NEW_CONNECTIONS="on")

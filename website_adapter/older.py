@@ -93,12 +93,10 @@ def host_of(connection) -> str:
 # --- what a worker starts from --------------------------------------------------------------------------------------
 
 def look_back(job: WebsiteJob, connection: WebsiteConnection, *, has_record: bool) -> Dict[str, Any]:
-    """What to add to the request of a job, so that it finds what was changed before there was a list. That is for every
-    job on an older website, and for the first one after such a website was connected anew."""
-    if has_record and job.kind != WebsiteJob.CONNECT:
-        return {}
-    known = _what_we_know(connection)
-    return {"look_back": known} if not has_record or known["pull_requests"] else {}
+    """What to add to the request of a job, so that it finds what was changed before there was a list. That is for every job on
+    an older website, and for each that connects one: a setup that never finished may have been merged, and nobody wrote that
+    down. Where the older app never was, it costs one question to GitHub."""
+    return {"look_back": _what_we_know(connection)} if not has_record or job.kind == WebsiteJob.CONNECT else {}
 
 
 def _what_we_know(connection: WebsiteConnection) -> Dict[str, Any]:

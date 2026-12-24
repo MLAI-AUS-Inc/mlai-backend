@@ -240,9 +240,11 @@ the machine that asks. An answer of 409 means: this job is not yours any more, l
 A claim adds `live` to the request when a job has a newer version of an article that is on the website: that article as it
 went there, by its id. With both, the page keeps its address and what the founder changed around it.
 
-It adds `look_back` for an older website, and for one that is connected again after it was: `website` (an id that stays the
-same), `articles_at`, our `articles` (each with `article_id`, `title`, `slug`, `address`, `date` and `pull_requests`) and the
-numbers of all our `pull_requests` in that repository. The worker puts what isn't on the list yet on it before anything else.
+It adds `look_back` for an older website, and to every `connect`, because a setup of the older app that never finished may have
+been merged and nobody wrote that down: `website` (an id that stays the same), `articles_at`, our `articles` (each with
+`article_id`, `title`, `slug`, `address`, `date` and `pull_requests`) and the numbers of all our `pull_requests` in that
+repository. The worker puts what isn't on the list yet on it before anything else. Once a website is ready, and when somebody
+disconnects, it also closes the pull requests of the older app that are still open, and only then asks to write at GitHub.
 
 `finish` takes the states `done`, `cancelled`, `needs_founder`, `needs_us`, `later` (look again in `again_in` seconds) and
 `again` (our side failed). Everything in one answer is saved, or nothing. A change whose `id` is known is updated field by
