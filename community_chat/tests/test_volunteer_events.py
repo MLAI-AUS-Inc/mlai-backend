@@ -74,6 +74,16 @@ class VolunteerEventTests(SimpleTestCase):
         self.assertIsNone(public_event("evt-other"))
         service.return_value.list_upcoming_events.assert_called_once_with()
 
+    @override_settings(LUMA_AUSTRALIAN_AI_API_KEY="new", LUMA_API_KEY="old")
+    @patch("community_chat.volunteer.events.LumaAttendeeReportService")
+    def test_legacy_event_copy_expires_when_the_calendar_is_disconnected(self, service):
+        fetch = service.return_value.list_upcoming_events
+        fetch.side_effect = [[{"id": "legacy"}], []]
+        self.assertIsNotNone(public_event("legacy"))
+        with override_settings(LUMA_API_KEY=""):
+            self.assertIsNone(public_event("legacy"))
+        self.assertEqual(fetch.call_count, 2)
+
     @patch("community_chat.volunteer.events.LumaAttendeeReportService")
     def test_unavailable_calendar_does_not_invent_event_copy(self, service):
         service.return_value.list_upcoming_events.side_effect = LumaAPIError(

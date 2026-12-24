@@ -16,7 +16,9 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 import requests
 from django.conf import settings
 
-from integrations.services.luma import calendar_manages_luma_event
+from integrations.services.luma import (
+    COMMUNITY_CALENDARS, calendar_manages_luma_event, community_luma_keys,
+)
 from roo.event_ticket_policy import EVENT_TICKET_MAX_CENTS_EXCLUSIVE, test_event_ids
 
 
@@ -82,11 +84,22 @@ def _code(value):
     return value.upper()
 
 
+def _visible_for_offer(event):
+    return event.get("visibility") == "public" or event.get("id") in test_event_ids()
+
+
 class LumaEventDiscountService:
     """Validate eligible events and issue or reconcile one-use ticket coupons."""
 
-    def __init__(self, *, api_key=None, base_url=None, session=None, timeout=10.0, max_pages=10):
-        self.api_key = str(api_key if api_key is not None else getattr(settings, "LUMA_API_KEY", "") or "").strip()
+    def __init__(self, *, api_key=COMMUNITY_CALENDARS, base_url=None, session=None, timeout=10.0, max_pages=10):
+        calendars = community_luma_keys() if api_key is COMMUNITY_CALENDARS else {}
+        self._verify_manager = "australian_ai" in calendars
+        if api_key is COMMUNITY_CALENDARS:
+            self._keys = tuple(calendars.values())
+        else:
+            self._keys = (str(api_key or "").strip(),)
+        self.api_key = self._keys[0] if self._keys else ""
+        self._event_keys = {}
         self.base_url = str(base_url if base_url is not None else getattr(settings, "LUMA_BASE_URL", "https://public-api.luma.com")).rstrip("/")
         origin = urlsplit(self.base_url)
         if origin.scheme != "https" or not origin.hostname or origin.username or origin.password or origin.path or origin.query or origin.fragment:
@@ -100,10 +113,22 @@ class LumaEventDiscountService:
             raise LumaEventDiscountError("luma_configuration", "The Luma request timeout is not configured correctly.")
 
     def _request(self, method, path, *, params=None, body=None):
+        key = self.api_key
+        if self._verify_manager:
+            # Workers reconcile saved coupons before validating offers. Even
+            # that first lookup must use the same authority as the eventual
+            # mutation. Never retry a write with a different credential.
+            event_id = (params or body or {}).get("event_id")
+            if event_id not in self._event_keys:
+                self.get_event(event_id)
+            key = self._event_keys[event_id]
+        return self._send(key, method, path, params=params, body=body)
+
+    def _send(self, key, method, path, *, params=None, body=None):
         write = method == "POST"
         try:
             response = self.session.request(
-                method, self.base_url + path, headers={"x-luma-api-key": self.api_key},
+                method, self.base_url + path, headers={"x-luma-api-key": key},
                 params=params, json=body, timeout=self.timeout, allow_redirects=False,
             )
         except requests.RequestException as exc:
@@ -149,10 +174,27 @@ class LumaEventDiscountService:
 
     def get_event(self, event_id):
         """Read the configured event, without retaining host or guest details."""
-        event = self._request("GET", "/v1/events/get", params={"event_id": event_id})
-        if event.get("id") != event_id:
-            raise LumaEventDiscountError("invalid_luma_event", "Luma returned a different event.")
-        return event
+        if not event_id:
+            raise LumaEventDiscountError("invalid_luma_event", "An event ID is required.")
+        pinned = self._event_keys.get(event_id)
+        candidates = (pinned,) if pinned else self._keys
+        for key in candidates:
+            try:
+                event = self._send(key, "GET", "/v1/events/get", params={"event_id": event_id})
+            except LumaEventDiscountError as exc:
+                # A missing event can belong to the other calendar. Credential,
+                # throttling and transport errors are never evidence of that.
+                if not pinned and exc.status_code in (400, 404) and key != self._keys[-1]:
+                    continue
+                raise
+            if event.get("id") != event_id:
+                raise LumaEventDiscountError("invalid_luma_event", "Luma returned a different event.")
+            if not self._verify_manager:
+                return event
+            if calendar_manages_luma_event(event):
+                self._event_keys[event_id] = key
+                return event
+        raise LumaEventDiscountError("event_not_managed", "This event does not support Roo discounts.")
 
     def get_ticket_types(self, event_id):
         """Read ticket types for the exact event; hidden types remain excluded."""
@@ -195,9 +237,7 @@ class LumaEventDiscountService:
         starts = _datetime(event.get("start_at"))
         if not calendar_manages_luma_event(event):
             raise LumaEventDiscountError("event_not_managed", "This event does not support Roo discounts.")
-        # A private event is allowed only when explicitly listed for testing.
-        public = event.get("visibility") == "public" or event_id in test_event_ids()
-        if not public or event.get("registration_open") is not True:
+        if not _visible_for_offer(event) or event.get("registration_open") is not True:
             raise LumaEventDiscountError("event_registration_closed", "Registration for this event is not open.")
         if event.get("can_register_for_multiple_tickets") is not False:
             raise LumaEventDiscountError("group_registration_enabled", "This event does not yet support a one-ticket Roo discount.")
@@ -253,7 +293,7 @@ class LumaEventDiscountService:
     def member_perk_ticket(self, event_id, *, now=None):
         """Pick the ticket an automatic member perk covers, or explain why none.
 
-        Only events the MLAI calendar manages on Luma itself qualify (events
+        Only events a community calendar manages on Luma itself qualify (events
         merely listed on the calendar come back with ``access: view``). Among
         visible, fixed-price, paid AUD tickets under A$100 that are on sale now,
         the most expensive is chosen. ``validate_offer`` then re-checks
@@ -262,7 +302,11 @@ class LumaEventDiscountService:
         now = _datetime(now or datetime.now(timezone.utc))
         event = self.get_event(event_id)
         if not calendar_manages_luma_event(event):
-            raise LumaEventDiscountError("event_not_managed", "Member perks only cover events MLAI hosts on its Luma calendar.")
+            raise LumaEventDiscountError("event_not_managed", "Member perks only cover events hosted on our Luma calendars.")
+        # ensure_auto_offer persists the title in the searchable rewards
+        # catalogue before a quote reaches validate_offer.
+        if not _visible_for_offer(event):
+            raise LumaEventDiscountError("event_registration_closed", "Registration for this event is not open.")
         starts = _datetime(event.get("start_at"))
         if starts <= now:
             raise LumaEventDiscountError("event_offer_expired", "This event has already started.")
@@ -287,7 +331,8 @@ class LumaEventDiscountService:
             raise LumaEventDiscountError("ticket_not_paid_aud", "Member perks cover paid AUD tickets priced below A$100.")
         cents, ticket_id, closes = max(eligible, key=lambda row: (row[0], row[1]))
         expires = min(starts, closes) if closes is not None else starts
-        return {"event_ticket_type_id": ticket_id, "cents": cents, "valid_end_at": _iso(expires), "name": str(event.get("name") or "")}
+        name = str(event.get("name") or "") if event.get("visibility") == "public" else ""
+        return {"event_ticket_type_id": ticket_id, "cents": cents, "valid_end_at": _iso(expires), "name": name}
 
     def find_coupon(self, event_id, code):
         """Find a saved code, rejecting incomplete scans and duplicate matches."""

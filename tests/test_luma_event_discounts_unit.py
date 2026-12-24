@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock
 
 import requests
+from django.test import SimpleTestCase, override_settings
 
 from integrations.services.luma_event_discounts import (
     LumaEventDiscountError,
@@ -367,9 +368,16 @@ class MemberPerkTicketTests(unittest.TestCase):
             self.service.validate_offer(terms, now=NOW)
         self.assertEqual(error.exception.code, "ticket_terms_changed")
 
-    def test_private_events_need_an_explicit_test_listing(self):
-        from django.test import override_settings
+    def test_private_events_never_add_titles_to_automatic_rewards(self):
+        for visibility in (None, "private", "members-only"):
+            self.session.reset_mock()
+            with self.subTest(visibility=visibility), self.assertRaises(LumaEventDiscountError):
+                self.pick(event={**EVENT, "visibility": visibility})
+            self.assertEqual(self.session.request.call_count, 1)
+        with override_settings(ROO_EVENT_PERKS_TEST_EVENT_IDS=("evt-test",)):
+            self.assertEqual(self.pick(event={**EVENT, "visibility": "private"})["name"], "")
 
+    def test_private_events_need_an_explicit_test_listing(self):
         private = {**EVENT, "visibility": "private"}
         self.session.request.side_effect = [response(private), response({"entries": [TICKET]})]
         with self.assertRaises(LumaEventDiscountError) as error:
@@ -378,3 +386,67 @@ class MemberPerkTicketTests(unittest.TestCase):
         self.session.request.side_effect = [response(private), response({"entries": [TICKET]})]
         with override_settings(ROO_EVENT_PERKS_TEST_EVENT_IDS=("evt-test",)):
             self.assertEqual(self.service.validate_offer(TERMS, now=NOW)["ticket"]["cents"], 5000)
+
+
+@override_settings(LUMA_AUSTRALIAN_AI_API_KEY="new", LUMA_API_KEY="old")
+class CommunityDiscountRoutingTests(SimpleTestCase):
+    def setUp(self):
+        self.session = Mock()
+        self.gateway = LumaEventDiscountService(session=self.session)
+
+    def requests(self):
+        return [(call.args[0], call.kwargs["headers"]["x-luma-api-key"])
+                for call in self.session.request.call_args_list]
+
+    def test_reconciliation_quote_and_issuance_use_one_managing_calendar(self):
+        self.session.request.side_effect = [
+            response({**EVENT, "access": "view"}), response(EVENT),
+            response({"entries": [], "has_more": False}),
+            response(EVENT), response({"entries": [TICKET]}), response(COUPON),
+        ]
+        self.assertIsNone(self.gateway.find_coupon(EVENT["id"], COUPON["code"]))
+        snapshot = self.gateway.validate_offer(TERMS, now=NOW)
+        self.assertEqual(self.gateway.create_coupon(snapshot, COUPON["code"]), COUPON)
+        self.assertEqual(self.requests(), [("GET", "new")] + [("GET", "old")] * 4 + [("POST", "old")])
+
+    @override_settings(LUMA_LEGACY_SYNC_ENABLED=False)
+    def test_retired_receipt_cannot_be_mutated_with_a_view_only_key(self):
+        self.session.request.return_value = response({**EVENT, "access": "view"})
+        with self.assertRaises(LumaEventDiscountError):
+            LumaEventDiscountService(session=self.session).disable_coupon(EVENT["id"], COUPON["code"])
+        self.assertEqual(self.requests(), [("GET", "new")])
+
+    def test_legacy_only_recovery_routes_before_first_coupon_lookup(self):
+        self.session.request.side_effect = [
+            response({}, status=404), response(EVENT), response({"entries": [COUPON], "has_more": False}),
+        ]
+        self.assertEqual(self.gateway.find_coupon(EVENT["id"], COUPON["code"]), COUPON)
+        self.assertEqual(self.requests(), [("GET", "new"), ("GET", "old"), ("GET", "old")])
+
+    def test_ambiguous_or_rejected_write_never_replays_on_the_other_calendar(self):
+        for status in (403, 404, 500):
+            with self.subTest(status=status):
+                self.session.reset_mock()
+                self.session.request.side_effect = [response(EVENT), response({}, status=status)]
+                with self.assertRaises(LumaEventDiscountError) as raised:
+                    LumaEventDiscountService(session=self.session).create_coupon(TERMS, COUPON["code"])
+                self.assertEqual(raised.exception.uncertain, status == 500)
+                self.assertEqual(self.requests(), [("GET", "new"), ("POST", "new")])
+
+    def test_neither_view_access_nor_provider_failures_allow_mutations(self):
+        for responses in ([response({**EVENT, "access": "view"})] * 2,
+                          [response({}, status=403)], [response({}, status=429)],
+                          [response({}, status=500)]):
+            with self.subTest(responses=responses):
+                self.session.reset_mock()
+                self.session.request.side_effect = responses
+                with self.assertRaises(LumaEventDiscountError):
+                    self.gateway.disable_coupon(EVENT["id"], COUPON["code"])
+                self.assertEqual(self.requests(), [("GET", "new"), ("GET", "old")][:len(responses)])
+
+    @override_settings(LUMA_API_KEY="", ROO_EVENT_DISCOUNTS_ENABLED=True,
+                       ROO_EVENT_DISCOUNT_WORKER_ENABLED=True)
+    def test_retiring_legacy_key_preserves_primary_member_perks(self):
+        from roo.event_discounts import account_perks_enabled
+        self.assertTrue(account_perks_enabled())
+        self.assertEqual(LumaEventDiscountService().api_key, "new")

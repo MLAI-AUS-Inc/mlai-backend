@@ -54,6 +54,7 @@ from startup_updates.models import (
 )
 from startup_updates.metric_catalog import LUMA_METRIC_KEYS, startup_update_metric_label
 from integrations.services.gmail import build_gmail_service, get_message_metadata, list_message_page
+from integrations.services.luma_accounts import luma_connection_key
 from integrations.services.luma import (
     LumaAPIError,
     LumaAttendeeReportService,
@@ -6407,8 +6408,15 @@ def serialize_luma_events(user, *, cursor: Optional[str] = None, limit: int = 50
         }
 
     limit = min(max(int(limit or 50), 1), 100)
-    service = LumaAttendeeReportService(api_key=connection.access_token)
-    page = service.list_ended_events(cursor=cursor, limit=limit)
+    service = LumaAttendeeReportService(api_key=luma_connection_key(connection))
+    try:
+        page = service.list_ended_events(cursor=cursor, limit=limit)
+    except LumaConfigurationError as exc:
+        raise ConnectorConfigurationError("Reconnect Luma to refresh the event list.") from exc
+    except LumaAPIError as exc:
+        if cursor and exc.status_code == 400:
+            raise ConnectorConfigurationError("Reload the Luma event list from the first page.") from exc
+        raise
     event_rows = []
     with transaction.atomic():
         for event in page.get("events", []):
