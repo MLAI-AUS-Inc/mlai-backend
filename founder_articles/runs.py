@@ -94,12 +94,13 @@ def request_of(data: Mapping) -> Dict[str, Any]:
     """The same request for an article, asking for the article and nothing on a website."""
     from content_factory.portable_drafts import copy_ready_request
 
-    return copy_ready_request(data)
+    # What became of an older wish for the website doesn't hold an article back.
+    return {key: value for key, value in copy_ready_request(data).items() if key not in ("resolved_delivery_mode", "resolvedDeliveryMode")}
 
 
-def again(run, data: Mapping, *, organization, user) -> Dict[str, Any]:
+def again(run, data: Mapping, *, organization) -> Dict[str, Any]:
     """The request for another try at a draft that could not be written. It is written where this startup writes now."""
-    if not marked(run) and not website.writes_on_new_path(organization, user):
+    if not marked(run) and not website.writes_on_new_path(organization):
         return dict(data)
     return {**request_of(data), "github_repo": "", MARK: True}
 
@@ -111,7 +112,7 @@ def start(request):
     from content_factory.website_views import _context
 
     context, _config, error = _context(request, portable=True)
-    if error is not None or not website.writes_on_new_path(context.organization, request.user):
+    if error is not None or not website.writes_on_new_path(context.organization):
         return None
     data = request_of(request.data)
     website.renew_look(context.organization)  # It takes less time than an article.

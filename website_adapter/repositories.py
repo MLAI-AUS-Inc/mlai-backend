@@ -21,8 +21,8 @@ from integrations.services import github_callback_reasons as github
 from integrations.services.github_installations import upsert_github_installation, user_github_installations
 from integrations.services.github_owner_requests import clear_request
 
-from . import access, comes_here, older, on_new_path, trips
-from .connecting import CantConnect
+from . import access, comes_here, trips
+from .connecting import TAKING_OFF, CantConnect
 from .publishing import connection_of
 from .shown import Button, button
 
@@ -128,8 +128,8 @@ def _below(found: Seen) -> Tuple[str, Button]:
 
 def choose(organization, user, name: str) -> None:
     """The founder says that this repository holds their website. Raises ``CantConnect`` with the words for them."""
-    if not comes_here(connection_of(organization), user):
-        raise CantConnect("Update your app to choose your website's code.")
+    if not comes_here(connection_of(organization)):
+        raise CantConnect(TAKING_OFF)
     name = name.strip()
     try:
         theirs = next((each for each in seen(user).repositories if each["full_name"].casefold() == name.casefold()), None)
@@ -152,11 +152,9 @@ def choose(organization, user, name: str) -> None:
 # --- and then ------------------------------------------------------------------------------------------------------
 
 def linked(config) -> Optional[WebsiteConnection]:
-    """The website that this startup has already, when it is one of ours or becomes one now."""
+    """The website that this startup has already."""
     known = config.website_connection
-    if known is None or known.state == WebsiteConnection.State.DISCONNECTED:
-        return None
-    return known if on_new_path(known) or older.never_ready(known) else None
+    return None if known is None or known.state == WebsiteConnection.State.DISCONNECTED else known
 
 
 def take(config, user, repository: Mapping[str, Any], installation_id) -> None:

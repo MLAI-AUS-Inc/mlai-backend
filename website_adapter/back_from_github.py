@@ -26,6 +26,8 @@ _SURE = frozenset({"homepage_matches_domain", "domain_in_host_config", "name_mat
 def came_back(config, user, repositories: Sequence[Mapping[str, Any]], installation_id) -> str:
     """Connect the website of a founder who just let us in. ``repositories`` are all that we may see now. The answer is one
     of ``github_callback_reasons``, which the screens know: ``connected``, or why it isn't."""
+    if not comes_here(config.website_connection):
+        return github.CONNECTED                     # The older code still takes articles off it, and its page says so.
     possible = _possible(repositories)
     found = _theirs(config, [{"installationId": installation_id, **each} for each in possible])
     if len(found) != 1:
@@ -50,7 +52,7 @@ def which_account(organization, user, *, user_token: str, **signed_in: Any) -> O
     kept, so that they can choose from everything there. The answer is the installation with the one repository that is
     surely theirs, if there is one."""
     config, _ = OrganizationContentConfig.objects.get_or_create(organization=organization)
-    if not comes_here(config.website_connection, user):
+    if not comes_here(config.website_connection):
         return None
     try:
         there = choice.shown_to(user_token)

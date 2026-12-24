@@ -71,8 +71,8 @@ class GitHubView(_Founder):
         from community_chat.startups.connections import ConnectView
 
         organization = self._organization()
-        if not comes_here(publishing.connection_of(organization), request.user):
-            raise NotFound("Update your app to connect GitHub.")
+        if not comes_here(publishing.connection_of(organization)):
+            raise NotFound(connecting.TAKING_OFF)
         handoff = ConnectView()
         handoff.company = self.company
         answer = handoff.post(request, "github")

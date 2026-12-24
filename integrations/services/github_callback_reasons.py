@@ -15,24 +15,16 @@ What this module owns:
   state without trusting it, only to decide whether a bad state goes to the
   fixed route (:func:`state_expired_redirect`) or keeps today's 400;
 - the redirect builder (:func:`redirect_with_reason`);
-- :func:`begin_callback`, the gate that decides whether a callback takes the
-  new-journey path at all;
-- the binding helper (:func:`bind_new_journey_repository`), which binds the
-  repository that matches the domain (or the only one the founder can push
-  to) and starts website preparation.
+- :func:`begin_callback`, the gate that decides whether a callback takes this
+  path at all.
+
+Which repository holds the website, and the work on it, is
+``website_adapter.back_from_github``.
 
 With ``MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED`` (a kill switch,
 default on) the same typed redirects cover every Chat-started connection,
 legacy organisations included, and a bad Chat state or ticket of any cohort
-goes to the fixed route so Chat can restart the connection in one click. A
-legacy success keeps its return and picker, but first binds and starts setup
-when exactly one repository is named like the domain
-(:func:`bind_legacy_domain_repository`).
-
-The signed Articles website step is an explicit, separate consent scope
-in both cohorts. It permits a first inventory only. A stale callback
-cannot replace a saved website or re-enable a disconnected one. The
-ordinary redirect switches never widen inventory consent.
+goes to the fixed route so Chat can restart the connection in one click.
 
 Slack and user-level OAuth, missing or non-chat state, and other flows
 with both flags off still use the existing callback.
@@ -126,8 +118,7 @@ def chat_return_open(organization) -> bool:
     """A Chat-started callback for ``organization`` returns to Chat on every failure.
 
     True for every organisation while :data:`ALL_CHAT_FLAG` is on, and for a
-    new-journey one under the older flag. Binding the domain's repository
-    the new-journey way still needs :func:`gate_open`.
+    new-journey one under the older flag.
     """
     if organization is None or not getattr(organization, "pk", None):
         return False
@@ -324,9 +315,6 @@ class ChatCallback:
     company: object = None
     organization: object = None
     response: object = None
-    #: False for a legacy (or redirect-flag-off) organisation: failures still
-    #: return with a reason, but success keeps the legacy return and picker.
-    new_journey: bool = True
 
     @property
     def grant_only(self):
@@ -469,8 +457,7 @@ def begin_callback(request) -> Optional[ChatCallback]:
         pk=context["chat_company_id"],
         organization__domain=oauth_state.domain,
     ).first()
-    flow = ChatCallback(oauth_state=oauth_state, company=company, organization=organization,
-                        new_journey=gate_open(organization))
+    flow = ChatCallback(oauth_state=oauth_state, company=company, organization=organization)
     if company is None:
         flow.response = flow.redirect(STARTUP_CHANGED)
         return flow
@@ -492,8 +479,7 @@ def begin_callback(request) -> Optional[ChatCallback]:
                 logins = owner_requests.founder_github_logins(
                     actor, owner_requests.login_from_code(request.GET.get("code")))
                 owner_requests.record_request(organization=company.organization, user_id=context["user_id"],
-                                              company_id=company.pk, github_logins=logins,
-                                              **({"inventory_only": True} if flow.inventory_only else {}))
+                                              company_id=company.pk, github_logins=logins)
             except Exception:
                 logger.exception("github_owner_request_record_failed org=%s",
                                  getattr(company.organization, "pk", None))
@@ -565,24 +551,6 @@ def domain_matches(domain, repositories) -> list:
             if _normalised(str(repo["full_name"]).split("/", 1)[1]) in keys]
 
 
-def match_repository(domain, repositories):
-    """``(reason, repo)``: the one repository to bind, or why there is none.
-
-    Exactly one candidate whose name matches the domain binds; with no match,
-    the only candidate binds. Several candidates without a single match give
-    ``multiple_repos``; no candidate gives ``no_repo``.
-    """
-    candidates = push_candidates(repositories)
-    if not candidates:
-        return NO_REPO, None
-    matches = domain_matches(domain, candidates)
-    if len(matches) == 1:
-        return CONNECTED, matches[0]
-    if not matches and len(candidates) == 1:
-        return CONNECTED, candidates[0]
-    return MULTIPLE_REPOS, None
-
-
 def _github_inventory(access_token, path, field):
     """Read the complete authorized list before inferring a repository."""
     from integrations import http_client
@@ -635,14 +603,6 @@ def installation_choice(access_token, domain):
         return None, UNAVAILABLE
 
 
-def repository_owned_elsewhere(organization, repo) -> bool:
-    from content_factory.models import OrganizationContentConfig
-    from content_factory.website_models import WebsiteConnection
-    return (OrganizationContentConfig.objects.filter(github_repo__iexact=repo).exclude(organization=organization).exists()
-            or WebsiteConnection.objects.filter(github_repo__iexact=repo, state=WebsiteConnection.State.CONNECTED)
-            .exclude(organization=organization).exists())
-
-
 def same_repository(connection, repo) -> bool:
     """Whether GitHub's ``repo`` is the connection's repository: by permanent id,
     or by name when either side has no id."""
@@ -685,205 +645,3 @@ def failure_reason(exc) -> str:
     if failure in _TRANSIENT_FAILURES or getattr(exc, "status", None) == 503:
         return UNAVAILABLE
     return REPOSITORY_ACCESS
-
-
-def bind_new_journey_repository(*, config, user, company, repositories, installation_id) -> str:
-    """Bind the domain's repository for a new-journey Chat connection and start setup.
-
-    Returns the reason for the redirect: ``connected`` after a bind (or when
-    the current connection already is that repository), ``multiple_repos``,
-    ``no_repo``, ``owned_elsewhere``, ``repository_access`` or ``unavailable``.
-
-    Calls ``website_connections.bind_website`` with an empty folder and branch
-    (the default branch is inferred from the repository), then
-    ``website_prepare.start_prepare``, and records ``ownerClickRequired`` on
-    the marker. Before answering ``repository_access`` after
-    ``github_repository_unavailable`` or an unverified token, the installation
-    token is re-minted once and the bind retried.
-    """
-    reason, repo = match_repository(config.organization.domain, repositories)
-    if repo is None:
-        return reason
-    return bind_repository(config=config, user=user, company=company, repo=repo,
-                           installation_id=installation_id, owner_click=True)
-
-
-def has_repository_setup(config) -> bool:
-    """Whether a legacy organisation already has repository setup a first bind would reset.
-
-    A stored repository, a website connection, saved templates or generated
-    components all count. ``bind_website``'s first bind archives templates
-    and clears repository-derived setup, so a legacy return only auto-binds
-    when there is none of it.
-    """
-    if config.website_connection_id or str(config.github_repo or "").strip():
-        return True
-    if any(getattr(config, key, None) for key in ("article_template", "design_guide", "resource_prompt")):
-        return True
-    from content_factory.models import GeneratedComponent
-    return GeneratedComponent.objects.filter(organization_id=config.organization_id).exists()
-
-
-def bind_legacy_domain_repository(*, config, user, company, repositories, installation_id) -> Optional[str]:
-    """A legacy Chat return: bind and start setup only for exactly one domain match.
-
-    The caller checks :func:`has_repository_setup` first (before the callback
-    stores a repository): an organisation with setup keeps today's return.
-
-    Returns the bound ``owner/name``, or None when there is no single
-    repository named like the domain (or it could not be bound), in which
-    case the founder lands on the repository picker as before.
-    """
-    matches = domain_matches(config.organization.domain, repositories)
-    if len(matches) != 1:
-        return None
-    reason = bind_repository(config=config, user=user, company=company, repo=matches[0],
-                             installation_id=installation_id, owner_click=False)
-    if reason != CONNECTED:
-        log_return(config.organization, reason)
-        return None
-    config.refresh_from_db()
-    return config.website_connection.github_repo if config.website_connection_id else None
-
-
-def bind_inventory_repository(*, config, user, company, repositories, installation_id, owner_click):
-    """Check a unique domain match only. A saved setup or an uncertain match needs the picker."""
-    if not push_candidates(repositories):
-        return NO_REPO
-    matches = domain_matches(config.organization.domain, repositories)
-    if len(matches) != 1 or (not config.website_connection_id and has_repository_setup(config)):
-        return MULTIPLE_REPOS
-    return bind_repository(config=config, user=user, company=company, repo=matches[0],
-                           installation_id=installation_id, owner_click=owner_click, inventory_only=True)
-
-
-def _first_inventory_binding(config, *, user, repo, installation_id):
-    """Verify outside the write lock and refuse if the website changed in the meantime."""
-    from django.db import transaction
-    from organizations.models import Organization
-    from content_factory import website_connections
-
-    prepared = website_connections.prepare_website_binding(config, user=user, repo=repo["full_name"])
-    if (str(prepared.metadata["installation_id"]) != str(installation_id)
-            or (repo.get("id") and repo["id"] != prepared.metadata["repository_id"])):
-        return None
-    with transaction.atomic():
-        Organization.objects.select_for_update().get(pk=config.organization_id)
-        config.refresh_from_db()
-        if has_repository_setup(config):
-            return None
-        return website_connections.bind_verified_website(config, prepared, user=user)
-
-
-def bind_repository(*, config, user, company, repo, installation_id, owner_click, inventory_only=False) -> str:
-    """Bind ``repo`` (a GitHub repository dict) and start setup; the reason to return with."""
-    import website_adapter
-    if website_adapter.comes_here(config.website_connection, user):
-        from website_adapter.back_from_github import connect
-        return connect(config, user, repo, installation_id)
-    from content_factory import website_connections
-    from content_factory.founder_journey_cohort import update_marker
-    from content_factory.website_contract import WebsiteAuthorityError
-    organization = config.organization
-    full_name = str(repo["full_name"]).strip()
-    current = config.website_connection
-    if current is not None:
-        if inventory_only:
-            # A delayed grant cannot undo an intervening change of consent.
-            if (current.state == "connected" and same_repository(current, repo)
-                    and current.github_repo.casefold() == full_name.casefold()):
-                return CONNECTED
-            return MULTIPLE_REPOS
-        if not same_repository(current, repo) or current.state == "paused":
-            # A different or paused website stays as it is; the founder chooses explicitly.
-            return MULTIPLE_REPOS
-        if current.state == "connected" and current.github_repo.casefold() == full_name.casefold():
-            # Already connected under this name: nothing to refresh, so no
-            # GitHub round trip that a transient error could turn into a failure.
-            _start_prepare(config, company=company, user=user)
-            return CONNECTED
-        # The same repository, renamed or moved since: refresh its name
-        # and access. A connected website keeps its setup; a disconnected or
-        # revoked one is reconnected, which the founder asked for by connecting.
-        try:
-            website_connections.bind_website(config, user=user, repo=full_name, app_root=current.app_root,
-                branch=current.branch, site_url=current.site_url, repository_id=current.repository_id,
-                reconnect=current.state != "connected",
-                expected=website_connections.contract_for(current) if current.state != "connected" else None)
-        except WebsiteAuthorityError as exc:
-            logger.warning("founder_github_rebind_refused org=%s", organization.pk)
-            return failure_reason(exc)
-        _start_prepare(config, company=company, user=user)
-        return CONNECTED
-    if repository_owned_elsewhere(organization, full_name):
-        return OWNED_ELSEWHERE
-    reminted = False
-    while True:
-        try:
-            if inventory_only:
-                bound = _first_inventory_binding(config, user=user, repo=repo, installation_id=installation_id)
-                if bound is None:
-                    return MULTIPLE_REPOS
-            else:
-                bound = website_connections.bind_website(config, user=user, repo=full_name, app_root="", branch="")
-            break
-        except WebsiteAuthorityError as exc:
-            if not reminted and getattr(exc, "code", "") in REMINT_FAILURES:
-                reminted = True
-                # Re-mint the token the retry reads: the installation the bind resolves.
-                if remint_installation_token(bind_installation_id(user, full_name, installation_id), full_name):
-                    continue
-            logger.warning("founder_github_bind_refused org=%s", organization.pk)
-            return failure_reason(exc)
-    from integrations.services.github_owner_requests import clear_request
-    try:
-        config.refresh_from_db()
-        clear_request(config)
-    except Exception:
-        logger.exception("github_owner_request_clear_failed org=%s", organization.pk)
-    if owner_click:
-        try:
-            update_marker(organization, owner_click_required=True)
-        except Exception:
-            logger.exception("founder_github_owner_click_marker_failed org=%s", organization.pk)
-    if inventory_only:
-        _start_inventory(bound, company=company, user=user)
-    else:
-        _start_prepare(config, company=company, user=user)
-    return CONNECTED
-
-
-def _start_inventory(website, *, company, user):
-    """Use the normal guarded scan endpoint. Preparation and publishing require later actions."""
-    from types import SimpleNamespace
-    from content_factory.website_connections import contract_for
-    from content_factory.vibe_marketing_views import VibeMarketingScanView
-    try:
-        key = f"articles-inventory:{website.pk}:{website.generation}:{website.configuration_version}"
-        data = {**contract_for(website), "company_id": str(company.pk),
-                "configuration_revision": website.configuration_version, "scan_purpose": "inventory",
-                "article_surface_mode": "not_sure", "auto_setup_preview": False,
-                "scaffold_if_missing": False, "force_refresh": False, "idempotency_key": key}
-        request = SimpleNamespace(user=user, data=data, method="POST", META={},
-                                  query_params={"company_id": str(company.pk)}, headers={"Idempotency-Key": key})
-        response = VibeMarketingScanView().post(request)
-        if response.status_code >= 400:
-            logger.warning("articles_inventory_refused status=%s", response.status_code)
-    except Exception:
-        # The grant succeeded independently. The client offers Check website when no run exists.
-        logger.exception("articles_inventory_start_failed company=%s", company.pk)
-
-
-def _start_prepare(config, *, company, user) -> None:
-    from content_factory import website_prepare
-    try:
-        config.refresh_from_db()
-        operation = website_prepare.start_prepare(config, company_id=company.pk, user=user)
-    except Exception:
-        # The connection is bound; the website page shows the preparation state.
-        logger.exception("founder_github_prepare_start_failed org=%s", config.organization_id)
-        return
-    try:
-        website_prepare.advance_prepare(operation.pk)
-    except Exception:
-        logger.exception("founder_github_prepare_advance_failed org=%s", config.organization_id)

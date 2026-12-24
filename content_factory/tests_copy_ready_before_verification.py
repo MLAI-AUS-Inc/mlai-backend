@@ -1,12 +1,9 @@
-"""P1.8 (IF-P1-10): any article started before the website verifies is copy-ready.
+"""P1.8 (IF-P1-10): an article is written without the website, whatever state that is in.
 
-For the new-journey cohort, with ``ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED``
-on, an explicit content_only start for a connected website stays content_only
-while the website cannot generate (setup running, failed, stopped,
-unsupported, unbound or unverified), and a verified website upgrades it to a
-review draft only once the owner chose "Publish automatically". The legacy
-cohort keeps the 17 Oct rule: 409 ``website_preview_required`` or the
-review_draft/hosted upgrade, with every P1 flag on.
+Its founder reads and changes it here, and one press puts it on the website later.
+So neither the website, nor what a request says about its delivery, nor how long a
+startup has been with us, nor an older switch makes a difference to a start. Only
+while a website is still being removed the older way, the older rule holds.
 """
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -20,7 +17,7 @@ from founder_tools.services import FounderCompanyContext
 from . import vibe_marketing_views as views
 from .founder_journey_cohort import opt_in, read_marker, update_marker
 from .founder_journey_testing import ALL_P1_FLAGS_ON, NAMED_LEGACY_ORGS, _connect, make_named_legacy_org, make_new_journey_org
-from .portable_drafts import copy_ready_reported_mode, keeps_copy_ready_start
+from .portable_drafts import copy_ready_reported_mode
 from .website_contract import CONNECTION_FIELDS
 
 START = views.start_article_generation
@@ -147,13 +144,16 @@ class NewJourneyCopyReadyTests(_StartHarness, TestCase):
                 self.assertEqual(self.outcome(self.built, confirmed_only_request(self.built), READY),
                                  ("started", "content_only"))
 
-    def test_a_start_that_names_no_delivery_mode_keeps_todays_repository_path(self):
-        # The IF-P1-10 gate covers the content_only upgrade only; a start that
-        # names no mode is today's repository start (P2.13 enforces the opt-in further).
-        with patch.object(views, "_github_repo_operable", return_value=True):
-            self.assertEqual(self.outcome(self.built, {"topic": "No mode"}, READY), ("started", None))
-        self.assertEqual(self.queued_payload["github_repo"], "example-new/website")
-        self.assertIs(self.queued_payload["delivery_mode_explicit"], False)
+    def test_what_a_request_says_about_its_delivery_makes_no_difference(self):
+        repository = {"deliveryMode": "review_draft", "deliveryModeExplicit": True, "deliveryModeConfirmed": True}
+        for name, request in {"nothing": {}, "a default": {"deliveryMode": "content_only"}, "the repository": repository,
+                              "the repository, resolved": {**portable_request(self.built), "resolvedDeliveryMode": "review_draft"}}.items():
+            for website, capabilities in (("ready", READY), ("not ready", unready("verification_required"))):
+                with self.subTest(says=name, website=website), patch.object(views, "_github_repo_operable", return_value=True):
+                    self.assertEqual(self.outcome(self.built, {"topic": "Street trees", **request}, capabilities),
+                                     ("started", "content_only"))
+                    self.assertEqual(self.queued_payload["github_repo"], "")
+                    self.assertIs(self.queued_payload["delivery_mode_explicit"], True)
 
     def content_factory_request(self, data, *, github_operable=False):
         sent = []
@@ -180,31 +180,14 @@ class NewJourneyCopyReadyTests(_StartHarness, TestCase):
         self.assertEqual(response.status_code, 202, response.data)
         return sent[-1]
 
-    def test_a_verified_website_stays_copy_ready_without_publish_automatically(self):
-        result = self.outcome(self.built, portable_request(self.built), READY)
-        self.assertEqual(result, ("started", "content_only"))
-        # Without the owner's choice there is nothing to upgrade, so GitHub is not even probed.
-        self.assertEqual(self.capability_reads, 0)
-
-    def test_publish_automatically_upgrades_a_verified_website_to_a_review_draft(self):
-        for origin in ("owner_setup_approval", "opt_in_existing_publisher"):
-            with self.subTest(origin=origin):
-                update_marker(self.built.organization, publish_automatically={**OWNER_APPROVAL, "origin": origin})
-                self.assertEqual(self.outcome(self.built, portable_request(self.built), READY),
-                                 ("review_draft", "review_draft"))
-                # A website that cannot generate still stays copy-ready.
-                self.assertEqual(self.outcome(self.built, portable_request(self.built), unready("verification_required")),
-                                 ("started", "content_only"))
-
-    def test_a_request_that_is_not_an_explicit_portable_choice_keeps_todays_rule(self):
-        resolved = {**portable_request(self.built), "resolvedDeliveryMode": "review_draft"}
-        self.assertFalse(keeps_copy_ready_start(self.built.organization, self.built.config, resolved,
-                                                can_generate_article=lambda: False))
-        self.assertEqual(self.outcome(self.built, resolved, unready("verification_required")),
-                         ("refused", "website_preview_required"))
-        implicit = {"topic": "Implicit", "deliveryMode": "content_only"}
-        self.assertEqual(self.outcome(self.built, implicit, unready("verification_required")),
-                         ("refused", "article_system_setup_blocked"))
+    def test_a_verified_website_changes_nothing_with_or_without_publish_automatically(self):
+        for chosen in ({}, OWNER_APPROVAL, {**OWNER_APPROVAL, "origin": "opt_in_existing_publisher"}):
+            with self.subTest(chosen=chosen):
+                if chosen:
+                    update_marker(self.built.organization, publish_automatically=chosen)
+                self.assertEqual(self.outcome(self.built, portable_request(self.built), READY), ("started", "content_only"))
+                # The website isn't asked about, so GitHub is not even probed.
+                self.assertEqual(self.capability_reads, 0)
 
     def test_reported_delivery_mode_is_content_only_until_verified_with_publish_automatically(self):
         config = self.built.config
@@ -224,74 +207,44 @@ class NewJourneyCopyReadyTests(_StartHarness, TestCase):
         self.assertIsNone(copy_ready_reported_mode(config))
         self.assertEqual(views._reported_article_delivery_mode(config), "review_draft")
 
-    def test_switches_off_restore_the_17_october_rule_for_this_org(self):
+    def test_the_older_switches_make_no_difference(self):
         for name, flags in (("V2 off", WITHOUT_V2), ("copy-ready off", WITHOUT_COPY_READY)):
-            with self.subTest(name), override_settings(**flags):
+            for capabilities in (READY, unready("verification_required")):
+                with self.subTest(name, ready=capabilities["canGenerateArticle"]), override_settings(**flags):
+                    self.assertEqual(self.outcome(self.built, portable_request(self.built), capabilities), ("started", "content_only"))
+
+    def test_the_older_rule_holds_while_a_website_is_being_removed_the_older_way(self):
+        with patch("founder_articles.website.writes_on_new_path", return_value=False):
+            self.assertEqual(self.outcome(self.built, portable_request(self.built), READY), ("started", "content_only"))
+            update_marker(self.built.organization, publish_automatically=OWNER_APPROVAL)
+            self.assertEqual(self.outcome(self.built, portable_request(self.built), READY), ("review_draft", "review_draft"))
+            with override_settings(**WITHOUT_COPY_READY):
                 self.assertEqual(self.outcome(self.built, portable_request(self.built), unready("verification_required")),
                                  ("refused", "website_preview_required"))
-                self.assertEqual(self.outcome(self.built, portable_request(self.built), READY),
-                                 ("review_draft", "review_draft"))
-                self.assertEqual(views._reported_article_delivery_mode(self.built.config), "review_draft")
 
 
-class LegacyDeliveryModeTests(_StartHarness, TestCase):
-    """G1: the five named organisations keep today's delivery mode with every P1 flag on."""
+class FromBeforeTests(_StartHarness, TestCase):
+    """The five startups from before write the same way as everybody."""
 
-    def results(self, built):
-        built.config.refresh_from_db()
-        return {
-            "unready": self.outcome(built, portable_request(built), unready("verification_required")),
-            "ready": self.outcome(built, portable_request(built), READY),
-            "reported": views._reported_article_delivery_mode(built.config),
-        }
+    def write_the_same_way(self, built):
+        for request in (portable_request(built), confirmed_only_request(built), {"topic": "No mode"}):
+            for capabilities in (READY, unready("verification_required")):
+                self.assertEqual(self.outcome(built, request, capabilities), ("started", "content_only"))
+                self.assertEqual(self.queued_payload["github_repo"], "")
 
-    def test_named_legacy_orgs_keep_todays_results(self):
-        expected = {
-            # Connected GitHub publishers: refused before billing, or upgraded to a preview.
-            "connected": {"unready": ("refused", "website_preview_required"), "ready": ("review_draft", "review_draft"),
-                          "reported": "review_draft"},
-            # PawShare's hosted site publishes repo-free drafts, unchanged.
-            "hosted": {"unready": ("started", "content_only"), "ready": ("started", "content_only"),
-                       "reported": "review_draft"},
-        }
+    def test_the_five_from_before(self):
         for name in NAMED_LEGACY_ORGS:
             for marker in (True, False):
                 built = make_named_legacy_org(name, marker=marker, domain=f"{name.replace('_', '-')}-{marker}.example.test")
-                today = self.results(built)
-                self.assertEqual(today, expected["connected"], name)
-                for label, flags in FLAG_SETS:
+                for label, flags in (("none", {}), *FLAG_SETS):
                     with self.subTest(name=name, marker=marker, flags=label), override_settings(**flags):
-                        self.assertEqual(self.results(built), today)
-
-    @override_settings(ARTICLES_PORTABLE_START_ALL_COHORTS_ENABLED=True)
-    def test_legacy_founder_can_explicitly_choose_a_draft_with_an_unverified_site(self):
-        built = make_named_legacy_org("talathrive")
-        self.assertEqual(self.outcome(built, portable_request(built), unready("verification_required")),
-                         ("started", "content_only"))
-        self.assertEqual(self.queued_payload["github_repo"], "")
-        with patch.object(views, "_github_repo_operable", return_value=True):
-            self.assertEqual(self.outcome(built, {"topic": "Repository article"}, READY), ("started", None))
-        self.assertTrue(self.queued_payload["github_repo"])
-
-    def test_a_confirmed_only_request_keeps_todays_preview_rule(self):
-        for name in NAMED_LEGACY_ORGS:
-            if name == "pawshare":
-                continue
-            built = make_named_legacy_org(name, domain=f"{name.replace('_', '-')}-confirmed.example.test")
-            for label, flags in FLAG_SETS:
-                with self.subTest(name=name, flags=label), override_settings(**flags):
-                    self.assertEqual(self.outcome(built, confirmed_only_request(built), unready("verification_required")),
-                                     ("refused", "website_preview_required"))
-                    self.assertEqual(self.outcome(built, confirmed_only_request(built), READY),
-                                     ("review_draft", "review_draft"))
+                        self.write_the_same_way(built)
 
     @override_settings(**ALL_P1_FLAGS_ON)
-    def test_talathrive_after_opt_in_still_gets_review_drafts(self):
+    def test_one_that_joined_the_new_journey(self):
         built = make_named_legacy_org("talathrive")
         opt_in(built.organization, built.owner)
         marker = read_marker(built.organization)
         self.assertEqual(marker["cohort"], "new_journey")
         self.assertEqual(marker["publishAutomatically"]["origin"], "opt_in_existing_publisher")
-        self.assertEqual(self.outcome(built, portable_request(built), READY), ("review_draft", "review_draft"))
-        built.config.refresh_from_db()
-        self.assertEqual(views._reported_article_delivery_mode(built.config), "review_draft")
+        self.write_the_same_way(built)

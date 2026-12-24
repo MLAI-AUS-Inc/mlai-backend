@@ -108,7 +108,7 @@ def project_owner(journey, context, config):
     user = getattr(getattr(context, "profile", None), "user", None)
     journey.update(website_removal_manifest.capabilities(config, user=user))
     from website_adapter.leaving import offers_removal
-    journey["leavesHere"] = offers_removal(connection, user)
+    journey["leavesHere"] = offers_removal(connection)
     operation = journey.get("operation") or {}
     if operation.get("action") in LIFECYCLE_ACTIONS and operation.get("state") in {
             "pending", "running", "rechecking", "planning", "applying", "awaiting_deployment", "awaiting_merge"}:

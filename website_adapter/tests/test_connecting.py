@@ -8,11 +8,11 @@ from content_factory.models import OrganizationContentConfig
 from content_factory.website_models import WebsiteConnection
 from integrations.models import GitHubInstallation
 
-from .. import connecting, heard_from_github, is_ready, on_new_path, queue
+from .. import connecting, heard_from_github, is_ready, queue
 from ..models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .support import KEY, App, GitHub, Worker, change, founder, startup, website
 
-ON = {"ROO_API_KEY": KEY, "WEBSITE_ADAPTER_NEW_CONNECTIONS": "on", "COMMUNITY_CHAT_FRONTEND_URL": "https://chat.example",
+ON = {"ROO_API_KEY": KEY, "COMMUNITY_CHAT_FRONTEND_URL": "https://chat.example",
       "CONTENT_FACTORY_FRONTEND_URL": "https://chat.example", "GITHUB_OAUTH_CLIENT_ID": "for-tests", "GITHUB_OAUTH_CLIENT_SECRET": "for-tests",
       "GITHUB_APP_ID": "1", "GITHUB_APP_PRIVATE_KEY": "for-tests", "COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED": True}
 PICTURES = [{"page": page, "width": width, "address": f"website-adapter/x/{number}.jpg"}
@@ -156,17 +156,6 @@ class FromGitHub(_Founder):
         self.made_ready()
         self.assertEqual(self.app.connect(self.github), "connected")
         self.assertEqual((self.jobs(), self.app.website()["state"]), ([("connect", "done")], "ready"), "a website that is ready stays ready")
-
-    def test_while_the_switch_is_off_nothing_changes(self):
-        self.github.repository("ada/banksia")
-        way = self.app.to_github()
-        with override_settings(WEBSITE_ADAPTER_NEW_CONNECTIONS="off"), patch("content_factory.website_prepare.start_prepare"):
-            self.assertEqual(self.app.website(), {"newPath": False})
-            self.assertEqual(self.app.http.post("/api/v1/my-startup/website/github", {"company_id": str(self.company.pk)}, format="json").status_code, 404)
-            self.app.connect(self.github, way=way)
-            self.assertFalse(on_new_path(self.connection))
-        self.assertEqual((WebsiteJob.objects.count(), WebsiteSetup.objects.count()), (0, 0))
-        self.assertEqual(self.app.website()["title"], "Let's get your website ready", "when the switch goes on, it waits for one press of theirs")
 
 
 @override_settings(**ON)
@@ -449,8 +438,7 @@ class AccessThatComesAndGoes(_Founder):
         self.app.leave("disconnect_keep")
         self.worker.finish(self.worker.claim("disconnect"), "done", result={"kept": 0})
 
-        with self.settings(WEBSITE_ADAPTER_NEW_CONNECTIONS="off"):
-            self.assertEqual(self.app.choose(self.github, "ada/site").status_code, 202)
+        self.assertEqual(self.app.choose(self.github, "ada/site").status_code, 202)
         there = self.connection
         self.assertNotEqual(there.pk, first.pk)
         self.assertEqual((there.repository_id, there.app_root, there.branch, self.app.website()["state"]), (1000, "apps/web", "live", "getting_ready"))

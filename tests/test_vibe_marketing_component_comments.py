@@ -3556,7 +3556,7 @@ class VibeMarketingComponentCommentTests(_PublishRetryApprovalFixture, TestCase)
         self.assertIsNone(steps["choose_topic"]["primaryAction"])
 
     @patch("content_factory.vibe_marketing_views._github_api_request", new=_open_setup_pull_fixture)
-    def test_first_time_setup_allows_research_but_blocks_explicit_publication(self):
+    def test_first_time_setup_holds_neither_research_nor_an_article_back(self):
         self._clear_first_time_verification()
         self._prepare_articles_setup_gate(status="preview_ready")
         self._create_bound_run(
@@ -3589,8 +3589,8 @@ class VibeMarketingComponentCommentTests(_PublishRetryApprovalFixture, TestCase)
         self.assertEqual(steps["research"]["status"], "locked")
         self.assertEqual(steps["choose_topic"]["status"], "locked")
 
-        # Research is independent of website setup; only publication waits for
-        # the verified target. Keep dispatch synthetic while exercising consent.
+        # Research and writing are independent of the website; only publication
+        # waits for it. Keep dispatch synthetic while exercising consent.
         discovery_run = self._create_bound_run(
             run_id="research-during-setup", workflow="auto_discovery", domain="mlai.au",
             github_repo="MLAI-AUS-Inc/mlai-au", status=ContentFactoryRunStatus.QUEUED,
@@ -3600,13 +3600,16 @@ class VibeMarketingComponentCommentTests(_PublishRetryApprovalFixture, TestCase)
         self.assertEqual(discovery_response.status_code, 202)
         self.assertEqual(queue.call_args.kwargs["workflow"], "auto_discovery")
 
-        article_response = self.client.post(
-            "/api/v1/vibe-marketing/article/",
-            {"topic": "AI adoption", "targetKeyword": "ai adoption", "deliveryMode": "publish_code", "deliveryModeExplicit": True},
-            format="json",
-        )
-        self.assertEqual(article_response.status_code, 409)
-        self.assertEqual(article_response.data["code"], "article_system_setup_blocked")
+        with patch("content_factory.vibe_marketing_views._queue_content_factory_run", return_value=discovery_run) as queue, \
+             patch("content_factory.vibe_marketing_views._charge_roo_points_for_article", return_value=(self.user, None, {}, None)):
+            article_response = self.client.post(
+                "/api/v1/vibe-marketing/article/",
+                {"topic": "AI adoption", "targetKeyword": "ai adoption", "deliveryMode": "publish_code", "deliveryModeExplicit": True},
+                format="json",
+            )
+        self.assertEqual(article_response.status_code, 202, article_response.data)
+        payload = queue.call_args.kwargs["payload"]
+        self.assertEqual((payload["delivery_mode"], payload["github_repo"]), ("content_only", ""))
 
     def test_code_review_ready_setup_moves_wizard_to_review_step(self):
         self._clear_first_time_verification()

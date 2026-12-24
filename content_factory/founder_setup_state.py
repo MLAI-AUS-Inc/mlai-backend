@@ -175,7 +175,7 @@ def _articles_page_facts(organization, *, company, config, user, marker, connect
     from . import founder_journey as journey
     from . import founder_journey_cohort as cohorts
     from website_adapter import comes_here
-    if connection is not None and comes_here(connection, user):
+    if connection is not None and comes_here(connection):
         from website_adapter.older_screens import articles_page
         return articles_page(connection)
     if cohorts.has_connected_website(organization):

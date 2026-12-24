@@ -3648,7 +3648,7 @@
       "identity": "content_factory/website_connections.py:transition_connection:85aa82ff6cfa862782d00e212631b6c8cdf066891f47a27eac4b501d6bb20ca6:1",
       "path": "content_factory/website_connections.py",
       "function": "transition_connection",
-      "line": 1679,
+      "line": 1631,
       "kind": "inferred_run_save",
       "fields": [
         "status",
@@ -3663,14 +3663,15 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "dcdedec8ddf21619bc4ae156c481538b934064376461cac09fef783d2a1283b5",
+      "function_sha256": "7523c2e290bd029ac4bd03baf89962fb78a8ecda1cb8fc971a660d45e9840b77",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_owned_cancellation.py",
         "content_factory/tests_website_removal.py",
-        "website_adapter/tests/test_leaving.py"
+        "website_adapter/tests/test_leaving.py",
+        "website_adapter/tests/test_from_before.py"
       ],
-      "reason": "Durable consent revocation and cancellation command capture remain; Run bulkcancel excludes current event owners. The existing organization and site locks now hold competing transitions while approved removal is active. They still exclude each other, and since 23 December they let a report add rows that belong to the startup (FOR NO KEY UPDATE), so the two can't deadlock. Disconnect and revocation retain their separate handling. Revocation stops the pending removal. A disconnect or a purge of a saved connection also tells the website adapter, which forgets what it knew about that website and stops its own jobs. That writes the adapter's own tables only.",
+      "reason": "Durable consent revocation and cancellation command capture remain; Run bulkcancel excludes current event owners. The existing organization and site locks now hold competing transitions while approved removal is active. They still exclude each other, and since 23 December they let a report add rows that belong to the startup (FOR NO KEY UPDATE), so the two can't deadlock. Disconnect and revocation retain their separate handling. Revocation stops the pending removal. A disconnect or a purge of a saved connection also tells the website adapter, which forgets what it knew about that website and stops its own jobs. That writes the adapter's own tables only. A website from before the adapter comes over to it as a verified reconnect. That caller alone gives keep_drafts: the Run of an article that waits for the founder then stays as it is, and no cancellation and no stop of its preview is written for it. Nobody works on such a Run, so nothing of it has to end. A revocation no longer keeps a proof for a later reconnect. Both only take writes away.",
       "guard": "authoritative_run candidate filtering, current execution scope and captured command/ticket hashes.",
       "pending_owner": null
     },
@@ -8437,6 +8438,21 @@
         "content_factory/tests_self_heal_class_before_wall.py"
       ],
       "review": "Two bulk updates of Run result and one of config pillar_strategy are written as one list instead of one CASE branch per row. The words of a receipt and of a capped stop alert come from the configuration that was read with them. A capped or terminal stop no longer computes a settlement that the locked settlement computes again. Two organization locks read only the key. Locks and their order, transactions, fences, decisions, receipts, refunds and clocks are unchanged."
+    },
+    {
+      "scope": "Every website begins in the website adapter",
+      "source_commit": "155c55dcf4cead1ec6612957f5ce4a49218d4f63",
+      "writer_contexts": [
+        "content_factory/website_connections.py:transition_connection:85aa82ff6cfa862782d00e212631b6c8cdf066891f47a27eac4b501d6bb20ca6:1"
+      ],
+      "control_contexts": [],
+      "test_refs": [
+        "website_adapter/tests/test_from_before.py",
+        "website_adapter/tests/test_leaving.py",
+        "content_factory/tests_website_connection_lifecycle.py",
+        "content_factory/tests_website_removal.py"
+      ],
+      "review": "The older setup of a website ends when its owner gets it ready in the adapter: one verified reconnect, which cancels its unfinished work and refunds held points as before. The Run of an article that waits for the founder is left out of that. Reconnecting the same repository no longer resumes, restores a revoked proof or keeps running older work, so those functions are gone. Locks and their order, fences, refunds and clocks are unchanged."
     }
   ]
 }

@@ -108,22 +108,6 @@ class RepositorySelectionTests(SimpleTestCase):
         self.config.save.assert_not_called()
         self.reset.assert_not_called()
 
-    def test_bound_repo_that_lost_access_names_the_reason(self):
-        self.config.website_connection_id = 42
-        self._verify_github_repository_access.return_value = {"verified": False, "reasonCode": "github_access_required"}
-        with self.assertLogs(repositories.logger, level="WARNING") as logs:
-            response = self.call("old/site")
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.data["code"], "github_access_required")
-        self.assertIn("can no longer read old/site", response.data["detail"])
-        self.assertIn("stage=reverify code=github_access_required", logs.output[0])
-        self._verify_github_repository_access.return_value = {"verified": False, "reasonCode": "github_new_reason"}
-        with self.assertLogs(repositories.logger, level="WARNING"):
-            response = self.call("old/site")
-        self.assertEqual(response.data["detail"], "GitHub access to old/site could not be verified. Check the connection and try again.")
-        self.bind_verified_website.assert_not_called()
-        self.config.save.assert_not_called()
-
     def test_unlink_does_not_require_oauth_and_invalidates_old_ready_state(self):
         response = self.call("")
         self.assertEqual(response.data["githubRepo"], "")
@@ -175,17 +159,12 @@ class RepositorySelectionTests(SimpleTestCase):
         def persist(*args, **kwargs):
             self.assertTrue(self.atomic_blocks)
 
-        def verify_saved(*args, **kwargs):
-            require_unlocked_remote_call()
-            return {"verified": True}
-
         self.prepare_website_binding.side_effect = verify_new
         self.bind_verified_website.side_effect = persist
-        self._verify_github_repository_access.side_effect = verify_saved
         self.assertEqual(self.call("new/site").status_code, 200)
         self.config.website_connection_id = 42
-        self.assertEqual(self.call("new/site").status_code, 200)
-        self.bind_verified_website.assert_called_once()
+        self.assertEqual(self.call("new/site").status_code, 200, "the same one, chosen again")
+        self.assertEqual(self.bind_verified_website.call_count, 2)
 
     def test_concurrent_disconnect_refuses_to_use_old_verification(self):
         self.config.website_connection_id = 42
@@ -194,9 +173,8 @@ class RepositorySelectionTests(SimpleTestCase):
         def verify(*args, **kwargs):
             self.config.website_connection.state = "disconnected"
             self.config.website_connection.generation += 1
-            return {"verified": True}
 
-        self._verify_github_repository_access.side_effect = verify
+        self.prepare_website_binding.side_effect = verify
         with self.assertLogs(repositories.logger, level="WARNING"):
             response = self.call("old/site")
         self.assertEqual(response.status_code, 409)

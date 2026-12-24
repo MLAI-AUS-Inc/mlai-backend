@@ -121,7 +121,7 @@ def capabilities(user, company):
     article_capabilities = views._article_capabilities_for_context(context, config)
     from founder_articles import agents
     from founder_articles.website import writes_on_new_path
-    if writes_on_new_path(context.organization, user):
+    if writes_on_new_path(context.organization):
         website, article_capabilities = None, agents.abilities(article_capabilities)
     return {
         "companyId": str(company.pk),
@@ -483,7 +483,7 @@ def start(user, company, arguments, *, research=False, stock_images_only=False):
         if research:
             data.update(customTopicTitle=data.pop("topic", ""), customTopicContext=data.pop("context", ""))
             result = views.start_article_research(user=user, context=context, data=data, request_hash=request_hash)
-        elif writes_on_new_path(context.organization, user):
+        elif writes_on_new_path(context.organization):
             if stock_images_only:
                 data["image_source"] = "stock"
             result = views.start_article_generation(user=user, context=context, data=data, request_hash=request_hash)

@@ -340,7 +340,7 @@ class WebHandoffRollbackTests(unittest.TestCase):
                     "all_runtime_writer_services=(web scheduler)",
                     "nginx_worker_snapshot() { echo 999999; }",
                     'wait_for_nginx_workers_to_drain() { echo "drain" >> "$events"; }',
-                    'wait_for_origin_web_health() { echo "health $1 $2 ${3:-}" >> "$events"; }',
+                    'wait_for_origin_web_health() { echo "health $1 $2 ${3:-} ${7:-ready}" >> "$events"; }',
                     'upsert_env_value() { echo "env $1 $2" >> "$events"; }',
                     'restore_host_writer_watchdogs() { :; }',
                     'docker() { echo "docker $*" >> "$events"; if [ "$1 $2" = "compose -f" ]; then echo rollback-images-begin >> "$events"; for ((i=2; i<=$#; i++)); do if [ "${!i}" = up ]; then file=$((i-1)); cat "${!file}" >> "$events"; break; fi; done; echo rollback-images-end >> "$events"; fi; if [ "$*" = "compose stop jobs-worker" ]; then return ' + str(stop_status) + '; fi; }',
@@ -364,6 +364,17 @@ class WebHandoffRollbackTests(unittest.TestCase):
         self.assertLess(events.index("up -d --no-deps --force-recreate"), events.index("health 8001"))
         self.assertLess(events.index("health 8001"), events.index("route web"))
         self.assertIn("env APP_RELEASE " + "a" * 40, events)
+
+    def test_candidate_only_has_to_answer_while_the_old_version_comes_back(self):
+        # "Ready" also wants a round of the scheduler, which was replaced as well. Asked for that, a candidate that serves
+        # would stop the way back before the old version is there. The old version has to be ready before it serves.
+        events = self.run_rollback(prior_proxy=True, replacement_started=True)
+        new, old = "b" * 40, "a" * 40
+        self.assertEqual(
+            [line.split() for line in events.splitlines() if line.startswith("health")],
+            [["health", "8002", new, "live"], ["health", "80", new, "candidate", "live"],
+             ["health", "8001", old, "ready"], ["health", "80", old, "web", "ready"]],
+        )
 
     def test_code_only_rollback_restores_actual_inventory_before_recreating_workers(self):
         for enabled in ("true", "false"):

@@ -1125,7 +1125,7 @@ def _one_liner(organization) -> str:
 def _setup_decision(*, organization, company, config, user, marker, connection, setup_run, run):
     """Rule 7: a website setup that asks the owner something."""
     from website_adapter import comes_here
-    if connection is None and setup_run is None or comes_here(connection, user):
+    if connection is None and setup_run is None or comes_here(connection):
         return None
     approval = _mapping(marker.get("setupApproval"))
     owner_click = _requires_owner_click(organization)

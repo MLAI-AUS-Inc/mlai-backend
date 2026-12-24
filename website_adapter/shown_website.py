@@ -57,9 +57,10 @@ class _Shown(NamedTuple):
 
 
 def read(organization, user, *, may: bool) -> Dict[str, Any]:
-    """``newPath`` is no when the older screens are the ones for this website. ``may`` is whether this person may change
-    anything about it, and ``canStartOver`` whether another repository, another folder or a wish is still possible."""
-    if not comes_here(connection_of(organization), user):
+    """``newPath`` is no while the older code takes articles off this website, which only the older screens show. ``may`` is
+    whether this person may change anything about it, and ``canStartOver`` whether another repository, another folder or a
+    wish is still possible."""
+    if not comes_here(connection_of(organization)):
         return {"newPath": False}
     website = Website(organization, older=True)
     connection = website.connection
@@ -88,7 +89,7 @@ def read(organization, user, *, may: bool) -> Dict[str, Any]:
 
 _FIRST = _Shown(_CONNECT, _GITHUB)
 _ASK_WHICH = _Shown(_WHICH, _REPOSITORY, _GITHUB)
-#: They connected it before there was this app, and its setup never got ready.
+#: They connected it before there was this app.
 _ONE_PRESS = _Shown("We get websites ready in a better way now. One press, and we find the right place for your articles. Nothing on your website "
                     "changes before you publish.", button("Get it ready", "try_again"), _REPOSITORY, title="Let's get your website ready")
 _NO_ANSWER = "GitHub didn't answer just now. Wait a minute, then try again."
@@ -107,7 +108,7 @@ _STILL_NOT = {**dict.fromkeys((github.NO_REPO, github.MULTIPLE_REPOS, github.REP
 def _not_connected(website: Website, job: Optional[WebsiteJob]) -> _Shown:
     if action := website.standing["action"]:
         return _access(website, website.standing["words"], leads(action))
-    return _ONE_PRESS if website.older and website.connection.state == WebsiteConnection.State.CONNECTED else _FIRST
+    return _ONE_PRESS if website.begins_here else _FIRST
 
 
 def _first(organization, user) -> _Shown:

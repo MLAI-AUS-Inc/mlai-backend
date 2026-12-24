@@ -36,7 +36,7 @@ LONG_AGO = timedelta(minutes=30)
 
 def adapter(on=True, **more):
     """The connect stage as this app sees it, for a startup that is on the new path or not."""
-    return SimpleNamespace(on_new_path=lambda connection: on, comes_here=lambda connection, user: on, start_check=mock.Mock(return_value=None),
+    return SimpleNamespace(on_new_path=lambda connection: on, comes_here=lambda connection: on, start_check=mock.Mock(return_value=None),
                            renew_look=mock.Mock(return_value=True), state_of=lambda connection: {"state": "ready", "words": "", "action": None}, **more)
 
 
@@ -109,12 +109,14 @@ class StartTests(_OnNewPath):
                     connection, _ = _connect(self.organization, self.made.config, repo="example/website")
                     connection.state, connection.verified_sha = "revoked", ""
                     connection.save(update_fields=["state", "verified_sha"])
-                asked = self.start(deliveryMode="review_draft", deliveryModeExplicit=True)
-                self.assertIs(asked[runs.MARK], True)
-                self.assertEqual((asked["delivery_mode"], asked["github_repo"]), ("content_only", ""))
-                self.assertIs(asked["delivery_mode_confirmed"], True)
-                self.assertFalse({*CONNECTION_FIELDS, "branch", "app_root"} & asked.keys())
-                self.assertEqual(self.adapter.renew_look.call_count, 0 if name == "no website" else 1, "how it looks there now")
+                for wish in ({"deliveryMode": "review_draft", "deliveryModeExplicit": True}, {"resolvedDeliveryMode": "review_draft"},
+                             {"resolved_delivery_mode": "review_draft"}):
+                    asked = self.start(**wish)
+                    self.assertIs(asked[runs.MARK], True)
+                    self.assertEqual((asked["delivery_mode"], asked["github_repo"]), ("content_only", ""))
+                    self.assertIs(asked["delivery_mode_confirmed"], True)
+                    self.assertFalse({*CONNECTION_FIELDS, "branch", "app_root", "resolved_delivery_mode"} & asked.keys())
+                self.assertEqual(self.adapter.renew_look.call_count, 0 if name == "no website" else 3, "how it looks there now")
 
     @override_settings(**ALL_FLAGS_ON, ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE=True, ARTICLES_FREE_FIRST_ARTICLE_ENABLED=True)
     def test_a_founder_who_connected_a_website_writes_while_it_is_prepared(self):

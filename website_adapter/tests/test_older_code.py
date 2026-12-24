@@ -1,6 +1,5 @@
 """Older code leaves these websites alone. Each of its regular rounds would otherwise read, judge or change them."""
 from contextlib import ExitStack
-from unittest.mock import patch
 
 from django.core.cache import cache
 from django.test import TestCase, override_settings
@@ -10,7 +9,7 @@ from content_factory import (github_webhook, website_capability_record, website_
 from content_factory.models import OrganizationContentConfig
 from content_factory.website_connections import authority_guard, contract_for
 from content_factory.website_contract import WebsiteAuthorityError
-from content_factory.website_models import WebsiteConnection, WebsiteConnectionOperation, WebsiteConnectionTarget, WebsiteScanSnapshot
+from content_factory.website_models import WebsiteConnection, WebsiteConnectionOperation, WebsiteScanSnapshot
 
 from .. import leave_alone
 from ..models import WebsiteJob, WebsiteSetup
@@ -106,22 +105,6 @@ class OlderDoors(_Founder):
                     "action": "created", "installation": {"id": 123, "account": {"login": "ada", "type": "Organization"}}, "requester": {"login": "ada-codes"},
                     "repositories": [{"id": 7, "full_name": "ada/banksia"}]})
         self.assertEqual((self.connection.repository_id, self.jobs(), self.app.website()["state"]), (7, [("connect", "queued")], "getting_ready"))
-
-    def test_a_website_that_got_a_place_for_articles_the_older_way_keeps_it(self):
-        with override_settings(WEBSITE_ADAPTER_NEW_CONNECTIONS="off"), patch("content_factory.website_prepare.start_prepare"):
-            self.github.repository("ada/banksia")
-            self.app.connect(self.github, way=self.way())
-        WebsiteConnectionTarget.objects.create(connection=self.connection, target_key="articles", generation=1)
-        self.assertEqual(self.app.website(), {"newPath": False})
-        with patch("content_factory.website_prepare.start_prepare"):
-            self.app.connect(self.github, way=self.way())
-        for press in (self.app.say(repository="ada/banksia"), self.app.http.post("/api/v1/my-startup/website/github", {"company_id": str(self.company.pk)}, format="json")):
-            self.assertIn(press.status_code, (404, 409))
-        self.assertEqual((WebsiteSetup.objects.count(), WebsiteJob.objects.count()), (0, 0))
-        WebsiteConnection.objects.update(state="disconnected")
-        self.assertEqual(self.app.website()["state"], "not_connected", "after a disconnect it begins on the new path")
-        self.assertEqual(self.app.connect(self.github), "connected")
-        self.assertEqual(self.jobs(), [("connect", "queued")])
 
     def test_another_founder_can_not_take_it(self):
         self.connected()

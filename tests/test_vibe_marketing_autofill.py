@@ -2337,7 +2337,7 @@ class VibeMarketingAutofillTests(TestCase):
         post.assert_not_called()
 
     @override_settings(CONTENT_FACTORY_URL="https://content-factory.test", CONTENT_FACTORY_API_KEY="secret-key", IS_LOCAL_ENV=False)
-    def test_article_start_uses_review_draft_when_connected_config_is_legacy_content_only(self):
+    def test_an_article_is_written_without_the_website_whatever_an_older_setup_says(self):
         organization, _created = Organization.objects.get_or_create(domain="acme.com", defaults={"name": "Acme"})
         self.company.organization = organization
         self.company.save(update_fields=["organization", "updated_at"])
@@ -2379,9 +2379,13 @@ class VibeMarketingAutofillTests(TestCase):
             )
 
         self.assertEqual(response.status_code, 202, response.data)
-        self.assertNotIn("delivery_mode", captured)
-        self.assertFalse(captured["delivery_mode_confirmed"])
-        self.assertFalse(captured["delivery_mode_explicit"])
+        self.assertWrittenWithoutTheWebsite(captured)
+
+    def assertWrittenWithoutTheWebsite(self, sent):
+        """MLAI keeps the article. The website gets it when the founder publishes it."""
+        self.assertEqual({name: sent[name] for name in ("github_repo", "delivery_mode", "delivery_mode_explicit", "delivery_mode_confirmed")},
+                         {"github_repo": "", "delivery_mode": "content_only", "delivery_mode_explicit": True, "delivery_mode_confirmed": True})
+        self.assertFalse([name for name in sent if name.startswith(("website_connection", "connection_generation"))])
 
     @override_settings(CONTENT_FACTORY_URL="https://content-factory.test", CONTENT_FACTORY_API_KEY="secret-key", IS_LOCAL_ENV=False)
     def test_article_start_honours_explicit_advanced_content_only(self):
@@ -2613,59 +2617,20 @@ class VibeMarketingAutofillTests(TestCase):
         self.assertFalse(response.data["checks"]["scaffold"]["setupBlocked"])
 
     @override_settings(CONTENT_FACTORY_URL="https://content-factory.test", CONTENT_FACTORY_API_KEY="secret-key", IS_LOCAL_ENV=False)
-    def test_article_setup_reset_fences_old_generation_and_returns_durable_receipt(self):
+    def test_an_older_app_clears_no_setup_any_more(self):
+        from website_adapter.connecting import NEWER
         config = self._connected_website_fixture(verified=False)
-        website = config.website_connection
-        generation = website.generation
-        config.articles_scaffolded = True
-        config.articles_scaffold_pr_url = "https://github.com/acme/site/pull/10"
-        config.articles_scaffold_preview_url = "https://preview.example/articles"
         config.publish_targets = [{"id": "registry", "kind": "registry_driven_seo"}]
-        config.default_publish_target_id = "registry"
-        config.article_system = {"state": "existing", "pending_article_system_setup": {
-            "setupRunId": "setup-run-stale", "status": "completed"},
-            "scan": {"scanRunId": "scan-run-canonical", "defaultBranchSha": "a" * 40}}
         config.save()
-        from content_factory.website_connections import contract_for
-        setup_run = ContentFactoryRun.objects.create(run_id="setup-run-stale",
-            organization=self.organization, workflow="article_system_setup", domain="acme.com",
-            github_repo="acme/site", status=ContentFactoryRunStatus.COMPLETED,
-            run_request=contract_for(website))
+        generation = config.website_connection.generation
         with patch("content_factory.vibe_marketing_views.http_client.post") as post:
             response = self.client.post("/api/v1/vibe-marketing/article-setup/reset/",
                 {"githubRepo": "acme/site", "idempotency_key": "synthetic-reset"}, format="json")
-        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual((response.status_code, response.data["detail"]), (409, NEWER))
         post.assert_not_called()
-        operation = response.data["operation"]
-        self.assertEqual(operation["action"], "reset")
-        self.assertEqual(operation["state"], "pending")
-        self.assertTrue(operation["receipt"]["remote_cleanup_pending"])
-        self.assertFalse(operation["receipt"]["repository_modified"])
         config.refresh_from_db()
-        website.refresh_from_db()
-        setup_run.refresh_from_db()
-        self.assertEqual(website.generation, generation + 1)
-        self.assertEqual(website.verified_sha, "")
-        self.assertEqual(config.publish_targets, [])
-        self.assertIsNone(config.default_publish_target_id)
-        self.assertFalse(config.articles_scaffolded)
-        self.assertIsNone(config.articles_scaffold_pr_url)
-        self.assertIsNone(config.articles_scaffold_preview_url)
-        self.assertEqual(config.article_system, {})
-        self.assertEqual(setup_run.status, ContentFactoryRunStatus.COMPLETED)
-        self.assertEqual(setup_run.run_request["connection_generation"], generation)
-        state = self.client.get("/api/v1/vibe-marketing/bootstrap/?view=summary").data["articleSetupState"]
-        self.assertIsNone(state["setupRunId"])
-        self.assertIsNone(state["scanRunId"])
-        self.assertFalse(state["generationReady"])
-        with patch("content_factory.vibe_marketing_views.http_client.post") as post:
-            repeated = self.client.post("/api/v1/vibe-marketing/article-setup/reset/",
-                {"githubRepo": "acme/site", "idempotency_key": "synthetic-reset"}, format="json")
-        self.assertEqual(repeated.status_code, 200, repeated.data)
-        post.assert_not_called()
-        self.assertEqual(repeated.data["operation"]["id"], operation["id"])
-        website.refresh_from_db()
-        self.assertEqual(website.generation, generation + 1)
+        self.assertEqual(config.website_connection.generation, generation)
+        self.assertEqual(config.publish_targets, [{"id": "registry", "kind": "registry_driven_seo"}])
 
     def test_scan_status_exposes_blocking_reason_and_code(self):
         organization, _created = Organization.objects.get_or_create(domain="acme.com", defaults={"name": "Acme"})
@@ -2881,14 +2846,14 @@ class VibeMarketingAutofillTests(TestCase):
         self.assertEqual(self.user.points_account.balance, 20)
 
     @override_settings(CONTENT_FACTORY_URL="https://content-factory.test", CONTENT_FACTORY_API_KEY="secret-key", IS_LOCAL_ENV=False)
-    def test_content_only_preview_unavailable_restart_omits_implicit_delivery_mode(self):
-        self._assert_content_only_preview_unavailable_restart(p2=False)
+    def test_an_older_draft_without_a_preview_is_written_again_without_the_website(self):
+        self._assert_written_again(p2=False)
 
     @override_settings(CONTENT_FACTORY_URL="https://content-factory.test", CONTENT_FACTORY_API_KEY="secret-key", IS_LOCAL_ENV=False)
-    def test_p2_preview_unavailable_restart_freezes_policy_before_reserving_one_child(self):
-        self._assert_content_only_preview_unavailable_restart(p2=True)
+    def test_p2_an_older_draft_is_written_again_under_the_policy_of_today(self):
+        self._assert_written_again(p2=True)
 
-    def _assert_content_only_preview_unavailable_restart(self, *, p2):
+    def _assert_written_again(self, *, p2):
         organization, _created = Organization.objects.get_or_create(domain="acme.com", defaults={"name": "Acme"})
         self.company.organization = organization
         self.company.save(update_fields=["organization", "updated_at"])
@@ -2934,18 +2899,10 @@ class VibeMarketingAutofillTests(TestCase):
             delta=-6, reference_id="paid-" + run.run_id)
         run.run_request["roo_points_ledger_id"] = str(charge.pk)
         run.save(update_fields=["organization", "run_request"])
-        config = self._connected_website_fixture(verified=True, run=run)
-        captured, reservations = {}, []
+        self._connected_website_fixture(verified=True, run=run)
+        captured = {}
         original_request = deepcopy(run.run_request)
         from content_factory import p2_foundation, website_operations
-        from content_factory.website_contract import WebsiteAuthorityError
-        real_reserve = website_operations.reserve_workflow_operation
-
-        def observe_reservation(website, *, workflow, payload):
-            before = deepcopy(payload)
-            operation = real_reserve(website, workflow=workflow, payload=payload)
-            reservations.append((before, operation.pk, operation.payload["request_digest"]))
-            return operation
 
         def fake_post(url, json=None, headers=None, timeout=None):
             captured.update(json or {})
@@ -2956,7 +2913,7 @@ class VibeMarketingAutofillTests(TestCase):
                 ARTICLES_FAILURE_POLICY_V2_ENABLED=p2, ARTICLES_MERGE_WORKER_ENABLED=p2,
                 MY_STARTUP_TEAM_ENABLED=False), patch(
                 "content_factory.vibe_marketing_views.http_client.post", side_effect=fake_post) as post, patch.object(
-                website_operations, "reserve_workflow_operation", side_effect=observe_reservation), patch.object(
+                website_operations, "reserve_workflow_operation") as reserve, patch.object(
                 p2_foundation, "stamp_run_request", wraps=p2_foundation.stamp_run_request) as stamps:
             response = self.client.post(f"/api/v1/vibe-marketing/runs/{run.run_id}/restart/", {}, format="json")
 
@@ -2966,11 +2923,8 @@ class VibeMarketingAutofillTests(TestCase):
         expected_stamp = {"version": 1, "cohort": "p2" if p2 else "legacy",
                           "failure_policy": "v2" if p2 else "pre_p2"}
         self.assertEqual(captured["self_heal_policy_v1"], expected_stamp)
-        self.assertEqual(len(reservations), 2)
-        self.assertEqual({identifier for _, identifier, _ in reservations}, {reservations[0][1]})
-        self.assertEqual({digest for _, _, digest in reservations}, {reservations[0][2]})
-        for before, _, _ in reservations:
-            self.assertEqual(before["self_heal_policy_v1"], expected_stamp)
+        self.assertWrittenWithoutTheWebsite(captured)
+        reserve.assert_not_called()
         for call in stamps.call_args_list:
             self.assertEqual(call.kwargs["requester_user_id"], self.user.pk)
         if p2:
@@ -2985,16 +2939,6 @@ class VibeMarketingAutofillTests(TestCase):
         self.assertEqual(Ledger.objects.filter(user=self.user, kind="SPEND", source="CONTENT_FACTORY").count(), 1)
         self.user.points_account.refresh_from_db()
         self.assertEqual(self.user.points_account.balance, 20)
-        original_operation_payload = reservations[0][0]
-        with self.assertRaises(WebsiteAuthorityError) as conflict:
-            real_reserve(config.website_connection, workflow="article_generation", payload={
-                **original_operation_payload,
-                "self_heal_policy_v1": {**expected_stamp, "failure_policy": "pre_p2" if p2 else "v2"},
-            })
-        self.assertEqual(conflict.exception.code, "operation_key_conflict")
-        self.assertNotIn("delivery_mode", captured)
-        self.assertFalse(captured["delivery_mode_confirmed"])
-        self.assertFalse(captured["delivery_mode_explicit"])
         run.refresh_from_db()
         self.assertEqual(run.result["restart_child_run_id"], "article-exact-preview-restart-1")
         self.assertEqual(run.run_request, original_request)
