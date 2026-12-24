@@ -134,6 +134,15 @@ class AnotherDesign(TestCase):
         self.assertFalse(renew_look(self.website), "they are leaving")
         self.assertFalse(WebsiteJob.objects.filter(kind="check").exists())
 
+    def test_a_website_that_is_being_prepared_gets_one_with_the_rest(self):
+        """An article is written and read meanwhile, and its page waits for that."""
+        site = website(self.founder, ready=False)
+        queue.ask(site, WebsiteJob.CONNECT)
+        self.assertEqual((state_of(site)["state"], renew_look(site)), ("getting_ready", True))
+        self.assertFalse(WebsiteJob.objects.filter(kind="check").exists(), "nothing extra is asked for")
+        WebsiteJob.objects.update(state="needs_founder", problem="no_public_site")
+        self.assertEqual((state_of(site)["state"], renew_look(site)), ("needs_you", False), "that may take days")
+
     def test_whoever_pressed_a_button_goes_first(self):
         """On any website, because the same worker does it. The look is taken afterwards."""
         written = Written()

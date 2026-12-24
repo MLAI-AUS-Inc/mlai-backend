@@ -37,7 +37,11 @@
     else if (data.type === "save") save({ at_once: true });
     else if (data.type === "show") reveal(data.part);
     else if (data.type === "check") check();
-    else if (data.type === "look") bar.host.dataset.appearance = data.appearance || "";
+    else if (data.type === "look") {
+      bar.host.dataset.appearance = data.appearance || "";
+      leavesPlain = data.notice === true;
+      if (renewing) follow();
+    }
   });
 
   /* ---------------------------------------------------------------- the article on the page */
@@ -48,6 +52,8 @@
   let around = start.around; // What stands around the body, as the page shows it.
   let working = start.working || {};
   let look = start.look; // Which design of their website this page has on. The plain page has none.
+  let notice; // Why it is the plain page, for the app to say above it. Only known when that may have changed.
+  let leavesPlain = false; // The app takes that back when this page puts on the design of their website.
   let other = false; // Their website has another one by now.
   let renewing = Boolean(start.renewing); // Whether it has is being found out.
   const fresh = new Set(); // Parts on the page that hold no words yet, so nothing is saved for them.
@@ -255,7 +261,7 @@
   /* What the server says goes on the page. `mine` is the answer to what this page sent, and `now` shows it although more is in line. */
   function takeIn(body, { flash = false, go = true, mine = false, now = false, all = false } = {}) {
     if (typeof body.number !== "number") return;
-    const rows = body.number - number, whole = typeof body.body === "string";
+    const rows = body.number - number, whole = typeof body.body === "string", plain = !look;
     if (rows < 0) { // A newer answer was faster.
       working = { ...working, ...body.working };
       if (mine) { behind = true; forget(); }
@@ -264,8 +270,10 @@
     }
     const ahead = !now && queue.some(isStep); // The page shows what is in line already, and this answer doesn't know of it.
     if (body.page) dress(body);
-    other = Boolean(look && body.look) && body.look !== look;
+    const stay = mine || body.page || (flash && go) ? () => {} : stayPut();
+    other = changes() && Boolean(body.look) && body.look !== look;
     renewing = body.renewing ?? renewing;
+    if (!other) notice = body.notice ?? notice;
     number = body.number;
     details = body.details || details;
     notes = body.notes || notes;
@@ -278,9 +286,11 @@
     if (!ahead) drawAround(body.around, all);
     for (const element of document.querySelectorAll("[data-working]")) if (!working[element.dataset.part]) delete element.dataset.working;
     ready();
+    stay();
     learn(body, rows, mine);
     if (flash) show(body.changed || Object.keys(body.parts || {}), go);
     bar.draw();
+    if (plain && look) bar.say("This is how your article looks on your website.");
     if (other || renewing) follow();
   }
   function show(ids, go = true) {
@@ -295,6 +305,7 @@
   let still = 0;
   function moving() { clearTimeout(still); still = setTimeout(() => { removeEventListener("scroll", moving); bar.settle(); }, 120); }
   function bring(element) {
+    letGo();
     addEventListener("scroll", moving, { passive: true });
     moving();
     element.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -330,7 +341,7 @@
   function tell() {
     const busy = Boolean(sending) || queue.length > 0 || dirty.size > 0 || carrying > 0;
     send({ type: "state", number, saved: !busy && !trouble, saving: busy, trouble, undo: here > oldest || dirty.size > 0, redo: here < latest && !dirty.size,
-      title: wordsOf(pieces("title")[0] || document.createElement("i")), working: Object.keys(working), notes: notes.length, ...about });
+      title: wordsOf(pieces("title")[0] || document.createElement("i")), working: Object.keys(working), notes: notes.length, notice, ...about });
   }
   /* What is typed without a pause is one change, so that one Undo takes it back. */
   function touch(id) {
@@ -544,12 +555,20 @@
    * in the newest design of their website. */
   async function newest(about) {
     if (!calm()) return null;
-    const last = typed, was = number, { status, body } = await ask("latest", look ? { ...about, look, dress: mayDress() } : about);
+    const last = typed, was = number, { status, body } = await ask("latest", changes() ? { ...about, look, dress: mayDress() } : about);
+    await fetched(body);
     if (status !== 200 || !calm() || typed !== last || number !== was) return null;
     if (!body.page || mayDress()) return body;
     other = true; // Someone has just begun with something else.
     follow();
     return null;
+  }
+  /* New pictures are fetched before they go on the page. Then it changes in one go, and the words below them stay where they are. */
+  function fetched({ body, parts, around } = {}) {
+    const addresses = (root) => all("img", root).map((picture) => picture.getAttribute("src")), known = new Set(addresses());
+    const coming = [...addresses(fragment([body, ...Object.values(parts || {})].join(""))), around?.["main-picture.url"]];
+    const fetch = (address) => address && !known.has(address) && loaded(new Image(), (picture) => { picture.src = address; });
+    return Promise.race([wait(8000), Promise.allSettled(coming.map(fetch))]);
   }
   /* A change someone asked for is made elsewhere and takes a while. */
   let looking = false;
@@ -625,16 +644,19 @@
   /* Only the picture is drawn, so that someone who is typing by now is not disturbed. */
   async function bringIn(body, id, add, since) {
     const there = add ? Object.keys(body.parts || {})[0] : id;
+    await fetched(body);
     if (body.number < number) { // Words that were typed meanwhile were saved after it.
       const latest = await ask("latest", { parts: [there] });
       body = { ...body, number, ...latest.body };
     }
+    const stay = stayPut();
     takeIn(body);
     if (add && body.parts?.[there] && !outer(there).length) {
       putAfter(id ? [id] : [], { id: there, elements: [...fragment(body.parts[there]).children] });
       if (quiet()) states.set(here, stateNow());
       bar.draw();
     }
+    stay();
     show([there], typed < since);
     return there;
   }
@@ -662,18 +684,20 @@
   }
 
   /* ---------------------------------------------------------------- another design of their website */
-  /* A founder may change their website while an article is open here. Then the page puts the new design on without being opened
-   * again: every word stays, and so do the caret and what is on the screen. It waits until nobody is in the middle of something. */
+  /* A founder may change their website while an article is open here, or it only just gets ready. Then the page puts the new
+   * design on without being opened again: every word stays, and so do the caret and what is on the screen. It waits until nobody
+   * is in the middle of something. */
+  const changes = () => Boolean(look) || leavesPlain;
   let lively = 0; // When someone did something here last.
   for (const name of ["pointerdown", "pointerup", "keydown", "input", "scroll"]) addEventListener(name, () => { lively = Date.now(); }, { capture: true, passive: true });
   const resting = () => !carrying && !bar.isOpen() && Date.now() - lively > (pieceOf(document.activeElement) ? 20000 : 2000);
   const mayDress = () => calm() && !composing && (behind || resting());
   let following = false;
   async function follow() {
-    if (following) return;
+    if (following || !changes()) return;
     following = true;
-    for (let turn = 0; other || (renewing && turn < 40); turn += 1) {
-      await wait(other && turn < 10 ? 1000 : 8000);
+    for (let turn = 0; other || (renewing && turn < (look ? 40 : 200)); turn += 1) { // Getting a website ready can take half an hour.
+      await wait(other && turn < 10 ? 1000 : turn < 40 ? 8000 : 20000);
       const body = (!other || mayDress()) && (await newest({ number }));
       if (body) { takeIn(body); tell(); }
     }
@@ -681,7 +705,7 @@
   }
   function dress({ page, look: next, fresh: empty }) {
     const made = new DOMParser().parseFromString(page, "text/html"), root = document.documentElement;
-    const piece = pieceOf(document.activeElement), place = piece && selected(), stay = stayPut(piece);
+    const piece = pieceOf(document.activeElement), place = piece && selected(), stay = stayPut();
     openInsides(made);
     made.body.append(document.getElementById("mlai-style"));
     for (const { name } of [...root.attributes]) root.removeAttribute(name);
@@ -708,8 +732,12 @@
       openInsides(inside);
     }
   }
-  /* Remember which words are where on the screen. They stay there, also while the pictures and fonts of the new design come in. */
-  function stayPut(piece) {
+  /* Remember which words are where on the screen. They stay there, also while the pictures and fonts of a new design come in.
+   * Safari does nothing of that kind by itself. */
+  let letGo = () => {};
+  for (const name of ["wheel", "touchstart", "pointerdown", "keydown", "input"]) addEventListener(name, () => letGo(), { capture: true, passive: true });
+  function stayPut() {
+    const piece = pieceOf(document.activeElement);
     const box = (element) => element.getBoundingClientRect(), begins = (element) => box(element).top >= 0 && box(element).top < innerHeight;
     const near = piece && begins(piece) ? piece : scrollY > 0 && (all("[data-at]").find(begins) || all("[data-part]").find((element) => box(element).bottom > 0));
     if (!near) return () => {};
@@ -719,11 +747,11 @@
       if (now) scrollBy({ top: box(now).top - was, behavior: "instant" });
     };
     return () => {
+      letGo();
       keep();
-      const watch = new ResizeObserver(keep), enough = () => watch.disconnect();
+      const watch = new ResizeObserver(keep), enough = setTimeout(() => letGo(), 4000);
       watch.observe(document.body);
-      setTimeout(enough, 4000);
-      for (const name of ["wheel", "touchstart", "pointerdown", "keydown", "input"]) addEventListener(name, enough, { once: true, capture: true, passive: true });
+      letGo = () => { watch.disconnect(); clearTimeout(enough); };
     };
   }
 

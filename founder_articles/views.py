@@ -146,7 +146,8 @@ class ArticlePageActionView(_ArticleOf, APIView):
 
     def _latest(self, article: Article, data) -> Response:
         """The article as it is now: some parts, only what is new since ``number``, or everything. A page names the ``look``
-        it has on. When the website has another one by now, it gets all of itself in that as soon as it can ``dress``."""
+        it has on, the plain one with "". When the website has another one by now, it gets all of itself in that as soon as it
+        can ``dress``. ``notice`` is what the app says above it then."""
         if article.working and asked.collect(article):
             article = self.article(article.pk)
         parts, worn, more = data.get("parts"), data.get("look"), {}
@@ -154,6 +155,7 @@ class ArticlePageActionView(_ArticleOf, APIView):
             return self._answer(article, touched=parts[:100])
         if isinstance(worn, str):
             more["renewing"], newest = website.renew_look(article.organization), website.look_of(article.organization)
+            more["notice"] = website.notice(article.organization)
             if data.get("dress") is True and newest.name not in ("", worn):
                 more.update(page.redrawn(article.document, newest))
         if "page" in more or data.get("number") == article.number:

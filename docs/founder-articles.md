@@ -92,14 +92,16 @@ and some founders can't start one. `notice` tells them about that press.
 **From the page to the app:** `{source: "mlai-article", v: 1, key, type}`, with `type`
 
 - `ready`
-- `state`: `number, saved, saving, trouble ("" or "waiting"), undo, redo, title, working, notes, version, notReady`
+- `state`: `number, saved, saving, trouble ("" or "waiting"), undo, redo, title, working, notes, version, notReady`, and
+  `notice` when the page knows better than the answer that opened it why it doesn't look like their website
 - `ask`: `id, verb, body`. The app posts `body` to `page/<verb>` and answers.
 
 **From the app to the page:** `{source: "mlai-app", key, type}`, with `type`
 
 - `answer`: `id, status, body`. `status` is 0 when nothing came back, and the page tries again. So it does after a 401.
 - `undo`, `redo`, `save` (send what is typed now), `check` (go to the next place that needs a look)
-- `show`: `part`, the part to go to. `look`: `appearance`, `"kindness"` for square corners
+- `show`: `part`, the part to go to
+- `look`: `appearance`, `"kindness"` for square corners, and `notice`, true from an app that shows the `notice` of `state`
 
 A frame checks `event.source` and `key`. The phone app receives the same messages through the handler `mlaiArticle`.
 
@@ -113,6 +115,9 @@ picture can be pasted or dropped. It costs no points. The page makes it smaller 
 connection is slow. The server reads it once more and writes it anew, without where and when a photo was taken: at most 1,600
 pixels wide and 400 KB. All pictures of an article together weigh 4.5 MB at most, because they travel to the founder's
 repository in one change of their website, and that holds 6 MB. What doesn't fit is refused with 409 and a sentence.
+
+**A new picture** is fetched before the page shows it, and what the founder reads or types stays where it is on the screen. The
+page holds that place itself (`stayPut`), because Safari, and with it the Mac and iPhone apps, does nothing of that kind.
 
 **A change asked for in words** is made in content-factory (`POST /api/article-changes`). It gets the part, a few parts around
 it, the title and the description, and nothing about the website. `result.parts` is what goes in the place of that part, in the
@@ -167,7 +172,11 @@ place:
   the answer is `page`, all of it in the new design, and `fresh`, an empty part of each kind. The page can change when nobody is
   typing, choosing or scrolling. The words, undo and the place where the founder is reading stay as they are.
 - Until then the page draws nothing in the other design. What changed meanwhile is there once it has put that on.
-- A plain page names no `look`. It stays plain until it is opened again, because the app around it says why it is plain.
+- A plain page can become their website too. It names an empty `look`, and `renewing` is true for as long as the website is
+  being prepared. That can take half an hour, so the page asks every twenty seconds after the first five minutes, for about an
+  hour. `notice` in the answer is what the app says above the page now, and it is empty once the page looks like their website.
+- An app that never takes back why the page is plain doesn't say `notice` in `look`. There a plain page stays as it is until it
+  is opened again.
 
 ## A founder's own AI agent
 

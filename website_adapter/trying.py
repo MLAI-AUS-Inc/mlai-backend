@@ -14,7 +14,7 @@ from django.utils import timezone
 from . import files, queue
 from .models import WebsiteChange, WebsiteJob
 from .publishing import Website, day_of
-from .state import READY, state_of
+from .state import GETTING_READY, READY, state_of
 
 _LATELY = timedelta(minutes=3)
 
@@ -60,13 +60,14 @@ def _tried(connection, article_id: str, version: str) -> Optional[WebsiteChange]
 def renew_look(connection) -> bool:
     """Somebody reads an article, or will soon. Have a worker see whether the founder changed their code since we kept how an
     article looks there, unless one just did. It costs nothing, and everything that a founder pressed goes first. True for as
-    long as nobody knows yet."""
+    long as nobody knows yet, also while the website is only being prepared."""
     previews = WebsiteJob.objects.filter(connection=connection, about__contains=[queue.PREVIEW])
     last = previews.defer("saved", "request").order_by("-created_at").first()
     if last and last.updated_at > timezone.now() - _LATELY:
         return last.state not in queue.ENDED and not last.problem
-    if state_of(connection)["state"] != READY:
-        return False
+    state = state_of(connection)["state"]
+    if state != READY:
+        return state == GETTING_READY
     if last and last.state == WebsiteJob.NEEDS_US:
         queue.again(last)
     else:

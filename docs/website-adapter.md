@@ -91,7 +91,8 @@ that a press on the same day puts online the very files that were tried.
 `renew_look(connection)` says that somebody reads an article, or will soon. A worker then sees whether the founder has another
 design now: a `check` job about `preview`, asked `{"preview": true}`, at most once in three minutes for each website. Only the
 last one is kept. It builds something only when the founder's own code has changed since `facts.look_of`, which names the last
-commit that was looked at and the code that `WebsiteSetup.look` is of. The answer is true for as long as nobody knows yet.
+commit that was looked at and the code that `WebsiteSetup.look` is of. The answer is true for as long as nobody knows yet, also
+while the website is only being prepared: then the design comes with the rest of it, and nothing extra is asked for.
 
 ## The queue
 

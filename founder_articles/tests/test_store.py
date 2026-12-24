@@ -1,6 +1,7 @@
 """Keeping, changing and opening articles, on a real database."""
 from base64 import b64encode
 from datetime import timedelta
+from functools import partial
 from io import BytesIO
 import json
 import random
@@ -274,6 +275,27 @@ class AnotherDesignTests(_WithArticle):
             self.assertIn(words, new["page"])
         self.assertNotIn("page", self.ask("latest", number=2, look=new["look"], dress=True).data)
         self.assertEqual(self.opened()["look"], new["look"])
+
+    def test_a_plain_page_gets_their_design_once_the_website_is_ready(self):
+        """They write while the website is being prepared. What the app says above the page keeps up with it."""
+        self.has("")
+        WebsiteSetup.objects.update(method_version=0)
+        connecting = WebsiteJob.objects.create(connection=self.connection, kind=WebsiteJob.CONNECT)
+        start = self.opened()
+        self.assertEqual((start["renewing"], start["look"]), (True, ""))
+        latest = partial(self.ask, "latest", number=0, look="", dress=True)
+        waits = latest().data
+        self.assertEqual((waits["renewing"], waits["notice"], "page" in waits), (True, website.PLAIN_PAGE["getting_ready"], False))
+        WebsiteJob.objects.filter(pk=connecting.pk).update(state=WebsiteJob.NEEDS_FOUNDER, problem="no_public_site")
+        stuck = latest().data
+        self.assertEqual((stuck["renewing"], stuck["notice"], "page" in stuck), (False, website.PLAIN_ELSE, False), "nobody knows for how long")
+        WebsiteSetup.objects.update(method_version=1)
+        self.has("theirs")
+        ready = latest().data
+        self.assertEqual((ready["notice"], ready["look"] == self.opened()["look"], "body" in ready), ("", True, False))
+        self.assertIn('<body class="theirs">', ready["page"])
+        older = self.ask("latest", number=0).data
+        self.assertEqual([name for name in ("page", "renewing", "notice") if name in older], [], "an app that can't take back what it says")
 
     def test_nothing_is_drawn_in_another_design_that_nobody_can_put_on(self):
         """An older page names no design, and one that shows the website's never falls back to the plain page."""
