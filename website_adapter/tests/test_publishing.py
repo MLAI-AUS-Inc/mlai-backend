@@ -597,6 +597,34 @@ class Afterwards(_Startup, TestCase):
         written = OrganizationContentConfig.objects.get(organization=self.website.organization).pillar_strategy
         self.assertIn("2 articles are now on example.test.", [each["body"] for each in written["founder_notices"]["outbox"].values()])
 
+    def test_a_change_to_an_article_that_visitors_have_already_is_called_a_change(self):
+        three = self.written.write("How to sell")
+        self.record(self.live(self.one), self.live(self.two), {**self.live(three), "state": "taken_back"})
+        self.one.version = self.two.version = three.version = "v2"
+        link = {"link": "https://example.test/blog/how-to-pitch"}
+
+        def letters_after(pressed, **ending):
+            WebsiteJob.objects.all().delete()
+            OrganizationContentConfig.objects.filter(organization=self.website.organization).update(pillar_strategy={})
+            self.app.press(*pressed)
+            self.turn(**ending)
+            self.told()
+            kept = OrganizationContentConfig.objects.get(organization=self.website.organization).pillar_strategy["founder_notices"]["outbox"]
+            return {(each["subject"], each["body"]) for each in kept.values()}
+
+        waits = {"state": "needs_founder", "problem": "press_publish_at_host"}
+        self.assertEqual({subject for subject, _ in letters_after([self.one], **waits)}, {"Your change isn't on your website yet"})
+        self.assertEqual({subject for subject, _ in letters_after([self.one, self.two], **waits)}, {"Your changes aren't on your website yet"})
+        self.assertEqual({subject for subject, _ in letters_after([self.one, three], **waits)}, {"Your article isn't on your website yet"})
+        edits = [self.live(article, kind="article_edit") for article in (self.one, self.two)]
+        self.assertEqual(letters_after([self.one, self.two], state="done", changes=edits, result=link),
+                         {("Your changes are live!", "The new versions of 2 articles are now on example.test.")})
+        self.one.version = "v3"
+        self.assertEqual(letters_after([self.one], state="done", result=link), {("Your change is live!", "The new version of How to pitch is now on example.test.")})
+        self.assertEqual(letters_after([self.one], state="done", result={**link, "opened": False}),
+                         {("Your change is published", "The new version of How to pitch is in your website's code. We couldn't check it on example.test.")})
+        self.assertEqual(letters_after([three], state="done", changes=[self.live(three)], result=link), {("Your article is live!", "How to sell is now on example.test.")})
+
     def test_one_that_we_ended_ourselves_is_no_news(self):
         self.app.press(self.one)
         self.app.press(self.two)

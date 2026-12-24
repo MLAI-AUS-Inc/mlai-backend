@@ -13,7 +13,8 @@ from django.db.models import F, Q
 from django.utils import timezone
 
 from . import leaving, older, queue, registry, ways_out
-from .models import WebsiteJob, WebsiteSetup
+from .changes import what_is_on
+from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .shown import ENDED
 from .words import BESIDE, WITH_THE_FIRST, not_seen, said
 
@@ -91,8 +92,12 @@ def _tell_founder(job: WebsiteJob, news: str) -> None:
         subject, body, button, link = _is_live(job, titles)
     else:
         words = next((words for how, words in ENDED.items() if how in job.result), "") if news == _CANCELLED else said(job.problem, host=_host(job), off=off)["words"]
-        only_the_page = job.kind == WebsiteJob.PUBLISH and not job.request.get("articles")
-        subject = "Your articles page isn't on your website yet" if only_the_page else _NOT_YET.get(job.kind, "Your website needs you")
+        if job.kind == WebsiteJob.PUBLISH and not job.request.get("articles"):
+            subject = "Your articles page isn't on your website yet"
+        elif job.kind == WebsiteJob.PUBLISH and (changed := _only_changes(job)):
+            subject = "Your changes aren't on your website yet" if changed > 1 else "Your change isn't on your website yet"
+        else:
+            subject = _NOT_YET.get(job.kind, "Your website needs you")
         body, button, link = words, "Open MLAI", ""
     about = "article" if job.kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE) else "website"        # Decides who on a team may hear it.
     notify_website_work(job.connection.organization, f"{about}:{job.pk}:{news}", subject=subject, body=body, button=button, link=link, user=job.asked_by)
@@ -107,11 +112,23 @@ def _went_in(job: WebsiteJob) -> List[str]:
     return [str(package.get("title") or "") for package in job.request.get("articles") or () if package.get("article_id") not in left_out]
 
 
+def _only_changes(job: WebsiteJob) -> int:
+    """How many articles this changes, when visitors had every one of them already in another version. Then only the change is news."""
+    asked = {str(package.get("article_id") or ""): package.get("version") for package in job.request.get("articles") or ()}
+    rows = WebsiteChange.objects.filter(connection_id=job.connection_id).defer("contents")
+    before = {row.article_id for row in what_is_on(rows) if row.article_version != asked.get(row.article_id)}
+    return len(asked) if before.issuperset(asked) else 0
+
+
 def _is_live(job: WebsiteJob, titles: Sequence[str]) -> Tuple[str, str, str, str]:
     where = (job.connection.site_url or job.connection.organization.domain or "your website").split("://")[-1].strip("/")
     link = str(job.result.get("link") or "")
-    if len(titles) > 1:
+    if len(titles) > 1 and _only_changes(job):
+        whose, what, button = "Your changes are", f"The new versions of {len(titles)} articles are", "View your articles"
+    elif len(titles) > 1:
         whose, what, button = "Your articles are", f"{len(titles)} articles are", "View your articles"
+    elif titles and _only_changes(job):
+        whose, what, button = "Your change is", f"The new version of {titles[0][:180]} is", "View article"
     elif titles:
         whose, what, button = "Your article is", f"{titles[0][:180]} is", "View article"
     else:
