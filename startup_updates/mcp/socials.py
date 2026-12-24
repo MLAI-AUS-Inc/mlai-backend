@@ -2,6 +2,7 @@
 from datetime import datetime
 from types import SimpleNamespace
 
+from django.conf import settings
 from rest_framework.exceptions import APIException, PermissionDenied, Throttled, ValidationError
 
 from community_chat import admin_access, socials as calendar
@@ -79,10 +80,13 @@ _NETWORKS = {"twitter": "X", "linkedin": "LinkedIn", "instagram": "Instagram",
 
 
 def _publishers(user, session):
-    if not session or session.user_id != user.pk:
+    # General MCP consent can include Socials on a session without a device binding.
+    if not settings.SOCIALS_ENABLED or not session or getattr(session, "user_id", None) != user.pk:
         return {}
-    if not admin_access.is_mlai_admin_installation(
-            user, session.public_key, session.installation_id):
+    public_key = getattr(session, "public_key", None)
+    installation_id = getattr(session, "installation_id", None)
+    if not public_key or not installation_id or not admin_access.is_mlai_admin_installation(
+            user, public_key, installation_id):
         return {}
     try:
         destinations = calendar.destinations_for(user)

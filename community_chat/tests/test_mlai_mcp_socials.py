@@ -249,6 +249,19 @@ class SocialsMcpTests(SimpleTestCase):
             self.assertEqual(self.consent(["li"]).status_code, 400)
         self.http.assert_not_called()
 
+    def test_incomplete_device_binding_hides_socials_even_when_enabled(self):
+        for field in ("public_key", "installation_id"):
+            with self.subTest(field=field):
+                value = vars(self.session).pop(field)
+                try:
+                    screen = self.open_socials()
+                    self.assertEqual(screen["eligibility"]["code"], "socials_unavailable")
+                    self.assertNotIn("socialAccounts", screen)
+                finally:
+                    setattr(self.session, field, value)
+        self.verified.assert_not_called()
+        self.http.assert_not_called()
+
     def test_consent_requires_live_role_verified_device_and_publishable_choices(self):
         self.user.community_chat_profile_id = EDITOR
         screen = self.consent().data
