@@ -1989,7 +1989,7 @@
       "identity": "content_factory/service_views.py:ContentFactoryCallbackView._handle_topic_selection:361577fbafd7277d3e552ce013bf7fe6b572c4dccfc110659065faca1c5064e6:1",
       "path": "content_factory/service_views.py",
       "function": "ContentFactoryCallbackView._handle_topic_selection",
-      "line": 7018,
+      "line": 7237,
       "kind": "run_named_save",
       "fields": [
         "status",
@@ -2000,10 +2000,11 @@
       "direct_model_chain": false,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "3d6c5659fba244a4bd1c4330c28b9b03a04b878fd4bfece88dca132b5bae03ef",
+      "function_sha256": "fcb3609f972f0b2f84f65b58cfb44c962c100fec80b37ea5b3d4712737451a91",
       "classification": "non_cf_model",
       "test_refs": [
-        "content_factory/tests_run_retired_writers.py"
+        "content_factory/tests_run_retired_writers.py",
+        "tests/test_research_automations.py"
       ],
       "reason": "The reported automation_run.save receiver is AutomationRun, not ContentFactoryRun. Actual owned topic callback dispatch is separately intercepted.",
       "guard": "AutomationRun resolved from notification context.",
@@ -8535,6 +8536,18 @@
         "content_factory/tests_paid_article_http_replay.py"
       ],
       "review": "Only the sentence of a refusal changed: an order whose points came back, and somebody who may not spend the startup's points, are told what to do. Which presses are refused, with which reason and status, is unchanged."
+    },
+    {
+      "scope": "A paid research without a topic ends its automation",
+      "source_commit": "df3262052de56737a00cdc38e2a60406aec8e831",
+      "writer_contexts": [
+        "content_factory/service_views.py:ContentFactoryCallbackView._handle_topic_selection:361577fbafd7277d3e552ce013bf7fe6b572c4dccfc110659065faca1c5064e6:1"
+      ],
+      "control_contexts": [],
+      "test_refs": [
+        "tests/test_research_automations.py"
+      ],
+      "review": "The branch for a research without topic options used normalize_domain without importing it, so the automation's run stayed open after the refund and a sweep failed it later with a time-out. The import is the only change. The writes, their order, the refund and the statuses are unchanged."
     }
   ]
 }

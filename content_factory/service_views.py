@@ -7077,6 +7077,7 @@ class ContentFactoryCallbackView(APIView):
             send_topic_selection,
         )
         from integrations.services.slack import SlackService
+        from integrations.utils import normalize_domain
         
         job_id = data.get('job_id')
         domain = data.get('domain', '')

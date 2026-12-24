@@ -522,6 +522,24 @@ class ResearchAutomationCallbackTests(TestCase):
         self.assertEqual(job.request_meta["user_email"], "writer@example.com")
         mock_post.assert_not_called()
 
+    def test_a_paid_research_without_any_topic_ends_its_run(self):
+        ContentFactoryJob.objects.create(
+            job_id="discovery-run-1", domain="callback.example.com", slack_user_id="", status="queued",
+            request_meta={"roo_points_action": "content_island_topic_generation"},
+        )
+
+        response = self.client.post(
+            reverse("content_factory_callback"),
+            {"event_type": "topic_selection", "job_id": "discovery-run-1", "domain": "callback.example.com",
+             "notification_context": notification_context_for_run(self.run), "selection": {"options": []}},
+            format="json",
+        )
+
+        self.assertEqual((response.status_code, response.data["error_code"]), (200, "EMPTY_RESEARCH_RESULT"))
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.status, AutomationRunStatus.FAILED)
+        self.assertEqual(self.run.last_error, "Research completed without usable topic options.")
+
     @override_settings(TWILIO_ACCOUNT_SID="ACtest", TWILIO_AUTH_TOKEN="test-token",
                        TWILIO_WHATSAPP_FROM="+61400000000",
                        TWILIO_WHATSAPP_TOPIC_CONTENT_SID="HXtopic")
