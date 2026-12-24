@@ -1152,6 +1152,14 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
         docker compose stop shop-worker || true
         docker compose rm -f shop-worker || true
     fi
+    # Hiding the Wrapped card never stops the worker that deletes members'
+    # photos and empties storage. Allow a separate drain after switching it off.
+    if printf '%s\n' "\$(read_env_value COMMUNITY_CHAT_WRAPPED_ENABLED)" "\$(read_env_value COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED)" | grep -Ei '^[[:space:]]*(true|yes|on|1)[[:space:]]*$' >/dev/null; then
+        runtime_services+=("\${wrapped_runtime_services[@]}")
+    else
+        docker compose stop wrapped-worker || true
+        docker compose rm -f wrapped-worker || true
+    fi
     # The reconciler remains independent from issuance so uncertain coupon
     # writes continue to drain when new quotes are switched off.
     if [ "\$(read_env_value ROO_EVENT_DISCOUNT_WORKER_ENABLED)" = "true" ]; then

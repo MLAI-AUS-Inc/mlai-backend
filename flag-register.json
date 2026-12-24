@@ -1182,6 +1182,20 @@
       "reason": "Review after the Volunteer programme pilot."
     },
     {
+      "name": "COMMUNITY_CHAT_WRAPPED_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Operational switch for MLAI Wrapped self-serve: hides the member card and refuses new opt-ins while sharing, withdrawal and cleanup keep working."
+    },
+    {
+      "name": "COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31",
+      "reason": "Sends X's player card tags on the Wrapped share page. Stays off until X approves the share domain; remove once the card type is settled."
+    },
+    {
       "name": "CONTENT_ANALYTICS_FIRST_PARTY_PROXY_ENABLED",
       "default": "false",
       "owner": "platform",
