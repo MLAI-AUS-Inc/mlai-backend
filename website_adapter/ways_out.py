@@ -59,14 +59,15 @@ def articles_of(on: Iterable[WebsiteChange]) -> Dict[str, WebsiteChange]:
 
 def going(website: "Website", article_id: str = "", *, disconnects: bool = False) -> Going:
     """With this article, or with all of them. One that is on its way off doesn't count as one that stays. The articles page
-    of an older website is looked after by the older code, so it only goes when its owner disconnects. One that lists articles
-    from before ours is theirs, and always stays."""
+    of an older website is looked after by the older code, so it only goes when its owner disconnects. One that listed articles
+    before ours is theirs, and always stays. What we made on the older path is ours, and those articles are ours too."""
     there = articles_of(website.on)
     leaving = {queue.id_in(name) for job in website.jobs if job.kind == WebsiteJob.REMOVE and not queue.is_ending(job) for name in job.about}
     chosen = [row for each, row in there.items() if not article_id or each == article_id]
     stays = there.keys() - {row.article_id for row in chosen} - leaving
-    page = next((row for row in website.on if row.kind == WebsiteChange.SETUP and row.made.get("files") and row.made.get("addresses")), None)
-    return Going(chosen, None if stays or website.older and not disconnects or page and website.lists_its_own else page)
+    page = next((row for row in website.on if row.kind == WebsiteChange.SETUP and row.made.get("files") and row.made.get("addresses")
+                 and (row.imported or not website.lists_its_own)), None)
+    return Going(chosen, None if stays or website.older and not disconnects else page)
 
 
 # --- before the press ----------------------------------------------------------------------------------------------

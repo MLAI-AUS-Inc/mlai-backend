@@ -6877,7 +6877,7 @@
     {
       "path": "content_factory/editorial_first_audience.py",
       "function": "first_audience_response",
-      "function_sha256": "6a715578461034c81a4fc77abda18c28e5cb29394a150b21640709e40a98b930",
+      "function_sha256": "0b21e697f26c56558d17c43c0659eec8293c10c77e423474b68cfbd2a2650c45",
       "reason": "Current active owner, exact raw body/key/company and locked catalogue revision bind durable local catalogue changes or a committed at-most-once suggestion claim. Retained namespaces reject unseen keys after admission is disabled; response validation and fresh authority/catalogue rechecks hold unknown external outcomes. No Run, Job or billing authority is granted.",
       "test_refs": [
         "content_factory/tests_catalog_commands.py",
@@ -6887,7 +6887,7 @@
     {
       "path": "content_factory/editorial_first_audience.py",
       "function": "_keyed_first_audience_response",
-      "function_sha256": "8d7cd906975b024bcb217e079c21aec412ba0033a94e8de5e925687d30f297b0",
+      "function_sha256": "e23cdb02b793c7a9143b847a0c260a7bd9ba67fb6d33736f5d4a8ada1de6be45",
       "reason": "Recheck active shared membership or legacy founder ownership under the organisation lock and lock the catalogue configuration. Commit the local approval and exact actor-bound command receipt together. Replay validates the saved audience version and content hash. This path grants no Run, Job or billing authority.",
       "test_refs": [
         "content_factory/tests_catalog_commands.py",
