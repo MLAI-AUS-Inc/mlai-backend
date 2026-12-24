@@ -8,10 +8,10 @@ from django.utils import timezone
 import website_adapter
 from content_factory.website_models import WebsiteConnection
 
-from .. import put_back, queue, tell, ways_out
+from .. import publishing, put_back, queue, shown, tell, ways_out
 from ..changes import what_is_on
 from ..models import WebsiteChange, WebsiteJob
-from .support import KEY, change, website
+from .support import KEY, change, later, website
 from .test_leaving import _OnTheirWebsite
 
 OURS = "a" * 40
@@ -318,3 +318,210 @@ class Looked(_OnGitHub, TestCase):
             tell.sweep(timezone.now() + timedelta(minutes=5))
         letter.assert_not_called()
         self.assertEqual(self.app.see()["website"]["state"], "needs_you", "the screens say it")
+
+
+@override_settings(ROO_API_KEY=KEY)
+class ThereAgain(_OnGitHub, TestCase):
+    """It is in their code again, and their host still has to build it. So nobody calls it live before a visitor finds it."""
+
+    def setUp(self):
+        super().setUp()
+        self.presses(self.one, self.two)
+
+    def hear(self, event, repository=42, **said):
+        with self.captureOnCommitCallbacks(execute=True):
+            super().hear(event, repository, **said)
+
+    def turn(self, state, **answer):
+        with self.captureOnCommitCallbacks(execute=True):
+            return super().turn(state, **answer)
+
+    def look(self, *changes):
+        """A worker sees in their code what is there."""
+        job = self.worker.claim("check")
+        with self.captureOnCommitCallbacks(execute=True):
+            self.worker.beat(job, changes=list(changes))
+        self.worker.finish(job, "done")
+
+    def goes_and_comes(self, article):
+        """They go back to an earlier version of their website, and forward again."""
+        for files, how in (({"removed": ["blog/one.webp"]}, {"state": "taken_back"}), ({"added": ["blog/one.webp"]}, {"state": "live", "landed": {"seen_live_at": ""}})):
+            self.push({"message": LOVABLE, **files})
+            self.look({"id": self.rows[str(article.pk)], **how})
+
+    def waits(self):
+        return [job for job in self.jobs() if queue.THERE_AGAIN in job.about and job.state not in queue.ENDED]
+
+    def shows(self, article, *expected):
+        now = self.app.see(article)
+        self.assertEqual((now["state"], now["words"], now["button"]["text"]), expected)
+
+    def seen(self, *names):
+        return [{"id": name, "landed": {"seen_live_at": "2026-12-24T12:40:00+00:00"}} for name in names]
+
+    def letters(self):
+        with patch("content_factory.founder_transitions.notify_website_work") as letter:
+            tell.sweep(timezone.now() + timedelta(minutes=5))
+        return letter.call_args_list
+
+    def test_a_removal_that_they_undid(self):
+        self.take_off(self.one, self.two, page=True)
+        self.letters()
+        self.merged(BUTTON)
+        self.push({"message": GIT, "added": ["blog/one.webp"]})
+        self.assertEqual(len(self.waits()), 1, "however often GitHub says it")
+        for each in (self.one, self.two):
+            self.shows(each, "publishing", shown._BACK, "Going live…")
+        self.assertEqual(self.app.see()["articlesPage"]["state"], "publishing")
+        job = self.worker.claim()
+        self.assertEqual((job["kind"], job["request"]["there_again"], job["request"]["setup"], sorted(each["title"] for each in job["request"]["articles"])),
+                         ("publish", True, self.page["id"], ["How to hire", "How to pitch"]))
+        there = [row for row in job["changes"] if row["state"] == "live"]
+        self.assertEqual([row["landed"]["seen_live_at"] for row in there], [""] * 3)
+        self.worker.finish(job, "later", again_in=15)
+        self.shows(self.one, "publishing", shown._BACK, "Going live…")
+        later(seconds=15)
+        self.turn("done", changes=self.seen(*(row["id"] for row in there)), result={"opened": True})
+        self.shows(self.one, "live", "", "View article")
+        self.assertEqual((self.app.see()["articlesPage"]["state"], self.letters()), ("live", []), "they did it themselves, and read it here")
+
+    def test_one_that_a_worker_finds(self):
+        """Nothing in the event says that it is there again."""
+        self.goes_and_comes(self.one)
+        self.shows(self.one, "publishing", shown._BACK, "Going live…")
+        self.shows(self.two, "live", "", "View article")
+        [job] = self.waits()
+        self.assertEqual((job.about[1:], job.request["setup"]), ([f"{self.one.pk}:v1"], ""))
+        self.turn("done", changes=self.seen(self.rows[str(self.one.pk)]))
+        self.shows(self.one, "live", "", "View article")
+
+    def test_where_they_press_publish_themselves(self):
+        self.goes_and_comes(self.one)
+        self.letters()
+        self.turn("needs_founder", problem="press_publish_at_host", again_in=30)
+        now = self.app.see(self.one)
+        self.assertEqual((now["state"], now["words"]), ("needs_you", "It is in your code. Vercel shows it to visitors once you press Publish there."))
+        self.assertEqual(self.letters(), [], "they may go back and forward all day")
+        later(minutes=1)
+        self.turn("cancelled", result={"taken_out": "https://github.com/ada/site/pull/1"}, changes=[{"id": self.rows[str(self.one.pk)], "state": "taken_back"}])
+        self.shows(self.one, "ready", shown.ENDED["taken_out"], "Publish")
+        self.assertEqual(self.letters(), [])
+
+    def test_when_nobody_can_tell(self):
+        """Their website keeps us out by now. It counts as live, the screen says what we know, and nobody looks again."""
+        self.goes_and_comes(self.one)
+        self.turn("done", result={"opened": False}, changes=[{"id": self.rows[str(self.one.pk)], "landed": {"seen_live_at": None}}])
+        self.shows(self.one, "live", "It is in your website's code. We couldn't check it on your website.", "View article")
+        self.presses(self.written.write("How to sell"))
+        self.assertEqual(self.waits(), [])
+
+    def test_a_removal_that_finds_itself_undone(self):
+        """The event didn't tell. While the removal still waited for the page to be gone, it looked in their code."""
+        self.app.leave("remove_article", self.one)
+        removal, article = self.gone(self.one), self.rows[str(self.one.pk)]
+        self.turn("later", again_in=15, changes=[removal])
+        later(seconds=15)
+        job = self.worker.claim("remove")
+        with self.captureOnCommitCallbacks(execute=True):
+            self.worker.beat(job, changes=[{"id": removal["id"], "state": "taken_back"}, {"id": article, "state": "live", "landed": {"seen_live_at": ""}}])
+            self.worker.finish(job, "cancelled", result={"undone_on_github": True})
+        self.assertEqual([job.about[1:] for job in self.waits()], [[f"{self.one.pk}:v1"]])
+        self.shows(self.one, "publishing", shown._BACK, "Going live…")
+
+    def test_a_version_from_before_their_last_change(self):
+        self.one.version = "v2"
+        self.goes_and_comes(self.one)
+        self.shows(self.one, "changed", shown._EARLIER, "Publish changes")
+        self.assertEqual(self.waits()[0].about[1:], [f"{self.one.pk}:v1"])
+
+    def test_what_is_on_its_way_already_is_waited_for_once(self):
+        """They pressed Publish and had it back themselves before a worker began, or after that."""
+        self.push({"message": LOVABLE, "removed": ["blog/one.webp"]})
+        self.look({"id": self.rows[str(self.one.pk)], "state": "taken_back"})
+        self.assertEqual(self.app.press(self.one).status_code, 202)
+        job = self.worker.claim("publish")
+        with self.captureOnCommitCallbacks(execute=True):
+            self.worker.beat(job, changes=[{"id": self.rows[str(self.one.pk)], "state": "live", "landed": {"seen_live_at": ""}}])
+        self.assertEqual((self.waits(), self.app.see(self.one)["state"]), ([], "publishing"))
+
+    def test_what_somebody_presses_for_does_not_wait_for_it(self):
+        """Their host may take its time, and at Lovable nothing happens before they are back there."""
+        three = self.written.write("How to sell")
+        self.goes_and_comes(self.one)
+        self.turn("later", again_in=60)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.app.press(three).status_code, 202)
+        self.assertEqual(self.app.see(three)["button"]["text"], "Starting…")
+        job = self.worker.claim("publish")
+        self.assertEqual([each["title"] for each in job["request"]["articles"]], ["How to sell"])
+        self.worker.finish(job, "later", again_in=600)
+        later(minutes=1)
+        self.assertIn("there_again", self.worker.claim("publish")["request"], "and it doesn't wait for them")
+
+    def gives_way_to(self, press):
+        """Somebody presses for one of the articles that a worker waits for. That goes first, and the others are still waited for."""
+        self.take_off(self.one, self.two, page=True)
+        self.merged(BUTTON)
+        self.turn("later", again_in=60)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(press().status_code, 202)
+        [job] = self.waits()
+        self.assertEqual((job.about[1:], [each["title"] for each in job.request["articles"]], job.request["setup"]),
+                         ([f"{self.two.pk}:v1", f"setup:{self.page['id']}"], ["How to hire"], self.page["id"]))
+        return self.worker.claim()
+
+    def test_a_press_on_a_newer_version_counts(self):
+        job = self.gives_way_to(self.edit)
+        self.assertEqual((job["kind"], job["request"]["articles"][0]["version"], "there_again" in job["request"]), ("publish", "v2", False))
+
+    def test_a_press_to_take_it_off_counts(self):
+        job = self.gives_way_to(lambda: self.app.leave("remove_article", self.one))
+        self.assertEqual((job["kind"], [each["article_id"] for each in job["request"]["articles"]]), ("remove", [str(self.one.pk)]))
+
+    def edit(self):
+        self.one.version = "v2"
+        return self.app.press(self.one)
+
+    def test_one_that_is_gone_once_more_does_not_go_in_with_a_press_on_another(self):
+        """They took both out again, and pressed before a worker saw that. A press brings what it was for."""
+        self.take_off(self.one, self.two, page=True)
+        self.merged(BUTTON)
+        self.turn("later", again_in=60)
+        WebsiteChange.objects.filter(pk__in=self.rows.values()).update(state=WebsiteChange.TAKEN_BACK)
+        self.assertEqual(self.edit().status_code, 202)
+        press = next(job for job in self.jobs("publish") if job.state == "queued" and queue.THERE_AGAIN not in job.about)
+        self.assertEqual([each["title"] for each in press.request["articles"]], ["How to pitch"])
+
+    def test_many_at_once(self):
+        self.take_off(self.one, self.two, page=True)
+        with patch.object(publishing, "_MOST_AT_ONCE", 1):
+            self.merged(BUTTON)
+        self.assertEqual([(len(job.about), len(job.request["articles"]), job.request["setup"]) for job in self.waits()], [(3, 1, self.page["id"]), (2, 1, "")])
+
+    def test_after_they_came_back_to_us(self):
+        """They disconnected, kept their articles and connected the same code again. Then what went in did so through another connection."""
+        before = WebsiteConnection.objects.create(organization=self.website.organization, github_repo=self.website.github_repo, state="disconnected")
+        WebsiteJob.objects.filter(connection=self.website).update(connection=before)
+        self.goes_and_comes(self.one)
+        self.assertEqual([each["title"] for each in self.waits()[0].request["articles"]], ["How to pitch"])
+
+    def test_after_they_left_nobody_waits(self):
+        self.take_off(self.one, self.two, page=True, does="disconnect_take_out")
+        self.merged(BUTTON)
+        self.assertEqual((self.waits(), WebsiteChange.objects.filter(landed__seen_live_at="").count()), ([], 0))
+
+    def test_while_they_leave_nobody_waits(self):
+        self.push({"message": LOVABLE, "removed": ["blog/one.webp"]})
+        self.look({"id": self.rows[str(self.one.pk)], "state": "taken_back"})
+        self.push({"message": LOVABLE, "added": ["blog/one.webp"]})
+        look = self.worker.claim("check")
+        self.assertEqual(self.app.leave("disconnect_take_out").status_code, 202)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.worker.beat(look, changes=[{"id": self.rows[str(self.one.pk)], "state": "live", "landed": {"seen_live_at": ""}}])
+        self.assertEqual(self.waits(), [])
+
+    def test_a_fault_of_ours_changes_nothing_else(self):
+        off = self.take_off(self.one, does="remove_article")
+        with patch.object(publishing.Website, "packages_on", side_effect=RuntimeError), self.assertLogs("website_adapter.publishing", "ERROR"):
+            self.push({"message": GIT, "added": ["blog/one.webp"]})
+        self.assertEqual((self.state(off), self.app.see(self.one)["state"], len(self.jobs("check"))), ("taken_back", "live", 1))

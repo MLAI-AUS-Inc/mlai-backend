@@ -56,6 +56,12 @@ class _OnTheirWebsite(_Startup):
         self.record(self.page, *there)
         self.rows = {row["article_id"]: row["id"] for row in there}
 
+    def presses(self, *articles):
+        """What brought them there. It keeps what each of them says, for whoever looks for it later."""
+        for article in articles:
+            queue.ask(self.website, WebsiteJob.PUBLISH, about=[queue.of_article(article.pk, article.version)], request={"articles": [self.written.package_of(article)]})
+            self.turn("done")
+
     def gone(self, *articles, page=False):
         """What a worker says when these came off."""
         out = [self.rows[str(article.pk)] for article in articles] + ([self.page["id"]] if page else [])

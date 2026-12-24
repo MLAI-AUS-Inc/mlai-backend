@@ -154,6 +154,11 @@ Reading needs the right to read the startup, and the press needs the right to pu
   so beside it, the articles page waits as it was, and the next press puts both in again. When it happens before the article
   shows, the publish ends as `cancelled` with `taken_out`, instead of asking them for days to publish at their host. When they
   go forward again the article is `live` again, and nothing is put in twice.
+- What came back that way isn't on their website before their host has built it, and at Lovable not before they press Publish
+  there. So its `landed.seen_live_at` is empty until a visitor finds it, and as long as it is, a `publish` job about
+  `there_again` waits for that (`publishing.wait_for_visitors`). Nobody pressed for it: it puts nothing in, nobody gets a letter
+  about it, and what a founder does press for never waits behind it. The app shows it like any other article on its way. When
+  nobody can tell from outside, `seen_live_at` becomes `null`, and nobody looks again.
 - `publishing.holds(organization, article_id)` says whether an article is on the website or on its way there or out of
   there. One that is can't be deleted here before it is taken off.
 
@@ -193,8 +198,8 @@ press is and how the one before ended. `?article=<id>` adds the way out for that
 - Whoever keeps their articles needs nobody for that. When no worker takes the job in ten minutes, `leaving.sweep`
   disconnects them. The minute sweep `tell.sweep` calls it first.
 - A founder may undo something of ours in their own code, and then nobody presses anything here. GitHub's events tell
-  (`put_back.py`). When one says that a removal was undone, the articles are live here at once, and there is a way to take
-  them off again: the button on our pull request, `git revert`, a branch that was set back, or a push that brings back every
+  (`put_back.py`). When one says that a removal was undone, the articles count as in their code at once, and there is a way to
+  take them off again: the button on our pull request, `git revert`, a branch that was set back, or a push that brings back every
   file that the removal had deleted, as Lovable does when somebody goes back to an earlier version. What still waited for the
   pages to go ends as `cancelled` with `undone_on_github`.
 - When somebody else touches a file of ours, or sets their branch to something else, a worker looks whether the list of changes

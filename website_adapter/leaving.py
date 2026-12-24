@@ -180,6 +180,8 @@ def _make_way(website: publishing.Website, articles: Set[str], *, everything: bo
         elif not everything and its.isdisjoint(articles):
             if job.kind == WebsiteJob.CHECK and job.state == WebsiteJob.WORKING:
                 queue.stop(job, for_now=True)
+        elif queue.THERE_AGAIN in job.about:
+            publishing.let_go(job)
         elif job.kind == WebsiteJob.PUBLISH and any(map(website.is_live, job.about)):
             if job.problem:
                 queue.stop(job)         # It is in their code. Whatever it waits for, nobody needs that any more.

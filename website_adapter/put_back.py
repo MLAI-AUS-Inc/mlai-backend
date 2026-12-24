@@ -5,9 +5,10 @@ goes back to an earlier version with a commit that names that version, and anybo
 so GitHub's events are read for two things:
 
 - Which removal of ours was undone, as far as the event tells: by what it says, by the commit that their branch was set back to, or
-  by the files that are there again. That removal counts as taken back at once. The articles are live on every screen, and each way
-  out is open again. A job that still waited for the pages to be gone from the live website ends, because they stay. After the
-  founder has left it is all that we go by, because then nobody here opens their code any more.
+  by the files that are there again. That removal counts as taken back at once, and each way out is open again. A job that still
+  waited for the pages to be gone from the live website ends, because they stay. They are live once a visitor finds them again
+  (``publishing.wait_for_visitors``). After the founder has left it is all that we go by, because then nobody here opens their code
+  any more.
 - Whether somebody else touched a file of ours. What that means only the code can tell, so a worker looks whether the list of
   changes is still true. It costs nothing, and an article that is gone from their code isn't called live any longer.
 """
@@ -25,7 +26,8 @@ from django.utils import timezone
 
 from content_factory.website_models import WebsiteConnection
 
-from . import older, queue, registry
+from . import older, publishing, queue, registry
+from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob
 
 logger = logging.getLogger(__name__)
@@ -78,7 +80,7 @@ def heard_from_github(event_type: str, payload: Any) -> int:
 
 def _look(connection_id, commit: str) -> None:
     """Have a worker see what of ours is in their code now. A look that waits, for its turn or because it failed, sees this too."""
-    website = WebsiteConnection.objects.filter(pk=connection_id, website_setup__isnull=False).exclude(state__in=_NOBODY_LOOKS).first()
+    website = _looked_after(connection_id)
     if website is None:
         return
     waits = next((job for job in queue.unfinished(website) if queue.LOOK in job.about and job.state != WebsiteJob.WORKING), None)
@@ -91,6 +93,11 @@ def _look(connection_id, commit: str) -> None:
         pass                    # Taking everything out begins with the same look.
 
 
+def _looked_after(connection_id) -> Optional[WebsiteConnection]:
+    """The website, as long as a worker may look at it."""
+    return WebsiteConnection.objects.filter(pk=connection_id, website_setup__isnull=False).exclude(state__in=_NOBODY_LOOKS).first()
+
+
 @transaction.atomic
 def _take_back(connection_id, removal_id) -> int:
     """The articles page that waited for their next article is there again, too."""
@@ -100,9 +107,13 @@ def _take_back(connection_id, removal_id) -> int:
         return 0
     rows, now = WebsiteChange.objects.filter(connection_id=connection_id), timezone.now()
     rows.filter(pk=removal_id).update(state=WebsiteChange.TAKEN_BACK, updated_at=now)
-    back = list(rows.filter(pk__in=removal.takes_out).only("kind", "article_id", "imported"))
+    back = list(rows.filter(pk__in=removal.takes_out).defer("contents", "checked"))
     if any(row.kind == WebsiteChange.SETUP for row in back):
         rows.filter(kind=WebsiteChange.SETUP, state=WebsiteChange.WAITING).update(state=WebsiteChange.DROPPED, updated_at=now)
+    if _looked_after(connection_id):
+        for row in {row.article_id: row for row in what_is_on(back) if not row.imported}.values():      # Of an article the last edit.
+            rows.filter(pk=row.pk).update(landed={**row.landed, "seen_live_at": ""}, updated_at=now)
+        transaction.on_commit(partial(publishing.wait_for_visitors, connection_id))
     older.put_back(connection_id, {row.article_id for row in back if row.imported and row.article_id})
     for job in WebsiteJob.objects.filter(connection_id=connection_id, saved__leaving__removal=str(removal_id)).exclude(state__in=queue.ENDED).only("pk"):
         queue.stop(job, result={"undone_on_github": True})

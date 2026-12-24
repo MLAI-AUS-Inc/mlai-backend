@@ -50,6 +50,9 @@ KEEP, TAKE_OUT = "keep", "take_out"
 LOOK_BACK = "look_back"
 #: And one that only looks whether the list of changes is still true, after somebody touched a file of ours (``put_back.py``).
 LOOK = "look"
+#: What a publish is about that nobody pressed for, because they brought something of ours back into their code themselves. It puts
+#: nothing in, and ends when a visitor finds that. Whatever somebody pressed for doesn't wait for it (``publishing.wait_for_visitors``).
+THERE_AGAIN = "there_again"
 _LARGE = ("saved", "request", "result")
 _SETUP = ("facts", "method", "look", "notes", "prepared_commit", "prepared_at")
 _MOST_LOOK = 8 * 1024 * 1024
@@ -108,9 +111,9 @@ def lock(connection_id) -> None:
 
 
 @transaction.atomic
-def ask(connection, kind: str, *, request: Optional[Mapping[str, Any]] = None, about: Sequence[str] = (), user=None) -> WebsiteJob:
+def ask(connection, kind: str, *, request: Optional[Mapping[str, Any]] = None, about: Sequence[str] = (), user=None, step: str = "") -> WebsiteJob:
     """Put work in the queue. When all that it is ``about`` is on its way already, that job is the answer. A disconnect
-    ends all other work first."""
+    ends all other work first. ``step`` is what the founder reads until a worker says more."""
     lock(connection.pk)
     others = unfinished(connection, locked=True)
     if kind != WebsiteJob.DISCONNECT and any(job.kind == WebsiteJob.DISCONNECT for job in others):
@@ -121,7 +124,7 @@ def ask(connection, kind: str, *, request: Optional[Mapping[str, Any]] = None, a
     if kind == WebsiteJob.DISCONNECT:
         for job in others:
             stop(job)
-    return WebsiteJob.objects.create(connection=connection, kind=kind, about=list(about), request=dict(request or {}), asked_by=user)
+    return WebsiteJob.objects.create(connection=connection, kind=kind, about=list(about), request=dict(request or {}), asked_by=user, step=step)
 
 
 @transaction.atomic
@@ -281,8 +284,9 @@ def _next(may: Q) -> Optional[WebsiteJob]:
     busy = there.filter(state=WebsiteJob.WORKING)
     # Their host is at work on an older change of ours. A second one now would make it hard to say which of them it can't build.
     going_live = there.filter(state=WebsiteJob.QUEUED, not_before__isnull=False, attempts=0, problem="", created_at__lt=OuterRef("created_at"))
+    only_looks = Q(about__contains=[THERE_AGAIN])
     first = Case(*(When(kind=kind, then=Value(place)) for kind, place in _ORDER.items()), output_field=IntegerField())
-    return (WebsiteJob.objects.select_for_update(skip_locked=True).filter(_due(timezone.now()), may, ~Exists(busy), ~Exists(going_live))
+    return (WebsiteJob.objects.select_for_update(skip_locked=True).filter(_due(timezone.now()), may, ~Exists(busy), only_looks | ~Exists(going_live.exclude(only_looks)))
             .order_by(first, Coalesce("not_before", "created_at"), "created_at").first())
 
 
@@ -332,6 +336,8 @@ def beat(job_id, worker: str, *, step: str = "", saved: Optional[Mapping[str, An
     if not _is_unwanted(job):
         list_of_changes.save(job.connection_id, changes)
         _save_setup(job.connection_id, setup)
+        if any((change.get("landed") or {}).get("seen_live_at") == "" for change in changes):
+            _what_came_back(job.connection_id)
     return not job.stop
 
 
@@ -375,10 +381,18 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
     transaction.on_commit(partial(registry.follow, website))
     if job.state in ENDED:
         older.follow(job)
+        if THERE_AGAIN not in job.about:
+            _what_came_back(website)            # Nobody else waited for that as long as this job was about it.
     if job.state == WebsiteJob.DONE:
         _go_on_with_the_others(job)
         if kind == WebsiteJob.DISCONNECT:
             ending.end(job)
+
+
+def _what_came_back(connection_id) -> None:
+    from . import publishing                    # It needs the queue.
+
+    transaction.on_commit(partial(publishing.wait_for_visitors, connection_id))
 
 
 def _is_unwanted(job: WebsiteJob) -> bool:

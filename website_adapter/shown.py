@@ -35,6 +35,7 @@ TAKE_OFF, STAY = "remove_article", "stay"
 _LEAVE = {PUBLISHING: "You can leave this page. We'll tell you when it's live.", REMOVING: "You can leave this page. We'll tell you when it's done.",
           LEAVING: "You can leave this page. We'll tell you when it's done."}
 LONGER = "This takes longer than usual. We keep trying, and you can leave this page."
+_BACK = "It is back in your website's code and is going live again."
 _BEHIND = "Something else on your website is being finished first. This one follows by itself."
 _EARLIER = "The version from before your last change is going live now. Publish again for this one."
 _WITH_PAGE = "This also puts your articles page on your website."
@@ -144,11 +145,12 @@ def on_its_way(website: "Website", job: WebsiteJob, *, name: str = "", view: But
         working = next((other for other in website.jobs if other.state == WebsiteJob.WORKING), None)
         if working and name in working.about:         # It is being checked. That counts.
             return state, _LEAVE[state], busy("Checking", working.step), None
-        first = [other for other in website.jobs if other.kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE) and other.created_at < job.created_at]
+        first = [other for other in website.jobs if other.kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE) and other.created_at < job.created_at
+                 and queue.THERE_AGAIN not in other.about]
         if working or any(not other.problem for other in first):
             return state, _BEHIND, busy("Waiting"), None
         return state, _LEAVE[state], busy("Starting"), None
-    return state, _LEAVE[state], working_on_it, None
+    return state, _BACK if queue.THERE_AGAIN in job.about else _LEAVE[state], working_on_it, None
 
 
 def _stopped(website: "Website", job: WebsiteJob, view: Button) -> _Shown:
