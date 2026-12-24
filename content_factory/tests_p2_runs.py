@@ -240,6 +240,22 @@ class RefundTests(TestCase):
         self.assertLess(time.monotonic()-start, 2)
         self.assertEqual(refunds.run_refund_sweep(limit=500)["processed"], 0)
 
+    @override_settings(**ALL_FLAGS_ON)
+    def test_sweep_reads_the_startups_together_with_their_runs(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        organizations = [make_p2_org().organization for _ in range(3)]
+        for organization in organizations:
+            ContentFactoryRun.objects.create(run_id=f"unpaid-{organization.pk}", organization=organization,
+                domain=organization.domain, workflow="article_generation", status="failed",
+                result={"error_code": "UNKNOWN_SYNTHETIC_FAILURE"})
+        with CaptureQueriesContext(connection) as queries:
+            result = refunds.run_refund_sweep(limit=500)
+        self.assertEqual(result, {"processed": 3, "refunded": 0, "released": 0})
+        self.assertEqual(ContentFactoryRun.objects.filter(result__points_v1__state="none").count(), 3)
+        table = connection.ops.quote_name(self.org._meta.db_table)
+        self.assertEqual([query["sql"] for query in queries if f"FROM {table}" in query["sql"]], [])
+
     @override_settings(ARTICLES_REGISTRY_REFUNDS_ENABLED=False)
     def test_flag_off_has_no_effect(self):
         run, spend = self.paid()

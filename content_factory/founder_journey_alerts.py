@@ -56,6 +56,7 @@ from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
 
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStep, ContentFactoryStepStatus
+from .json_rows import save_json_rows
 
 logger = logging.getLogger(__name__)
 
@@ -357,8 +358,7 @@ def queue_founder_journey_alerts_batch(items, *, now=None) -> dict:
                 changed[row.pk] = row
                 created += 1
             stored.append((run, reason, identifier, receipt))
-        if changed:
-            OrganizationContentConfig.objects.bulk_update(list(changed.values()), ["pillar_strategy"], batch_size=200)
+        save_json_rows(changed.values(), "pillar_strategy")
     # Keep a concurrent CF result/status update. Only result.ops_alerts changes.
     if sources:
         with transaction.atomic():
@@ -377,8 +377,7 @@ def queue_founder_journey_alerts_batch(items, *, now=None) -> dict:
                     changed[row.pk] = row
                 original = run.result if isinstance(run.result, dict) else {}
                 run.result = {**original, RECEIPTS_KEY: {**_receipts_in(original), reason: receipt}}
-            if changed:
-                ContentFactoryRun.objects.bulk_update(list(changed.values()), ["result"], batch_size=200)
+            save_json_rows(changed.values(), "result")
     return {"ids": [item[2] for item in stored], "created": created}
 
 
