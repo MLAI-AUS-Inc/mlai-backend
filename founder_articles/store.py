@@ -50,7 +50,7 @@ def state(article: Article) -> Dict[str, Any]:
             "failed": {part: about["failed"] for part, about in article.working.items() if about.get("failed")}}
 
 
-def _again(article: Article, press: str) -> Optional[Saved]:
+def again(article: Article, press: str) -> Optional[Saved]:
     """The outcome of a save that was sent twice."""
     before = article.edits.filter(press=press).first()
     return Saved(article, edits.touched(before.change)) if before else None
@@ -73,9 +73,9 @@ def touched_since(article: Article, number: int) -> Set[str]:
 def edit(article_id, commands: List[Mapping], *, number: int, press: str, user, kind: str = ArticleEdit.EDIT, own: bool = False) -> Saved:
     """Save a change. It counts when nobody else changed the same parts since ``number``."""
     article = Article.objects.select_for_update().get(pk=article_id)
-    again = _again(article, press)
-    if again:
-        return again
+    before = again(article, press)
+    if before:
+        return before
     result = edits.changed(article.document, commands, own=own)
     if number < article.number and result.touched & touched_since(article, number):
         raise ChangedElsewhere
@@ -86,9 +86,9 @@ def edit(article_id, commands: List[Mapping], *, number: int, press: str, user, 
 def step(article_id, kind: str, *, press: str, user) -> Saved:
     """Undo the newest change that is still in the article, or redo the newest undo."""
     article = Article.objects.select_for_update().get(pk=article_id)
-    again = _again(article, press)
-    if again:
-        return again
+    before = again(article, press)
+    if before:
+        return before
     number = (edits.next_to_undo if kind == ArticleEdit.UNDO else edits.next_to_redo)(_history(article))
     if number is None:
         raise NothingToTakeBack
@@ -127,7 +127,7 @@ def end_work(article_id, part: str, job: str, *, commands: Optional[List[Mapping
     if failed:
         # Kept until the next try, so that a founder who was away still learns of it.
         article.working[part] = {**about, "failed": failed}
-    if commands and not _again(article, job):
+    if commands and not again(article, job):
         try:
             result = edits.changed(article.document, commands, own=True)
         except (edits.NoSuchPart, ValueError):

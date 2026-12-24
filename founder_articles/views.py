@@ -15,7 +15,7 @@ from rest_framework.views import APIView
 
 from community_chat.my_startup_views import MyStartupAccess
 
-from . import asked, deletion, lease, page, publishing, store, website
+from . import asked, deletion, lease, own_picture, page, publishing, store, website
 from .document import NotAnArticle, current_notes
 from .edits import NoSuchPart
 from .models import Article, ArticleEdit
@@ -170,8 +170,28 @@ class ArticlePageActionView(_ArticleOf, APIView):
         return self._ask(article, data, asked.REWRITE)
 
     def _picture(self, article: Article, data) -> Response:
-        """Another picture in place of one, or with ``add`` one more picture after a part."""
+        """Another picture in place of one, or with ``add`` one more picture after a part. With ``own`` it is the founder's, else it is made."""
+        if "own" in data:
+            return self._own_picture(article, data)
         return self._ask(article, data, asked.ADD_PICTURE if data.get("add") is True else asked.NEW_PICTURE)
+
+    def _own_picture(self, article: Article, data) -> Response:
+        part, own = data.get("part"), data["own"]
+        if not isinstance(part, str) or not isinstance(own, dict):
+            raise ValidationError({"detail": own_picture.NOT_ONE})
+        try:
+            saved = own_picture.put_in(article, part, own, add=data.get("add") is True, number=_number(data.get("number")),
+                                       press=_press(data.get("press")), user=self.request.user)
+        except store.ChangedElsewhere:
+            return self._current(article, status=409, detail=CHANGED)
+        except NoSuchPart as exc:
+            return self._current(article, status=409, detail=str(exc))
+        except asked.NotPossible as exc:
+            return Response({"detail": str(exc)}, status=exc.status)
+        except NotAnArticle as exc:
+            return Response({"detail": str(exc)}, status=400)
+        saved.article.organization = article.organization
+        return self._answer(saved.article, touched=saved.touched)
 
 
 class ArticlePrepareView(_ArticleOf, APIView):
@@ -199,7 +219,7 @@ class ArticlePageView(APIView):
         else:
             article, key = found
             nonce = secrets.token_urlsafe(18)
-            state = {**_state(article), "key": key, "picture_price": asked.picture_price(article.organization)}
+            state = {**_state(article), "key": key, "picture_price": asked.picture_price(article.organization), "day": website.live_since(article)}
             response = HttpResponse(page.page(article.document, look=website.look_of(article.organization), state=state, nonce=nonce))
             response["Content-Security-Policy"] = page.rules(nonce, ancestors=lease.ancestors())
         response["Cache-Control"] = "private, no-store"

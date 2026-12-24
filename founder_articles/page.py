@@ -247,7 +247,8 @@ def fresh_parts(document: Mapping, look: Look) -> Dict[str, str]:
 
 def page(document: Mapping, *, look: Look, state: Mapping, nonce: str) -> str:
     """The whole page. ``state`` is what the script starts from."""
-    start = {**state, "notes": current_notes(document), "fresh": fresh_parts(document, look), "details": details(document)}
+    start = {**state, "notes": current_notes(document), "fresh": fresh_parts(document, look), "details": details(document),
+             "around": around(document)}
     ours = (f'<style nonce="{nonce}">{_ours("page.css")}</style>'
             f'<script type="application/json" id="mlai-start" nonce="{nonce}">{_data(start)}</script>'
             f'<script nonce="{nonce}">{_ours("page.js")}</script>')

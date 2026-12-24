@@ -5,6 +5,7 @@ and kept all the same: only the picture of the website is then left out.
 """
 from __future__ import annotations
 
+from datetime import date
 from functools import lru_cache
 import logging
 from typing import Any, Dict, Mapping, Optional
@@ -151,6 +152,20 @@ def progress_of(article) -> Optional[Dict[str, str]]:
     except Exception:
         logger.exception("Whether an article is live could not be read.")
         return None
+
+
+def live_since(article) -> str:
+    """The day that an article carries on its website, such as 2026-12-24. Nothing while it isn't live."""
+    try:
+        if _adapter() is None or connection_of(article.organization) is None:
+            return ""
+        on_it = _publishing().Website(article.organization).newest(str(article.pk))
+        return date.fromisoformat(str(on_it.made.get("date") or "")[:10]).isoformat() if on_it else ""
+    except ValueError:
+        return ""
+    except Exception:
+        logger.exception("The day an article went live could not be read.")
+        return ""
 
 
 def writes_on_new_path(organization, user) -> bool:

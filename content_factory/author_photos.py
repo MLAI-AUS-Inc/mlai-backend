@@ -164,8 +164,8 @@ def fetch_photo(url: str) -> bytes:
     raise AuthorPhotoError("author_photo_unreachable", "That photo link redirected too many times.")
 
 
-def encode_photo(data: bytes, size: int) -> Tuple[bytes, str]:
-    """Validate a still raster photo and return an orientation-correct derivative at most ``size`` px."""
+def open_photo(data: bytes):
+    """A still raster photo, decoded and upright, in RGB or, when it is see-through, in RGBA."""
     try:
         from PIL import Image, ImageOps, UnidentifiedImageError
     except ImportError:
@@ -185,19 +185,26 @@ def encode_photo(data: bytes, size: int) -> Tuple[bytes, str]:
             image.load()
             image = ImageOps.exif_transpose(image)
             has_alpha = image.mode in {"RGBA", "LA", "PA"} or "transparency" in image.info
-            image = image.convert("RGBA" if has_alpha else "RGB")
-            image.thumbnail((size, size), Image.Resampling.LANCZOS)
-            result = BytesIO()
-            if has_alpha:
-                image.save(result, format="PNG", optimize=True)
-                return result.getvalue(), "image/png"
-            image.save(result, format="JPEG", quality=88, optimize=True, progressive=True)
-            return result.getvalue(), "image/jpeg"
+            return image.convert("RGBA" if has_alpha else "RGB")
     except AuthorPhotoError:
         raise
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError,
             Image.DecompressionBombWarning):
         raise AuthorPhotoError("author_photo_not_image", NOT_AN_IMAGE) from None
+
+
+def encode_photo(data: bytes, size: int) -> Tuple[bytes, str]:
+    """Validate a still raster photo and return an orientation-correct derivative at most ``size`` px."""
+    image = open_photo(data)
+    from PIL import Image
+
+    image.thumbnail((size, size), Image.Resampling.LANCZOS)
+    result = BytesIO()
+    if image.mode == "RGBA":
+        image.save(result, format="PNG", optimize=True)
+        return result.getvalue(), "image/png"
+    image.save(result, format="JPEG", quality=88, optimize=True, progressive=True)
+    return result.getvalue(), "image/jpeg"
 
 
 def preview_photo(url: str) -> str:

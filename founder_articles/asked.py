@@ -46,7 +46,7 @@ def picture_cost(organization) -> Optional[int]:
 
 def picture_price(organization) -> str:
     cost = picture_cost(organization)
-    return f"This uses {cost} Roo Point{'' if cost == 1 else 's'}." if cost else ""
+    return f"Making one uses {cost} Roo Point{'' if cost == 1 else 's'}. Your own costs nothing." if cost else ""
 
 
 def _charge(article: Article, *, user, job: str, cost: int) -> None:
@@ -81,7 +81,7 @@ def _part(document: Mapping, part_id: str) -> Optional[Mapping]:
     return document["parts"][index] if index >= 0 else None
 
 
-def _has_place(document: Mapping, part_id: str, kind: str) -> bool:
+def has_place(document: Mapping, part_id: str, kind: str) -> bool:
     """Whether the result of this change still has somewhere to go."""
     if kind == REWRITE:
         return _part(document, part_id) is not None
@@ -91,15 +91,17 @@ def _has_place(document: Mapping, part_id: str, kind: str) -> bool:
     return index >= 0
 
 
-def _too_many(article: Article) -> bool:
+def stop_too_many(article: Article) -> None:
     """What costs the founder nothing is paid for by MLAI, so a script or a stuck app must not ask without end."""
     key = f"founder-article-asks:{article.pk}"
     try:
         cache.add(key, 0, timeout=86_400)
-        return cache.incr(key) > A_DAY
+        asked_today = cache.incr(key)
     except Exception:
         logger.exception("The changes asked for on article %s could not be counted.", article.pk)
-        return False
+        return
+    if asked_today > A_DAY:
+        raise NotPossible(f"That is {A_DAY} changes to this article in one day. You can keep typing in it yourself, and ask again tomorrow.", 429)
 
 
 def _request(article: Article, part_id: str, about: Mapping) -> Dict[str, Any]:
@@ -120,7 +122,7 @@ def _request(article: Article, part_id: str, about: Mapping) -> Dict[str, Any]:
 
 def start(article: Article, part_id: str, kind: str, words: str, *, press: str, user) -> None:
     if kind != REWRITE:
-        if not _has_place(article.document, part_id, kind):
+        if not has_place(article.document, part_id, kind):
             raise NotPossible("That part is no longer in the article.")
         if kind == ADD_PICTURE and not words:
             raise NotPossible("Say what the picture should show.", 400)
@@ -135,8 +137,8 @@ def start(article: Article, part_id: str, kind: str, words: str, *, press: str, 
         if not words:
             raise NotPossible("Say what should change.", 400)
         cost = 0
-    if not cost and _too_many(article):
-        raise NotPossible(f"That is {A_DAY} changes to this article in one day. You can keep typing in it yourself, and ask again tomorrow.", 429)
+    if not cost:
+        stop_too_many(article)
     about = {"kind": kind, "job": press, "words": words[:2_000], "at": timezone.now().isoformat(), "user": user.pk, "cost": cost}
     if not store.start_work(article.pk, part_id, about):
         raise NotPossible("A change is already being made here.")
@@ -161,7 +163,7 @@ def collect(article: Article) -> bool:
             continue
         answer = writer.result(about["job"])
         status, why = answer.body.get("status") if answer.status == 200 else "", SORRY[about["kind"]]
-        if status == "done" and not _has_place(article.document, part_id, about["kind"]):
+        if status == "done" and not has_place(article.document, part_id, about["kind"]):
             status, why = "failed", GONE if about["kind"] != REWRITE else "The part you asked to change is no longer in the article."
         if status == "done":
             try:
@@ -181,7 +183,7 @@ def collect(article: Article) -> bool:
             store.end_work(article.pk, part_id, about["job"], failed=why)
             _give_back(about)
             moved = True
-        elif answer.status == 404 and _has_place(article.document, part_id, about["kind"]):
+        elif answer.status == 404 and has_place(article.document, part_id, about["kind"]):
             # The first request may never have arrived. The same job is charged and started once.
             try:
                 if about.get("cost") and _asked_by(about):

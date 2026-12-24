@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from html import unescape
+from os.path import splitext
 import re
 from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set
 
@@ -245,7 +246,13 @@ def _keep_picture(document: Dict[str, Any], command: Mapping) -> None:
     key = command.get("id")
     if not isinstance(key, str) or not ID.fullmatch(key) or key in document["pictures"]:
         raise NotAnArticle("That picture could not be kept.")
-    document["pictures"][key] = checked_picture(key, command.get("picture"))
+    kept, taken = checked_picture(key, command.get("picture")), {picture["name"] for picture in document["pictures"].values()}
+    # They become files in one folder of the founder's repository.
+    stem, ending = splitext(kept["name"])
+    for count in range(2, len(taken) + 2):
+        if kept["name"] in taken:
+            kept["name"] = f"{stem}-{count}{ending}"
+    document["pictures"][key] = kept
 
 
 def _instead(document: Dict[str, Any], command: Mapping) -> None:
