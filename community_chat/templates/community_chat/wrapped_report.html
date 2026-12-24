@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Report this video</title>
+<link rel="stylesheet" href="/wrapped/share.css">
+</head>
+<body>
+<main>
+  <p class="brand">MLAI Wrapped {{ year }}</p>
+  {% if sent %}
+  <h1>Thanks. The MLAI team has been told.</h1>
+  <p class="about">A person will look at this video. If you appear in it and want to be left out, email <a href="mailto:hi@mlai.au">hi@mlai.au</a> so we can find you.</p>
+  {% else %}
+  <h1>Report this video</h1>
+  <p class="about">Tell the MLAI team something is wrong with {{ title }}, for example that you appear in it and want to be left out. A person will look at it.</p>
+  <form method="post" action="{{ report_url }}">
+    <button class="make" type="submit">Report this video</button>
+  </form>
+  {% endif %}
+  <p class="member"><a href="{{ page_url }}">Back to the video</a></p>
+</main>
+</body>
+</html>
