@@ -4,11 +4,10 @@ be-journey projects the journey from facts other P1 packages write. These
 cases drive those producers through their own entry points, not stubs:
 
 - be-start's owner approve of a setup run through ``VibeMarketingRunControlView``
-  records ``setupApproval`` (be-github-b's ``website_setup_owner_approval``);
-  the journey then moves from ``approve_setup`` to ``publishing`` ("auto") or
-  to ``approve_on_github`` with the pull request URL ("manual"), an ask that
-  ends once the pull request is recorded merged or closed, or the branch moved
-  on, and a copied draft is then done;
+  records ``setupApproval`` (be-github-b's ``website_setup_owner_approval``).
+  The journey asks nothing about such an older setup and waits for nothing of
+  it, before or after: one press on the website's own page starts it afresh
+  (``website_adapter``). A copied draft is done whatever became of the setup;
 - with V2 switched off afterwards, ``maybe_merge_prepared_setup`` still never
   merges an unapproved setup (G10);
 - be-draft's copy receipt or posted link makes a content_only draft done with
@@ -132,80 +131,32 @@ class OwnerSetupApproveTests(TestCase):
             response = client.post(url, {**contract_for(self.built.connection), **body}, format="json")
         return response, remote, merge
 
-    def test_auto_moves_the_journey_from_approve_setup_to_publishing(self):
-        before = _project(self.built)
-        self.assertEqual((before["stage"], before["state"], (before["action"] or {}).get("id"), before["runId"]),
-                         ("setup", "your_turn", "approve_setup", self.run.run_id))
-        response, remote, merge = self.approve(self.run, {"merge": "auto"})
-        self.assertEqual(response.status_code, 200, getattr(response, "data", response.content))
-        remote.assert_called_once()
-        merge.assert_not_called()
-        approval = cohort.read_marker(self.built.organization)["setupApproval"]
-        self.assertEqual((approval["runId"], approval["merge"], approval["by"]),
-                         (self.run.run_id, "auto", self.built.owner.pk))
-        after = _project(self.built)
-        self.assertEqual((after["stage"], after["state"], after["action"], after["holdingReason"]),
-                         ("publishing", "working", None, "website_update"))
-        self.assertEqual(after["website"]["publishAutomatically"], "in_progress")
-        self.assertNotEqual(after["etag"], before["etag"])
+    def assertArticle(self, body):
+        """Home goes on with the article, and says nothing of the older setup."""
+        self.assertEqual((body["stage"], body["state"], body["action"], body["holdingReason"], body["next"]["kind"]),
+                         ("first_article", None, None, None, "write_first_article"))
 
-    def test_manual_moves_the_journey_to_approve_on_github_with_the_pull_request(self):
-        response, _remote, merge = self.approve(self.run, {"merge": "manual"})
-        self.assertEqual(response.status_code, 200, getattr(response, "data", response.content))
-        merge.assert_not_called()
-        self.assertEqual(cohort.read_marker(self.built.organization)["setupApproval"]["merge"], "manual")
-        after = _project(self.built)
-        self.run.refresh_from_db()
-        # The approved setup run completes with its pull request open.
-        self.assertEqual(self.run.status, "completed")
-        self.assertEqual((after["stage"], after["state"], after["action"]["id"]),
-                         ("setup", "your_turn", "approve_on_github"))
-        self.assertEqual(after["action"]["url"], f"https://github.com/banksia/website/pull/{PR_NUMBER}")
-        self.assertEqual((after["headline"], after["body"], after["action"]["label"]),
-                         journeys.COPY["approve_on_github"])
-        # Once the change merges on GitHub, nothing waits on the founder there.
-        result = dict(self.run.result)
-        result["article_system_setup"] = {**result["article_system_setup"], "merge_status": "merged"}
-        result["merge_status"] = "merged"
-        ContentFactoryRun.objects.filter(pk=self.run.pk).update(result=result)
-        self.assertNotEqual((_project(self.built)["action"] or {}).get("id"), "approve_on_github")
-
-    def manual_with_open_pull_request(self):
-        """Approve with "Let me review it on GitHub": the journey asks approve_on_github."""
-        response, _remote, _merge = self.approve(self.run, {"merge": "manual"})
-        self.assertEqual(response.status_code, 200, getattr(response, "data", response.content))
-        self.assertEqual((_project(self.built)["action"] or {}).get("id"), "approve_on_github")
-        self.run.refresh_from_db()
-        return self.run
-
-    def test_manual_ask_ends_when_the_pull_request_is_recorded_closed(self):
-        run = self.manual_with_open_pull_request()
-        # The merge status check's own record of a pull request closed on GitHub.
-        views._mark_setup_merge_blocked(run=run, config=self.built.config, reason="closed", status_value="pr_closed")
-        after = _project(self.built)
-        self.assertNotEqual((after["action"] or {}).get("id"), "approve_on_github", after)
-
-    def test_manual_ask_ends_when_the_owner_merged_onto_a_moved_branch(self):
-        """Merged with other changes: reconciliation records no merge, the repository moved on, then verifies."""
-        self.manual_with_open_pull_request()
-        capabilities = views._article_capabilities_for_context
-        moved = "c" * 40
-
-        def observed(*args, **kwargs):
-            return {**capabilities(*args, **kwargs), "repositorySourceSha": moved}
-        with mock.patch.object(views, "_article_capabilities_for_context", side_effect=observed):
-            journeys.cache.clear()
-            after = _project(self.built)
-        self.assertNotEqual((after["action"] or {}).get("id"), "approve_on_github", after)
-        # Once the moved source is verified the website is connected, with or without a sha read.
-        WebsiteConnectionTarget.objects.filter(connection=self.built.connection).update(verified_at=timezone.now())
-        journeys.cache.clear()
-        after = _project(self.built)
-        self.assertNotEqual((after["action"] or {}).get("id"), "approve_on_github", after)
+    def test_an_older_setup_asks_nothing_before_its_owner_approves_it_and_after(self):
+        for choice in ("auto", "manual"):
+            with self.subTest(choice):
+                run = self.run if choice == "auto" else _setup_run(self.built)
+                self.assertArticle(_project(self.built))
+                response, remote, merge = self.approve(run, {"merge": choice})
+                self.assertEqual(response.status_code, 200, getattr(response, "data", response.content))
+                remote.assert_called_once()
+                merge.assert_not_called()
+                approval = cohort.read_marker(self.built.organization)["setupApproval"]
+                self.assertEqual((approval["runId"], approval["merge"], approval["by"]), (run.run_id, choice, self.built.owner.pk))
+                run.refresh_from_db()
+                self.assertEqual(run.status, "completed")          # Its pull request is open.
+                journeys.cache.clear()
+                self.assertArticle(_project(self.built))
 
     def test_a_copied_draft_after_a_manual_setup_that_ended_is_done(self):
-        run = self.manual_with_open_pull_request()
-        views._mark_setup_merge_blocked(run=run, config=self.built.config, reason="closed", status_value="pr_closed")
+        response, _remote, _merge = self.approve(self.run, {"merge": "manual"})
+        self.assertEqual(response.status_code, 200, getattr(response, "data", response.content))
+        self.run.refresh_from_db()
+        views._mark_setup_merge_blocked(run=self.run, config=self.built.config, reason="closed", status_value="pr_closed")
         draft = ContentFactoryRun.objects.create(
             run_id=f"run-{uuid4().hex[:12]}", workflow="article_generation", domain=self.built.organization.domain,
             organization=self.built.organization, status="completed", current_step="deliver",

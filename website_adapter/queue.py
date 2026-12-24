@@ -12,6 +12,7 @@ from __future__ import annotations
 from datetime import timedelta
 from functools import partial, reduce
 import logging
+from math import ceil
 from operator import or_
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -34,6 +35,7 @@ logger = logging.getLogger(__name__)
 LEASE = timedelta(minutes=3)
 PAUSES = tuple(timedelta(minutes=minutes) for minutes in (1, 5, 15, 60))        # After a turn that failed on our side.
 MOST_FAILURES = 5
+_EACH = 10              # Minutes to get one website ready. Most take 3 to 14.
 ENDED = (WebsiteJob.DONE, WebsiteJob.CANCELLED)
 _WAITS_FOR_A_PERSON = (WebsiteJob.NEEDS_FOUNDER, WebsiteJob.NEEDS_US)
 #: A founder presses a button for these, and the same workers do them that look and check.
@@ -220,6 +222,17 @@ def money_is_spent() -> bool:
     today = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0)
     spent = WebsiteJob.objects.filter(updated_at__gte=today).aggregate(usd=Sum("usd"))["usd"] or 0
     return spent >= settings.WEBSITE_ADAPTER_DAILY_USD
+
+
+def minutes_in_line(job: WebsiteJob) -> int:
+    """In about how many minutes somebody begins with a job, while all workers do the same for others. 0 when it may be any moment."""
+    now = timezone.now()
+    if job.state != WebsiteJob.QUEUED or job.step or job.updated_at > now - timedelta(seconds=30):
+        return 0
+    same = WebsiteJob.objects.filter(kind=job.kind)
+    workers = same.filter(state=WebsiteJob.WORKING, lease_until__gte=now).count()
+    first = same.filter(_due(now)).annotate(since=Coalesce("not_before", "created_at")).filter(since__lt=job.created_at).count()
+    return 5 * ceil((first + 1) * _EACH / workers / 5) if workers else 0
 
 
 def _due(moment) -> Q:
