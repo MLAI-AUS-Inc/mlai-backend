@@ -198,6 +198,8 @@ def last(website: "Website") -> Optional[Dict[str, Any]]:
         return None
     notes = [{"title": title, "items": [_line(each) for each in job.result[name]]} for name, title in _AFTERWARDS.items() if job.result.get(name)]
     gone = job.kind == WebsiteJob.DISCONNECT and website.connection.state == WebsiteConnection.State.DISCONNECTED
+    if job.kind == WebsiteJob.DISCONNECT and job.state == WebsiteJob.DONE and not gone:
+        return None                     # They have connected it again since.
     removed = job.result.get("removed") or []
     off = [each for each in removed if not website.newest(str(each.get("article_id")))]         # The others are published again, or put back on GitHub.
     if not gone and (removed and not off or job.ended_at < timezone.now() - (_LONG if notes else _SHORT)):

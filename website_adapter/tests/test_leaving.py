@@ -18,7 +18,7 @@ from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun
 
-from .. import ending, files, leaving, publishing, queue, tell
+from .. import connecting, ending, files, leaving, publishing, queue, tell
 from ..models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .support import KEY, App, change, founder, later, packed, website
 from .test_publishing import _Startup
@@ -482,6 +482,13 @@ class Disconnecting(_OnTheirWebsite, TestCase):
         last = self.app.leaving()["last"]
         self.assertTrue(last["words"].startswith("All that MLAI had added is out of your code. Lovable shows your website without it once you press Publish there. MLAI no"), last["words"])
         self.assertEqual([each["text"] for each in last["buttons"]], ["See the change on GitHub", "Open GitHub"])
+
+    def test_a_website_that_is_connected_again_is_not_called_disconnected(self):
+        self.app.leave("disconnect_take_out")
+        self.turn("done", changes=[self.gone(self.one, self.two, page=True)], result=self.told(self.one, self.two))
+        self.assertEqual(self.app.leaving()["last"]["title"], "Your website is disconnected")
+        connecting.linked_again(self.connection(), self.founder, branch="main")
+        self.assertEqual((self.app.website()["title"], self.app.leaving()["last"]), ("We are getting your website ready", None), "not even a minute later")
 
     def test_a_founder_who_waits_can_still_just_leave_or_stay(self):
         self.app.leave("disconnect_take_out")
