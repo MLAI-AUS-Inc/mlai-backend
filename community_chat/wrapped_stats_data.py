@@ -170,7 +170,7 @@ def _badge_visibility(people):
 
 
 def _badges(person, year, visibility):
-    """Badges other members can see, awarded (or, undated, recorded) in ``year``.
+    """Badges other members can see, awarded (or, undated, recorded) in ``year``, newest first.
 
     Only members who published their profile get badges here. The members-only
     profile view shows badges whether or not the profile is published, but a
@@ -178,14 +178,16 @@ def _badges(person, year, visibility):
     it follows the stricter consent rule.
     """
     if person.badge_collection is None or not person.published:
-        return None, "", set()
+        return None, "", []
     dated = [
         (badge["awarded_on"] or badge["recorded_on"], badge["name"], badge["id"])
         for badge in person.badge_collection
         if visibility.get((person.id, badge["id"]), False)
         and (badge["awarded_on"] or badge["recorded_on"]).year == year
     ]
-    return len(dated), max(dated)[1] if dated else "", {key for _, _, key in dated}
+    # Newest first; ``max(dated)`` is the same badge the sheet names as latest.
+    dated.sort(reverse=True)
+    return len(dated), dated[0][1] if dated else "", dated
 
 
 def _is_mentee_badge(badge_id):
@@ -242,11 +244,13 @@ def wrapped_people(year, now, *, scope="committee", member_ids=(), overrides=Non
     selected, shown_badges = [], {}
     for person in chosen:
         name, source = names[person.account_id]
-        badges, latest, shown_badges[person.account_id] = _badges(person, year, visibility)
+        badges, latest, shown = _badges(person, year, visibility)
+        shown_badges[person.account_id] = {key for _, _, key in shown}
         level, rank, climbed = _ranks(person)
         selected.append((person, WrappedPerson(
             id=person.id, name=name, name_source=source, badges=badges, latest_badge=latest,
             level=level, rank=rank, levels_climbed=climbed,
+            shown_badges=[dict(id=key, name=label, awarded_on=day) for day, label, key in shown],
         )))
 
     credits = [item for person, _ in selected for item in person.activity if item.kind == "roo"]

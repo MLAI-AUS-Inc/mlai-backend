@@ -23,6 +23,11 @@ from .socials_views import (
 )
 from .admin_member_progress_views import AdminMemberProgressView
 from .admin_wrapped_stats_views import AdminWrappedStatsSendView, AdminWrappedStatsView
+from .wrapped_views import (
+    AdminWrappedDetailView, AdminWrappedListView, AdminWrappedSelfieView, AdminWrappedStateView,
+    AdminWrappedUploadCompleteView, AdminWrappedUploadView, WrappedConfirmView, WrappedPhotoView,
+    WrappedShareView, WrappedStartView, WrappedView,
+)
 from .admin_views import (
     AdminAccessView,
     AdminBadgeProposalsView,
@@ -225,6 +230,22 @@ urlpatterns = [
     path("admin/themes/<slug:theme_id>/accept/", ThemeAcceptanceView.as_view(), name="community_chat_theme_acceptance"),
     path("admin/member-progress/", AdminMemberProgressView.as_view(), name="community_chat_admin_member_progress"),
     path("admin/wrapped-stats/", AdminWrappedStatsView.as_view(), name="community_chat_admin_wrapped_stats"),
+    # MLAI Wrapped self-serve (docs/community-chat-wrapped.md): the member's own Wrapped, then the operator's queue.
+    path("wrapped/", WrappedView.as_view(), name="community_chat_wrapped"),
+    path("wrapped/start/", WrappedStartView.as_view(), name="community_chat_wrapped_start"),
+    path("wrapped/confirm/", WrappedConfirmView.as_view(), name="community_chat_wrapped_confirm"),
+    path("wrapped/share/", WrappedShareView.as_view(), name="community_chat_wrapped_share"),
+    path("wrapped/photos/<int:number>/", WrappedPhotoView.as_view(), name="community_chat_wrapped_photo"),
+    path("admin/wrapped/", AdminWrappedListView.as_view(), name="community_chat_admin_wrapped"),
+    path("admin/wrapped/<uuid:request_id>/", AdminWrappedDetailView.as_view(), name="community_chat_admin_wrapped_detail"),
+    path("admin/wrapped/<uuid:request_id>/selfie/", AdminWrappedSelfieView.as_view(),
+         name="community_chat_admin_wrapped_selfie"),
+    path("admin/wrapped/<uuid:request_id>/upload/", AdminWrappedUploadView.as_view(),
+         name="community_chat_admin_wrapped_upload"),
+    path("admin/wrapped/<uuid:request_id>/upload/complete/", AdminWrappedUploadCompleteView.as_view(),
+         name="community_chat_admin_wrapped_upload_complete"),
+    path("admin/wrapped/<uuid:request_id>/state/", AdminWrappedStateView.as_view(),
+         name="community_chat_admin_wrapped_state"),
     path(
         "admin/wrapped-stats/media-intel/",
         AdminWrappedStatsSendView.as_view(),
