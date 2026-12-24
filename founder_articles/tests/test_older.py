@@ -3,12 +3,14 @@ from datetime import timedelta
 from uuid import uuid4
 
 from django.core.cache import cache
+from django.utils import timezone
 
 from content_factory import vibe_marketing_views as views
 from content_factory.article_review_views import remote_review
 from content_factory.founder_draft_views import POSTED_KEY
 from content_factory.founder_journey_testing import _connect
-from content_factory.models import WrittenArticle
+from content_factory.founder_transitions import item_state
+from content_factory.models import OrganizationContentConfig, WrittenArticle
 from content_factory.run_cancellation import DRAFT_DELETED_AT_KEY
 from content_factory.website_removal_manifest import shown_articles
 from founder_articles import deletion, publishing, runs
@@ -91,6 +93,20 @@ class MovingTests(_FromBefore):
         self.assertEqual(self.sweep(), 2)
         self.assertEqual(self.here(), {second.run_id, other.run_id})
         self.assertEqual(self.sweep(), 0)
+
+    def test_nobody_is_reminded_to_read_an_earlier_version(self):
+        first = self.draft()
+        self.draft(of=first)
+
+        def said():
+            config = OrganizationContentConfig.objects.get(pk=self.made.config.pk)
+            state = item_state(self.organization, first, config=config, now=timezone.now())
+            return state["state"], state["ask"]
+
+        self.assertEqual(self.sweep(), 1)
+        self.assertEqual(said(), ("done", None))
+        self.setup.delete()
+        self.assertEqual(said(), ("your_turn", "review_draft"))
 
     def test_a_newer_version_that_stopped_counts_when_its_words_are_there(self):
         first = self.draft()

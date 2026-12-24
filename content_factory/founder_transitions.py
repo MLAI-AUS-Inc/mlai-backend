@@ -368,6 +368,11 @@ def item_state(organization, run, *, config, now):
         # A blog-page setup awaiting the founder is not an article draft: never
         # tell them "Your draft is ready. Read your article" for it.
         ask = "approve_setup"
+    if ask == "review_draft":
+        from website_adapter import on_new_path
+        if on_new_path(getattr(config, "website_connection", None)):
+            # Drafts from before have pages of their own there (founder_articles.older). This is an earlier version of one.
+            return {"state": "done", "ask": None, "copyId": None, "run_id": run.run_id, "run": run}
     return {"state": decision["state"], "ask": ask,
         "copyId": decision.get("copyId"), "run_id": run.run_id, "run": run}
 
