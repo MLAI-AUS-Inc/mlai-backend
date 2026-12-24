@@ -232,7 +232,7 @@ def ended(job: WebsiteJob, facts: Mapping[str, Any]) -> Tuple[str, str]:
     if not removed:                 # The founder had taken them out already.
         return "Your articles are off your website", f"None of them was on {where} any more."
     whose, what = ("Your article is", f"{str(removed[0].get('title') or 'It')[:180]} is") if len(removed) == 1 else ("Your articles are", f"{len(removed)} articles are")
-    if result.get("pull_request") and not result.get("opened", True):       # We took it out, and couldn't look.
+    if result.get("pull_request") and not result.get("opened", True):       # Out of the code, and that is all we know.
         return f"{whose} out of your website's code", _with(f"{what} no longer in your website's code. {not_seen(facts, where)}", result)
     return f"{whose} off your website", _with(f"{what} no longer on {where}.", result)
 

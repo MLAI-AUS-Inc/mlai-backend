@@ -160,7 +160,7 @@ class Registry(_Registry, TestCase):
         self.app.press(self.one)
         self.turn("done", result={"opened": False}, changes=[self.article_change(self.one, state="live", landed={"commit": "c1", "address": "https://example.test/blog/how-to-pitch"})])
         self.assertEqual((self.app.see(self.one)["state"], self.says(self.one)), ("live", ("written", None)))
-        self.assertEqual(self.app.see(self.one)["words"], "It is in your website's code. We couldn't open your website to look at it.")
+        self.assertEqual(self.app.see(self.one)["words"], "It is in your website's code. We couldn't check it on your website.")
         WebsiteSetup.objects.filter(pk=self.website.pk).update(facts={"host": "replit", "publishes_by_hand": True})
         self.assertIn("Replit shows the change once you press", self.app.see(self.one)["words"])
 

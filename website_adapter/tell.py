@@ -116,7 +116,7 @@ def _is_live(job: WebsiteJob, titles: Sequence[str]) -> Tuple[str, str, str, str
         whose, what, button = "Your article is", f"{titles[0][:180]} is", "View article"
     else:
         whose, what, button = "Your articles page is", "It is", "View your articles page"
-    if not job.result.get("opened", True):          # Their host says so, and we can't look for ourselves.
+    if not job.result.get("opened", True):          # As far as their host or their code tells. We couldn't see it ourselves.
         return f"{whose} published", f"{what} in your website's code. {not_seen(_facts(job) or {}, where)}", button, link
     return f"{whose} live!", f"{what} now on {where}.", button, link
 
