@@ -859,7 +859,7 @@ def run_transition_sweep(now=None, limit=None):
     for candidate in configs:
         # Every cohort (plan E7, D15): the legacy cohort is reminded too.
         with transaction.atomic():
-            Organization.objects.select_for_update().get(pk=candidate.organization_id)
+            Organization.objects.select_for_update().only("pk").get(pk=candidate.organization_id)
             config = OrganizationContentConfig.objects.select_for_update().get(pk=candidate.pk)
             config.organization = candidate.organization
             checked += 1

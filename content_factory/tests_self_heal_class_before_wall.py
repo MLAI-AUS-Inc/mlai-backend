@@ -17,8 +17,9 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from django.core.cache import cache
-from django.db import transaction
+from django.db import connection, transaction
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from roo.services import PointsService
@@ -306,6 +307,16 @@ class PreserveCodeTests(SelfHealFixture):
         self.assertIn(f"Code {TRANSIENT}.", text)
         self.assertIn("stop_code=SELF_HEAL_DEADLINE_REACHED", text)
         self.assertIn(run.run_id, text)
+
+    def test_a_capped_stop_asks_for_the_startups_group_only_where_it_decides(self):
+        """Live before the claim and before the stop. What it writes down is worded by the config it read with them."""
+        code = "ARTICLE_STATIC_VERIFICATION_FAILED"  # the older registry view calls it unsupported
+        with CaptureQueriesContext(connection) as queries:
+            run = self.capped(code)
+        self.assertEqual(sum("pillar_strategy__founder_journey" in query["sql"] for query in queries), 2)
+        self.assertEqual(run.result["self_heal_v1"]["policy"], "repair_owned_candidate")
+        [receipt] = self.receipts_for("self_heal_capped")
+        self.assertEqual((receipt["details"]["original_code"], receipt["details"]["failure_class"]), (code, "repairable"))
 
     def test_no_second_stuck_alert_after_a_capped_stop(self):
         from . import founder_stuck_alerts as stuck

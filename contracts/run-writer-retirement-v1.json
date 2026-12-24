@@ -550,7 +550,7 @@
         "operation"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "c93270374cf39f3980188429ef2d94ed4c86fdb32620d20d3c14764c6000b122",
+      "function_sha256": "333d341954c32fed0a10e484a6a062285df2d1955f3c4d1194d70055766ee2ec",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -558,32 +558,8 @@
         "content_factory/tests_self_heal_class_before_wall.py",
         "content_factory/tests_p2_policy.py"
       ],
-      "reason": "This newly inferred save is WebsiteConnectionOperation receipt/payload/state, not Run; the enclosing legacy policy executor freshly refuses owned Run before effects. A capped stop records the engine stop under self_heal_v1.stop beside the unchanged original error_code (B2, flagged). Only an exact versioned refusal for this setup recovery key proves the task was never reserved. A conflict transfers the uncertain attempt to staff.",
+      "reason": "This newly inferred save is WebsiteConnectionOperation receipt/payload/state, not Run; the enclosing legacy policy executor freshly refuses owned Run before effects. A capped stop records the engine stop under self_heal_v1.stop beside the unchanged original error_code (B2, flagged). Only an exact versioned refusal for this setup recovery key proves the task was never reserved. A conflict transfers the uncertain attempt to staff. The saved statement is unchanged; the stop branch no longer reads and decides a settlement that the locked settlement repeats.",
       "guard": "_fresh_owned_run early return; decide/apply/scheduler owned-goal child defer; operation queryset/type.",
-      "pending_owner": null
-    },
-    {
-      "identity": "content_factory/founder_journey_alerts.py:queue_founder_journey_alerts_batch:5adbb928cf9ff656c8d707d2d99bb4b0f42e21b84fa7ad4138037ebea720ca8f:1",
-      "path": "content_factory/founder_journey_alerts.py",
-      "function": "queue_founder_journey_alerts_batch",
-      "line": 359,
-      "kind": "model_bulk_update",
-      "fields": [],
-      "statement_sha256": "5adbb928cf9ff656c8d707d2d99bb4b0f42e21b84fa7ad4138037ebea720ca8f",
-      "duplicate_ordinal": 1,
-      "direct_model_chain": true,
-      "inferred_receivers": [],
-      "local_guard_mentioned": false,
-      "function_sha256": "c09b7ac6b465f554d9a52b77d1bb7e5ff86e3ed1b435d9dd7635ec4174e4e611",
-      "classification": "owned_backend_observation",
-      "test_refs": [
-        "content_factory/tests_founder_journey_alerts.py",
-        "content_factory/tests_background_alert_audience.py",
-        "content_factory/tests_self_heal_class_before_wall.py",
-        "content_factory/tests_founder_incident_delivery_unit.py"
-      ],
-      "reason": "Bulk target writes only ops-alert result receipts on fresh locked Run rows, never status/approval/request/clocks; scheduler runs are skipped and get no receipt (A2). run_terminal and self_heal_capped default to the run incident slot (B5); the written fields are unchanged. F1 review: a marked test organisation is skipped before any receipt or Run mirror write, so the change only removes writes and adds no ContentFactoryRun state. Authenticated monthly owner cancellations skip stop receipts. Run incident receipts can retain the observed generation for grouping. The fresh locked bulk update still changes only the alert namespace inside result. Pulse failure kinds: founder-owned monthly stops (startup_updates.failure_kinds) are skipped like owner cancellations, so the change only removes receipt writes.",
-      "guard": "Independent backend alert receipt namespace; bulk_update fields exactly result.",
       "pending_owner": null
     },
     {
@@ -962,27 +938,6 @@
       ],
       "reason": "Canonical carried charge is copied only into a new unadmitted child after original ledger/delivery/tenant proof; admitted target is explicitly refused.",
       "guard": "3b0bfd24 adds owner_receipt(new_run) refusal before original request rewrite.",
-      "pending_owner": null
-    },
-    {
-      "identity": "content_factory/no_delivery_refunds.py:run_refund_sweep:070ecedda3cf85069471f970663886805c25d087e2bea3f2a5a43144b9496a33:1",
-      "path": "content_factory/no_delivery_refunds.py",
-      "function": "run_refund_sweep",
-      "line": 377,
-      "kind": "model_bulk_update",
-      "fields": [],
-      "statement_sha256": "070ecedda3cf85069471f970663886805c25d087e2bea3f2a5a43144b9496a33",
-      "duplicate_ordinal": 1,
-      "direct_model_chain": true,
-      "inferred_receivers": [],
-      "local_guard_mentioned": false,
-      "function_sha256": "eb9aad3fb1b73373fef4a01869dde1664e78496f2bc5dd89059a75897d32a82b",
-      "classification": "legacy_fenced",
-      "test_refs": [
-        "content_factory/tests_run_dispatch_settlement.py"
-      ],
-      "reason": "Old refund sweep candidates and effect controller exclude authoritative events; new no-start owner consumes durable CF closed tombstone separately.",
-      "guard": "legacy_event_rows and apply_refund_decision owned refusal.",
       "pending_owner": null
     },
     {
@@ -6186,8 +6141,8 @@
     {
       "path": "content_factory/failure_policy_engine.py",
       "function": "apply",
-      "function_sha256": "ce7d4eabc75d871901df682825ee68dc7806917b0a8dcd2d045373e44b1a2575",
-      "reason": "Private policy metadata writes use the already locked fresh Run, retain event-owner refusal and unrelated result fields, preserve the worker clock, and keep every original authority and decision check in apply. All five apply call sites and the lock-acquiring compatibility wrapper were manually reviewed. After the third ambiguous authenticated resume response the locked action receipt transfers to staff, keeping the same attempt and budget. An exact refusal releases only its unused slot after the organization, configuration and run are locked and the winning claim is rechecked. Ambiguous conflicts retain the slot.",
+      "function_sha256": "08e706412f71412b4240fee5ada67c5355813c2e51f177fd97f323487c66c48a",
+      "reason": "Private policy metadata writes use the already locked fresh Run, retain event-owner refusal and unrelated result fields, preserve the worker clock, and keep every original authority and decision check in apply. All five apply call sites and the lock-acquiring compatibility wrapper were manually reviewed. After the third ambiguous authenticated resume response the locked action receipt transfers to staff, keeping the same attempt and budget. An exact refusal releases only its unused slot after the organization, configuration and run are locked and the winning claim is rechecked. Ambiguous conflicts retain the slot. The registry policy a receipt names is read with the configuration this claim has just locked, instead of asking for the cohort once more. Every check that permits an action still asks live.",
       "test_refs": [
         "content_factory/tests_p2_policy.py",
         "content_factory/tests_run_policy_retirement.py",
@@ -6207,8 +6162,8 @@
     {
       "path": "content_factory/failure_policy_engine.py",
       "function": "_execute_run",
-      "function_sha256": "c93270374cf39f3980188429ef2d94ed4c86fdb32620d20d3c14764c6000b122",
-      "reason": "Separately reviewed execution-effect policy selector and entrypoint excludes current owners or saved owned goal children before attempts or dispatch. Only an exact versioned refusal for this setup recovery key proves the task was never reserved. A conflict transfers the uncertain attempt to staff.",
+      "function_sha256": "333d341954c32fed0a10e484a6a062285df2d1955f3c4d1194d70055766ee2ec",
+      "reason": "Separately reviewed execution-effect policy selector and entrypoint excludes current owners or saved owned goal children before attempts or dispatch. Only an exact versioned refusal for this setup recovery key proves the task was never reserved. A conflict transfers the uncertain attempt to staff. A stop leaves its settlement to apply_refund_decision, which reads the run afresh under its own lock and decides there; the unlocked read and the decision handed over before were ignored by it.",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
         "content_factory/tests_self_heal_class_before_wall.py",
@@ -7415,6 +7370,39 @@
       ]
     },
     {
+      "path": "content_factory/founder_journey_alerts.py",
+      "function": "queue_founder_journey_alerts_batch",
+      "function_sha256": "20e538848baa3c9eb93a9b707b1999191a8f8a6eae588d1700aae184be9e792d",
+      "reason": "Bulk target writes only ops-alert result receipts on fresh locked Run rows, never status/approval/request/clocks; scheduler runs are skipped and get no receipt (A2). run_terminal and self_heal_capped default to the run incident slot (B5); the written fields are unchanged. F1 review: a marked test organisation is skipped before any receipt or Run mirror write, so the change only removes writes and adds no ContentFactoryRun state. Authenticated monthly owner cancellations skip stop receipts. Run incident receipts can retain the observed generation for grouping. The fresh locked bulk update still changes only the alert namespace inside result. Pulse failure kinds: founder-owned monthly stops (startup_updates.failure_kinds) are skipped like owner cancellations, so the change only removes receipt writes. The write goes through save_json_rows with exactly result.",
+      "test_refs": [
+        "content_factory/tests_founder_journey_alerts.py",
+        "content_factory/tests_background_alert_audience.py",
+        "content_factory/tests_self_heal_class_before_wall.py",
+        "content_factory/tests_founder_incident_delivery_unit.py",
+        "content_factory/tests_p2_notify.py"
+      ]
+    },
+    {
+      "path": "content_factory/no_delivery_refunds.py",
+      "function": "run_refund_sweep",
+      "function_sha256": "80b11faa6b993f03e572e57f68c13972b1786a8e7f8d763be0979a2d5c8f793b",
+      "reason": "Old refund sweep candidates and effect controller exclude authoritative events; new no-start owner consumes durable CF closed tombstone separately. The write goes through save_json_rows with exactly result. The candidate query joins the organization it reads for each run and still locks only the Run rows.",
+      "test_refs": [
+        "content_factory/tests_run_dispatch_settlement.py",
+        "content_factory/tests_p2_runs.py"
+      ]
+    },
+    {
+      "path": "content_factory/json_rows.py",
+      "function": "save_json_rows",
+      "function_sha256": "c5ff1a52497269dd6220f1c5a9bd6292b4746cf903e25822af4c91a303a1d4b4",
+      "reason": "Writes one named JSON column of rows the caller holds locked in its transaction, keyed by primary key, and nothing else: no status, approval, request or clock, no signal and no insert. Its three callers pass exactly Run result or config pillar_strategy. Other databases keep bulk_update of the same field.",
+      "test_refs": [
+        "content_factory/tests_p2_notify.py",
+        "content_factory/tests_p2_runs.py"
+      ]
+    },
+    {
       "path": "content_factory/website_prepare.py",
       "function": "_reconcile_setup_approval_receipt",
       "function_sha256": "c4de11df58b802f38515fd1e6fda2302ad8686ef2ab918c85c9fd2f3b9d2614f",
@@ -8119,6 +8107,31 @@
         "content_factory/tests_hosted_articles.py",
         "content_factory/tests_hosting_retirement_unit.py"
       ]
+    },
+    {
+      "identity": "content_factory/founder_journey_alerts.py:queue_founder_journey_alerts_batch:5adbb928cf9ff656c8d707d2d99bb4b0f42e21b84fa7ad4138037ebea720ca8f:1",
+      "path": "content_factory/founder_journey_alerts.py",
+      "function": "queue_founder_journey_alerts_batch",
+      "classification": "bulk_update_replaced_by_save_json_rows",
+      "reason": "The bulk_update of exactly result is now content_factory/json_rows.py:save_json_rows, which writes the same values to the same locked rows in one statement. The function and the helper are pinned as control contexts.",
+      "test_refs": [
+        "content_factory/tests_founder_journey_alerts.py",
+        "content_factory/tests_background_alert_audience.py",
+        "content_factory/tests_self_heal_class_before_wall.py",
+        "content_factory/tests_founder_incident_delivery_unit.py",
+        "content_factory/tests_p2_notify.py"
+      ]
+    },
+    {
+      "identity": "content_factory/no_delivery_refunds.py:run_refund_sweep:070ecedda3cf85069471f970663886805c25d087e2bea3f2a5a43144b9496a33:1",
+      "path": "content_factory/no_delivery_refunds.py",
+      "function": "run_refund_sweep",
+      "classification": "bulk_update_replaced_by_save_json_rows",
+      "reason": "The bulk_update of exactly result is now content_factory/json_rows.py:save_json_rows, which writes the same values to the same locked rows in one statement. The function and the helper are pinned as control contexts.",
+      "test_refs": [
+        "content_factory/tests_run_dispatch_settlement.py",
+        "content_factory/tests_p2_notify.py"
+      ]
     }
   ],
   "review_updates": [
@@ -8400,6 +8413,29 @@
       "control_contexts": [],
       "test_refs": [],
       "review": "The second set of app addresses had no caller in any released app or on the website, and is removed with its two writers: the local run placeholder and the run control. Every founder-facing start and control goes through the My startup and Vibe marketing addresses, whose writers are unchanged."
+    },
+    {
+      "scope": "The 500-item minute tick asks and writes less, with the same results",
+      "source_commit": "088e1bb102d4fab604bb729c76c52036dc04d6ea",
+      "writer_contexts": [
+        "content_factory/founder_journey_alerts.py:queue_founder_journey_alerts_batch:5adbb928cf9ff656c8d707d2d99bb4b0f42e21b84fa7ad4138037ebea720ca8f:1",
+        "content_factory/no_delivery_refunds.py:run_refund_sweep:070ecedda3cf85069471f970663886805c25d087e2bea3f2a5a43144b9496a33:1",
+        "content_factory/failure_policy_engine.py:_execute_run:9dafb5e1e6a42ea00eca1cb80c500dba33bc4beac02348091989e208f5012c33:1"
+      ],
+      "control_contexts": [
+        "content_factory/failure_policy_engine.py:apply",
+        "content_factory/failure_policy_engine.py:_execute_run",
+        "content_factory/founder_journey_alerts.py:queue_founder_journey_alerts_batch",
+        "content_factory/no_delivery_refunds.py:run_refund_sweep",
+        "content_factory/json_rows.py:save_json_rows"
+      ],
+      "test_refs": [
+        "content_factory/tests_p2_notify.py",
+        "content_factory/tests_p2_policy.py",
+        "content_factory/tests_p2_runs.py",
+        "content_factory/tests_self_heal_class_before_wall.py"
+      ],
+      "review": "Two bulk updates of Run result and one of config pillar_strategy are written as one list instead of one CASE branch per row. The words of a receipt and of a capped stop alert come from the configuration that was read with them. A capped or terminal stop no longer computes a settlement that the locked settlement computes again. Two organization locks read only the key. Locks and their order, transactions, fences, decisions, receipts, refunds and clocks are unchanged."
     }
   ]
 }
