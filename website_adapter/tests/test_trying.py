@@ -14,6 +14,9 @@ from ..models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .support import KEY, Worker, Written, change, founder, later, packed, unpacked, website
 
 
+PAGES = [{"page": "/blog/one", "width": "phone", "address": "website-adapter/a/b/article-phone.html.gz"}]
+
+
 def package(version="v1", article="article-1"):
     return {"format": "mlai-article-2", "article_id": article, "version": version, "title": f"{article} {version}"}
 
@@ -34,23 +37,45 @@ class Trying(TestCase):
 
     def tried(self, job, version="v1", **row):
         """The worker looked at it."""
-        shown = [{"page": "/blog/one", "width": "phone", "address": "website-adapter/a/b/one.jpg"}]
-        self.worker.finish(job, "done", changes=[change(article_version=version, check={"passed": True, "remarks": ["The table scrolls on a phone"], "pictures": shown}, **row)])
+        self.worker.finish(job, "done", changes=[change(article_version=version, check={
+            "passed": True, "at": "2026-12-24T01:00:00+00:00", "remarks": ["The table scrolls on a phone"], "pages": PAGES,
+            "pictures": [{"page": "/blog/one", "width": "phone", "address": "website-adapter/a/b/one.jpg"}]}, **row)])
+
+    def look(self, version="v1"):
+        return check_for(self.website, "article-1", version)
 
     def test_what_a_look_shows(self):
         job = self.start()
         self.assertEqual((job.kind, job.about, job.asked_by), ("check", ["article-1:v1"], self.user))
         self.assertEqual(self.start().pk, job.pk, "it is on its way")
-        self.assertIsNone(check_for(self.website, "article-1", "v1"))
+        nothing = {"words": "", "step": "", "version": "", "at": "", "address": "", "pages": [], "pictures": [], "remarks": [], "live": "",
+                   "website": {"state": "ready", "words": "", "home": "https://example.test", "articles_at": ""}}
+        self.assertEqual(self.look(), {**nothing, "state": "working"})
         claimed = self.worker.claim()
+        self.worker.beat(claimed, step="Building a copy of your website")
+        self.assertEqual((self.look()["state"], self.look()["step"]), ("working", "Building a copy of your website"))
         self.assertEqual((claimed["request"]["articles"], claimed["request"]["live"]), ([{**package(), "date": publishing.day_of(self.website.organization)}], {}))
         self.tried(claimed)
-        self.assertEqual(check_for(self.website, "article-1", "v1"), {
-            "address": "/blog/one", "remarks": ["The table scrolls on a phone"],
-            "pictures": [{"page": "/blog/one", "width": "phone", "link": "https://signed.test/website-adapter/a/b/one.jpg"}]})
+        shown = {**nothing, "state": "done", "version": "v1", "at": "2026-12-24T01:00:00+00:00", "address": "/blog/one", "remarks": ["The table scrolls on a phone"], "pages": PAGES,
+                 "pictures": [{"page": "/blog/one", "width": "phone", "link": "https://signed.test/website-adapter/a/b/one.jpg"}]}
+        self.assertEqual(self.look(), shown)
         self.assertIsNone(self.start(), "nothing is left to try")
-        self.assertIsNone(check_for(self.website, "article-1", "v2"))
+        self.assertEqual(self.look("v2"), {**shown, "state": ""}, "what was there before is better than nothing, and says what it is")
         self.assertIsNotNone(self.start("v2"))
+        self.assertEqual(self.look("v2"), {**shown, "state": "working"})
+        self.worker.finish(self.worker.claim(), "needs_us", problem="our_machine")
+        self.assertEqual((self.look("v2")["state"], self.look("v2")["version"]), ("waiting", "v1"))
+        self.assertTrue(self.look("v2")["words"])
+
+    def test_a_version_that_was_tried_before_pages_were_kept_is_tried_once_more(self):
+        self.start()
+        self.tried(self.worker.claim())
+        WebsiteChange.objects.update(checked={"passed": True})
+        self.assertEqual((self.look()["state"], self.look()["pages"]), ("done", []))
+        self.assertIsNotNone(self.start())
+        self.tried(self.worker.claim())
+        WebsiteChange.objects.exclude(state="dropped").update(checked={"passed": True, "pages": []})         # And none could be.
+        self.assertIsNone(self.start(), "once is enough")
 
     def test_it_is_tried_with_the_day_that_a_press_of_today_asks_for(self):
         """Its page says that day. So the press finds the files it needs, and their website is not built a second time while they wait."""
@@ -92,7 +117,7 @@ class Trying(TestCase):
         self.tried(self.worker.claim())
         for state in ("dropped", "taken_back"):
             WebsiteChange.objects.update(state=state)
-            self.assertIsNone(check_for(self.website, "article-1", "v1"))
+            self.assertEqual(self.look()["state"], "")
         self.assertIsNotNone(self.start())
         later(minutes=5)
 

@@ -2,6 +2,7 @@
 from base64 import b64encode
 from datetime import timedelta
 from functools import partial
+import gzip
 from io import BytesIO
 import json
 import random
@@ -18,7 +19,7 @@ from content_factory.website_models import WebsiteConnection
 from founder_articles import asked, lease, own_picture, publishing, runs, store, website
 from founder_articles.edits import changed
 from founder_articles.models import Article, ArticleEdit
-from founder_articles.tests.sample import MISSING, STORE, article, part, without_pictures
+from founder_articles.tests.sample import MISSING, STORE, article, covered, part, without_pictures
 from founder_articles.tests.test_page import site
 from founder_articles.writer import Answer
 from PIL import Image, ImageDraw
@@ -83,6 +84,23 @@ class SavingTests(_WithArticle):
         self.assertEqual(ArticleEdit.objects.count(), 1)
         self.assertIn("Mine.", second.data["parts"]["intro"])
 
+    def test_a_change_beside_an_e_mail_address_never_saves_a_cover_of_it(self):
+        """On a real website a paragraph lost its address that way, and a dead link took its place."""
+        us = "ada@trees.example"
+        places = {("intro", "text"): f"Write to {us}. ", ("why", "text"): f"Ask {us} ", ("points", "items.1"): f"Or {us} ", ("sizes", "rows.0.1"): f"{us} ",
+                  ("often", "items.0"): f'<a href="mailto:{us}">Ada</a> knows. ', ("often", "question"): f"May I write to {us}? ",
+                  ("code", "text"): f"to {us} ", ("book", "text"): f"Write to {us} ", ("shade", "caption"): f"By {us} "}
+        parts = {"shade": "map"}
+        commands = [{"do": "words", "part": parts.get(name, name), "at": at, "html": covered(html) + "And more."} for (name, at), html in places.items()]
+        saved = self.ask("edits", number=0, press=press(), commands=commands)
+        self.assertEqual(saved.status_code, 200, saved.data)
+        self.article.refresh_from_db()
+        kept = json.dumps(self.article.document)
+        self.assertEqual((kept.count(us), kept.count("And more.")), (len(places), len(places)), kept)
+        self.assertNotIn("protect", kept)
+        self.assertEqual(part(self.article.document, "often")["items"][0], f"[Ada](mailto:{us}) knows. And more.")
+        self.assertIn(us, saved.data["parts"]["intro"], "and the page that sent it gets the address back")
+
     def test_two_people_on_different_parts_both_count_and_on_the_same_part_the_second_is_told(self):
         self.assertEqual(self.words("Theirs.").status_code, 200)
         self.assertEqual(self.words("Mine", part_id="why").status_code, 200)
@@ -138,7 +156,11 @@ class OpeningTests(_WithArticle):
         self.assertIn("Councils plant <strong>thousands</strong>", html)
         self.assertIn(described["page"]["key"], html)
         self.assertIn("sandbox allow-scripts", opened["Content-Security-Policy"])
-        self.assertEqual((opened["Cache-Control"], opened["Referrer-Policy"]), ("private, no-store", "no-referrer"))
+        self.assertEqual((opened["Cache-Control"], opened["Referrer-Policy"]), ("private, no-store, no-transform", "no-referrer"))
+        self.assertNotIn("Content-Encoding", opened)
+        packed = APIClient().get(address, HTTP_ACCEPT_ENCODING="gzip, br")
+        self.assertEqual(packed["Content-Encoding"], "gzip", "nobody packs it on the way, when nobody may change it")
+        self.assertIn("Councils plant <strong>thousands</strong>", gzip.decompress(packed.content).decode())
         self.assertNotIn("X-Frame-Options", opened)
         with mock.patch.object(lease, "LIFETIME", -1):
             self.assertEqual(APIClient().get(address).status_code, 410)

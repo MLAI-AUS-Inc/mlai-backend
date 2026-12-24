@@ -1,6 +1,7 @@
 """From asking for an article to its draft: starting it, keeping it, saying so once, and what older screens may still do."""
 from datetime import timedelta
 from itertools import product
+import json
 from types import SimpleNamespace
 from unittest import mock
 from uuid import uuid4
@@ -443,6 +444,27 @@ class ProgressTests(_OnNewPath):
         self.assertEqual(self.standing(run), ["Done"] * 3 + ["Stopped here", None, None])
         self.assertIs(self.page(run)["resumeAvailable"], False)
 
+    def test_a_founder_reads_why_an_article_stands_still_and_why_it_ended(self):
+        def line(run):
+            return self.page(run)["progress"][1]["copy"]
+
+        for code, meanwhile, at_last in (
+            ("DATAFORSEO_UNAVAILABLE", "Waiting for our search service. We keep trying by ourselves", "Our search service didn't answer, so there was nothing to write from"),
+            ("INSUFFICIENT_SOURCE_SUPPORT", "Collecting facts and sources", "There were too few good sources about this topic"),
+            ("INTERNAL_ERROR", "Collecting facts and sources", "Collecting facts and sources"),
+        ):
+            with self.subTest(code=code):
+                run = self.run_(status="failed", document=False, error_code=code)
+                self.at(run, over=3, now="collect_research_bundle", state="failed")
+                self.assertEqual((line(run)["headline"], line(run)["body"]), (meanwhile, "Now"))
+                self.assertEqual((self.journey(run)["headline"], self.journey(run)["body"]), ("We're writing your article", f"{meanwhile}."))
+                self.assertNotIn(code, json.dumps(self.journey(run), default=str))       # What stopped it is our business.
+                run.refresh_from_db()
+                run.result = {**run.result, "self_heal_v1": {"last_action": "stop"}}
+                run.save(update_fields=["result"])
+                self.assertIs(unwritten.close(run), True)
+                self.assertEqual((line(run)["headline"], line(run)["body"]), (at_last, "Stopped here"))
+
     def test_the_home_page_says_what_is_being_done_and_leads_there(self):
         run = self.run_(status="queued", document=False)
 
@@ -609,6 +631,23 @@ class DeletingTests(_OnNewPath):
         self.assertNotEqual(views._bootstrap_state_fingerprint(self.organization, self.company, self.made.config), kept_answer)
         topic.refresh_from_db()
         self.assertEqual(topic.status, KeywordStatus.WRITTEN)
+
+    def test_one_that_is_still_being_written_is_in_no_older_list(self):
+        """The writer names it to the older table some minutes before it is finished. For that long the Articles page called
+        it approved and on its way to the website, with a button that threw it away."""
+        def seen():
+            library = self.client_.get(f"/api/v1/vibe-marketing/editorial-catalog/articles/?company_id={self.company.pk}")
+            return ([row["runId"] for row in views._recent_written_topics(self.organization)], [row["runId"] for row in library.data["articles"]])
+
+        run, older = self.run_(status="running", document=False), self.run_(marked=False, document=False)
+        _, topic = self.written(run)
+        self.written(older, keyword="hedges")
+        self.assertEqual(seen(), ([older.run_id], [older.run_id]))
+        self.assertEqual(topic.status, KeywordStatus.WRITTEN, "nobody is offered its topic a second time")
+        before = views._bootstrap_state_fingerprint(self.organization, self.company, self.made.config)
+        Article.objects.create(organization=self.organization, run=run, document=article())
+        self.assertEqual([set(each) for each in seen()], [{run.run_id, older.run_id}] * 2)
+        self.assertNotEqual(views._bootstrap_state_fingerprint(self.organization, self.company, self.made.config), before)
 
     def test_an_article_on_the_website_stays_until_it_is_taken_off_there(self):
         _connect(self.organization, self.made.config, repo="example/website")

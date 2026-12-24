@@ -101,7 +101,8 @@ def _describe(document: Dict[str, Any], picture: str, at: str, html: str) -> Non
 
 def html_code(html: str) -> str:
     """Code keeps its line breaks and spaces."""
-    return unescape(re.sub(r"<[^>]*>", "", re.sub(r"<br\s*/?>|</(?:div|p)>", "\n", html, flags=re.I))).replace("\u00a0", " ")
+    html = re.sub(r"<br\s*/?>|</(?:div|p)>", "\n", inline.with_addresses(html), flags=re.I)
+    return unescape(re.sub(r"<[^>]*>", "", html)).replace("\u00a0", " ")
 
 
 def _put(document: Dict[str, Any], part: Mapping) -> None:

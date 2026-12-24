@@ -15,6 +15,14 @@ a plain page. Publishing belongs to `website_adapter`, which asks `founder_artic
   older way (`website_adapter.comes_here`, asked by `founder_articles.website.writes_on_new_path`).
 - Such a run carries `run_request["saved_article"]` and never names a website. Content Factory writes it, and once it has a
   draft no later failure takes the draft away.
+- A press on "Write an article" is one request, also when it says for the first time whom the article is for:
+  `firstAudience: {description}`, 3 to 280 characters. The customer is saved and approved, and the article is written for them
+  (`content_first_article.with_described_customer`). So nothing is lost when the founder closes the page right after it. With
+  400 `invalid_audience` the sentence has to be typed again, and 403 `owner_only` says that only the founder adds a customer.
+- Whoever is on a startup's team may have an article written for it, whoever made the startup. There are two kinds of teams:
+  a shared startup, where everybody has the same rights (`founder_tools.membership`), and the older list of invited people,
+  who need the right to spend the startup's points (`founder_tools.startup_team`). Everything that asks whether somebody may
+  start an article has to ask through both: the press, the outbox that sends it on, and the writer before its first step.
 - `ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE` asks a founder to connect a website before the first article. A website
   on the new path counts from the moment it is connected: the article is written while the website is prepared
   (`website.connected`).
@@ -33,6 +41,12 @@ except the ones that were denied or cancelled.
 - A stopped run counts as being written as long as MLAI may try it again by itself: until the engine of
   `failure_policy_engine` gives it up, or until an hour after the last planned try. For founders whose runs are never tried
   again it is ten minutes.
+- A try ends at once when content-factory says for good that a run can't go on (`FINAL_REFUSALS` there). When it never takes a
+  try, the hour begins with the first time it was asked.
+- While our search service is out of order (`DATAFORSEO_UNAVAILABLE`), an article waits and is tried again for up to a day. The
+  line that it stands at says so, and at the end why it stopped (`progress.py`). The number that the service answers with is in
+  the message to staff (`provider_code`), for example 40210 for an account without money. A research that failed isn't tried
+  again: its points come back at once, and the founder starts a new one.
 - Then content-factory is asked once more. Only its `no_draft` closes the run. Half a draft is kept like a whole one.
 - Closing is for good and happens in the minute sweep, never while somebody looks. The points or the free article go back,
   the topic is free again, and the founder gets one letter that names the article. The status of the run stays as it is.
@@ -73,12 +87,15 @@ through messages. The app passes each request on with the founder's own sign-in.
 | Address, below `/api/v1/my-startup/` | |
 |---|---|
 | `GET articles` | every article of the startup, newest first, and `canDelete` |
-| `GET articles/<id>` | one article: `page` (`url`, a path on this server that works for 15 minutes, and `key`), `notice` (why the page doesn't look like their website, or nothing), `notes`, `number`, `undo`, `redo`, `working`, `failed`, `version`, `notReady`, `canDelete` |
+| `GET articles/<id>` | one article: `page` (`url`, a path on this server that works for 15 minutes, and `key`), `notice` (why the page doesn't look like their website, or nothing), `notes`, `number`, `undo`, `redo`, `working`, `failed`, `version`, `notReady`, `canDelete`, `canOpenBuilt` (there is a website to see it on) |
 | `GET articles/<id>/copy` | the article for the clipboard: `html`, and `text` as Markdown |
 | `DELETE articles/<id>` | 204, or 409 with `detail` while the website has it. Only the owner may |
 | `POST articles/<id>/page/<verb>` | what the page asks for: `edits`, `undo`, `redo`, `latest`, `change`, `picture` (made for them, or their own) |
 | `POST articles/<id>/prepare` | the founder stopped typing: a connected website starts to build and check the real page |
 | `GET article-page/<token>/` | the page itself. Its address is the permission |
+| `POST articles/<id>/built` | the founder's own website with this article on it, as it was built. The version of now is built when it wasn't |
+| `GET articles/<id>/built` | the same, and nothing is started |
+| `GET built-page/<token>/` | one page of it. Its address is the permission |
 
 A run on this path gives `article: {id, title}`, or `null` while its draft is on its way. Until then it shows as being
 written, and `writing` holds six lines on how far that is (`progress.py`), each `Done`, `Now` or `Up next`. In a founder's
@@ -104,6 +121,10 @@ and some founders can't start one. `notice` tells them about that press.
 - `look`: `appearance`, `"kindness"` for square corners, and `notice`, true from an app that shows the `notice` of `state`
 
 A frame checks `event.source` and `key`. The phone app receives the same messages through the handler `mlaiArticle`.
+
+**An e-mail address** stays as the founder wrote it. Cloudflare stands before this server and replaces every address in a page
+by a piece of its own, unless the answer says `no-transform`. That also stops it from packing the answer, so these pages are
+packed here. In what an app sends back, a piece that was replaced before becomes the address again (`inline.with_addresses`).
 
 **A picture that could not be made** keeps its place in the article: its `url` is empty and `asked` says what belongs there.
 The page shows a grey box, and the founder makes the picture at no cost, uses one of their own, or leaves it out. Until then
@@ -178,6 +199,29 @@ place:
 - An app that never takes back why the page is plain doesn't say `notice` in `look`. There a plain page stays as it is until it
   is opened again.
 
+## The built website
+
+The page above is quick and can be edited, but it is a drawing. What a visitor will find is the founder's own website with
+the article on it, and their website builds that. A worker does it for each finished article, checks the result, and saves
+the pages while they are open: the article, and the articles page that lists it, on a computer and on a phone. They are kept
+in our private storage, for the people of that startup only (`built.py`). Nothing of it is online anywhere.
+
+- Every article is built once when it is finished, also when places in it still need a look. After that when its founder
+  stops typing or leaves (`prepare`), and when somebody opens the preview (`POST built`). A version that was built isn't
+  built again.
+- The answer: `state` is `building`, `waiting` (something is in the way), `ready`, or `none`. `words` is one sentence to
+  show, and `step` is what is happening. `pages` has one row for each page: `name` (`article`, `articles` or `home`), `text`,
+  `place` (its path on the website), and the addresses `computer` and `phone`. `builtAt` says when, and `link` where the
+  article is live.
+- While a newer version is being built, `pages` holds the one from before, and `newest` is false. Ask again after
+  `pollAfterMs`, and not at all when that is 0. An address stays the same for three hours, so a screen that asks again
+  doesn't load the page again.
+- An address works for six hours, and only while the person may see the startup. After that the answer is 410.
+- Such a page runs nothing of the website. Its one script is ours (`built.js`). It tells the app `{source: "mlai-built", v: 1}`
+  with `show`, the `place` of another of these pages, or with `open`, an address for the browser. The phone app hears it
+  through the handler `mlaiBuilt`.
+- A page for a computer is 1,280 pixels wide, and says so to a phone, which then shows all of it smaller.
+
 ## A founder's own AI agent
 
 The article tools of the MLAI connector (`content_factory.mcp_operations`) work on these articles too, through `agents.py`:
@@ -197,5 +241,5 @@ A connection for private drafts only never reaches an article that has been publ
 ## Tests
 
 - `founder_articles.tests.test_words`, `test_document` and `test_page` need no database.
-- `founder_articles.tests.test_store`, `test_runs`, `test_older`, `test_unwritten` and `test_agents` need PostgreSQL.
+- `founder_articles.tests.test_store`, `test_runs`, `test_older`, `test_unwritten`, `test_agents` and `test_built` need PostgreSQL.
   `test_unwritten` runs with the switch values that founders have today.

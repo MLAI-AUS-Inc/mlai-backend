@@ -275,6 +275,7 @@ def _worker_article_admission_response(request):
     from content_factory.website_contract import WebsiteAuthorityError, connection_contract
     from content_factory.website_connections import authority_guard, contract_for
     from content_factory.vibe_marketing_views import _article_capabilities_for_context, _get_config
+    from founder_tools.startup_team import member_context_for_domain
 
     data = dict(request.query_params.items())
     domain = _normalize_content_factory_domain(data.get('domain') or '')
@@ -289,7 +290,10 @@ def _worker_article_admission_response(request):
     try:
         context = founder_context_for_domain(user, domain)
     except PermissionError as exc:
-        return Response({'code': 'article_admission_owner_invalid', 'detail': str(exc)}, status=403)
+        # Who was invited to an older startup may write its articles. Such a draft needs nothing of the website.
+        context = member_context_for_domain(user, domain, need='write_articles') if portable else None
+        if context is None:
+            return Response({'code': 'article_admission_owner_invalid', 'detail': str(exc)}, status=403)
     config = _get_config(context.organization)
     try:
         expected = connection_contract(data)

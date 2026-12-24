@@ -149,6 +149,7 @@ from content_factory.models import (
     WrittenArticle,
 )
 from content_factory.serializers import ContentIslandGraphSerializer
+from content_factory.startup_words import people
 from content_factory.topic_metrics import difficulty_metrics, finite_number, metric_history_recency, topic_metric_payload, value_for
 from content_factory.topic_feedback import (
     list_topic_feedback,
@@ -8774,7 +8775,7 @@ def _serialize_startup_profile(organization):
         **extra,
         "shortDescription": profile.short_description,
         "problemSolved": profile.problem_solved,
-        "targetAudience": profile.target_audience,
+        "targetAudience": people(profile.target_audience),
         "founderNames": list(profile.founder_names or []),
         "stage": profile.stage,
         "organizationKind": getattr(profile, "organization_kind", ""),
@@ -8802,7 +8803,7 @@ def _autofill_startup_profile_payload(organization):
     return {
         "short_description": profile.short_description,
         "problem_solved": profile.problem_solved,
-        "target_audience": profile.target_audience,
+        "target_audience": people(profile.target_audience),
         "founder_names": list(profile.founder_names or []),
         "stage": profile.stage,
         "organization_kind": getattr(profile, "organization_kind", ""),
@@ -12598,9 +12599,10 @@ def _bootstrap_state_fingerprint(organization, company, config) -> str:
     articles = WrittenArticle.objects.filter(organization=organization).aggregate(
         c=Count("id"), m=Max("created_at"), live=Count("id", filter=Q(publish_status=ArticlePublishStatus.LIVE)), seen=Max("live_verified_at"))
     # Deleting an article leaves its run's state as it is, and its row too while it is on a website that was disconnected.
-    from founder_articles.publishing import deleted_runs
+    # Keeping one that was just written changes neither of them.
+    from founder_articles.publishing import being_written, deleted_runs
 
-    deleted = deleted_runs(organization).count()
+    deleted, to_come = deleted_runs(organization).count(), being_written(organization).count()
     baseline_updated = WebsiteBaselineSnapshot.objects.filter(organization=organization).aggregate(m=Max("updated_at"))["m"]
     from content_factory.models import NotificationChannel as _NotificationChannel
 
@@ -12622,7 +12624,7 @@ def _bootstrap_state_fingerprint(organization, company, config) -> str:
         runs["c"], runs["m"], run_states,
         keywords["c"], keywords["m"],
         feedback["c"], feedback["m"],
-        articles["c"], articles["m"], articles["live"], articles["seen"], deleted,
+        articles["c"], articles["m"], articles["live"], articles["seen"], deleted, to_come,
         channels["c"], channels["m"],
         islands["c"], islands["m"], islands.get("r"),
         island_members["c"], island_members["m"],
@@ -18950,6 +18952,11 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
                     status=status.HTTP_202_ACCEPTED)
             return Response({"detail": "These topic choices changed. Open your saved topics to continue.",
                 "field": "topicCandidateId"}, status=status.HTTP_409_CONFLICT)
+    from .content_first_article import FirstArticleRefusal, with_described_customer
+    try:
+        command = ContentCommand(user=command.user, data=with_described_customer(context, user, config, command.data))
+    except FirstArticleRefusal as refusal:
+        return Response(refusal.body(), status=refusal.status)
     from .portable_drafts import copy_ready_request, has_connected_website, keeps_copy_ready_start, requests_content_only
     try:
         from .channel_switch import article_start_delivery_mode

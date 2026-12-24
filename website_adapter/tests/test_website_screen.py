@@ -137,8 +137,13 @@ class WebsiteScreen(TestCase):
     def test_pictures_of_what_we_found_and_none_when_storage_is_away(self):
         self.site()
         pictures = [{"page": page, "width": "computer", "address": "website-adapter/a/b/c.jpg"} for page in ("/blog", "/", "/blog/one")]
-        WebsiteJob.objects.create(connection=self.website, kind="connect", state="done", result={"pictures": pictures})
+        pages = [{**each, "width": width, "address": f"website-adapter/a/b/{number}-{width}.html.gz"} for number, each in enumerate(pictures) for width in ("computer", "phone")]
+        WebsiteJob.objects.create(connection=self.website, kind="connect", state="done", result={"pictures": pictures, "pages": pages})
         WebsiteJob.objects.create(connection=self.website, kind="connect", state="cancelled")
+        now = self.app.website()["found"]["pages"]
+        self.assertEqual([(each["name"], each["text"], each["place"]) for each in now],
+                         [("article", "How an article looks", "/blog/one"), ("articles", "Your articles page", "/blog"), ("home", "Your home page", "/")])
+        self.assertTrue(all(each[width].startswith("/api/v1/my-startup/built-page/") for each in now for width in ("computer", "phone")))
         found = self.app.website()["found"]["pictures"]
         self.assertEqual([each["text"] for each in found], ["Your articles page", "Your home page", "How an article looks"])
         self.assertIn("sample articles of ours", self.app.website()["words"])

@@ -20,7 +20,7 @@ from django.utils import timezone
 from . import asked, older, progress, store, unwritten, website, writer
 from .document import NotAnArticle
 from .models import Article
-from .publishing import not_ready, package_of
+from .publishing import package_of
 
 logger = logging.getLogger(__name__)
 MARK = "saved_article"
@@ -71,6 +71,7 @@ def shown(run, *, someone_waits: bool = False):
         return run, None
     seen = copy(run)
     seen.status, seen.resume_available, seen.error = "completed" if article else "running", False, ""
+    seen.held_up = "" if article else progress.held_up(run)
     # As long as a stopped run may be tried again, what stopped it is our business.
     told = (run.result or {}) if article or run.status == "completed" else {}
     seen.result = {key: value for key, value in told.items() if key not in ("livePreview", "live_preview")}
@@ -155,8 +156,8 @@ def _keep(run, document: Mapping) -> Optional[Article]:
         return None
     logger.info("founder_article_kept run=%s article=%s status=%s notes=%s", run.run_id, article.pk, run.status, len(article.document["notes"]))
     website.renew_look(run.organization)
-    if not not_ready(article):
-        website.start_check(run.organization, package_of(article), _started_by(run))
+    # Also one that its founder has to look at first: they see it on their own website when they come back.
+    website.start_check(run.organization, package_of(article), _started_by(run))
     return article
 
 

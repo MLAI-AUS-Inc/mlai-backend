@@ -148,6 +148,21 @@ def start_check(organization, package: Mapping, user) -> Optional[str]:
         return None
 
 
+def tried(article) -> Dict[str, Any]:
+    """How far the built website with this article on it is, and which pages of that were kept: ``website_adapter.check_for``.
+    Nothing where no website is connected, or when it can't be read."""
+    from .publishing import version
+
+    try:
+        adapter, connection = _adapter(), connection_of(article.organization)
+        if adapter is None or connection is None or not adapter.on_new_path(connection):
+            return {}
+        return adapter.check_for(connection, str(article.pk), version(article))
+    except Exception:
+        logger.exception("The built website with an article on it could not be read.")
+        return {}
+
+
 def reason_to_keep(article) -> str:
     """Why an article can't be deleted now, for the founder, or nothing when its website has nothing of it."""
     try:

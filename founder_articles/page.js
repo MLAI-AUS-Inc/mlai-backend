@@ -1122,7 +1122,8 @@
       input.type = "url"; input.inputMode = "url";
       const apply = () => {
         let address = input.value.trim();
-        if (address && !/^([a-z][a-z0-9+.-]*:|\/|#)/i.test(address)) address = `https://${address}`;
+        if (/^[^\s@/:?#]+@[^\s@/:]+\.[^\s@/:]+$/.test(address)) address = `mailto:${address}`;
+        else if (address && !/^([a-z][a-z0-9+.-]*:|\/|#)/i.test(address)) address = `https://${address}`;
         close();
         if (single) { if (address) { queue.push({ do: "set", part: id, values: { link: address } }); save(); } return; }
         const piece = back(), anchor = linked && linkHere();

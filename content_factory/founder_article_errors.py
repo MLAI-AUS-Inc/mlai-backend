@@ -16,6 +16,7 @@ ADAPTED_SURFACES = frozenset({"FounderDraftCopiedView", "FounderDraftPostedLinkV
 REASON_COPY = {
     "owner_only": ("Check your startup account", "Only the startup owner can complete this action.", None),
     "not_owner": ("Check your startup account", "Only the startup owner can complete this action.", None),
+    "permission_denied": ("Ask the founder of this startup", "An article uses the startup's points. The founder can let you use them on the Team page.", None),
     "invalid_topic": ("Choose an article topic", "Choose a suggested topic or describe the article you want.", "Choose a topic"),
     "invalid_audience": ("Check your audience", "Describe who this article is for, then try again.", "Review audience"),
     "revision_changed": ("Your draft changed", "Review the current draft before trying this action again.", "Review draft"),
@@ -28,6 +29,7 @@ REASON_COPY = {
     "daily_cap": ("Articles are busy today", "Please try starting this article again tomorrow.", None),
 }
 COMMAND_COPY = {
+    "article_admission_required": ("Check your startup account", "This account can't write articles for this startup. Ask somebody on its team to invite you.", None),
     "roo_points_quote_changed": ("Check the updated price", "The price changed before your article started. Refresh the details before continuing.", "Refresh details"),
     "run_execution_closed": ("This article request is closed", "Start a new article to continue.", "Write an article"),
     "run_stop_requested": ("Confirming your stop request", "Your saved progress is still available while the run stops.", "View progress"),
