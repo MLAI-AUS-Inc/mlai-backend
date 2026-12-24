@@ -18,6 +18,7 @@ from .member_entry_view import member_entry_status
 from .client_events import ClientEventsView
 from .desktop_installs import DesktopHeartbeatView
 from .socials_views import (
+    PersonalSocialCompleteView, PersonalSocialConnectView,
     SocialsCalendarView, SocialsCancelView, SocialsMoveView, SocialsPostView,
     SocialsUploadView, SocialsUploadCompleteView,
 )
@@ -254,6 +255,10 @@ urlpatterns = [
     path("shop/", include("shop.member_urls")),
     path("admin/shop/", include("shop.urls")),
     path("admin/socials/", SocialsCalendarView.as_view(), name="community_chat_socials"),
+    path("admin/socials/personal/connect/", PersonalSocialConnectView.as_view(),
+         name="community_chat_socials_personal_connect"),
+    path("admin/socials/personal/complete/", PersonalSocialCompleteView.as_view(),
+         name="community_chat_socials_personal_complete"),
     # Old servers ignored unknown fields. Advanced posts must never fall back to text.
     path("admin/socials/posts/", SocialsPostView.as_view(), name="community_chat_socials_post"),
     path("admin/socials/uploads/", SocialsUploadView.as_view(), name="community_chat_socials_upload"),

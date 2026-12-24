@@ -4,7 +4,7 @@ from rest_framework.response import Response
 
 from startup_updates.mcp.config import availability, socials_url
 
-from . import socials, socials_uploads
+from . import socials, socials_personal, socials_uploads
 from .admin_views import MlaiAdminView
 
 
@@ -45,7 +45,13 @@ class SocialsCalendarView(SocialsPostView):
         result = socials.calendar(request.user, params.get("start"), params.get("end"),
                                   include_x=params.get("include_x") == "1",
                                   include_youtube=params.get("include_youtube") == "1")
-        # Old servers and read-only viewers should not offer a connection.
+        options = socials_personal.choices(
+            request.user, result["accounts"], include_x=params.get("include_x") == "1",
+            include_youtube=params.get("include_youtube") == "1",
+        )
+        if options:
+            result["personal_connections"] = options
+        # Only offer MCP when at least one destination is ready.
         if any(account["can_publish"] for account in result["accounts"]) and availability(socials_url())[0]:
             result["socials_mcp_url"] = socials_url()
         return Response(result)
@@ -63,3 +69,17 @@ class SocialsCancelView(_SocialsView):
 
     def post(self, request, post_id):
         return Response(socials.write(request.user, request.data, post_id=post_id, cancel=True))
+
+
+class PersonalSocialConnectView(_SocialsView):
+    """Request a private posting-only login for the current verified publisher."""
+
+    def post(self, request):
+        return Response(socials_personal.connect(request.user, request.data))
+
+
+class PersonalSocialCompleteView(_SocialsView):
+    """Verify the login against the server's pending connection for this owner."""
+
+    def post(self, request):
+        return Response(socials_personal.connect(request.user, request.data, finish=True))

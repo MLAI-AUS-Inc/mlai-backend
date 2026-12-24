@@ -103,11 +103,57 @@ class ZernioClient:
             raise ZernioError("unavailable") from None
         except (ValueError, RecursionError):
             raise ZernioError("incomplete") from None
-        if not isinstance(result, dict) or "error" in result:
+        # Connection resources have an error field even on success. Failed
+        # attempts are terminal resources too, with no authority to publish.
+        connection = path == "/connections" or path.startswith("/connections/")
+        if not isinstance(result, dict) or ("error" in result and not (
+            connection and (result["error"] is None or result.get("status") == "failed")
+        )):
             raise ZernioError("incomplete")
         if expected_id is not None and result.get("id") != expected_id:
             raise ZernioError("incomplete")
         return result
+
+    def create_personal_profile(self, external_id: str) -> dict:
+        """Retry a profile create by owner, including after a lost response."""
+        try:
+            return self._request("POST", "/profiles", key=external_id, body={
+                "name": "MLAI Personal " + external_id[-16:], "externalId": external_id,
+                "timezone": "Australia/Melbourne",
+            })
+        except ZernioError as exc:
+            if exc.code != "conflict":
+                raise
+        rows = self._pages("/profiles", {"externalId": external_id, "limit": 2})
+        if len(rows) != 1 or rows[0].get("externalId") != external_id:
+            raise ZernioError("conflict")
+        return rows[0]
+
+    def has_account(self, profile: str, platform: str) -> bool:
+        """Include disabled and over-limit identities when checking a private slot."""
+        return bool(self._pages("/accounts", {
+            "profileId": _resource_id(profile), "platform": platform,
+            "includeOverLimit": "true", "excludeHidden": "false", "limit": 10,
+        }))
+
+    def connect_personal(self, profile: str, platform: str) -> dict:
+        """Open only a new single-identity login, never re-enable an existing token."""
+        if self.has_account(profile, platform):
+            raise ZernioError("conflict")
+        body = {"platform": platform, "profileId": profile, "scopes": ["posting"],
+                "hostedSelection": True, "singleSelection": True, "welcome": True,
+                "brandName": "MLAI Socials"}
+        if platform == "instagram":
+            body.update(loginMethod="instagram_login", forceReauth=True)
+        return self._request("POST", "/connections", body=body)
+
+    def get_connection(self, connection_id: str) -> dict:
+        """Check a server-recorded login. Never trust client-supplied callback data."""
+        return self._request("GET", f"/connections/{_resource_id(connection_id)}", expected_id=connection_id)
+
+    def account_health(self, account_id: str) -> dict:
+        """Retrieve the provider's granted posting capability for a new login."""
+        return self._request("GET", f"/accounts/{_resource_id(account_id)}/health", expected_id=account_id)
 
     def get_account(self, account_id: str) -> dict:
         """Return a single connection, including metadata for identity checks."""
