@@ -39,6 +39,20 @@ except the ones that were denied or cancelled.
 - An article that its founder stopped takes the older way of settling the points and sends no letter. Its page says that
   they stopped it and what became of the points (`after_their_stop`), and the home page goes on with their next step.
 
+### Drafts from before
+
+A startup whose website moves to the new path may have drafts of the older way, which can put nothing on such a website.
+`older.py` gives each a page of its own, in the minute sweep: at once when one of the startup's runs has ended, and otherwise
+within the hour.
+
+- What moves is what the older lists show as a draft, each article once: the newest version whose words are there. A change
+  that was asked for the older way is a run of its own, so an article is known by its first run, not by its topic.
+- A draft waits while a change to it is being written, for a day at most. What is live, in an open pull request, deleted, or
+  put online by the founder stays as it is.
+- The run gets the mark of this path, so everything that leads to an article finds it: lists, letters, links and older apps.
+  Its row in the older table (`WrittenArticle`) names the same run. Nobody is told again that the draft is ready.
+- A draft that Content Factory has thrown away stays on the older page, where its words can still be copied.
+
 ## The page
 
 The server draws every part, at first and after each change, so what a founder sees is what is stored. The page is a
@@ -132,5 +146,5 @@ A connection for private drafts only never reaches an article that has been publ
 ## Tests
 
 - `founder_articles.tests.test_words`, `test_document` and `test_page` need no database.
-- `founder_articles.tests.test_store`, `test_runs`, `test_unwritten` and `test_agents` need PostgreSQL. `test_unwritten` runs with
-  the switch values that founders have today.
+- `founder_articles.tests.test_store`, `test_runs`, `test_older`, `test_unwritten` and `test_agents` need PostgreSQL.
+  `test_unwritten` runs with the switch values that founders have today.

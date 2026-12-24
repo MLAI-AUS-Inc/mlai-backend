@@ -1125,6 +1125,7 @@ jobs:
           founder_articles.tests.test_store \
           founder_articles.tests.test_runs \
           founder_articles.tests.test_unwritten \
+          founder_articles.tests.test_older \
           founder_articles.tests.test_agents \
           founder_tools.tests_startup_team --exclude-tag=p2_performance --noinput --verbosity 2
 
