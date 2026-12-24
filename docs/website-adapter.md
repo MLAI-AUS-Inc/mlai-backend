@@ -100,7 +100,7 @@ that a press on the same day puts online the very files that were tried.
 - A disconnect ends all other work on that website first, and nothing new starts there.
 - A job that waits for a review, a host or the founder looks again by itself when `not_before` comes.
   `queue.look_now(jobs)` makes it look at once.
-- When our side fails, a job is tried again after 1, 5, 15 and 60 minutes. After the fifth time it is `needs_us`.
+- When our side fails, a job is tried again after 1, 5, 15 and 60 minutes, or later when GitHub asks for a longer pause. After the fifth time it is `needs_us`.
 
 - A press that arrives while a job only looks whether its problem is gone still counts: the job starts again right after.
 - `queue.founder_is_back` and `queue.heard_from_github` make a job look again when a founder has the screen open or GitHub
