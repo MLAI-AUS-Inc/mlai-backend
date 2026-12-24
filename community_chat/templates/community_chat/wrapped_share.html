@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>{{ title }}</title>
+<meta name="description" content="{{ description }}">
+<link rel="canonical" href="{{ page_url }}">
+<meta property="og:site_name" content="MLAI">
+<meta property="og:type" content="video.other">
+<meta property="og:title" content="{{ title }}">
+<meta property="og:description" content="{{ description }}">
+<meta property="og:url" content="{{ page_url }}">
+<meta property="og:image" content="{{ poster_url }}">
+<meta property="og:image:type" content="image/jpeg">{% if poster.width and poster.height %}
+<meta property="og:image:width" content="{{ poster.width }}">
+<meta property="og:image:height" content="{{ poster.height }}">{% endif %}
+<meta property="og:image:alt" content="{{ title }}">
+<meta property="og:video" content="{{ video_url }}">
+<meta property="og:video:secure_url" content="{{ video_url }}">
+<meta property="og:video:type" content="video/mp4">{% if video.width and video.height %}
+<meta property="og:video:width" content="{{ video.width }}">
+<meta property="og:video:height" content="{{ video.height }}">{% endif %}
+{% if player_card %}<meta name="twitter:card" content="player">
+<meta name="twitter:player" content="{{ embed_url }}">
+<meta name="twitter:player:width" content="{{ player_width }}">
+<meta name="twitter:player:height" content="{{ player_height }}">
+<meta name="twitter:player:stream" content="{{ video_url }}">
+<meta name="twitter:player:stream:content_type" content="video/mp4">
+{% else %}<meta name="twitter:card" content="summary_large_image">
+{% endif %}<meta name="twitter:title" content="{{ title }}">
+<meta name="twitter:description" content="{{ description }}">
+<meta name="twitter:image" content="{{ poster_url }}">
+<meta name="twitter:image:alt" content="{{ title }}">
+<link rel="stylesheet" href="/wrapped/share.css">
+</head>
+<body>
+<main>
+  <p class="brand">MLAI Wrapped {{ year }}</p>
+  <h1>{{ title }}</h1>
+  <video controls playsinline preload="metadata" poster="{{ poster_url }}">
+    <source src="{{ video_url }}" type="video/mp4">
+    <a href="{{ video_url }}">Watch the video</a>
+  </video>
+  <p class="about">MLAI is Australia's community for people building with machine learning and AI. Every member gets a Wrapped: their year of events, volunteering and Roo points, presented by Roo.</p>
+  <p><a class="make" href="{{ make_url }}">Make your own MLAI Wrapped</a></p>
+  <p class="member">Already a member? <a href="{{ chat_url }}">Open MLAI Chat</a> and find Wrapped on your profile.</p>
+</main>
+<footer><a href="{{ report_url }}">Report this video</a></footer>
+</body>
+</html>

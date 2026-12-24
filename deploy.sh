@@ -493,6 +493,17 @@ for crm_delivery_secret in POSTMASTER_OAUTH_CLIENT_ID POSTMASTER_OAUTH_CLIENT_SE
         install_remote_env_secret "$crm_delivery_secret" "${!crm_delivery_secret}"
     fi
 done
+# App passwords for the test inboxes. Providers show them with spaces, which are not part of the password.
+for crm_seed_secret in CRM_SEED_GMAIL_PASSWORD CRM_SEED_YAHOO_PASSWORD CRM_SEED_ICLOUD_PASSWORD; do
+    crm_seed_value="${!crm_seed_secret:-}"
+    crm_seed_value="${crm_seed_value//[[:space:]]/}"
+    [ -n "$crm_seed_value" ] || continue
+    if ! [[ "$crm_seed_value" =~ ^[A-Za-z0-9-]{16,64}$ ]]; then
+        echo "::warning::$crm_seed_secret is not an app password; not installed"
+        continue
+    fi
+    install_remote_env_secret "$crm_seed_secret" "$crm_seed_value"
+done
 if [ -n "${KINDNESS_CREDITS_ENCODED:-}" ]; then
     echo "🔐 Updating Kindness participant credits (value redacted)..."
     install_remote_env_secret KINDNESS_CREDITS_ENCODED "$KINDNESS_CREDITS_ENCODED"
@@ -1151,6 +1162,14 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
     else
         docker compose stop shop-worker || true
         docker compose rm -f shop-worker || true
+    fi
+    # Hiding the Wrapped card never stops the worker that deletes members'
+    # photos and empties storage. Allow a separate drain after switching it off.
+    if printf '%s\n' "\$(read_env_value COMMUNITY_CHAT_WRAPPED_ENABLED)" "\$(read_env_value COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED)" | grep -Ei '^[[:space:]]*(true|yes|on|1)[[:space:]]*$' >/dev/null; then
+        runtime_services+=("\${wrapped_runtime_services[@]}")
+    else
+        docker compose stop wrapped-worker || true
+        docker compose rm -f wrapped-worker || true
     fi
     # The reconciler remains independent from issuance so uncertain coupon
     # writes continue to drain when new quotes are switched off.

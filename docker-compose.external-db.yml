@@ -19,6 +19,9 @@ services:
   shop-worker:
     <<: *external-database
     depends_on: !reset []
+  wrapped-worker:
+    <<: *external-database
+    depends_on: !reset []
   event-discount-worker:
     <<: *external-database
     depends_on: !reset []

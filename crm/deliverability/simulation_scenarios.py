@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from django.core.cache import cache
 
-from crm.models import BlastDelivery, Contact, CrmEvent, DeliverabilityIncident, EventRegistration
+from crm.models import BlastDelivery, Contact, CrmEvent, DeliverabilityIncident, EventRegistration, StreamDay
 
 from . import guardian, observations, volume, waves
 from .monitors import config_check, dns, postmaster
@@ -119,6 +119,9 @@ def exercise(sim, scenario, days):
         sim.first()
         sim.now += timedelta(days=1)
         day = (sim.now - timedelta(days=1)).date().isoformat()
+        # A rate is judged with the Google mail behind it: here about four reports.
+        StreamDay.objects.update_or_create(stream=sim.stream, day=day, defaults={
+            'budget': 2500, 'ramp_stage': 5, 'by_provider': {'google': {'sent': 2000}}})
         with patch.object(postmaster, 'token', return_value='synthetic'), patch.object(postmaster, 'query',
                 return_value={day: {'spam_rate': .0018}}), patch.object(postmaster, 'json_request', return_value={}):
             postmaster.check(sim.stream, now=sim.now)

@@ -32,6 +32,8 @@ def start(stream, *, now, actor=None):
         digest = hashlib.sha256(f'heartbeat:{stream.pk}:{today}'.encode()).hexdigest()
         probe = SeedTest.objects.filter(stream=stream, blast__isnull=True, content_hash=digest).first()
         if not probe:
+            # Settings are the only place inboxes are enrolled, so a deploy is enough to add one.
+            seeds.sync_mailboxes()
             enrolled = list(SeedMailbox.objects.filter(enabled=True).order_by('pk'))
             if not enrolled:
                 return {'status': 'not_configured'}
@@ -88,7 +90,9 @@ def assess(probe, *, now):
         return
     rows = list(probe.results.get('mailboxes', {}).values())
     observed = [row for row in rows if row.get('arrived_at')]
-    bad_auth = any(any(row.get(key) != 'pass' for key in ('spf', 'dkim', 'dmarc')) for row in observed)
+    # Only a result the inbox reported as failed stops sending. One we could not
+    # read stays 'unknown', which grades as a problem to look at.
+    bad_auth = any(any(row.get(key) not in ('pass', 'unknown') for key in ('spf', 'dkim', 'dmarc')) for row in observed)
     providers = {'google' if row.get('provider') in ('gmail', 'google_workspace') else 'microsoft'
         if row.get('provider') in ('outlook', 'microsoft365') else row.get('provider') for row in observed if row.get('folder') == 'spam'}
     from ..guardian import Signal, detect

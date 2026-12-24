@@ -39,10 +39,11 @@ def active_at(contact, now):
 
 
 def tier_for(contact, now, *, stars=None):
+    from .lifecycle import chosen_consent_at
     observed = active_at(contact, now)
     if stars is None:
         stars = (engagement_rating(contact.attributes) or {}).get('stars', 0)
-    consent = contact.marketing_consent_at if contact.marketing_consent == 'granted' else None
+    consent = chosen_consent_at(contact) if contact.marketing_consent == 'granted' else None
     if consent and (not consent.tzinfo or consent > now):
         consent = None
     def recent(stamp, days):

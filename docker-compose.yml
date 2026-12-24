@@ -121,6 +121,31 @@ services:
       retries: 3
       start_period: 300s
 
+  # MLAI Wrapped: deletes photos at their deadline, empties storage for withdrawn
+  # requests and retries admin alerts. It has its own switch, so it keeps
+  # cleaning up after the member card is hidden.
+  wrapped-worker:
+    profiles: [wrapped]
+    image: mlai-backend-web
+    logging: *default-logging
+    command: >-
+      sh -ec 'python manage.py migrate --check --noinput;
+      exec python manage.py run_periodic_command process_wrapped
+      --poll-seconds 30 --health-file /tmp/mlai-wrapped.ok --continue-on-error'
+    env_file: [.env]
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      RUN_MIGRATIONS_ON_START: "0"
+    depends_on: [db]
+    restart: unless-stopped
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; p='/tmp/mlai-wrapped.ok'; raise SystemExit(0 if os.path.isfile(p) and time.time()-os.path.getmtime(p)<600 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 300s
+
   roo-points-worker:
     profiles: [roo-points]
     image: mlai-backend-web
