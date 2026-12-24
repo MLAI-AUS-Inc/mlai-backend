@@ -230,7 +230,10 @@ def minutes_in_line(job: WebsiteJob) -> int:
     if job.state != WebsiteJob.QUEUED or job.step or job.updated_at > now - timedelta(seconds=30):
         return 0
     same = WebsiteJob.objects.filter(kind=job.kind)
-    workers = same.filter(state=WebsiteJob.WORKING, lease_until__gte=now).count()
+    # Whoever ended a turn a moment ago is about to take the next one, so they count as well.
+    just_ended = ~Q(state__in=(WebsiteJob.QUEUED, WebsiteJob.WORKING)) & Q(updated_at__gte=now - timedelta(minutes=1))
+    at_work = same.filter(Q(state=WebsiteJob.WORKING, lease_until__gte=now) | just_ended).exclude(worker="")
+    workers = at_work.values("worker").distinct().count()
     first = same.filter(_due(now)).annotate(since=Coalesce("not_before", "created_at")).filter(since__lt=job.created_at).count()
     return 5 * ceil((first + 1) * _EACH / workers / 5) if workers else 0
 
