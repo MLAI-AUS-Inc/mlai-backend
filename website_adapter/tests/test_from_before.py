@@ -1,4 +1,6 @@
 """Founders who connected a website before there was this app, and whose setup never got ready. They begin here with one press."""
+from unittest.mock import patch
+
 from django.contrib.auth.models import Group
 from django.test import override_settings
 
@@ -168,6 +170,19 @@ class WhileItIsOpenToStaff(_Founder):
         self.connected()
         self.user.groups.clear()
         self.assertEqual(self.app.website()["state"], "getting_ready", "what has begun goes on")
+
+    def test_our_staff_lets_founders_in_from_the_list_of_users(self):
+        self.client.force_login(founder("olive", is_staff=True, is_superuser=True))
+
+        def choose(action):
+            return self.client.post("/admin/core/user/", {"action": action, "_selected_action": [str(self.user.pk)]}, follow=True)
+
+        with patch("integrations.services.slack_member_membership_epoch.invalidate_memberships_locked") as slack_rooms_ended:
+            self.assertContains(choose("let_in_to_new_website_path"), "Let in: 1.")
+            self.assertEqual(self.app.website()["title"], "Connect your website")
+            self.assertContains(choose("take_out_of_new_website_path"), "No longer let in: 1.")
+            self.assertEqual(self.app.website(), {"newPath": False})
+        slack_rooms_ended.assert_not_called()
 
     def test_who_is_who(self):
         self.assertEqual([new_path_open(each) for each in (self.user, None, founder(is_staff=True))], [False, False, True])

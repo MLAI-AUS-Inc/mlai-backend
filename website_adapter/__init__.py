@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any, Dict, Mapping
 
 #: While this app is open to our staff only, the founders in this group of users come here too. Our staff puts them there, in
-#: the admin.
+#: the admin's list of users.
 INVITED = "New website path"
 
 
@@ -36,6 +36,14 @@ def new_path_open(user) -> bool:
 def _invited(user) -> bool:
     groups = getattr(user, "groups", None)              # Nobody may be signed in.
     return groups is not None and groups.filter(name=INVITED).exists()
+
+
+def invite(users, *, come: bool = True) -> None:
+    """Our staff lets these founders come here, or no longer. A website that is looked after here already stays."""
+    from django.contrib.auth.models import Group
+
+    group, _ = Group.objects.get_or_create(name=INVITED)
+    (group.user_set.add if come else group.user_set.remove)(*users)
 
 
 def comes_here(connection, user) -> bool:
