@@ -85,8 +85,9 @@ written, and `writing` holds six lines on how far that is (`progress.py`), each 
 journey the same lines are `article.progress`, and `url` of the step to review the draft is the address of the article in
 the apps.
 
-For a website on the new path, `websiteStatus` says that no older setup step is left (`website.no_older_steps`). Without it
-the apps put "Check your website" before the founder's article.
+For every website, `websiteStatus` says that no older setup step is left (`website.no_older_steps`), also for one that still
+waits for the press that brings it to the new path. Without it the apps put "Check your website" before the founder's article,
+and some founders can't start one. `notice` tells them about that press.
 
 **From the page to the app:** `{source: "mlai-article", v: 1, key, type}`, with `type`
 

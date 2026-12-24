@@ -18,11 +18,12 @@ from content_factory.system_stopped_runs import run_system_stopped_run_sweep
 from content_factory.website_connections import contract_for, transition_connection
 from content_factory.website_models import WebsiteConnection
 from content_factory.website_removal_manifest import shown_articles
-from founder_articles import deletion, older, publishing, runs
+from founder_articles import deletion, older, publishing, runs, website
 from founder_articles.models import Article
 from founder_articles.tests.sample import article
 from founder_articles.tests.test_runs import _OnNewPath, adapter
 from roo.models import Ledger
+import website_adapter
 from website_adapter.models import WebsiteSetup
 from workflow_runs.models import ContentFactoryRun
 
@@ -87,6 +88,17 @@ class MovingTests(_FromBefore):
         # Building every draft of a startup at once is not for this moment. Each is checked when it is changed or published.
         self.adapter.start_check.assert_not_called()
         self.assertEqual(self.sweep(), 0)
+
+    def test_its_page_says_what_a_website_from_before_waits_for(self):
+        run = self.draft()
+        self.sweep()
+        run.refresh_from_db()
+        self.adapter = website_adapter      # The real one.
+        self.setup.delete()
+        for state, notice in (("connected", "one_press"), ("disconnected", "not_connected")):
+            with self.subTest(state):
+                WebsiteConnection.objects.update(state=state)
+                self.assertEqual(self.get(f"articles/{runs.article_of(run).pk}").data["notice"], website.PLAIN_PAGE[notice])
 
     def test_nothing_moves_while_the_older_code_takes_articles_off_a_website(self):
         self.draft()

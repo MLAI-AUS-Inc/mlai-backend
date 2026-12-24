@@ -17,6 +17,7 @@ from . import look
 logger = logging.getLogger(__name__)
 NOT_CONNECTED = {"state": "not_connected", "words": "", "action": None}
 PLAIN_PAGE = {"not_connected": "This is a plain page. Connect your website to see your article as it will look there.",
+              "one_press": "This is a plain page. Get your website ready to see your article as it will look there.",
               "getting_ready": "This is a plain page. Once your website is ready, you see your article here as it will look there."}
 PLAIN_ELSE = "This is a plain page. On your website, your article will look like the rest of it."
 
@@ -98,16 +99,32 @@ def state_of(organization) -> Dict[str, Any]:
 
 def notice(organization) -> str:
     """Why an article stands on the plain page, for the screen around it. Nothing when it looks like their website."""
-    return "" if look_of(organization).of_website else PLAIN_PAGE.get(state_of(organization)["state"], PLAIN_ELSE)
+    if look_of(organization).of_website:
+        return ""
+    return PLAIN_PAGE.get("one_press" if _one_press_away(organization) else state_of(organization)["state"], PLAIN_ELSE)
+
+
+def _one_press_away(organization) -> bool:
+    """Whether their website was connected before there was this path. It is one press away from being on it."""
+    try:
+        if _adapter() is None:
+            return False
+        from website_adapter.older import begins_here
+
+        return begins_here(connection_of(organization))
+    except Exception:
+        logger.exception("Whether a website waits for its owner could not be read.")
+        return False
 
 
 def no_older_steps(connection, company_id) -> Optional[Dict[str, Any]]:
-    """What the apps hear about a website on the new path where they ask how its older setup is going: nothing is left to
-    do there. Otherwise the home and Articles pages say "Check your website", in the place of the founder's article.
+    """What the apps hear about a website where they ask how its older setup is going: nothing is left to do there, also while
+    it waits for the one press that brings it to the new path. Otherwise the home and Articles pages say "Check your website",
+    in the place of the founder's article, and some founders can't write one before that is done.
     """
     try:
         adapter = _adapter()
-        if adapter is None or connection is None or not adapter.on_new_path(connection):
+        if adapter is None or connection is None or not adapter.comes_here(connection):
             return None
     except Exception:
         logger.exception("Whether a website is on the new path could not be read.")

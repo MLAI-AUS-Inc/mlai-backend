@@ -1,5 +1,6 @@
 """From asking for an article to its draft: starting it, keeping it, saying so once, and what older screens may still do."""
 from datetime import timedelta
+from itertools import product
 from types import SimpleNamespace
 from unittest import mock
 from uuid import uuid4
@@ -29,6 +30,7 @@ from founder_articles.tests.sample import article
 from founder_tools import startup_team
 from founder_tools.services import FounderCompanyContext
 from startup_updates.models import StartupProfile
+import website_adapter
 from workflow_runs.models import ContentFactoryRun
 
 LONG_AGO = timedelta(minutes=30)
@@ -532,9 +534,10 @@ class OlderScreensTests(_OnNewPath):
 
     def test_no_older_setup_step_stands_before_the_article_whatever_the_website_waits_for(self):
         connection, _ = _connect(self.organization, self.made.config, repo="example/website")
-        for older_steps in (True, False):
+        # The second one is real. To it, this website is from before and waits for its owner's press.
+        for older_steps, looks_after in product((True, False), (adapter(), website_adapter)):
             with override_settings(ARTICLES_WEBSITE_STATUS_V1_ENABLED=older_steps):
-                self.adapter = adapter()
+                self.adapter = looks_after
                 for path in ("vibe-marketing/bootstrap/", "vibe-marketing/website-connection/"):
                     data = self.get(path).data
                     said, journey = data["websiteStatus"], data["websiteJourney"]

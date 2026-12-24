@@ -307,20 +307,17 @@ class WebsiteResetTests(LifecycleSite, TestCase):
             lifecycle.advance_changes(now=timezone.now(), limit=10, connection_id=self.connection.pk)
         recheck.assert_not_called()
 
-    def test_reset_selection_resumes_the_normal_page_chooser_without_an_old_goal(self):
+    def test_a_reset_leaves_none_of_the_older_steps_to_do(self):
+        """What comes next is one press on the website page."""
         from .website_status import add_status
         op, _ = self.reviewed()
         op.state = "review_required"
         op.receipt["status"] = "choose_page"
         op.save()
         self.config.refresh_from_db()
-        journey = {"operation": operation_summary(op)}
-        with patch("content_factory.website_setup_consent.setup_plan", return_value={"version": 1}):
-            status = add_status({}, self.context, self.config, journey=journey)["websiteStatus"]
-        self.assertEqual(status["action"]["id"], "prepare")
-        self.assertIsNone(status["operationId"])
-        self.assertIsNone(status["goalId"])
-        self.assertEqual(status["setupPlan"]["version"], 1)
+        status = add_status({}, self.context, self.config, journey={"operation": operation_summary(op)})["websiteStatus"]
+        self.assertEqual((status["state"], status["action"], status["operationId"], status["goalId"]), ("done", None, None, None))
+        self.assertNotIn("setupPlan", status)
 
     def test_blocked_jobs_are_terminal_but_an_open_proposal_still_blocks_reset(self):
         site = self.connection
