@@ -340,6 +340,19 @@ class Press(_OnTheirWebsite, TestCase):
         self.record(self.live(self.two))
         self.assertIsNone(self.app.leaving()["last"])
 
+    def test_an_older_one_says_nothing_while_the_next_is_on_its_way(self):
+        """On a founder's screen the article was off their website while we still waited for that."""
+        self.app.leave("remove_article", self.one)
+        self.turn("done", changes=[self.gone(self.one)], result=self.told(self.one))
+        self.record(again := self.live(self.one))
+        self.app.leave("disconnect_take_out")
+        self.worker.beat(job := self.worker.claim(), step="Waiting for your website to update", changes=[
+            change("removal", article_id="", state="live", takes_out=[again["id"], self.rows[str(self.two.pk)], self.page["id"]])])
+        seen = self.app.leaving()
+        self.assertEqual((seen["now"]["title"], seen["last"]), ("Disconnecting your website", None))
+        self.worker.finish(job, "done", result=self.told(self.one, self.two, articles_page="gone"))
+        self.assertEqual(self.app.leaving()["last"]["title"], "Your website is disconnected")
+
     # --- who may
 
     def test_the_team_may_take_an_article_off_and_only_the_owner_may_do_the_rest(self):
