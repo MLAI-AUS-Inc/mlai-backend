@@ -324,6 +324,16 @@ class Press(_OnTheirWebsite, TestCase):
         WebsiteJob.objects.update(ended_at=timezone.now() - timedelta(hours=2), result=self.told(self.one))
         self.assertIsNone(self.app.leaving()["last"], "with nothing left to do it is old news soon")
 
+    def test_an_article_that_is_back_on_the_website_is_not_said_to_be_off(self):
+        self.app.leave("remove_all")
+        self.turn("done", changes=[self.gone(self.one, self.two, page=True)], result=self.told(self.one, self.two, articles_page="gone"))
+        self.assertEqual(self.app.leaving()["last"]["words"], "2 articles are no longer on example.test.")
+        self.record(self.live(self.one))
+        last = self.app.leaving()["last"]
+        self.assertEqual((last["title"], last["words"]), ("Your article is off your website", "How to hire is no longer on example.test."))
+        self.record(self.live(self.two))
+        self.assertIsNone(self.app.leaving()["last"])
+
     # --- who may
 
     def test_the_team_may_take_an_article_off_and_only_the_owner_may_do_the_rest(self):
@@ -395,6 +405,8 @@ class Disconnecting(_OnTheirWebsite, TestCase):
         self.assertEqual((self.app.see()["website"]["state"], self.app.leaving()["ways"], self.app.leaving()["now"]), ("not_connected", [], None))
         self.assertEqual((self.app.see(self.one)["button"]["does"], self.app.leave("disconnect_keep").status_code), ("link", 409))
         self.assertIsNone(self.worker.claim())
+        older = self.app.http.get("/api/v1/my-startup/vibe-marketing/website-connection/", {"company_id": str(self.company.pk)}).json()["websiteJourney"]
+        self.assertIsNone(older["operation"], "it is over for the founder, whatever is still being tidied up")
         for _ in range(3):
             process_website_connection_operations(now=timezone.now() + timedelta(days=1))
         self.assertEqual({(operation.action, operation.state) for operation in connection.operations.all()}, {("disconnect", "completed")})

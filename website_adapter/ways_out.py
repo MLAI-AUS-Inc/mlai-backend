@@ -199,6 +199,11 @@ def last(website: "Website") -> Optional[Dict[str, Any]]:
     gone = job.kind == WebsiteJob.DISCONNECT and website.connection.state == WebsiteConnection.State.DISCONNECTED
     if not gone and job.ended_at < timezone.now() - (_LONG if notes else _SHORT):
         return None
+    if removed := job.kind == WebsiteJob.REMOVE and job.result.get("removed"):
+        there = articles_of(website.on)
+        job.result = {**job.result, "removed": [each for each in removed if each.get("article_id") not in there]}
+        if not job.result["removed"]:
+            return None                 # The founder has put them back since.
     subject, words = ended(job)
     buttons = [button("See the change on GitHub", "link", link=job.result["pull_request"])] if job.result.get("pull_request") else []
     if gone and website.on:
