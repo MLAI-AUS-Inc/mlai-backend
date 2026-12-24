@@ -482,3 +482,166 @@ class LumaAttendeeReportViewTests(APITestCase):
         self.assertEqual(captured[0]["event_date"], date(2026, 4, 29))
         self.assertEqual(captured[0]["approval_status"], "approved")
         self.assertTrue(captured[0]["include_csv"])
+
+
+@override_settings(LUMA_AUSTRALIAN_AI_API_KEY="new", LUMA_API_KEY="old")
+class CommunityLumaServiceTests(SimpleTestCase):
+    """Verify public cards and private reads against different calendar access."""
+
+    def setUp(self):
+        self.calls = []
+        self.catalogues = {
+            "new": [
+                self.listing("shared", "view"),
+                self.listing("both", "manage"),
+                self.listing("listed", "view"),
+                self.listing("hidden", "view"),
+            ],
+            "old": [
+                self.listing("shared", "manage", name="Legacy name"),
+                self.listing("both", "manage"),
+                self.listing("legacy", "manage", start_at="2026-03-01T05:00:00Z"),
+                self.listing("hidden", "view", visibility="private"),
+            ],
+        }
+        self.service = LumaAttendeeReportService(session=self)
+
+    @staticmethod
+    def listing(event_id, access, **changes):
+        return {
+            "id": event_id, "name": event_id, "url": f"https://luma.com/{event_id}",
+            "access": access, "platform": "luma", "visibility": "public",
+            "start_at": "2026-03-01T23:00:00Z", "end_at": "2026-03-02T03:00:00Z",
+            "timezone": "Australia/Melbourne", "meeting_url": "https://example.invalid/private",
+            **changes,
+        }
+
+    def get(self, url, headers, params, timeout):
+        key = headers["x-luma-api-key"]
+        self.calls.append((key, params.get("event_id")))
+        if url.endswith("/calendars/events/list"):
+            return FakeResponse({"entries": self.catalogues[key], "has_more": False})
+        if url.endswith("/events/guests/get"):
+            return FakeResponse({"id": "detailed"})
+        self.assertTrue(url.endswith("/event/get-guests"))
+        return FakeResponse({"entries": [{"guest": {"id": "guest"}}], "has_more": False})
+
+    def test_primary_metadata_legacy_management_and_most_restrictive_visibility(self):
+        events = self.service.list_upcoming_events(now=datetime(2026, 1, 1))
+        self.assertEqual([e["id"] for e in events], ["legacy", "shared", "both", "listed"])
+        self.assertEqual(events[1]["name"], "shared")
+        self.assertTrue(events[1]["mlai_managed"])
+        self.assertFalse(events[-1]["mlai_managed"])
+        self.assertNotIn("meeting_url", repr(events))
+        self.assertEqual(self.calls, [("new", None), ("old", None)])
+        self.assertEqual(self.service.list_upcoming_events(now=datetime(2026, 1, 1), limit=1), events[:1])
+
+    def test_private_reports_dedupe_and_route_to_one_manager(self):
+        with patch("integrations.services.luma._local_now_utc",
+                   return_value=datetime(2026, 4, 1, tzinfo=ZoneInfo("UTC"))):
+            report = self.service.build_attendee_report(event_count=10, event_date=date(2026, 3, 2))
+        self.assertEqual([e["event_id"] for e in report["events"]], ["both", "shared"])
+        self.assertEqual(report["total_guest_count"], 2)
+        self.assertEqual(self.calls, [("new", None), ("old", None), ("new", "both"), ("old", "shared")])
+        self.assertEqual({e["id"] for e in self.service.list_all_events()}, {"shared", "both", "legacy"})
+        self.service.get_guest(event_id="legacy", identifier="one")
+        self.assertEqual(self.calls[-1], ("old", "legacy"))
+        with self.assertRaises(LumaAPIError):
+            self.service.list_guests(event_id="listed")
+        self.assertEqual(len(self.calls), 5)
+
+    def test_monthly_attendance_reads_selected_managed_events_once(self):
+        self.catalogues["new"].append(self.listing("ongoing", "manage", end_at="2026-04-02T00:00:00Z"))
+        records = self.service.collect_ended_event_attendance(
+            now=datetime(2026, 4, 1), event_ids=["both", "shared", "listed", "ongoing"],
+        )
+        self.assertEqual([r["event"]["id"] for r in records], ["both", "shared"])
+        self.assertEqual([r["registration_count"] for r in records], [1, 1])
+        self.assertEqual([r["checked_in_count"] for r in records], [0, 0])
+        self.assertEqual(self.calls, [("new", None), ("old", None), ("new", "both"), ("old", "shared")])
+
+    def test_merged_ended_event_cursor_handles_ties_and_new_insertions(self):
+        now = datetime(2026, 4, 1)
+        first = self.service.list_ended_events(now=now, limit=1)
+        self.assertEqual([row["id"] for row in first["events"]], ["both"])
+        self.assertTrue(first["has_more"])
+        cursor = first["next_cursor"]
+        self.assertTrue(cursor)
+        self.catalogues["new"].append(self.listing(
+            "inserted", "manage", start_at="2026-03-03T00:00:00Z", end_at="2026-03-04T00:00:00Z",
+        ))
+        second = LumaAttendeeReportService(session=self).list_ended_events(now=now, cursor=cursor)
+        self.assertEqual([row["id"] for row in second["events"]], ["shared", "legacy"])
+        self.assertFalse(second["has_more"])
+        self.assertIsNone(second["next_cursor"])
+        for invalid in ("old-provider-page", cursor + "x", "x" * 1025):
+            with self.subTest(cursor=invalid), self.assertRaises(LumaAPIError) as error:
+                LumaAttendeeReportService(session=self).list_ended_events(cursor=invalid)
+            self.assertEqual(error.exception.status_code, 400)
+        self.assertEqual(self.calls, [("new", None), ("old", None)] * 2)
+
+    def test_connected_account_attendance_uses_its_own_provider_cursor(self):
+        def handler(path, params):
+            if path == "/v1/event/get-guests":
+                return {"entries": [{"guest": {"checked_in_at": "2026-03-02T00:00:00Z"}}], "has_more": False}
+            self.assertEqual(path, "/v1/calendar/list-events")
+            if not params.get("pagination_cursor"):
+                return {"entries": [], "has_more": True, "next_cursor": "provider-page"}
+            self.assertEqual(params["pagination_cursor"], "provider-page")
+            return {"entries": [self.listing("founder", "manage")], "has_more": False}
+        session = FakeSession(handler)
+        service = LumaAttendeeReportService(api_key="founder", session=session)
+        records = service.collect_ended_event_attendance(now=datetime(2026, 4, 1))
+        self.assertEqual([row["checked_in_count"] for row in records], [1])
+        self.assertEqual([call["headers"]["x-luma-api-key"] for call in session.calls], ["founder"] * 3)
+
+    def test_explicit_key_never_combines_with_community_keys(self):
+        self.catalogues["founder"] = [self.listing("private-account", "manage")]
+        events = LumaAttendeeReportService(api_key="founder", session=self).list_upcoming_events(
+            now=datetime(2026, 1, 1))
+        self.assertEqual([event["id"] for event in events], ["private-account"])
+        for key in (None, ""):
+            service = LumaAttendeeReportService(api_key=key, session=self)
+            with self.assertRaises(LumaConfigurationError):
+                service.list_upcoming_events()
+            with self.assertRaises(LumaConfigurationError):
+                service.list_guests(event_id="shared")
+        self.assertEqual(self.calls, [("founder", None)])
+
+    @override_settings(LUMA_API_KEY=" new ")
+    def test_duplicate_key_does_not_scan_twice(self):
+        service = LumaAttendeeReportService(session=self)
+        service.list_upcoming_events(now=datetime(2026, 1, 1))
+        self.assertEqual(self.calls, [("new", None)])
+
+    @override_settings(LUMA_AUSTRALIAN_AI_API_KEY="")
+    def test_legacy_only_rollback_keeps_current_guest_path(self):
+        service = LumaAttendeeReportService(session=self)
+        service.list_guests(event_id="legacy")
+        self.assertEqual(self.calls, [("old", "legacy")])
+
+    @override_settings(LUMA_LEGACY_SYNC_ENABLED=False)
+    def test_disconnecting_legacy_drops_its_events_and_guest_authority(self):
+        service = LumaAttendeeReportService(session=self)
+        self.assertEqual([row["id"] for row in service.list_all_events()], ["both"])
+        with self.assertRaises(LumaAPIError):
+            service.list_guests(event_id="shared")
+        self.assertEqual(self.calls, [("new", None)])
+
+    def test_second_calendar_error_does_not_leave_any_partial_routes(self):
+        with patch.object(self.service._sources[1], "_get", side_effect=LumaAPIError("offline")):
+            with self.assertRaises(LumaAPIError):
+                self.service.list_all_events()
+            with self.assertRaises(LumaAPIError):
+                self.service.list_guests(event_id="both")
+            with self.assertRaises(LumaAPIError):
+                self.service.list_upcoming_events()
+        self.assertEqual(self.calls, [("new", None)] * 3)
+
+    def test_incomplete_guest_pagination_cannot_remove_registrations(self):
+        for page in ({}, {"entries": [{}]}, {"entries": None, "has_more": False},
+                     {"entries": [], "has_more": True},
+                     {"entries": [], "has_more": True, "next_cursor": "loop"}):
+            service = LumaAttendeeReportService(api_key="old", session=FakeSession(lambda *_: page))
+            with self.subTest(page=page), self.assertRaises(LumaAPIError):
+                service.list_guests(event_id="shared")

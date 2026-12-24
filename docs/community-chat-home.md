@@ -144,14 +144,17 @@ must never be used as fallback people for a known Slack mirror. No schema change
 
 ## Upcoming event artwork
 
-`GET upcoming-events/` returns every upcoming public event on the MLAI calendar,
+`GET upcoming-events/` returns every upcoming public event on Australian AI and the retained MLAI calendar,
 including approved listings managed by other hosts and external event platforms.
 The source is `/v1/calendars/events/list` with repeated `access=manage&access=view`
 and `platforms=luma&platforms=external` parameters. Private, members-only and
 unknown-visibility events remain excluded. Pagination is exhausted, duplicate IDs
 are removed, and cards are ordered by start time. Invalid/repeated pagination or
 more than ten source pages returns an upstream error instead of caching a partial
-calendar as complete. The shared cache stores the complete projection.
+calendar as complete. The shared cache stores the complete projection under a key scoped to the active calendars.
+Australian AI supplies the preferred public details. A restricted listing suppresses
+a public copy of the same ID. Either managing calendar can supply guest and perk
+access. See [calendar configuration](luma-calendars.md).
 
 An explicit `?limit=5` still returns a preview (maximum ten), for compatibility
 with older clients. Updated clients omit the limit. Each public event includes

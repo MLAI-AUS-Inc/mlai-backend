@@ -1672,6 +1672,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "LUMA_LEGACY_SYNC_ENABLED",
+      "default": "true",
+      "owner": "platform",
+      "expiry": "2027-06-30"
+    },
+    {
       "name": "MEETING_ROOM_BOOKING_ENABLED",
       "default": "false",
       "owner": "platform",

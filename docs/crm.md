@@ -10,7 +10,7 @@ self-hosted listmonk), SMS and WhatsApp.
 
 | Table | Contents |
 | --- | --- |
-| `CrmEvent` | MLAI calendar events (managed Luma events only; external listings are skipped) and guest counts |
+| `CrmEvent` | Approved calendar listings, including view-only and external events and guest counts |
 | `Contact` | One row per lowercase email: profile fields, tags, free-form `attributes`, email status, marketing consent, phone (`phone_e164`, `sms_status`), WhatsApp opt-in, attendance roll-ups, optional link to an MLAI account |
 | `EventRegistration` | One row per contact per event: Luma guest id, approval status, registration and check-in times, tickets, registration answers. Guests removed in Luma get `removed_at`, never a delete |
 | `ContactConsentEvent` | Append-only evidence for consent and deliverability changes, per channel (email, SMS, WhatsApp) |
@@ -25,7 +25,7 @@ Rules that hold everywhere:
 - Marketing consent is stored as `unknown`, `granted` or `withdrawn`. Consent inferred from recent attendance is computed at send time from `last_attended_at` and never stored.
 - Nothing re-subscribes a contact who unsubscribed, bounced, complained or withdrew consent, or anyone with an active `AccountBan`.
 - Phone numbers are normalised to E.164 (`crm/phones.py`; Australian local formats are accepted). `sms_status` is `active` for a textable number, `invalid` for an Australian landline, and an SMS opt-out always sticks.
-- A phone number is never WhatsApp opt-in. Opt-in comes only from a Luma question named in `CRM_LUMA_WHATSAPP_QUESTION_LABELS`, a CSV `whatsapp` column, or (later) the person messaging MLAI's number.
+- A phone number is never WhatsApp opt-in. Combined calendar sync preserves existing preferences. Use a separate opt-in import with evidence.
 
 ## Luma guest sync
 
@@ -71,7 +71,7 @@ A failed runner stops the shared scheduler process, so the runner reports outcom
 
 A rejected key also breaks Chat Home.
 
-If `CRM_LUMA_CONSENT_QUESTION_LABELS` lists a registration question label (pipe-separated), a "yes" answer to it grants marketing consent with source `luma:<event id>`.
+The combined sync disables label-based marketing and WhatsApp consent grants. Preserve existing consent and suppression history when adding a calendar.
 
 ### Backfill
 
@@ -79,7 +79,7 @@ If `CRM_LUMA_CONSENT_QUESTION_LABELS` lists a registration question label (pipe-
 python manage.py crm_backfill_luma_guests [--since YYYY-MM-DD] [--event-id ID ...] [--limit N] [--force]
 ```
 
-- **Needs only `LUMA_API_KEY`**, not `CRM_LUMA_SYNC_ENABLED`.
+- Uses the configured calendar sources even with `CRM_LUMA_SYNC_ENABLED` off.
 - **Resumable:** events already synced are skipped unless you pass `--force`.
 - **Rate limits:** on a 429 it pauses for 60 seconds, up to three times per event.
 - **Failures:** failed events are listed and the command exits non-zero; re-run it to retry them.
@@ -699,7 +699,7 @@ The deploy copies these from repository variables, and one secret, into the host
 | Name | Kind | Value |
 | --- | --- | --- |
 | `COMMUNITY_CHAT_CRM_ENABLED` | variable | `true` opens Admin → Contacts to MLAI admin and committee accounts |
-| `CRM_LUMA_SYNC_ENABLED` | variable | `true` copies Luma guests; needs `LUMA_API_KEY` on the host |
+| `CRM_LUMA_SYNC_ENABLED` | variable | `true` copies Luma guests; requires a configured calendar source |
 | `CRM_SENDING_ENABLED`, `CRM_SMS_ENABLED`, `CRM_WHATSAPP_ENABLED` | variables | `true` switches that blast channel on |
 | `LISTMONK_BASE_URL` | variable | `http://listmonk:9000` |
 | `LISTMONK_API_USER` | variable | the listmonk API user's name |
@@ -733,7 +733,7 @@ and [the exact Phase 2 schema](crm-deliverability-phase-2-schema.md).
 
 ### Multiple source calendars
 
-The configured community Luma key remains a source. Additional calendars must be
+The [community calendars](luma-calendars.md) use stable source IDs `australian_ai` and `community` (original MLAI). Other calendars must be
 explicitly selected by an MLAI admin in Connections. Their encrypted credentials
 remain account-scoped. Scheduled CRM ingestion rechecks the selecting admin's
 active authority, unions listings by Luma event ID and reads one complete guest

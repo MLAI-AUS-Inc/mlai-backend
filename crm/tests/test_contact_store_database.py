@@ -28,7 +28,8 @@ class FakeLuma:
         self.guests = guests or {}
         self.guest_calls = []
 
-    def list_crm_events(self):
+    def list_crm_events(self, *, strict_pagination=False):
+        self.strict_pagination = strict_pagination
         return self.events
 
     def list_guests(self, *, event_id, approval_status="approved"):
@@ -92,6 +93,7 @@ class LumaGuestSyncTests(TestCase):
         with override_settings(CRM_LUMA_CONSENT_QUESTION_LABELS=["Mail"], CRM_LUMA_WHATSAPP_QUESTION_LABELS=["WhatsApp"]):
             summary = sync_recent_luma_guests(combined, now=NOW, recent_days=30, limit=10)
         self.assertEqual(summary["events_synced"], 1)
+        self.assertTrue(source.strict_pagination)
         self.assertEqual(source.guest_calls, [("evt-current", None)])
         contact.refresh_from_db()
         self.assertEqual({field: getattr(contact, field) for field in fields}, before)
@@ -223,9 +225,9 @@ class SlowLuma(FakeLuma):
     def clock(self):
         return self.seconds
 
-    def list_crm_events(self):
+    def list_crm_events(self, *, strict_pagination=False):
         self.catalog_calls += 1
-        return super().list_crm_events()
+        return super().list_crm_events(strict_pagination=strict_pagination)
 
     def list_guests(self, **kwargs):
         self.seconds += 40

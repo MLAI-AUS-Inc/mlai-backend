@@ -112,6 +112,14 @@ class EventDiscountIntegrationTests(TestCase):
         self.assertEqual(self.account.balance_microroo, 25_000_000)
         self.gateway.create_coupon.assert_not_called()
 
+    def test_reward_label_cannot_surface_an_event_missing_from_public_listings(self):
+        with patch("roo.event_discounts.LumaAttendeeReportService") as calendar:
+            calendar.return_value.list_upcoming_events.return_value = []
+            with self.assertRaises(EventDiscountError) as error:
+                EventDiscountService.quote(user=self.user, event_query=self.offer.reward.name, scope=SCOPE)
+        self.assertEqual(error.exception.code, "offer_unavailable")
+        self.gateway.validate_offer.assert_not_called()
+
     def test_actual_event_title_matches_when_reward_label_is_different(self):
         with patch("roo.event_discounts.LumaAttendeeReportService") as calendar:
             calendar.return_value.list_upcoming_events.return_value = [
