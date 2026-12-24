@@ -334,6 +334,11 @@ def description_titles(facts, audience) -> list[str]:
     phrase = startup_words.phrase(_clean(facts.get("oneLiner"), ONE_LINER_MAX), _clean(facts.get("name"), 80))
     if phrase is not None:
         kind, text = phrase
+        who = startup_words.helped(text) if kind == "action" else None
+        if who:                                        # What the readers do, not what the startup does for them.
+            people, does = who
+            return [f"How {people} can {does}", f"Common mistakes {people} make when they try to {does}",
+                    f"What it takes for {people} to {does}"]
         templates = {
             "action": ("How to {text}", "Common mistakes to avoid when you {text}", "What it takes to {text}"),
             "noun": ("A beginner's guide to {text}", "Common mistakes to avoid with {text}",

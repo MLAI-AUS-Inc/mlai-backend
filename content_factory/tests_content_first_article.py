@@ -177,11 +177,12 @@ class CardTests(CardFixture, TestCase):
 
     def test_description_titles_read_well_for_every_one_liner_shape(self):
         cases = {
-            "Helps tradies get paid faster": "How to help tradies get paid faster",
-            "Helping tradies get paid faster": "How to help tradies get paid faster",
-            "We help clinics fill empty slots": "How to help clinics fill empty slots",
+            "Helps tradies get paid faster": "How tradies can get paid faster",
+            "Helping tradies get paid faster": "How tradies can get paid faster",
+            "We help clinics fill empty slots": "How clinics can fill empty slots",
+            "Helps children learn to read": "How to help children learn to read",
             "The easiest way to book a physio": "How to book a physio",
-            "Acme helps tradies get paid": "How to help tradies get paid",
+            "Acme helps tradies get paid": "How tradies can get paid",
             "Simplifies invoicing for tradies": "How to simplify invoicing for tradies",
             "Booking software for physiotherapy clinics":
                 "A beginner's guide to booking software for physiotherapy clinics",
@@ -197,6 +198,10 @@ class CardTests(CardFixture, TestCase):
                     self.assertNotIn("People who need", topic["title"])
                     self.assertNotIn("guide to helps", topic["title"])
                     self.assertNotIn("choosing the easiest", topic["title"])
+        self.assertEqual([topic["title"] for topic in cards.description_topics(
+            {"name": "Acme", "oneLiner": "Helps students put their portfolio online"}, {})],
+            ["How students can put their portfolio online", "Common mistakes students make when they try to put their portfolio online",
+             "What it takes for students to put their portfolio online"])
 
     def test_a_first_person_one_liner_falls_back_to_the_audience_or_the_name(self):
         facts = {"name": "Acme", "oneLiner": "Our platform for physios"}
