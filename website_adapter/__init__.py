@@ -71,10 +71,12 @@ def is_ready(connection) -> bool:
 
 
 def heard_from_github(event_type: str, payload: Any) -> None:
-    """GitHub says that something happened in a repository, or with our access to it. It may be what a founder had to do."""
-    from . import connecting, queue
+    """GitHub says that something happened in a repository, or with our access to it. It may be what a founder had to do, or
+    what they undid."""
+    from . import connecting, put_back, queue
 
     connecting.access_returned(event_type, payload)
+    put_back.heard_from_github(event_type, payload)
     queue.heard_from_github(payload)
 
 

@@ -175,6 +175,7 @@ class Website:
         self.standing, self.job = standing(self.connection)     # Where it stands, and the job that this is about.
         self.host, self.facts, self.site = "", {}, ""
         self.setup: Optional[WebsiteChange] = None      # The articles page, while it is not on their website.
+        self.rows: List[WebsiteChange] = []             # Every change we made or began, and which of them are on it now.
         self.on: List[WebsiteChange] = []
         self.jobs: List[WebsiteJob] = []
         record = WebsiteSetup.objects.filter(connection=self.connection).only("facts").first() if self.connection else None
@@ -184,9 +185,9 @@ class Website:
             return
         self.facts, self.site = record.facts if record else {}, queue.address_of(self.connection, record)
         self.host = str(self.facts.get("host") or "")
-        rows = list(WebsiteChange.objects.filter(connection=self.connection).defer("contents", "checked"))
-        self.on = what_is_on(rows)
-        self.setup = next((row for row in reversed(rows) if row.kind == WebsiteChange.SETUP and row.state in (
+        self.rows = list(WebsiteChange.objects.filter(connection=self.connection).defer("contents", "checked"))
+        self.on = what_is_on(self.rows)
+        self.setup = next((row for row in reversed(self.rows) if row.kind == WebsiteChange.SETUP and row.state in (
             WebsiteChange.WAITING, WebsiteChange.PUBLISHING)), None)
         self.jobs = queue.unfinished(self.connection, locked=locked)
 
@@ -210,11 +211,15 @@ class Website:
             row.kind == WebsiteChange.SETUP and queue.of_setup(row.pk) == name for row in self.on)
 
     @cached_property
-    def cancelled(self) -> Dict[str, Mapping[str, Any]]:
-        """What the last publish of an article, or of the articles page, said when it ended without getting there."""
+    def not_there(self) -> Dict[str, Mapping[str, Any]]:
+        """Why an article, or the articles page (``setup``), isn't there as it was published last: what that publish said when it ended
+        without getting there, or that somebody took it out of their code since. What we took off for them is named by a removal."""
         ended = WebsiteJob.objects.filter(connection=self.connection, kind=WebsiteJob.PUBLISH, state__in=queue.ENDED)
         last = {queue.id_in(name): job for job in ended.only("state", "about", "result").order_by("created_at") for name in job.about}
-        return {each: job.result for each, job in last.items() if job.state == WebsiteJob.CANCELLED}
+        went_in = {row.article_id or "setup": row.state for row in self.rows if row.kind != WebsiteChange.REMOVAL and row.state in (
+            WebsiteChange.LIVE, WebsiteChange.TAKEN_BACK)}
+        return {**{each: {"taken_out": True} for each, state in went_in.items() if state == WebsiteChange.TAKEN_BACK},
+                **{each: job.result for each, job in last.items() if job.state == WebsiteJob.CANCELLED and job.result}}
 
     def packages_on(self, articles: Iterable[str]) -> Dict[str, Any]:
         """These articles as they went to the website the last time, for the ones that are on it. Who puts a newer version in
