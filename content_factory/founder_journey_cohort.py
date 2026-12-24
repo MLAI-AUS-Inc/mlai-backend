@@ -443,9 +443,10 @@ def _profile_companies(user):
 
 
 def _configs_by_org(companies):
+    """Each startup's config with nothing but its strategy: the rest of a row can be very long."""
     from .models import OrganizationContentConfig
     return {config.organization_id: config for config in OrganizationContentConfig.objects.filter(
-        organization_id__in={company.organization_id for company in companies})}
+        organization_id__in={company.organization_id for company in companies}).only("organization_id", "pillar_strategy")}
 
 
 def account_payload(user):
