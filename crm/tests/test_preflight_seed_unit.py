@@ -47,6 +47,21 @@ class SeedEvidenceTests(SimpleTestCase):
             self.assertEqual(row['spf'], 'unknown')
             self.assertEqual(seed_inbox.grade([row])[0], 'block')
 
+    def icloud(self, *results):
+        lines = '\r\n'.join(f'Authentication-Results: {value}\r\nX-Between: synthetic' for value in results)
+        raw = raw_message('token').replace(b'Authentication-Results: mx.google.com', lines.encode() + b'\r\nX-Old: old')
+        return seed_inbox.header_result(raw, provider='icloud', folder='inbox', stream_domain=DOMAIN, now=NOW)
+
+    def test_icloud_reports_each_check_in_its_own_header(self):
+        checks = ('bimi.icloud.com; bimi=skipped', 'dmarc.icloud.com; dmarc=pass header.from=news.mlai.au',
+            'dkim-verifier.icloud.com; dkim=pass header.d=news.mlai.au', 'spf.icloud.com; spf=pass smtp.mailfrom=x@news.mlai.au')
+        row = self.icloud(*checks)
+        self.assertEqual((row['spf'], row['dkim'], row['dmarc']), ('pass', 'pass', 'pass'))
+        self.assertTrue(row['one_click_signed'])
+        # Only the topmost result from each checker counts, and only iCloud's own checkers.
+        self.assertEqual(self.icloud('spf.icloud.com; spf=fail', *checks)['spf'], 'fail')
+        self.assertEqual(self.icloud(*checks[:3], 'spf.icloud.com.evil.example; spf=pass')['spf'], 'unknown')
+
     def test_unsigned_one_click_headers_block(self):
         row = self.result(signatures=['v=1; d=news.mlai.au; s=resend; h=from:subject; b=synthetic'])
         self.assertFalse(row['one_click_signed'])
