@@ -74,6 +74,8 @@ is every press on that screen and gives the same answer, with `detail` when it c
 - `found` says where articles go, once the website is ready. `pictures` show the home page, the articles page and a sample
   article there, and `pages` are those pages themselves, as `built` has them in [founder-articles.md](founder-articles.md).
   `canStartOver` is false as soon as something of ours is in their code: from then on only a disconnect takes it out.
+- When the live home page isn't the one that this code makes (`facts.live_differs`, from the worker), `words` say so beside "ready" and
+  `other` is `choose_repository`. The letters say it too. Nothing waits for it, and once visitors saw something of ours it is the right code.
 - Whoever is on the startup's team reads all of it, and only its owner can press.
 
 `shown_website.py` has every sentence and button, and `connecting.py` every press. When access is taken away on GitHub the

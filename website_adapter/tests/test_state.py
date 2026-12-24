@@ -8,8 +8,9 @@ import website_adapter
 from content_factory.models import ContentFactoryCallbackEvent, OrganizationContentConfig
 from content_factory.website_models import WebsiteConnection
 
-from .. import queue, tell, words
-from ..models import WebsiteJob, WebsiteSetup
+from .. import queue, shown, tell, words
+from ..models import WebsiteChange, WebsiteJob, WebsiteSetup
+from ..publishing import Website
 from .support import KEY, Worker, founder, later, website
 
 
@@ -133,6 +134,21 @@ class Told(TestCase):
                 _, letters = self.turn(state="done", result={"link": "https://example.test/blog/how-to-pitch", "opened": False})
                 self.assertEqual(letters[-1]["body"], f"How to pitch is in your website's code. {words_there} We couldn't check it on example.test.")
                 self.job = queue.ask(self.website, "publish", about=("article-1:v2",), user=self.founder, request={"articles": [{"title": "How to pitch"}]})
+
+    def test_an_article_that_does_not_show_may_be_in_the_wrong_code(self):
+        row = WebsiteChange.objects.create(connection=self.website, number=1, kind="setup", state="live", made={"files": [{"path": "blog.html"}]})
+        wrong = "When we looked, your website at banksia.example was different from this code. If Vercel makes it from other code, disconnect your website here and connect it with that code."
+        for differs, problem, seen in ((True, "publish_it_yourself", False), (True, "not_seen_live", False), (False, "publish_it_yourself", False), (True, "publish_it_yourself", True)):
+            with self.subTest(differs=differs, problem=problem, seen=seen):
+                WebsiteSetup.objects.filter(connection=self.website).update(facts={"host": "vercel", "address": "https://www.banksia.example", "live_differs": differs})
+                WebsiteChange.objects.filter(pk=row.pk).update(landed={"seen_live_at": "2026-12-23T05:02:00+00:00"} if seen else {})
+                _, letters = self.turn(state="needs_founder" if problem in words.FOUNDER else "needs_us", problem=problem)
+                now = shown.article(Website(self.website.organization), "article-1", "v1", not_ready="", may=True)
+                for said in (letters[-1]["body"], now["words"]):
+                    self.assertEqual(said.endswith(wrong), differs and not seen, said)
+                    self.assertIn("We keep looking and tell you when it", said)
+                WebsiteJob.objects.all().delete()
+                self.job = queue.ask(self.website, "publish", about=("article-1:v1",), user=self.founder, request={"articles": [{"title": "How to pitch"}]})
 
     def test_our_staff_hears_what_is_ours(self):
         staff, letters = self.turn(state="needs_us", problem="not_seen_live", again_in=900)

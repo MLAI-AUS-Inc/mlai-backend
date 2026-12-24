@@ -20,7 +20,7 @@ from content_factory.website_contract import WebsiteAuthorityError, safe_reposit
 from content_factory.website_models import WebsiteConnection
 
 from . import access, comes_here, is_leaving, on_new_path, older, queue
-from .changes import what_is_on
+from .changes import is_in_their_code
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .words import CHOOSE
 
@@ -157,10 +157,9 @@ def _carry_on(connection, user, **said: Any) -> None:
 
 
 def holds_ours(connection) -> bool:
-    """Whether something we made is in the founder's code, or may be on its way there at this moment. In a website from before
-    this app it also may be there until somebody has looked."""
+    """Whether something we made is in the founder's code. In a website from before this app it may be there until somebody has looked."""
     rows = list(WebsiteChange.objects.filter(connection=connection).defer("contents", "checked"))
-    if any(row.state == WebsiteChange.PUBLISHING for row in rows) or any(row.made.get("files") for row in what_is_on(rows)):
+    if is_in_their_code(rows):
         return True
     facts = WebsiteSetup.objects.filter(connection=connection).values_list("facts", flat=True).first() or {}
     return older.is_unseen(connection, facts, rows)
@@ -195,7 +194,7 @@ def press(connection, user, *, folder: Optional[str] = None, branch: str = "", a
     if address:
         connection.site_url = _public(address)
         setup = WebsiteSetup.objects.select_for_update().only("facts").get(connection=connection)
-        setup.facts = {**setup.facts, "address": ""}            # Where it leads is found out again.
+        setup.facts = {**setup.facts, "address": "", "live_differs": None}          # Where it leads is found out again.
         setup.save(update_fields=["facts", "updated_at"])
         for job in queue.unfinished(connection):
             if job.kind == WebsiteJob.CONNECT:

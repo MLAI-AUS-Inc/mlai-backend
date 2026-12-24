@@ -93,6 +93,14 @@ _AT_HOST = {"vercel": "https://vercel.com/dashboard", "netlify": "https://app.ne
 _PUBLISH = {"replit": "press Pull in the Git pane and then Publish there", "bolt": "press Publish and then Update there",
             "chatgpt": "ask it to get the newest code from GitHub and publish your website"}
 
+#: Something of ours is in their code, and no visitor finds it.
+NOT_SHOWN = frozenset({"publish_it_yourself", "not_seen_live"})
+#: Their live home page had other words than the one that this code makes. It comes from other code or from another version, and only they know which.
+_DIFFERENT = "When we looked, your website at {address} was different from this code."
+_CHOOSE_THAT = "If {host} makes it from other code, choose that code instead."
+_SAME_VERSION = "Make sure that {host} and GitHub have the same version before you publish, or choose the code it comes from."
+_CONNECT_THAT = "If {host} makes it from other code, disconnect your website here and connect it with that code."
+
 
 def host_name(host: str) -> str:
     return HOSTS.get(host, "your host")
@@ -118,6 +126,13 @@ def not_seen(facts: Mapping[str, Any], where: str = "your website") -> str:
     their website."""
     theirs = _fill("{host} shows the change once you {publish}. ", str(facts.get("host") or "")) if facts.get("publishes_by_hand") else ""
     return f"{theirs}We couldn't check it on {where}."
+
+
+def different(facts: Mapping[str, Any], *, inside: bool) -> str:
+    """Visitors saw another website than this code makes. ``inside``: something of ours is in the code, and comes out of it first."""
+    then = _CONNECT_THAT if inside else _SAME_VERSION if facts.get("publishes_by_hand") else _CHOOSE_THAT
+    address = str(facts.get("address") or "").split("://")[-1].removeprefix("www.").strip("/")
+    return _fill(f"{_DIFFERENT.format(address=address)} {then}", str(facts.get("host") or "")) if address else ""
 
 
 def _fill(text: str, host: str) -> str:

@@ -7,16 +7,17 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from operator import itemgetter
-from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, TYPE_CHECKING, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, TYPE_CHECKING, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from . import queue
+from .changes import is_in_their_code
 from .models import WebsiteChange, WebsiteJob
 from .state import GETTING_READY, LEAVING, NEEDS_YOU, NOT_CONNECTED, READY, WE_ARE_ON_IT
-from .words import FOUNDER, GOES_ON, not_seen, said
+from .words import FOUNDER, GOES_ON, NOT_SHOWN, different, not_seen, said
 
 if TYPE_CHECKING:
     from .publishing import Website
@@ -169,6 +170,8 @@ def on_its_way(website: "Website", job: WebsiteJob, *, name: str = "", view: But
 def _stopped(website: "Website", job: WebsiteJob, view: Button) -> _Shown:
     off = job.kind != WebsiteJob.PUBLISH
     found, again = said(job.problem, host=website.host, link=job.link, off=off), button("Try again", TAKE_OFF if off else "publish")
+    if job.problem in NOT_SHOWN and not off:
+        found["words"] = f"{found['words']} {looks_different(website.facts, website.rows, inside=True)}".strip()
     if job.state == WebsiteJob.NEEDS_US or job.problem not in FOUNDER:
         return ON_US, found["words"], again if job.problem == "our_machine" else None, view
     keep = button("Keep it on your website", STAY) if off and not is_out(job) else None
@@ -177,6 +180,14 @@ def _stopped(website: "Website", job: WebsiteJob, view: Button) -> _Shown:
     # A host that took none of it looks again only at something new. For the rest we see by ourselves when it is done.
     seen = job.problem in queue.SEEN_AT_ONCE - {"host_refused", "host_is_full"}
     return ON_US if job.problem in GOES_ON else NEEDS_YOU, found["words"], leads(found["action"]), keep if seen else again
+
+
+def looks_different(facts: Mapping[str, Any], rows: Sequence[WebsiteChange], *, inside: bool = False) -> str:
+    """What else to say when visitors saw another website than this code makes. It stands beside "ready" while the code is still as we
+    found it, and ``inside`` where something of ours is in it and doesn't show. Once visitors saw something of ours, it is the right code."""
+    if not facts.get("live_differs") or any(row.landed.get("seen_live_at") for row in rows) or is_in_their_code(rows) and not inside:
+        return ""
+    return different(facts, inside=inside)
 
 
 def is_out(job: WebsiteJob) -> bool:
