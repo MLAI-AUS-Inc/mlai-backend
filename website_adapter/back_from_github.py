@@ -6,7 +6,7 @@ one press: the screen shows the repository we took, and another one can be chose
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence
 
 from content_factory.models import OrganizationContentConfig
 from content_factory.website_contract import WebsiteAuthorityError
@@ -89,12 +89,13 @@ def _theirs(config, possible: List[Mapping[str, Any]]) -> List[Mapping[str, Any]
 
 
 def _surely(organization, possible: List[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
-    """Files are only read when what GitHub's list says is not enough."""
+    """Files are only read when what GitHub's list says is not enough. When they don't help either, the first word of the
+    address does: ``yourname`` is the code of yourname.vercel.app or of yourname.com.au."""
     about: Dict[str, Any] = {"domain": organization.domain or "", "brand": organization.name or ""}
 
-    def sure(**known: Any) -> List[Mapping[str, Any]]:
-        names = {row["fullName"] for row in rank_repositories(possible, **about, **known) if _SURE & set(row["reasons"])}
+    def tied(reasons: Collection[str], **known: Any) -> List[Mapping[str, Any]]:
+        names = {row["fullName"] for row in rank_repositories(possible, **known) if set(reasons) & set(row["reasons"])}
         return [each for each in possible if each["full_name"] in names]
 
-    return (sure() or sure(hints=host_config_hints(possible, rank_repositories(possible, **about), domain=about["domain"]))
-            or github.domain_matches(about["domain"], possible))
+    return (tied(_SURE, **about) or tied(_SURE, **about, hints=host_config_hints(possible, rank_repositories(possible, **about), domain=about["domain"]))
+            or github.domain_matches(about["domain"], possible) or tied({"name_matches_brand"}, domain=about["domain"]))

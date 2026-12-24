@@ -22,7 +22,8 @@ never stored.
 
 A founder presses Connect GitHub and nothing else. When GitHub sends them back, `back_from_github.came_back` takes the
 repository that belongs to their address: the only one they may write to, or the one that has their address as its
-website, in the settings for its host or as its name. `connecting.begin` makes the `WebsiteSetup` row and asks for a
+website, in the settings for its host or as its name. When none has the whole address, the one named like its first word
+is theirs: `yourname` for yourname.vercel.app. `connecting.begin` makes the `WebsiteSetup` row and asks for a
 `connect` job. When nothing says which repository it is, the screen shows the list and they choose once. Nothing in their
 code changes before their first press on Publish. A repository belongs to one startup at a time.
 
