@@ -6,6 +6,7 @@ outbound call (CF dispatch, the homepage fetch, the topic batch) is mocked.
 from datetime import timedelta
 from unittest.mock import patch
 
+from django.db import transaction
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.response import Response
@@ -16,9 +17,11 @@ from content_factory.founder_journey_cohort import FIRST_PROFILE_KEY
 from content_factory.founder_journey_testing import ALL_P1_FLAGS_ON, make_new_journey_org
 from content_factory.models import OrganizationContentConfig
 from content_factory.website_contract import WebsiteAuthorityError
+from content_factory.website_models import WebsiteConnection
 from founder_tools.models import VibeRaisingCompany
 from founder_tools.profile_fields import company_avatar_url
 from startup_updates.models import StartupProfile
+from website_adapter.models import WebsiteJob
 from workflow_runs.models import ContentFactoryRun
 
 AUTOFILL_URL = "/api/v1/vibe-marketing/autofill/"
@@ -445,6 +448,94 @@ class PollAndSweepTests(_Base, TestCase):
         from content_factory.founder_journey_sweeps import run_founder_journey_sweeps
         result = run_founder_journey_sweeps(sweeps=("content_factory.startup_first_profile:sweep",))
         self.assertEqual(result["sweeps"]["content_factory.startup_first_profile:sweep"], "completed")
+
+
+@override_settings(**FLAGS, ARTICLES_FREE_FIRST_ARTICLE_ENABLED=True)
+class ConnectedStartupTests(_Base, TestCase):
+    """A startup from before there was a first profile, that connects its website now."""
+
+    def setUp(self):
+        super().setUp()
+        self.connection = WebsiteConnection.objects.create(
+            organization=self.org, authorized_by=self.built.owner, repository_id=42, github_repo="ada/site", installation_id="123",
+            branch="main")
+        StartupProfile.objects.update_or_create(
+            organization=self.org, defaults={"short_description": "Native garden design for Melbourne homes"})
+
+    def connect(self, *, state="working", ago=timedelta(0), **values):
+        job = WebsiteJob.objects.create(connection=self.connection, kind=values.pop("kind", "connect"), state=state, **values)
+        WebsiteJob.objects.filter(pk=job.pk).update(created_at=timezone.now() - ago)
+        return job
+
+    def tick(self, status=202):
+        with patch(f"{VIEWS}.start_article_research", return_value=Response({"runId": "topics-1"}, status=status)) as topics:
+            started = first_profile.sweep()["topics"]
+        return started, topics
+
+    def test_its_free_topic_research_starts_once_with_the_work_on_the_website(self):
+        self.connect()
+        started, topics = self.tick()
+        self.assertEqual(started, 1)
+        self.assertEqual(topics.call_args.kwargs["data"], {
+            "requestedTopicCount": 4, "expectedCostPoints": 0, "clientRequestId": f"first-profile-topics:{self.company.pk}"})
+        self.assertEqual(self.state()["topicBatchRunId"], "topics-1")
+        self.org.refresh_from_db()
+        self.assertIn("native garden", self.org.seed_keywords)               # Something to look for.
+        self.assertEqual(self.tick()[1].call_count, 0)
+
+    def test_a_refused_start_is_not_tried_every_minute(self):
+        self.connect()
+        self.assertEqual(self.tick(status=409)[0], 0)
+        self.assertEqual(self.tick()[1].call_count, 0)
+
+    def test_nobody_else_gets_one(self):
+        topic = {"id": "topic:1", "title": "Native plants for shade", "source": "research"}
+        cases = {
+            "the website was connected a while ago": lambda: self.connect(state="done", ago=timedelta(hours=2)),
+            "the founder stopped it": lambda: self.connect(state="cancelled"),
+            "another kind of work": lambda: self.connect(kind="publish"),
+            "its first profile is on its way and starts it": lambda: (self.connect(), self.set_state(runId="fp-run-1")),
+            "it had one": lambda: (self.connect(), self.set_state(topicBatchAttemptedAt="2026-12-24T00:00:00+00:00")),
+        }
+        for name, prepare in cases.items():
+            with self.subTest(name), transaction.atomic():
+                prepare()
+                started, topics = self.tick()
+                topics.assert_not_called()
+                self.assertEqual(started, 0)
+                transaction.set_rollback(True)
+        self.connect()
+        for name, target, value in (
+            ("it has researched topics", "content_factory.content_first_article.research_topics", [topic]),
+            ("its free research is used", "content_factory.first_article_entitlement.topic_batch_quote_free", False),
+            ("it has no website", f"{first_profile.__name__}.organization_has_website", False),
+        ):
+            with self.subTest(name), patch(target, return_value=value):
+                self.assertEqual(self.tick()[1].call_count, 0)
+        with self.subTest("the switch is off"), override_settings(ARTICLES_FREE_SETUP_RESEARCH_ENABLED=False):
+            self.assertEqual(self.tick()[1].call_count, 0)
+        with self.subTest("nobody has said what it does"):
+            StartupProfile.objects.filter(organization=self.org).update(short_description="")
+            OrganizationContentConfig.objects.filter(organization=self.org).update(brand_name="", company_context="")
+            type(self.org).objects.filter(pk=self.org.pk).update(name=self.org.domain, seed_keywords=[])
+            self.assertEqual(self.tick()[1].call_count, 0)
+
+    def test_one_startup_never_holds_up_the_next(self):
+        other = make_new_journey_org("second.studio")
+        connection = WebsiteConnection.objects.create(
+            organization=other.organization, authorized_by=other.owner, repository_id=43, github_repo="ada/second", installation_id="123",
+            branch="main")
+        StartupProfile.objects.update_or_create(
+            organization=other.organization, defaults={"short_description": "Second hand bikes for students"})
+        self.connect()
+        WebsiteJob.objects.create(connection=connection, kind="connect")
+        from content_factory import seed_backfill
+        apply_plan = seed_backfill.apply_plan
+        with patch.object(seed_backfill, "apply_plan", side_effect=[RuntimeError("the first one"), apply_plan]), \
+                self.assertLogs(first_profile.logger, "WARNING"):
+            started, topics = self.tick()
+        self.assertEqual(started, 1)
+        self.assertEqual(topics.call_args.kwargs["data"]["clientRequestId"], f"first-profile-topics:{other.company.pk}")
 
 
 class GateTests(_Base, TestCase):

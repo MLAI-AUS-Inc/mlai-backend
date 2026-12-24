@@ -13,6 +13,8 @@ this module turns its result into a profile that is never empty:
   (never an offer) and starts the free first topic batch.
 - One automatic retry for a transient failure, never more, and never counted
   against the free-setup daily cap.
+- :func:`topics_for_connected` starts the same free topic batch for a startup
+  from before there was a first profile, when it connects its website.
 
 Everything here is gated by ``MY_STARTUP_ONE_FIELD_START_ENABLED`` and
 ``founder_journey_cohort.is_new_journey(org)``.
@@ -58,6 +60,7 @@ SWEEP_WINDOW = timedelta(hours=24)
 SWEEP_LIMIT = 50
 # Configs read per tick, whatever their state, so the scan never grows with the cohort.
 SWEEP_SCAN_LIMIT = 500
+CONNECTED_WITHIN = timedelta(hours=1)
 STATE_VERSION = 1
 MAX_EXISTING_POSTS = 50
 SITE_PLATFORMS = frozenset({"wix", "squarespace", "webflow", "wordpress", "ghost", "framer", "shopify", "nextjs", "unknown"})
@@ -618,6 +621,10 @@ def seed_draft_audience(organization, audience) -> str | None:
     return option["id"]
 
 
+def _topics_request(company) -> str:
+    return f"first-profile-topics:{company.pk}"
+
+
 def start_topic_batch(company) -> str | None:
     """Start the free first topic batch (P0 IF-01) once. Never charges points.
 
@@ -632,13 +639,41 @@ def start_topic_batch(company) -> str | None:
     user = company.profile.user
     context = get_founder_company_context(user, company_id=company.pk)
     response = views.start_article_research(user=user, context=context, data={
-        "requestedTopicCount": 4, "expectedCostPoints": 0, "clientRequestId": f"first-profile-topics:{company.pk}"})
+        "requestedTopicCount": 4, "expectedCostPoints": 0, "clientRequestId": _topics_request(company)})
     data = getattr(response, "data", None)
     if getattr(response, "status_code", 500) >= 300 or not isinstance(data, dict):
         logger.info("founder_first_profile_topics_skipped org=%s status=%s", company.organization_id,
                     getattr(response, "status_code", None))
         return None
     return str(data.get("runId") or data.get("run_id") or "") or None
+
+
+def _first_topics(company, organization, *, audience_id=None) -> str | None:
+    """Start the free first topic batch once per organisation, and remember it. Returns its run id."""
+    claimed = {}
+
+    def claim(state):
+        if state.get("topicBatchAttemptedAt") or state.get("topicBatchRunId"):
+            return None
+        state["topicBatchAttemptedAt"] = timezone.now().isoformat()
+        if audience_id:
+            state["draftAudienceId"] = audience_id
+        claimed["ok"] = True
+        return state
+    _update_state(organization, claim)
+    if not claimed:
+        return None
+    try:
+        run_id = start_topic_batch(company)
+    except Exception:  # noqa: BLE001 - a founder can ask for it with a press
+        logger.warning("founder_first_profile_topics_failed org=%s", organization.pk, exc_info=True)
+        return None
+    if run_id:
+        def record(state):
+            state["topicBatchRunId"] = run_id
+            return state
+        _update_state(organization, record)
+    return run_id
 
 
 def _dispatch_retry(run, company):
@@ -771,28 +806,7 @@ def _final_apply(run, company, organization, autofill, *, stale) -> dict:
         audience_id = seed_draft_audience(organization, outcome["candidates"]["targetAudience"])
     except Exception:  # noqa: BLE001
         logger.warning("founder_first_profile_audience_failed org=%s", organization.pk, exc_info=True)
-    topic_claim = {}
-
-    def claim_topics(current):
-        if current.get("topicBatchAttemptedAt") or current.get("topicBatchRunId"):
-            return None
-        current["topicBatchAttemptedAt"] = timezone.now().isoformat()
-        if audience_id:
-            current["draftAudienceId"] = audience_id
-        topic_claim["ok"] = True
-        return current
-    _update_state(organization, claim_topics)
-    topic_run_id = None
-    if topic_claim:
-        try:
-            topic_run_id = start_topic_batch(company)
-        except Exception:  # noqa: BLE001
-            logger.warning("founder_first_profile_topics_failed org=%s", organization.pk, exc_info=True)
-        if topic_run_id:
-            def record_topics(current):
-                current["topicBatchRunId"] = topic_run_id
-                return current
-            _update_state(organization, record_topics)
+    topic_run_id = _first_topics(company, organization, audience_id=audience_id)
     logger.info("founder_first_profile_applied org=%s run=%s fallback=%s", organization.pk, run.run_id, fallback)
     return {"status": "applied", "fallback": fallback, "filled": outcome["filled"], "logo": logo,
             "seedKeywords": outcome["seeded"], "audienceId": audience_id, "topicBatchRunId": topic_run_id}
@@ -826,7 +840,10 @@ def _refresh_from_worker(run):
 
 
 def sweep(now=None) -> dict:
-    """Finish first profiles whose founder stopped polling. Called once a minute by the scheduler."""
+    """Finish first profiles whose founder stopped polling, and look for :func:`topics_for_connected`.
+
+    Called once a minute by the scheduler.
+    """
     from workflow_runs.models import ContentFactoryRun
     from .models import OrganizationContentConfig
 
@@ -860,4 +877,46 @@ def sweep(now=None) -> dict:
         result = apply_first_profile(run, now=now)
         applied += result.get("status") == "applied"
         retried += result.get("status") == "retried"
-    return {"status": "completed", "checked": checked, "applied": applied, "retried": retried}
+    return {"status": "completed", "checked": checked, "applied": applied, "retried": retried,
+            "topics": topics_for_connected(now)}
+
+
+def topics_for_connected(now=None) -> int:
+    """Start the free first topic batch of startups that connect their website and have no researched topic.
+
+    A new startup gets it with its first profile. One from before that only saw titles made from its own words. The
+    research begins together with the work on the website, so its topics are there when that is done.
+    """
+    from founder_tools.models import VibeRaisingCompany
+    from website_adapter.models import WebsiteJob
+    from .content_first_article import research_topics
+    from .first_article_entitlement import topic_batch_quote_free
+    from .models import OrganizationContentConfig
+    from .seed_backfill import apply_plan, plan_for
+
+    now, started = now or timezone.now(), 0
+    if not getattr(settings, "ARTICLES_FREE_SETUP_RESEARCH_ENABLED", False):
+        return 0
+    jobs = (WebsiteJob.objects.filter(kind=WebsiteJob.CONNECT, created_at__gte=now - CONNECTED_WITHIN)
+            .exclude(state=WebsiteJob.CANCELLED).select_related("connection__organization").defer("saved")
+            .order_by("created_at")[:SWEEP_LIMIT])
+    for organization in {job.connection.organization_id: job.connection.organization for job in jobs}.values():
+        config = OrganizationContentConfig.objects.filter(organization=organization).first()
+        state = read_state(organization, config)
+        if (state.get("runId") or state.get("topicBatchAttemptedAt")          # Its first profile starts it, or it has been.
+                or not is_new_journey(organization, config) or not organization_has_website(organization)):
+            continue
+        company = (VibeRaisingCompany.objects.filter(organization=organization, closed_at=None, profile__user__isnull=False)
+                   .select_related("organization", "profile__user").order_by("created_at").first())
+        if (company is None or not topic_batch_quote_free(organization, company.profile.user, _topics_request(company))
+                or research_topics(organization, config)):
+            continue
+        plan = plan_for(organization)
+        if plan.outcome == "nothing_to_derive":
+            continue                                                          # Nobody has said yet what it does.
+        try:
+            apply_plan(plan)
+            started += bool(_first_topics(company, organization))
+        except Exception:  # noqa: BLE001 - one startup never holds up the next
+            logger.warning("founder_topics_for_connected_failed org=%s", organization.pk, exc_info=True)
+    return started
