@@ -26,7 +26,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.db import transaction
 
-from . import founder_journey_cohort as cohorts
+from . import founder_journey_cohort as cohorts, startup_words
 
 logger = logging.getLogger(__name__)
 
@@ -45,22 +45,6 @@ REQUEST_ID_PREFIX = "first-article:"
 PRESS_LOCK_PREFIX = "first-article-press:"
 PRESS_LOCK_SECONDS = 120
 SKIPPED_TOPIC_STATUSES = frozenset({"written", "in_progress", "skipped", "declined"})
-INFERRED_NEED_PREFIX = "People who need "
-# Third-person verbs a one-line description commonly starts with ("Helps
-# tradies get paid faster"). Words that are also common plural nouns
-# ("books", "plans", "tools") are left out, so those read as noun phrases.
-_LEAD_VERBS = frozenset({
-    "automates", "boosts", "brings", "builds", "captures", "cleans", "collects", "combines", "compares", "connects",
-    "converts", "creates", "delivers", "detects", "digitises", "digitizes", "empowers", "enables", "equips", "finds",
-    "fixes", "generates", "gets", "gives", "grows", "handles", "helps", "hires", "improves", "increases", "keeps",
-    "lets", "makes", "manages", "monitors", "offers", "organises", "organizes", "predicts", "prevents", "protects",
-    "provides", "puts", "recommends", "recruits", "reduces", "removes", "replaces", "saves", "sells", "sends",
-    "shares", "simplifies", "solves", "streamlines", "summarises", "summarizes", "supports", "takes", "teaches",
-    "transforms", "translates", "turns", "unlocks", "verifies", "writes"})
-_FIRST_PERSON_LEAD = re.compile(r"^(?:we|i)\s+(?P<rest>.+)$", re.IGNORECASE)
-_POSSESSIVE_LEAD = re.compile(r"^(?:our|my|we're|we are|i'm|i am)\b", re.IGNORECASE)
-_WAY_TO = re.compile(r"^(?:the|a|an)\s+(?:[\w#'-]+\s+){0,2}way\s+to\s+(?P<rest>.+)$", re.IGNORECASE)
-_IS_LEAD = re.compile(r"^(?:is|are)\s+(?P<rest>.+)$", re.IGNORECASE)
 
 DETAIL_IN_PROGRESS = "Your article is already being written."
 DETAIL_DAILY_CAP = "Free first articles are busy today. Please try again tomorrow."
@@ -168,24 +152,17 @@ def _cut_at_word(text, limit) -> str:
     return cut or text[:limit].strip()
 
 
-def infer_audience(one_liner) -> str | None:
-    """The audience a one-line description implies.
+def infer_audience(one_liner, name="") -> str | None:
+    """The audience a one-line description implies, as :func:`startup_words.audience` finds it.
 
-    The text after its last " for " (trimmed, at most 80 characters, cut at a
-    word boundary), else "People who need {one-liner}" with the first letter
-    lowercased. None without a one-liner.
+    Whom it says the startup is for (at most 80 characters, cut at a word
+    boundary), else "People who need {what it offers}". None without a
+    one-liner.
     """
-    text = _clean(one_liner, ONE_LINER_MAX).rstrip(" .!?")
-    if not text:
+    found = startup_words.audience(_clean(one_liner, ONE_LINER_MAX), _clean(name, NAME_MAX))
+    if not found:
         return None
-    lowered = text.lower()
-    index = lowered.rfind(" for ")
-    if index >= 0:
-        tail = _cut_at_word(text[index + len(" for "):].strip(" .,;:!?"), INFERRED_AUDIENCE_MAX)
-        if len(tail) >= AUDIENCE_MIN:
-            return tail
-    lead = text[:1].lower() + text[1:] if text[:1].isupper() and text[1:2].islower() else text
-    return _cut_at_word(f"People who need {lead}", AUDIENCE_MAX)
+    return _cut_at_word(found, AUDIENCE_MAX if found.startswith(startup_words.NEED) else INFERRED_AUDIENCE_MAX)
 
 
 def _catalog(config):
@@ -223,9 +200,9 @@ def audience_for(organization, config, facts) -> dict | None:
     if facts.get("targetAudience") and len(facts["targetAudience"]) >= AUDIENCE_MIN:
         description = facts["targetAudience"]
         return {"id": None, "name": _default_name(description), "description": description, "status": "draft"}
-    inferred = infer_audience(facts.get("oneLiner"))
+    inferred = infer_audience(facts.get("oneLiner"), facts.get("name"))
     if inferred:
-        return {"id": None, "name": _default_name(inferred), "description": inferred, "status": "inferred"}
+        return {"id": None, "name": _cut_at_word(inferred, 80), "description": inferred, "status": "inferred"}
     return None
 
 
@@ -320,86 +297,18 @@ def repeats_existing_post(title, config) -> bool:
     return normalise_title(title) in titles or slugify(title) in slugs
 
 
-def _base_verb(word) -> str:
-    """'helps' -> 'help', 'simplifies' -> 'simplify', 'fixes' -> 'fix'."""
-    lowered = word.lower()
-    if lowered.endswith("ies"):
-        return lowered[:-3] + "y"
-    if lowered.endswith(("sses", "shes", "ches", "xes", "zzes", "oes")):
-        return lowered[:-2]
-    return lowered[:-1]
-
-
-_BASE_VERBS = frozenset(_base_verb(word) for word in _LEAD_VERBS)
-
-
-def _gerunds(base) -> set[str]:
-    forms = {base + "ing"}
-    if base.endswith("e") and not base.endswith("ee"):
-        forms.add(base[:-1] + "ing")
-    if len(base) >= 3 and base[-1] in "tpgnm" and base[-2] in "aeiou" and base[-3] not in "aeiou":
-        forms.add(base + base[-1] + "ing")
-    return forms
-
-
-# "Helping" -> "help". Only gerunds of the verbs above, so "Booking software"
-# and "Accounting for cafes" stay noun phrases.
-_GERUND_BASES = {form: base for base in _BASE_VERBS for form in _gerunds(base)}
-
-
-def _lower_lead(text) -> str:
-    """Lowercase the first letter of an ordinary word (never an acronym such as 'AI')."""
-    return text[:1].lower() + text[1:] if text[:1].isupper() and text[1:2].islower() else text
-
-
-def _phrase(facts):
-    """Classify the one-liner as ``("action", base-verb phrase)``, ``("noun", phrase)`` or None.
-
-    "Helps tradies get paid faster", "Helping tradies get paid faster", "We
-    help clinics fill empty slots" and "The easiest way to book a physio" are
-    actions ("help tradies get paid faster", "book a physio"); "Booking
-    software for physio clinics" is a noun phrase. A first-person or
-    possessive one-liner that is none of these gives None.
-    """
-    text = _clean(facts.get("oneLiner"), ONE_LINER_MAX).rstrip(" .!?")
-    name = _clean(facts.get("name"), 80)
-    if name and text.lower().startswith(name.lower() + " "):
-        text = text[len(name) + 1:].strip()
-        text = (_IS_LEAD.match(text) or re.match(r"(?P<rest>.*)", text)).group("rest")
-    if not text:
-        return None
-    way = _WAY_TO.match(text)
-    if way:
-        return "action", way.group("rest")
-    first_person = _FIRST_PERSON_LEAD.match(text)
-    if first_person:
-        rest = first_person.group("rest")
-        lead, _space, tail = rest.partition(" ")
-        if lead.lower() in _BASE_VERBS and tail:
-            return "action", f"{lead.lower()} {tail}"
-        return None
-    if _POSSESSIVE_LEAD.match(text):
-        return None
-    lead, _space, tail = text.partition(" ")
-    if lead.lower() in _LEAD_VERBS and tail:
-        return "action", f"{_base_verb(lead)} {tail}"
-    if lead.lower() in _GERUND_BASES and tail:
-        return "action", f"{_GERUND_BASES[lead.lower()]} {tail}"
-    return "noun", _lower_lead(text)
-
-
 def _usable_audience(audience) -> str:
     """The audience as a noun phrase for a title: never the "People who need …" inference."""
     description = _clean((audience or {}).get("description"), AUDIENCE_MAX).rstrip(" .")
-    if not description or description.startswith(INFERRED_NEED_PREFIX):
+    if not description or description.startswith((startup_words.NEED, startup_words.WANT)):
         return ""
-    return _lower_lead(_cut_at_word(description, 80))
+    return startup_words.lower_first(_cut_at_word(description, 80))
 
 
 def description_titles(facts, audience) -> list[str]:
     """Three grammatical titles from the one-liner, else from the audience, else from the name."""
     facts = facts or {}
-    phrase = _phrase(facts)
+    phrase = startup_words.phrase(_clean(facts.get("oneLiner"), ONE_LINER_MAX), _clean(facts.get("name"), 80))
     if phrase is not None:
         kind, text = phrase
         templates = {
