@@ -198,16 +198,14 @@ def last(website: "Website") -> Optional[Dict[str, Any]]:
         return None
     notes = [{"title": title, "items": [_line(each) for each in job.result[name]]} for name, title in _AFTERWARDS.items() if job.result.get(name)]
     gone = job.kind == WebsiteJob.DISCONNECT and website.connection.state == WebsiteConnection.State.DISCONNECTED
-    back = any(website.newest(str(each.get("article_id"))) for each in job.result.get("removed") or ())      # Published again, or put back on GitHub.
-    if not gone and (back or job.ended_at < timezone.now() - (_LONG if notes else _SHORT)):
+    removed = job.result.get("removed") or []
+    off = [each for each in removed if not website.newest(str(each.get("article_id")))]         # The others are published again, or put back on GitHub.
+    if not gone and (removed and not off or job.ended_at < timezone.now() - (_LONG if notes else _SHORT)):
         return None
-    if removed := job.kind == WebsiteJob.REMOVE and job.result.get("removed"):
-        there = articles_of(website.on)
-        job.result = {**job.result, "removed": [each for each in removed if each.get("article_id") not in there]}
-        if not job.result["removed"]:
-            return None                 # The founder has put them back since.
+    if not gone:
+        job.result = {**job.result, "removed": off}
     subject, words = ended(job)
-    if back:
+    if gone and len(off) < len(removed):
         words, notes = PUT_BACK, []
     buttons = [button("See the change on GitHub", "link", link=job.result["pull_request"])] if job.result.get("pull_request") else []
     if gone and website.on:
