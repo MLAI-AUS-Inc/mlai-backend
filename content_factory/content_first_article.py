@@ -37,6 +37,7 @@ AUDIENCE_MIN, AUDIENCE_MAX = 3, 280
 INFERRED_AUDIENCE_MAX = 80
 NAME_MAX = 255
 ONE_LINER_MAX = 280
+OWN_WORDS_MAX = 2000
 EXISTING_POSTS_IN_BRIEF = 5
 FREE_LABEL = "Write my first article · free"
 PAID_LABEL = "Write an article · {price} points"
@@ -137,6 +138,27 @@ def profile_facts(company, organization, config) -> dict:
         "logoUrl": _https(getattr(company, "avatar_url", None)),
         "authorName": _author_name(config) if config is not None else None,
         "location": _clean(getattr(company, "location", ""), 255),
+    }
+
+
+def own_words(organization, config=None) -> dict:
+    """What the startup is and offers, in the founder's own words, for the writer of an article.
+
+    ``company_context`` is an overview we make later and is empty for a new
+    founder. Without this the writer knew nothing of the startup, and sent the
+    readers of its article to other businesses. {} without a description.
+    """
+    from .seed_backfill import real_name
+    profile = _startup_profile(organization)
+    description = _clean(getattr(profile, "short_description", ""), OWN_WORDS_MAX)
+    if not description:
+        return {}
+    domain = getattr(organization, "domain", "")
+    return {
+        "name": real_name(getattr(config, "brand_name", ""), domain) or real_name(organization.name, domain),
+        "description": description,
+        "problem_solved": _clean(profile.problem_solved, OWN_WORDS_MAX),
+        "target_audience": _clean(profile.target_audience, OWN_WORDS_MAX),
     }
 
 
