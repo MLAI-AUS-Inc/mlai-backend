@@ -92,7 +92,7 @@ class RefreshEligibilityTests(SimpleTestCase):
             queued = reconciliation.queue_verification_refreshes(now=self.now)
         self.assertEqual(queued, [str(created.pk)])
         due = configs.filter.call_args_list[0].kwargs
-        self.assertEqual(due, {"website_connection__state": "connected",
+        self.assertEqual(due, {"website_connection__state": "connected", "website_connection__website_setup": None,
             "website_connection__last_verified_at__lte": self.now - VERIFICATION_REFRESH_AFTER})
         self.assertEqual(VERIFICATION_MAX_AGE - VERIFICATION_REFRESH_AFTER, timedelta(days=2))
         stamp = self.target.verified_at.isoformat()
@@ -168,7 +168,7 @@ class LiveCheckRefreshTests(SimpleTestCase):
             queued = reconciliation._queue_live_check_refreshes(limit=5, threshold=self.threshold)
         self.assertEqual(queued, [str(created.pk)])
         # Only sites with current CI proof; the CI-age sweep renews both checks of the rest.
-        self.assertEqual(configs.filter.call_args_list[0].kwargs, {"website_connection__state": "connected",
+        self.assertEqual(configs.filter.call_args_list[0].kwargs, {"website_connection__state": "connected", "website_connection__website_setup": None,
             "website_connection__last_verified_at__gt": self.threshold})
         stamp = self.live.receipt["checked_at"]
         kwargs = reserve.call_args.kwargs
