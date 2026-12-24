@@ -37,8 +37,8 @@ PROBLEMS: Mapping[str, _Said] = {
     "needs_review_on_github": _Said("GitHub wants a review or a passing check before your website's code may change. "
                                     "Once that is done, we carry on by ourselves.", LINK, "Open on GitHub"),
     "press_publish_at_host": _Said("It is in your code. {host} shows it to visitors once you {publish}.", LINK, "Open {host}"),
-    "publish_it_yourself": _Said("It is in your website's code, but the page doesn't show yet. If you usually publish your website yourself, do that now. "
-                                 "We keep looking and tell you when it is live.", LINK, "Open {host}"),
+    "publish_it_yourself": _Said("It is in your website's code, but the page doesn't show yet. If you usually publish your website yourself, do that now, "
+                                 "with the newest code from GitHub. We keep looking and tell you when it is live.", LINK, "Open {host}"),
     "site_does_not_build": _Said("The newest version of your own code doesn't build at {host}, so nothing new can go online. "
                                  "We carry on by ourselves once it does.", LINK, "See what {host} says"),
     "host_refused": _Said("{host} doesn't accept changes from your GitHub account for this website. Allow it there, then press Try again.",
@@ -69,7 +69,7 @@ _OFF: Mapping[str, str] = {
                       "we carry on from here.",
     "press_publish_at_host": "It is out of your code. {host} shows your website without it once you {publish}.",
     "publish_it_yourself": "It is out of your website's code, but visitors can still open it. If you usually publish your website yourself, do that "
-                           "now. We keep looking and tell you when it is gone.",
+                           "now, with the newest code from GitHub. We keep looking and tell you when it is gone.",
     "site_does_not_build": "It is out of your code. The newest version of your own code doesn't build at {host}, so visitors still see your "
                            "website as it was before.",
     "host_is_full": "{host} allows a certain number of updates a day, and yours are used up. Visitors see your website without it as soon as {host} takes more.",
@@ -79,7 +79,8 @@ _OFF: Mapping[str, str] = {
 #: The same once more, for a founder who is disconnected by now. Nobody of ours looks there any more.
 _AFTER_LEAVING: Mapping[str, str] = {
     "press_publish_at_host": "{host} shows your website without it once you {publish}.",
-    "publish_it_yourself": "Visitors can still open the pages until your website is published again. If you usually do that yourself, do it now.",
+    "publish_it_yourself": "Visitors can still open the pages until your website is published again. If you usually do that yourself, do it now, with the newest "
+                           "code from GitHub.",
     "site_does_not_build": "Your newest code doesn't build at {host}. Until it does, visitors see your website as it was before.",
     "host_refused": "{host} didn't take this change from your GitHub account. Until your next update, visitors see your website as it was before.",
     "not_seen_live": "Visitors can still open the pages until {host} has updated your website.",
@@ -96,11 +97,11 @@ _PUBLISH = {"replit": "press Pull in the Git pane and then Publish there", "bolt
 _CAN_FOLLOW = frozenset({"vercel", "netlify", "cloudflare", "render"})
 
 #: Something of ours is in their code, and no visitor finds it.
-NOT_SHOWN = frozenset({"publish_it_yourself", "not_seen_live"})
+NOT_SHOWN = frozenset({"press_publish_at_host", "publish_it_yourself", "not_seen_live"})
 #: Their live home page had other words than the one that this code makes. It comes from other code or from another version, and only they know which.
 _DIFFERENT = "When we looked, your website at {address} was different from this code."
 _CHOOSE_THAT = "If {host} makes it from other code, choose that code instead."
-_SAME_VERSION = "Make sure that {host} and GitHub have the same version before you publish, or choose the code it comes from."
+_SAME_VERSION = "Make sure that {host} and GitHub have the same version before you publish"
 _CONNECT_THAT = "If {host} makes it from other code, disconnect your website here and connect it with that code."
 
 
@@ -134,7 +135,10 @@ def not_seen(facts: Mapping[str, Any], where: str = "your website") -> str:
 
 def different(facts: Mapping[str, Any], *, inside: bool) -> str:
     """Visitors saw another website than this code makes. ``inside``: something of ours is in the code, and comes out of it first."""
-    then = _CONNECT_THAT if inside else _SAME_VERSION if facts.get("publishes_by_hand") else _CHOOSE_THAT
+    if facts.get("publishes_by_hand"):          # Whatever they publish there takes the place of what visitors see now.
+        then = _SAME_VERSION + ("." if inside else ", or choose the code it comes from.")
+    else:
+        then = _CONNECT_THAT if inside else _CHOOSE_THAT
     address = str(facts.get("address") or "").split("://")[-1].removeprefix("www.").strip("/")
     return _fill(f"{_DIFFERENT.format(address=address)} {then}", str(facts.get("host") or "")) if address else ""
 
