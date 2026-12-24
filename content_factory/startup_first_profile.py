@@ -910,7 +910,7 @@ def topics_for_connected(now=None) -> int:
         config = OrganizationContentConfig.objects.filter(organization=organization).first()
         state = read_state(organization, config)
         if (state.get("runId") or state.get("topicBatchAttemptedAt")          # Its first profile starts it, or it has been.
-                or not is_new_journey(organization, config) or not organization_has_website(organization)):
+                or not organization_has_website(organization)):
             continue
         company = (VibeRaisingCompany.objects.filter(organization=organization, closed_at=None, profile__user__isnull=False)
                    .select_related("organization", "profile__user").order_by("created_at").first())
