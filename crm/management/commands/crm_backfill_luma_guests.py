@@ -16,7 +16,7 @@ RATE_LIMIT_RETRIES = 3
 
 class Command(BaseCommand):
     help = (
-        "Copy guests for past and future MLAI Luma events into crm contacts. "
+        "Copy guests from configured Luma calendars into CRM contacts. "
         "Resumable: events already synced are skipped unless --force is given."
     )
 
@@ -93,7 +93,7 @@ class Command(BaseCommand):
                 )
             except LumaAPIError as exc:
                 if exc.status_code in (401, 403):
-                    raise CommandError("Luma rejected LUMA_API_KEY.") from exc
+                    raise CommandError("Luma rejected a configured calendar key.") from exc
                 if exc.status_code == 429 and attempt < RATE_LIMIT_RETRIES:
                     self.stdout.write(f"Rate limited; pausing {RATE_LIMIT_PAUSE_SECONDS}s.")
                     time.sleep(RATE_LIMIT_PAUSE_SECONDS)

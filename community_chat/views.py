@@ -91,6 +91,7 @@ from integrations.services.luma import (
     LumaAPIError,
     LumaAttendeeReportService,
     LumaConfigurationError,
+    community_luma_cache_scope,
     MELBOURNE_TIMEZONE,
 )
 from .email_codes import (
@@ -1085,7 +1086,8 @@ class UpcomingEventsView(APIView):
         if requested_limit is not None:
             requested_limit = min(requested_limit, 10)
 
-        events = cache.get(UPCOMING_EVENTS_CACHE_KEY)
+        cache_key = f"{UPCOMING_EVENTS_CACHE_KEY}:{community_luma_cache_scope()}"
+        events = cache.get(cache_key)
         if not isinstance(events, list):
             try:
                 events = LumaAttendeeReportService(
@@ -1108,7 +1110,7 @@ class UpcomingEventsView(APIView):
                 )
             events = _allowlisted_items(events, UPCOMING_EVENT_FIELDS)
             cache.set(
-                UPCOMING_EVENTS_CACHE_KEY,
+                cache_key,
                 events,
                 timeout=settings.LUMA_UPCOMING_EVENTS_CACHE_SECONDS,
             )

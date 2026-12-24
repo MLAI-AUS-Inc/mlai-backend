@@ -67,7 +67,7 @@ from integrations.services.reconciliation import (
     ReconciliationReportService,
     StripeAPIError,
     StripeConfigurationError,
-    luma_api_key_for_organization,
+    luma_service_for_organization,
 )
 from integrations.services.xero_reconciliation import (
     ReconciliationValidationError,
@@ -444,7 +444,7 @@ class ReconciliationReportView(APIView):
         include_workbook = self._parse_bool(request.query_params.get("include_workbook"), default=True)
 
         service = ReconciliationReportService(
-            luma_api_key=luma_api_key_for_organization(organization)
+            luma_service=luma_service_for_organization(organization)
         )
         try:
             report = service.build_report(since=since, until=until, include_workbook=include_workbook)
@@ -470,7 +470,7 @@ class ReconciliationReportView(APIView):
             return error
         try:
             report = ReconciliationReportService(
-                luma_api_key=luma_api_key_for_organization(organization)
+                luma_service=luma_service_for_organization(organization)
             ).build_report(
                 since=window[0], until=window[1], include_workbook=False
             )

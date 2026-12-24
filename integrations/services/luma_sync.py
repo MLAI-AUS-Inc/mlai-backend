@@ -21,6 +21,7 @@ from ..models import (
     ExternalServiceConnectionStatus,
     ExternalServiceProvider,
 )
+from .luma_accounts import luma_connection_key
 from .luma import (
     MELBOURNE_TIMEZONE,
     LumaAttendeeReportService,
@@ -70,7 +71,7 @@ def sync_luma_connection(connection: ExternalServiceConnection) -> dict[str, Any
 
     metric_keys = resolve_selected_metric_keys(connection)
 
-    service = LumaAttendeeReportService(api_key=connection.access_token)
+    service = LumaAttendeeReportService(api_key=luma_connection_key(connection))
     events = service.collect_ended_event_attendance()
     # Ticket revenue can arrive weeks before an event ends. Keep the accounting
     # catalogue complete even though monthly attendance metrics deliberately
