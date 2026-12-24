@@ -11,9 +11,8 @@ a plain page. Publishing belongs to `website_adapter`, which asks `founder_artic
 
 ## From a request to a draft
 
-- A startup is on this path when its website has a `WebsiteSetup` row. Without a website, or with one whose older setup never
-  got ready, it is when `WEBSITE_ADAPTER_NEW_CONNECTIONS` is open for the person who asks (`website_adapter.comes_here`).
-  `founder_articles.website.writes_on_new_path` decides.
+- Every startup is on this path. Only while the older code takes articles off its website, a new one is still written the
+  older way (`website_adapter.comes_here`, asked by `founder_articles.website.writes_on_new_path`).
 - Such a run carries `run_request["saved_article"]` and never names a website. Content Factory writes it, and once it has a
   draft no later failure takes the draft away.
 - `ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE` asks a founder to connect a website before the first article. A website

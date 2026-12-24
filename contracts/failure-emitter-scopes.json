@@ -55,18 +55,6 @@
     {
       "adapter": "audited_v0_observation",
       "allowed_codes_ref": "contracts/failure-codes.json#/codes",
-      "expression": "access.get('reasonCode', 'github_access_required')",
-      "field": "code",
-      "function": "put",
-      "owner": "backend.github_repository_views",
-      "path": "content_factory/github_repository_views.py",
-      "site_sha256": "f968c4f090c2206ff6fb0dca8ff83fe4baf3f78c0a658c1c86fc08f2d4110c2a",
-      "source": "saved or authenticated v0 result/capability observation; strict B1 metadata goes through validate_failure/resolve_failure before policy",
-      "test": "content_factory.tests_failure_contract_unit.ScannerTests.test_dynamic_audits_are_exact_and_bounded"
-    },
-    {
-      "adapter": "audited_v0_observation",
-      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
       "expression": "verdict['code']",
       "field": "code",
       "function": "handle.inspect_locked_state",

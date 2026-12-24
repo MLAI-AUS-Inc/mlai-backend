@@ -1,21 +1,18 @@
-"""B20: pause then resume keeps everything; revoke then reconnect restores proof only after a fresh head read (D17)."""
+"""B20: a paused website keeps what it has and takes no write. Connecting again brings it over from the older setup, and what
+that one had proven or begun doesn't come back."""
 from unittest.mock import patch
 
 from django.test import TestCase, override_settings
 
 from workflow_runs.models import ContentFactoryRun
 
-from . import website_source_carry as carry
 from . import website_source_sync as source_sync
 from .system_stopped_runs import FOLLOWUP_KEY, follow_up, stop_cause
 from .tests_live_url_verification import MERGED
-from .tests_website_source_carry import CarriedSite, _compare
+from .tests_website_source_carry import CarriedSite
 from .website_connections import authority_guard, bind_website, contract_for, summary_for, transition_connection
 from .website_contract import WebsiteAuthorityError
 from .website_models import WebsiteConnectionTarget
-
-MOVED = "a" * 40
-
 
 FLAGS = dict(ARTICLES_READY_ON_MERGE_ENABLED=True, ARTICLES_PROOF_CARRY_FORWARD_ENABLED=True)
 
@@ -47,14 +44,18 @@ class LifecycleSite(CarriedSite):
         self.run.refresh_from_db()
         return read
 
-    def current_target(self):
-        return WebsiteConnectionTarget.objects.filter(connection=self.connection, generation=self.connection.generation,
-            target_key="articles").first()
+    def assertComesOver(self, generation, **metadata):
+        from website_adapter.models import WebsiteJob
+        self.reconnect(**metadata).assert_not_called()
+        self.assertEqual((self.connection.state, self.connection.generation, self.connection.verified_sha), ("connected", generation + 1, ""))
+        self.assertFalse(WebsiteConnectionTarget.objects.filter(connection=self.connection, generation=self.connection.generation).exists())
+        self.assertEqual(self.run.status, "cancelled")
+        self.assertEqual(list(WebsiteJob.objects.filter(connection=self.connection).values_list("kind", "state")), [("connect", "queued")])
 
 
 @override_settings(**FLAGS)
 class PauseResumeTests(LifecycleSite, TestCase):
-    def test_pause_then_resume_keeps_generation_proof_targets_and_runs(self):
+    def test_a_pause_keeps_generation_proof_targets_and_runs(self):
         generation = self.connection.generation
         transition_connection(self.config, action="pause", expected=contract_for(self.connection), idempotency_key="pause-1")
         self.connection.refresh_from_db(); self.config.refresh_from_db(); self.run.refresh_from_db()
@@ -69,21 +70,13 @@ class PauseResumeTests(LifecycleSite, TestCase):
                 self.fail("a paused website accepted a write")
         self.assertEqual(refused.exception.code, "website_publishing_paused")
 
-        read = self.reconnect()
-        read.assert_not_called()  # Pushes were tracked while paused: no restore step is needed.
-        self.assertEqual((self.connection.state, self.connection.generation, self.connection.verified_sha),
-            ("connected", generation, MERGED))
-        self.assertEqual(self.run.status, "running")
-        self.assertIsNotNone(self.current_target())
-        self.assertTrue(summary_for(self.config)["capabilities"]["publishingReady"])
+        self.assertComesOver(generation)
 
-    def test_a_different_installation_resumes_as_a_fresh_connection(self):
+    def test_a_different_installation_is_the_same_website(self):
         transition_connection(self.config, action="pause", expected=contract_for(self.connection), idempotency_key="pause-1")
         self.connection.refresh_from_db()
-        generation = self.connection.generation
-        self.reconnect(installation_id="901")
-        self.assertEqual(self.connection.generation, generation + 1)
-        self.assertEqual(self.run.status, "cancelled")
+        self.assertComesOver(self.connection.generation, installation_id="901")
+        self.assertEqual(self.connection.installation_id, "901")
 
 
 @override_settings(**FLAGS)
@@ -94,69 +87,12 @@ class RevokeReconnectTests(LifecycleSite, TestCase):
         self.assertEqual(self.run.status, "cancelled")
         self.assertEqual(self.config.publish_targets, [])
 
-    def test_reconnect_restores_proof_after_a_fresh_head_read_and_revives_no_run(self):
+    def test_reconnect_revives_no_run(self):
         self.revoke()
-        read = self.reconnect(head=MERGED)
-        read.assert_called_once()
-        self.assertEqual(self.connection.state, "connected")
-        self.assertEqual(self.connection.verified_sha, MERGED)
-        target = self.current_target()
-        self.assertIsNotNone(target)
-        self.assertEqual(target.source_sha, MERGED)
-        self.assertFalse([item for item in self.connection.blockers if item.get("code") == "scan_required"])
-        self.assertEqual(self.config.default_publish_target_id, "articles")
-        self.assertEqual(self.config.publish_targets[0]["target_id"], "articles")
-        self.assertEqual(self.config.article_system_setup_cache, self.config.article_system_setup_cache or None)
-        self.assertTrue(summary_for(self.config)["capabilities"]["publishingReady"])
-        # The run the revoke stopped is never revived; the founder is offered "start again".
-        self.assertEqual(self.run.status, "cancelled")
+        self.assertComesOver(self.connection.generation)
+        # The founder is offered to start the run again that the revoke stopped.
         self.assertEqual(stop_cause(self.run)["transition"], "revoke")
         self.assertEqual(follow_up(self.run), "notice")
         self.run.refresh_from_db()
         self.assertEqual(self.run.status, "cancelled")
         self.assertEqual(self.run.result[FOLLOWUP_KEY]["decision"], "notice")
-
-    def test_a_head_that_moved_with_setup_files_untouched_is_carried(self):
-        self.revoke()
-        with patch.object(carry, "compare_sources", return_value=_compare("src/app/page.tsx")):
-            self.reconnect(head=MOVED)
-        self.assertEqual(self.connection.verified_sha, MOVED)
-        self.assertEqual(self.current_target().capabilities["proofCarriedFrom"], MERGED)
-
-    def test_a_head_that_changed_the_setup_files_starts_from_a_fresh_scan(self):
-        self.revoke()
-        with patch.object(carry, "compare_sources", return_value=_compare("src/app/blog/page.tsx")):
-            self.reconnect(head=MOVED)
-        self.assertEqual(self.connection.verified_sha, "")
-        self.assertIsNone(self.current_target())
-        self.assertTrue([item for item in self.connection.blockers if item.get("code") == "scan_required"])
-
-    def test_an_unreadable_head_restores_nothing(self):
-        self.revoke()
-        self.reconnect(head="")
-        self.assertEqual(self.connection.verified_sha, "")
-        self.assertIsNone(self.current_target())
-
-    def test_a_different_installation_or_owner_restores_nothing(self):
-        from django.contrib.auth import get_user_model
-        other = get_user_model().objects.create_user(email="other-founder@example.test", password="synthetic-password")
-        for label, kwargs in (("installation", {"installation_id": "901"}), ("owner", {"user": other})):
-            with self.subTest(label):
-                self.revoke()
-                self.reconnect(**kwargs)
-                self.assertEqual(self.connection.verified_sha, "")
-                self.assertIsNone(self.current_target())
-                # Back to a Ready baseline for the next case.
-                self.connection.state = "connected"
-                self.connection.authorized_by = self.owner
-                self.connection.installation_id = "900"
-                self.connection.verified_sha = MERGED
-                self.connection.capabilities = {**self.connection.capabilities, "publishingReady": True}
-                self.connection.save()
-                WebsiteConnectionTarget.objects.create(connection=self.connection, generation=self.connection.generation,
-                    target_key="articles", adapter=self.target.adapter, source_sha=MERGED, contract=self.target.contract,
-                    capabilities={"publishingReady": True}, verified_at=self.target.verified_at)
-                self.config.default_publish_target_id = "articles"
-                self.config.save(update_fields=["default_publish_target_id"])
-                ContentFactoryRun.objects.filter(pk=self.run.pk).update(status="running",
-                    run_request=contract_for(self.connection))

@@ -7,7 +7,7 @@ right, or ask for another go. ``WebsiteConnection`` stays the only place that sa
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 from urllib.parse import urlsplit
 
 from django.db import transaction
@@ -19,7 +19,7 @@ from content_factory.website_connections import contract_for, transition_connect
 from content_factory.website_contract import WebsiteAuthorityError, safe_repository_path
 from content_factory.website_models import WebsiteConnection
 
-from . import access, comes_here, leave_alone, new_path_open, on_new_path, older, queue
+from . import access, comes_here, is_leaving, on_new_path, older, queue
 from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .words import CHOOSE
@@ -28,8 +28,14 @@ _CONNECTED, _REVOKED, _DISCONNECTED = (WebsiteConnection.State[name] for name in
 #: What a founder said about their website counts until they say something else.
 _KEPT = ("app_folder", "branch", "note")
 _HOST = re.compile(r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]")
-#: Buttons of older apps that mean: try again.
-_TRY_AGAIN = frozenset({"prepare", "reconnect", "verify", "verify-access", "reconcile", "readiness-check"})
+#: Buttons of older apps that mean: get it ready. The others that mean another go only look at what there is, and one of them
+#: is sent without a press.
+_GET_READY = frozenset({"prepare", "reconnect"})
+_TRY_AGAIN = _GET_READY | {"verify", "verify-access", "reconcile", "readiness-check"}
+_OLDER_SETUP = _GET_READY | {"reset"}           # What would begin the older setup once more.
+NEWER = "MLAI looks after this website in a newer way now. Update your app to see it."
+TAKING_OFF = "MLAI is still taking articles off your website. Come back when that is done."
+_LEAVING = "Your website is being disconnected. You can connect it again after that."
 
 
 class CantConnect(WebsiteAuthorityError):
@@ -43,47 +49,52 @@ class CantConnect(WebsiteAuthorityError):
 class Taken(CantConnect):
     """Another startup has this repository."""
 
-    WORDS = "This code is connected to another startup on MLAI already. Choose another website, or write to us if it is yours."
+    WORDS = "This code is connected to another startup on MLAI already. If that one is yours too, go on there. If not, choose another website, or write to us."
 
 
 # --- a repository is chosen ----------------------------------------------------------------------------------------
 
-def begin(connection, user) -> bool:
-    """A founder just chose this repository. True when its website is ours from now on, and then the work is asked for."""
-    if not on_new_path(connection) and not new_path_open(user):
-        return False
+def begin(connection, user) -> None:
+    """A founder just chose this repository. Its website is ours from now on, and the work is asked for."""
     if _taken(connection):
         raise Taken(Taken.WORDS)
     start_over(connection, user)
-    return True
 
 
 def _taken(connection) -> bool:
-    """With two lists of changes for one place in the code, neither could take its own out again."""
-    same = Q(repository_id=connection.repository_id) | Q(github_repo__iexact=connection.github_repo)
+    """With two lists of changes for one place in the code, neither could take its own out again. A website from before this app
+    that holds nothing of ours stands in nobody's way."""
+    same = Q(github_repo__iexact=connection.github_repo)
+    if connection.repository_id is not None:            # A very old one only has a name.
+        same |= Q(repository_id=connection.repository_id)
     others = WebsiteConnection.objects.filter(same).exclude(organization=connection.organization_id).exclude(state=_DISCONNECTED)
-    named = OrganizationContentConfig.objects.exclude(organization=connection.organization_id).filter(website_connection=None)
-    return any(not older.never_ready(each) for each in others) or named.filter(github_repo__iexact=connection.github_repo).exists()
-
-
-def _from_before(connection, user) -> bool:
-    """Whether this is a website from before that begins here with the next press, because its setup never got ready."""
-    return connection is not None and connection.state == _CONNECTED and not on_new_path(connection) and comes_here(connection, user)
+    held = (on_new_path(each) or is_leaving(each) or not comes_here(each) or older.may_hold_ours(each) for each in others)
+    named = OrganizationContentConfig.objects.filter(website_connection=None, github_repo__iexact=connection.github_repo)       # From before there were connections.
+    return any(held) or older.published(named.exclude(organization=connection.organization_id).values("organization")).exists()
 
 
 @transaction.atomic
 def _bring_over(connection, user) -> None:
-    """What the older code still has on its way for it ends, as when a founder connects the same website again."""
+    """What the older code still has on its way for it ends, as when a founder connects the same website again. A draft that
+    waits for them stays, and their daily research goes on. Our articles stay on the website, and the work that begins now
+    finds them first."""
     config = OrganizationContentConfig.objects.get(website_connection=connection)
-    transition_connection(config, action="reconnect", expected=contract_for(connection), verified_reconnect=True)
+    daily = config.daily_discovery_enabled
+    transition_connection(config, action="reconnect", expected=contract_for(connection), verified_reconnect=True, keep_drafts=True)
+    OrganizationContentConfig.objects.filter(pk=config.pk).update(daily_discovery_enabled=daily)
     connection.refresh_from_db()
     begin(connection, user)
 
 
 @transaction.atomic
 def linked_again(connection, user, *, branch: str) -> None:
-    """The founder chose the repository of a website of ours once more, or went through GitHub for it. What waited for that
-    goes on. After a disconnect it is as new. ``branch`` is the one GitHub shows first, for when ours isn't there any more."""
+    """The founder chose the repository of their website once more, or went through GitHub for it. What waited for that goes on.
+    After a disconnect it is as new, and so is a website from before this app. ``branch`` is the one GitHub shows first, for
+    when ours isn't there any more."""
+    if not comes_here(connection):
+        raise CantConnect(TAKING_OFF)
+    if not on_new_path(connection):
+        return _bring_over(connection, user)
     was = connection.state
     if was != _CONNECTED:
         connection.state, connection.disconnected_at, connection.generation = _CONNECTED, None, connection.generation + 1
@@ -105,24 +116,25 @@ def make_room(connection) -> None:
     if connection.state != _DISCONNECTED and holds_ours(connection):
         raise CantConnect(f"Your articles are still in {connection.github_repo}. Disconnect this website first, and we take them out cleanly. "
                           "Then choose the other one.")
-    _clear(connection)
+    _clear(queue.unfinished(connection, locked=True), connection)
 
 
 @transaction.atomic
 def start_over(connection, user, **said: Any) -> None:
     """Find out everything about a website from the start. What is in its code already stays on the list of changes."""
     queue.lock(connection.pk)
-    if any(job.kind == WebsiteJob.DISCONNECT for job in queue.unfinished(connection)):
-        raise CantConnect("Your website is being disconnected. You can connect it again after that.")
-    _clear(connection)
+    jobs = queue.unfinished(connection, locked=True)
+    if any(job.kind == WebsiteJob.DISCONNECT for job in jobs):
+        raise CantConnect(_LEAVING)
+    _clear([job for job in jobs if job.kind != WebsiteJob.REMOVE], connection)          # What they asked to take off goes first.
     WebsiteSetup.objects.update_or_create(connection=connection, defaults={
         "facts": {}, "method": {}, "method_version": 0, "look": None, "notes": "", "prepared_commit": "", "prepared_at": None})
     _ask(connection, user, **said)
 
 
-def _clear(connection) -> None:
-    """No work goes on here, and nothing waits to be put on the website."""
-    for job in queue.unfinished(connection, locked=True):
+def _clear(jobs: Iterable[WebsiteJob], connection) -> None:
+    """None of these goes on, and nothing waits to be put on the website."""
+    for job in jobs:
         queue.stop(job)
     WebsiteChange.objects.filter(connection=connection, state=WebsiteChange.WAITING).update(state=WebsiteChange.DROPPED, updated_at=timezone.now())
 
@@ -145,60 +157,66 @@ def _carry_on(connection, user, **said: Any) -> None:
 
 
 def holds_ours(connection) -> bool:
-    """Whether something we made is in the founder's code, or may be on its way there at this moment."""
+    """Whether something we made is in the founder's code, or may be on its way there at this moment. In a website from before
+    this app it also may be there until somebody has looked."""
     rows = list(WebsiteChange.objects.filter(connection=connection).defer("contents", "checked"))
-    return any(row.state == WebsiteChange.PUBLISHING for row in rows) or any(row.made.get("files") for row in what_is_on(rows))
+    if any(row.state == WebsiteChange.PUBLISHING for row in rows) or any(row.made.get("files") for row in what_is_on(rows)):
+        return True
+    facts = WebsiteSetup.objects.filter(connection=connection).values_list("facts", flat=True).first() or {}
+    return older.is_unseen(connection, facts, rows)
 
 
 # --- what the founder says after that ------------------------------------------------------------------------------
 
+@transaction.atomic
 def press(connection, user, *, folder: Optional[str] = None, branch: str = "", address: str = "", note: str = "") -> None:
     """Another go, with what the founder says about their website. Another folder or branch may hold another website, and
     ``note`` says in their own words what isn't right. Each of these begins from the start."""
-    if _from_before(connection, user):
+    if not comes_here(connection):
+        raise CantConnect(TAKING_OFF)
+    if older.begins_here(connection):
         _bring_over(connection, user)
     if not on_new_path(connection) or connection.state != _CONNECTED:
         raise CantConnect("Connect GitHub first.")
-    with transaction.atomic():
-        queue.lock(connection.pk)
-        connection.refresh_from_db()
-        said, ours = {}, holds_ours(connection)
-        if folder is not None:
-            said = {"app_folder": _folder(folder), "note": ""}
-            connection.app_root = said["app_folder"]
-        if note:
-            said["note"] = note[:1000]
-        if said and ours:
-            raise CantConnect("Your articles are on your website already. Disconnect it first, and we take them out cleanly. Then connect it again.")
-        if branch and valid_branch(branch) != connection.branch:
-            connection.branch = valid_branch(branch)
-            if not ours:                        # With our work on it, the branch has another name now.
-                said["branch"] = connection.branch
-        if address:
-            connection.site_url = _public(address)
-            setup = WebsiteSetup.objects.select_for_update().only("facts").get(connection=connection)
-            setup.facts = {**setup.facts, "address": ""}        # Where it leads is found out again.
-            setup.save(update_fields=["facts", "updated_at"])
-            for job in queue.unfinished(connection):
-                if job.kind == WebsiteJob.CONNECT:
-                    queue.stop(job, for_now=True)       # It goes on from where it is, and then knows the new one.
-        connection.save(update_fields=["app_root", "branch", "site_url", "updated_at"])
-        if said:
-            start_over(connection, user, **said)
-        else:
-            _carry_on(connection, user, **({"only": "address"} if address else {}))
+    queue.lock(connection.pk)
+    connection.refresh_from_db()
+    said, ours = {}, holds_ours(connection)
+    if folder is not None:
+        said = {"app_folder": _folder(folder), "note": ""}
+        connection.app_root = said["app_folder"]
+    if note:
+        said["note"] = note[:1000]
+    if said and ours:
+        raise CantConnect("Your articles are on your website already. Disconnect it first, and we take them out cleanly. Then connect it again.")
+    if branch and valid_branch(branch) != connection.branch:
+        connection.branch = valid_branch(branch)
+        if not ours:                            # With our work on it, the branch has another name now.
+            said["branch"] = connection.branch
+    if address:
+        connection.site_url = _public(address)
+        setup = WebsiteSetup.objects.select_for_update().only("facts").get(connection=connection)
+        setup.facts = {**setup.facts, "address": ""}            # Where it leads is found out again.
+        setup.save(update_fields=["facts", "updated_at"])
+        for job in queue.unfinished(connection):
+            if job.kind == WebsiteJob.CONNECT:
+                queue.stop(job, for_now=True)           # It goes on from where it is, and then knows the new one.
+    connection.save(update_fields=["app_root", "branch", "site_url", "updated_at"])
+    if said:
+        start_over(connection, user, **said)
+    else:
+        _carry_on(connection, user, **({"only": "address"} if address else {}))
 
 
-def takes_older_button(connection, user, action: str) -> bool:
-    """Whether a button in an app that doesn't know our screens yet is for this app. For a website that isn't looked after
-    here yet, that is only another go."""
-    return on_new_path(connection) or action in _TRY_AGAIN and _from_before(connection, user)
+def takes_older_button(connection, action: str) -> bool:
+    """Whether a button in an app that doesn't know our screens yet is for this app. For a website from before, those are the
+    ones that would begin its older setup once more."""
+    return on_new_path(connection) or action in _OLDER_SETUP and older.begins_here(connection)
 
 
 def older_button(connection, user, action: str) -> None:
     """What such a button does."""
     if action not in _TRY_AGAIN:
-        leave_alone(connection)
+        raise CantConnect(NEWER)
     press(connection, user)
 
 

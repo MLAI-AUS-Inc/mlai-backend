@@ -18,7 +18,7 @@ from django.utils.functional import cached_property
 from content_factory.models import OrganizationContentConfig
 from content_factory.publish_reviewed_draft import may_publish
 
-from . import queue, shown
+from . import older as from_before, queue, shown
 from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .state import NEEDS_YOU, READY, standing
@@ -191,7 +191,8 @@ def connection_of(organization):
 
 class Website:
     """A founder's website at this moment: what is on it, and what is on its way. With ``older`` also one that this app doesn't
-    look after, and that its owner leaves through it (``older.py``)."""
+    look after, and that its owner leaves through it (``older.py``). ``self.older`` says that it is such a one, or that nobody
+    has looked yet what of ours was in its code before it came here."""
 
     def __init__(self, organization, *, locked: bool = False, older: bool = False) -> None:
         self.connection = connection_of(organization)
@@ -213,6 +214,12 @@ class Website:
         self.setup = next((row for row in reversed(self.rows) if row.kind == WebsiteChange.SETUP and row.state in (
             WebsiteChange.WAITING, WebsiteChange.PUBLISHING)), None)
         self.jobs = queue.unfinished(self.connection, locked=locked)
+        self.older = self.older or from_before.is_unseen(self.connection, self.facts, self.rows)
+
+    @cached_property
+    def begins_here(self) -> bool:
+        """It is one from before this app, and its owner gets it ready with one press."""
+        return from_before.begins_here(self.connection)
 
     @property
     def left(self) -> bool:

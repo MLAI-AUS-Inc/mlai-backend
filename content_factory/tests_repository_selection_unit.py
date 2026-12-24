@@ -273,7 +273,7 @@ class SelectionBindTests(TestCase):
         self.assertEqual(caught.exception.field_errors[0]["reason"], "contents_permission_missing")
         self.assertFalse(WebsiteConnection.objects.filter(organization=self.config.organization).exists())
 
-    def test_binding_records_whether_the_founder_can_merge_for_this_generation(self):
+    def test_whether_the_founder_can_merge_is_recorded_for_this_generation(self):
         recorded = fixture("branch-policy.json")
         repo_reads = {"/rules/branches/main?per_page=100&page=1": (200, recorded["rules_required_review"]),
                       "/branches/main/protection": (403, recorded["protection_forbidden"])}
@@ -296,6 +296,7 @@ class SelectionBindTests(TestCase):
                 patch("integrations.http_client.get", side_effect=provider_get), \
                 patch("integrations.http_client.delete") as revoke:
             connection = website_connections.bind_website(self.config, user=self.owner, repo="fixture-agency/site")
+            selection.record_merge_ability(connection, user=self.owner)
         self.assertEqual(mint.call_args.kwargs["permission_mode"], "read")
         revoke.assert_called_once()
         connection.refresh_from_db()
@@ -309,34 +310,6 @@ class SelectionBindTests(TestCase):
 
 class ReviewerAskJourneyTests(JourneyFixture, TestCase):
     URL = "https://github.com/example/site/pull/7"
-
-    def blocked_setup(self, **result):
-        return self.setup_run("blocked", result={"failure_class": "needs_user", "pr_html_url": self.URL,
-                                                 "failure": {"action": {"id": "merge_pr"}}, **result})
-
-    def test_a_protected_branch_yields_the_reviewer_ask_not_a_stuck_merge(self):
-        self.blocked_setup(merge_status="manual_merge_required", merge_blocked_reason=REVIEW_REQUIRED_REASON)
-        body = self.journey()
-        self.assertStep(body, "setup", "your_turn", ask="send_pr_to_reviewer")
-        headline, copy, label = selection.REVIEWER_COPY
-        self.assertEqual((body["headline"], body["body"], body["action"]["label"], body["action"]["url"]),
-                         (headline, copy, label, self.URL))
-
-    def test_selection_merge_ability_turns_the_merge_ask_into_the_reviewer_ask(self):
-        connection = self.connection()
-        selection.store_merge_ability(connection, selection._ability(review=False, code_owners=False,
-            permission="read", can_merge=False, reviewer="example"))
-        self.blocked_setup()
-        body = self.journey()
-        self.assertStep(body, "setup", "your_turn", ask="send_pr_to_reviewer")
-        self.assertEqual(body["headline"], "Send this change to example")
-
-    def test_a_founder_who_can_merge_still_approves_on_github(self):
-        connection = self.connection()
-        selection.store_merge_ability(connection, selection._ability(review=False, code_owners=False,
-            permission="admin", can_merge=True))
-        self.blocked_setup()
-        self.assertStep(self.journey(), "setup", "your_turn", ask="approve_on_github")
 
     def test_the_article_merge_workers_protection_code_is_a_reviewer_ask(self):
         run = make_run(self.org, status="blocked", result={"error_code": "BRANCH_PROTECTION_APPROVAL_REQUIRED"})

@@ -12,6 +12,7 @@ from __future__ import annotations
 from datetime import timedelta
 from functools import partial
 import logging
+from math import ceil
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from django.conf import settings
@@ -33,6 +34,7 @@ logger = logging.getLogger(__name__)
 LEASE = timedelta(minutes=3)
 PAUSES = tuple(timedelta(minutes=minutes) for minutes in (1, 5, 15, 60))        # After a turn that failed on our side.
 MOST_FAILURES = 5
+_EACH = 10              # Minutes to get one website ready. Most take 3 to 14.
 ENDED = (WebsiteJob.DONE, WebsiteJob.CANCELLED)
 _WAITS_FOR_A_PERSON = (WebsiteJob.NEEDS_FOUNDER, WebsiteJob.NEEDS_US)
 #: A founder is waiting for the first ones. A check goes last: a press on Publish checks for itself.
@@ -213,6 +215,17 @@ def money_is_spent() -> bool:
     today = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0)
     spent = WebsiteJob.objects.filter(updated_at__gte=today).aggregate(usd=Sum("usd"))["usd"] or 0
     return spent >= settings.WEBSITE_ADAPTER_DAILY_USD
+
+
+def minutes_in_line(job: WebsiteJob) -> int:
+    """In about how many minutes somebody begins with a job, while all workers do the same for others. 0 when it may be any moment."""
+    now = timezone.now()
+    if job.state != WebsiteJob.QUEUED or job.step or job.updated_at > now - timedelta(seconds=30):
+        return 0
+    same = WebsiteJob.objects.filter(kind=job.kind)
+    workers = same.filter(state=WebsiteJob.WORKING, lease_until__gte=now).count()
+    first = same.filter(_due(now)).annotate(since=Coalesce("not_before", "created_at")).filter(since__lt=job.created_at).count()
+    return 5 * ceil((first + 1) * _EACH / workers / 5) if workers else 0
 
 
 def _due(moment) -> Q:
@@ -441,8 +454,8 @@ def _save_setup(connection_id, setup: Optional[Mapping[str, Any]]) -> None:
 def _with_its_website(job: WebsiteJob) -> Dict[str, Any]:
     connection = WebsiteConnection.objects.select_related("organization").get(pk=job.connection_id)
     setup = WebsiteSetup.objects.filter(pk=connection.pk).defer("look").first()
-    rows = WebsiteChange.objects.filter(connection=connection).order_by("number")
-    request = {**job.request, **_as_live(job, rows), **older.look_back(job, connection, has_record=setup is not None)}
+    rows = list(WebsiteChange.objects.filter(connection=connection).order_by("number"))
+    request = {**job.request, **_as_live(job, rows), **older.look_back(job, connection, setup, rows)}
     return {"id": str(job.pk), "kind": job.kind, "request": request, "saved": job.saved, "attempts": job.attempts,
             "website": about(connection, setup), "setup": _setup(setup), "author": author(job, connection),
             "changes": [list_of_changes.sent(row, contents=row.state in (WebsiteChange.WAITING, WebsiteChange.PUBLISHING)) for row in rows],

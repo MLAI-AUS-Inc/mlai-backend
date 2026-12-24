@@ -2319,12 +2319,6 @@
       "reason": "Provider-specific operational control for pausing private Pulse delivery while retaining profile access."
     },
     {
-      "name": "WEBSITE_ADAPTER_NEW_CONNECTIONS",
-      "default": "off",
-      "owner": "platform",
-      "expiry": "2027-06-30"
-    },
-    {
       "name": "WEBSITE_ADAPTER_DAILY_USD",
       "default": "100",
       "owner": "platform",

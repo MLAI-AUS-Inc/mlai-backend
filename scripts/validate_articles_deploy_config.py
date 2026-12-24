@@ -226,9 +226,9 @@ RECOVERY_DOMAINS = "ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS"
 READINESS_DOMAINS = "ARTICLES_READINESS_DOMAINS"
 SETUP_VISUAL_PREVIEW_DOMAINS = "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS"
 REMOVAL_CANARY_CONNECTION = "ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION"
-# Which newly connected websites the new path looks after (website_adapter).
-NEW_CONNECTIONS = "WEBSITE_ADAPTER_NEW_CONNECTIONS"
-KEYS = (RECOVERY_DOMAINS, READINESS_DOMAINS, SETUP_VISUAL_PREVIEW_DOMAINS, REMOVAL_CANARY_CONNECTION, NEW_CONNECTIONS, *FLAG_KEYS, *COUNT_KEYS, *POSITIVE_KEYS, ALERTS_SINCE, WORKSHOP_WINDOWS, CONTROL_USD, CONTROL_TOKENS,
+# What connecting websites and checking articles may cost in one day (website_adapter). With 0 both wait until it is raised.
+ADAPTER_DAILY_USD = "WEBSITE_ADAPTER_DAILY_USD"
+KEYS = (RECOVERY_DOMAINS, READINESS_DOMAINS, SETUP_VISUAL_PREVIEW_DOMAINS, REMOVAL_CANARY_CONNECTION, ADAPTER_DAILY_USD, *FLAG_KEYS, *COUNT_KEYS, *POSITIVE_KEYS, ALERTS_SINCE, WORKSHOP_WINDOWS, CONTROL_USD, CONTROL_TOKENS,
         JOURNEY_LAUNCHED_AT, ONBOARDING_LAUNCHED_AT, JOURNEY_DISABLED_ORGANIZATIONS, INVITE_RESOLVE_RATE, DISCOVERY_RECONCILIATION_SINCE, NIGHTLY_RECONCILIATION_SINCE)
 MAX_DISABLED_ORGANIZATIONS_LENGTH = 2000
 
@@ -279,9 +279,9 @@ def validate_single(key: str, value: str, *, optional: bool = False) -> None:
     if key == REMOVAL_CANARY_CONNECTION:
         if not re.fullmatch(r"none|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value):
             raise ValueError(f"{key} requires one website connection UUID or none")
-    elif key == NEW_CONNECTIONS:
-        if value not in {"off", "staff", "on"}:
-            raise ValueError(f"{key} must be off, staff or on")
+    elif key == ADAPTER_DAILY_USD:
+        if not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,2})?", value):
+            raise ValueError(f"{key} must be an amount of dollars, 0 or more")
     elif key in FLAG_KEYS:
         if value not in {"true", "false"}:
             raise ValueError(f"{key} must be true or false")

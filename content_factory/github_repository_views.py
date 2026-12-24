@@ -12,17 +12,9 @@ from .article_setup_reset import ARTICLE_SETUP_DEEP_RESET_FIELDS, reset_article_
 from .models import OrganizationContentConfig, ResearchAutomation, ResearchAutomationStatus
 from .website_connections import bind_verified_website, contract_for, prepare_website_binding, transition_connection
 from .website_contract import WebsiteAuthorityError
-from website_adapter import comes_here, leave_alone
+from website_adapter import leave_alone
 
 logger = logging.getLogger(__name__)
-
-# Founder-facing reasons a bound repository failed re-verification; other codes keep the generic text.
-REVERIFY_REFUSAL_DETAILS = {
-    "github_access_required": "MLAI's GitHub app can no longer read {repo}. In GitHub, give the app access to this repository, then save again.",
-    "website_disconnected": "This website was disconnected. Reconnect it before saving {repo} again.",
-    "github_unavailable": "GitHub did not respond while checking {repo}. Wait a minute, then save again.",
-}
-REVERIFY_REFUSAL_FALLBACK = "GitHub access to {repo} could not be verified. Check the connection and try again."
 
 
 def _selection_state(config):
@@ -56,23 +48,11 @@ class VibeMarketingGitHubRepositoryView(APIView):
             return conflict
         selection = _selection_state(config)
         changed = repo.casefold() != selection[0]
-        # On the newer path the same repository may be chosen again: access came back, or its branch has another name.
-        needs_binding = bool(repo and (changed or not config.website_connection_id or comes_here(config.website_connection, request.user)))
-        stage = "bind" if needs_binding else "reverify" if repo else "unlink"
         prepared = None
         try:
-            if needs_binding:
+            if repo:
+                # The same repository may be chosen again: access came back, or its branch has another name.
                 prepared = prepare_website_binding(config, user=request.user, repo=repo)
-            elif repo:
-                # Re-saving only checks the existing connection, and keeps its setup.
-                access = marketing._verify_github_repository_access(context, config, force=True)
-                if not access.get("verified"):
-                    # The failure-contract audit pins this exact code expression.
-                    body = {"code": access.get("reasonCode", "github_access_required")}
-                    logger.warning("vibe_marketing_repository_selection_refused org=%s repo=%s stage=reverify code=%s",
-                        organization.pk, repo, body["code"])
-                    body["detail"] = REVERIFY_REFUSAL_DETAILS.get(body["code"], REVERIFY_REFUSAL_FALLBACK).format(repo=repo)
-                    return Response(body, status=409)
 
             with transaction.atomic():
                 # Recheck membership and the selection after the unlocked GitHub read.
@@ -91,14 +71,13 @@ class VibeMarketingGitHubRepositoryView(APIView):
                 conflict = marketing._github_repo_company_conflict_response(context=current_context, requested_repo=repo)
                 if conflict is not None:
                     return conflict
-                if changed or needs_binding:
+                if changed or repo:
                     self._save_selection(config, request, repo, prepared)
         except WebsiteAuthorityError as exc:
             logger.warning("vibe_marketing_repository_selection_refused org=%s repo=%s stage=%s code=%s",
-                organization.pk, repo, stage, exc.code)
+                organization.pk, repo, "bind" if repo else "unlink", exc.code)
             return Response(exc.as_dict(), status=exc.status)
-        return Response({"githubRepo": repo, "repositoryChanged": changed,
-            "requiresVerification": (changed or needs_binding) and bool(repo)})
+        return Response({"githubRepo": repo, "repositoryChanged": changed, "requiresVerification": bool(repo)})
 
     def _save_selection(self, config, request, repo, prepared):
         again = bool(config.website_connection_id) and repo.casefold() == str(config.github_repo or "").casefold()

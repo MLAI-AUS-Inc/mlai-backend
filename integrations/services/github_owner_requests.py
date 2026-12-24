@@ -17,23 +17,22 @@ GitHub names the person who asked for the app as the webhook's
 ``requester``. An event is only picked up when that requester is one of the
 founder's recorded logins, so an installation on someone else's account
 can never attach to a founder. Then the new installation's repositories are
-matched back to the startup by its domain. When exactly one pending startup
-matches exactly one repository, the installation is registered for that
-founder, the repository is bound and setup starts, as if the founder had
-connected it. If the bind is refused, a registration made for it is removed
-again. A startup that is already connected, an event without a matching
-requester, an ambiguous match and a request older than :data:`REQUEST_DAYS`
-are left alone.
+matched back to the startup (``website_adapter.back_from_github``). When
+exactly one pending startup matches exactly one repository, the installation is
+registered for that founder, the repository is bound and the work on it starts,
+as if the founder had connected it. If the bind is refused, a registration made
+for it is removed again. A startup that is already connected, an event without
+a matching requester, an ambiguous match and a request older than
+:data:`REQUEST_DAYS` are left alone.
 
 Plan E13: the wait is a named founder ask (``waiting_github_owner_approval``)
 with a copyable link for the owner (:func:`owner_link`) and 24 and 72-hour
 reminders (``content_factory.founder_transitions``). When the founder's own
-request was approved but the pickup could not pick one repository (no
-repository or several named like the domain, or a repository two pending
-startups claim), the request is marked ``pickup: ambiguous`` and the
-installation is registered for that founder (the same requester proof the
-exact match binds on), so the founder chooses the repository in the picker
-instead of waiting in silence. A request older than the window is
+request was approved but the pickup could not pick one repository (none or
+several that may be theirs, or a repository two pending startups claim), the
+request is marked ``pickup: ambiguous`` and the installation is registered for
+that founder (the same requester proof the exact match binds on), so the
+founder chooses the repository in the picker instead of waiting in silence. A request older than the window is
 ``expired`` and also falls back to the picker (:func:`wait_status`). Nothing
 is bound without the founder choosing it.
 
@@ -98,7 +97,7 @@ def login_from_code(code) -> str:
         return ""
 
 
-def record_request(*, organization, user_id, company_id, github_logins=(), inventory_only=False) -> None:
+def record_request(*, organization, user_id, company_id, github_logins=()) -> None:
     """Remember that this founder asked a GitHub organisation owner for the app.
 
     ``github_logins`` are the founder's own GitHub logins; the approval is
@@ -112,7 +111,6 @@ def record_request(*, organization, user_id, company_id, github_logins=(), inven
     with transaction.atomic():
         config = OrganizationContentConfig.objects.select_for_update().get(organization=organization)
         config.article_system = {**(config.article_system or {}), KEY: {
-            **({"inventory_only": True} if inventory_only else {}),
             "user_id": user_id, "company_id": str(company_id), "requested_at": timezone.now().isoformat(),
             "github_logins": [str(login).casefold() for login in github_logins if login]}}
         config.save(update_fields=["article_system", "updated_at"])
@@ -230,34 +228,16 @@ def _pending(config, now):
     return request
 
 
-def _named_like(domain, repositories):
-    from integrations.services.github_callback_reasons import _normalised, domain_name_keys
-    keys = domain_name_keys(domain)
-    return [repo for repo in repositories
-            if "/" in str(repo.get("full_name") or "")
-            and _normalised(str(repo["full_name"]).split("/", 1)[1]) in keys]
-
-
-def _on_the_new_path(config, request, repositories, *, requester, installation_id):
-    """The same choice as when this founder comes back from GitHub (``website_adapter``). ``None`` for the older setup."""
-    import website_adapter
-    from django.contrib.auth import get_user_model
-    user = get_user_model().objects.filter(pk=request.get("user_id")).first()
-    if not installation_id or not website_adapter.comes_here(config.website_connection, user):
-        return None
-    from website_adapter.back_from_github import let_in
-    return let_in(config, requester, repositories, installation_id)
-
-
-def match_requests(repositories, *, requester="", now=None, ambiguous=None, installation_id=""):
+def match_requests(repositories, *, installation_id, requester="", now=None, ambiguous=None):
     """``[(config, request, repo)]``: each pending startup asked for by ``requester``
-    with exactly one repository named like its domain, where no other pending
-    startup claims that repository. On the new path the repository only has to
-    be theirs, whatever its name is.
+    with exactly one repository that is theirs, whatever its name is, where no
+    other pending startup claims that repository. The choice is the same as when
+    a founder comes back from GitHub (``website_adapter.back_from_github``).
 
     ``ambiguous``, when a list, receives ``(config, request)`` for every other
     pending startup asked for by ``requester`` (plan E13)."""
     from content_factory.models import OrganizationContentConfig
+    from website_adapter.back_from_github import let_in
     now = now or timezone.now()
     requester = str(requester or "").strip().casefold()
     repositories = [repo for repo in repositories or [] if isinstance(repo, dict)]
@@ -274,13 +254,7 @@ def match_requests(repositories, *, requester="", now=None, ambiguous=None, inst
             continue
         if requester not in [str(login).casefold() for login in request.get("github_logins") or []]:
             continue
-        matches = _on_the_new_path(config, request, repositories, requester=requester, installation_id=installation_id)
-        if matches is None:
-            matches = _named_like(config.organization.domain, repositories)
-        if request.get("inventory_only") is True:
-            from integrations.services.github_callback_reasons import has_repository_setup
-            if has_repository_setup(config):
-                matches = []
+        matches = let_in(config, requester, repositories, installation_id)
         if len(matches) == 1:
             candidates.append((config, request, matches[0]))
         elif ambiguous is not None:
@@ -351,6 +325,7 @@ def _connect(config, request, repo, *, installation_id, account) -> int:
     from founder_tools.membership import companies_for_user
     from integrations.services import github_callback_reasons as reasons
     from integrations.services.github_installations import upsert_github_installation
+    from website_adapter.back_from_github import connect
     organization = config.organization
     user = get_user_model().objects.filter(pk=request.get("user_id")).first()
     company = companies_for_user(user).filter(pk=request.get("company_id"), organization=organization).first()
@@ -364,10 +339,7 @@ def _connect(config, request, repo, *, installation_id, account) -> int:
     upsert_github_installation(user=user, installation_id=installation_id,
                                account_login=str(account.get("login") or ""), account_type=str(account.get("type") or ""))
     try:
-        reason = reasons.bind_repository(config=config, user=user, company=company, repo=repo,
-                                         installation_id=installation_id,
-                                         owner_click=reasons.is_new_journey_organization(organization),
-                                         inventory_only=request.get("inventory_only") is True)
+        reason = connect(config, user, repo, installation_id)
     except Exception:
         logger.exception("github_owner_request_bind_failed org=%s", organization.pk)
         reason = reasons.UNAVAILABLE

@@ -1,9 +1,7 @@
-"""P1.14: binding the domain's repository for new-journey Chat GitHub connections.
+"""Back from GitHub: which repository is a startup's, and what is kept of it.
 
-The callback binds only a repository the founder can push to, whose name
-matches the domain (or the only such repository), with an empty folder and
-the default branch, then starts setup and records the sticky owner click.
-A legacy organisation's callback binds nothing and keeps today's behaviour.
+Only one the founder can push to, whose name belongs to the address, or the only one there is, with an empty folder and the
+default branch. The work on it is asked for at once. How a founder gets there and what they see: ``website_adapter/tests``.
 """
 import uuid
 from contextlib import ExitStack, contextmanager
@@ -16,11 +14,13 @@ from django.urls import reverse
 
 from content_factory.founder_journey_cohort import read_marker
 from content_factory.founder_journey_testing import ALL_P1_FLAGS_ON, make_named_legacy_org, make_new_journey_org
+from content_factory.models import OrganizationContentConfig, WrittenArticle
 from content_factory.website_contract import WebsiteAuthorityError
 from content_factory.website_models import WebsiteConnection
 from integrations import http_client
 from integrations.services import github_callback_reasons as reasons
 from integrations.services.github_connections import build_github_oauth_state
+from website_adapter.models import WebsiteJob
 
 FRONTEND = "https://chat.example"
 COMMON = {
@@ -49,35 +49,26 @@ def _metadata(repo, branch="trunk"):
 
 
 class MatchingTests(TestCase):
+    def names(self, domain, *repositories):
+        return [each["full_name"] for each in reasons.domain_matches(domain, repositories)]
+
     def test_exact_and_hyphenated_names_match_the_full_domain(self):
         for name in ("acme/banksia.studio", "acme/banksia-studio", "acme/BanksiaStudio"):
             with self.subTest(name):
-                self.assertEqual(reasons.match_repository("banksia.studio", [_repo(name), _repo("acme/other")]),
-                                 (reasons.CONNECTED, _repo(name)))
+                self.assertEqual(self.names("banksia.studio", _repo(name), _repo("acme/other")), [name])
 
     def test_first_label_only_for_two_label_domains(self):
-        self.assertEqual(reasons.match_repository("banksia.studio", [_repo("acme/banksia"), _repo("acme/other")])[0],
-                         reasons.CONNECTED)
-        self.assertEqual(reasons.match_repository("banksia.com.au", [_repo("acme/banksia"), _repo("acme/other")]),
-                         (reasons.MULTIPLE_REPOS, None))
-        self.assertEqual(reasons.match_repository("banksia.com.au", [_repo("acme/banksia-com-au"), _repo("acme/other")])[0],
-                         reasons.CONNECTED)
+        self.assertEqual(self.names("banksia.studio", _repo("acme/banksia"), _repo("acme/other")), ["acme/banksia"])
+        self.assertEqual(self.names("banksia.com.au", _repo("acme/banksia"), _repo("acme/other")), [])
+        self.assertEqual(self.names("banksia.com.au", _repo("acme/banksia-com-au"), _repo("acme/other")), ["acme/banksia-com-au"])
 
     def test_read_only_repositories_are_never_candidates(self):
-        self.assertEqual(reasons.match_repository("banksia.studio", [_repo("acme/banksia-studio", push=False)]),
-                         (reasons.NO_REPO, None))
-        self.assertEqual(reasons.match_repository("banksia.studio", [_repo("acme/banksia-studio", push=False),
-                                                                      _repo("acme/site", admin=True, push=False)]),
-                         (reasons.CONNECTED, _repo("acme/site", admin=True, push=False)))
+        there = [_repo("acme/banksia-studio", push=False), _repo("acme/site", admin=True, push=False), {"full_name": "no-owner"}, None]
+        self.assertEqual(self.names("banksia.studio", *there), [])
+        self.assertEqual([each["full_name"] for each in reasons.push_candidates(there)], ["acme/site"])
 
-    def test_candidates_without_a_single_match(self):
-        self.assertEqual(reasons.match_repository("banksia.studio", [_repo("acme/one"), _repo("acme/two")]),
-                         (reasons.MULTIPLE_REPOS, None))
-        self.assertEqual(reasons.match_repository("banksia.studio", [_repo("a/banksia"), _repo("b/banksia")]),
-                         (reasons.MULTIPLE_REPOS, None))
-        self.assertEqual(reasons.match_repository("banksia.studio", []), (reasons.NO_REPO, None))
-        self.assertEqual(reasons.match_repository("banksia.studio", [_repo("acme/anything")]),
-                         (reasons.CONNECTED, _repo("acme/anything")))
+    def test_two_of_one_name_both_match(self):
+        self.assertEqual(self.names("banksia.studio", _repo("a/banksia"), _repo("b/banksia")), ["a/banksia", "b/banksia"])
 
 
 @override_settings(**COMMON, **ALL_P1_FLAGS_ON)
@@ -118,33 +109,32 @@ class CallbackBindingTests(TestCase):
         self.assertEqual(response.status_code, 302)
         return response["Location"].rsplit("github=", 1)[1]
 
+    def work(self, built):
+        return list(WebsiteJob.objects.filter(connection__organization=built.organization).values_list("kind", "state"))
+
     def test_exact_and_hyphenated_matches_bind_with_the_default_branch_and_an_empty_folder(self):
         for style in ("dotted", "hyphenated"):
             with self.subTest(style):
                 domain = f"b{uuid.uuid4().hex[:6]}.studio"
                 built = make_new_journey_org(domain=domain)
+                marker = read_marker(built.organization)
                 repo = "founder/" + (domain if style == "dotted" else domain.replace(".", "-"))
                 response = self.callback(built, [_repo(repo), _repo("founder/unrelated")])
                 self.assertEqual(self.reason(response), reasons.CONNECTED)
                 built.config.refresh_from_db()
                 connection = built.config.website_connection
-                self.assertEqual(connection.github_repo, repo)
-                self.assertEqual(connection.app_root, "")
-                self.assertEqual(connection.branch, "trunk")
-                self.assertFalse(any(blocker.get("code") in {"APPLICATION_ROOT_VERIFICATION_REQUIRED", "SETUP_BRANCH_VERIFICATION_REQUIRED"}
-                                     for blocker in connection.blockers))
-                self.prepare.assert_called_once()
-                self.assertEqual(self.prepare.call_args.kwargs["company_id"], built.company.pk)
-                self.assertTrue(read_marker(built.organization)["ownerClickRequired"])
+                self.assertEqual((connection.github_repo, connection.app_root, connection.branch, connection.blockers), (repo, "", "trunk", []))
+                self.assertEqual(self.work(built), [("connect", "queued")])
+                self.assertEqual((self.prepare.called, self.scan.called), (False, False), "nothing of the older setup begins")
+                self.assertEqual(read_marker(built.organization), marker)
 
-    def test_first_label_binds_for_two_labels_but_not_for_three(self):
-        studio = make_new_journey_org(domain="banksia.studio")
-        self.assertEqual(self.reason(self.callback(studio, [_repo("founder/banksia"), _repo("founder/other")])), reasons.CONNECTED)
-        australian = make_new_journey_org(domain="banksia.com.au")
-        self.assertEqual(self.reason(self.callback(australian, [_repo("founder/banksia"), _repo("founder/other")])),
-                         reasons.MULTIPLE_REPOS)
-        australian.config.refresh_from_db()
-        self.assertIsNone(australian.config.website_connection)
+    def test_the_first_word_of_an_address_is_enough_when_nothing_else_fits(self):
+        for domain, repo in (("banksia.studio", "founder/banksia"), ("wattle.com.au", "founder/wattle")):
+            with self.subTest(domain):
+                built = make_new_journey_org(domain=domain)
+                self.assertEqual(self.reason(self.callback(built, [_repo(repo), _repo("founder/other")])), reasons.CONNECTED)
+                built.config.refresh_from_db()
+                self.assertEqual(built.config.website_connection.github_repo, repo)
 
     def test_read_only_repository_is_never_bound_even_when_it_is_the_only_match(self):
         built = make_new_journey_org(domain="banksia.studio")
@@ -217,21 +207,13 @@ class CallbackBindingTests(TestCase):
         other = make_new_journey_org(domain="other-startup.example")
         other.config.github_repo = "founder/banksia-studio"
         other.config.save(update_fields=["github_repo"])
+        WrittenArticle.objects.create(organization=other.organization, title="How to pitch", slug="how-to-pitch", publish_status="live")
         built = make_new_journey_org(domain="banksia.studio")
         self.assertEqual(self.reason(self.callback(built, [_repo("founder/banksia-studio")])), reasons.OWNED_ELSEWHERE)
-        self.verify.assert_not_called()
         # This org never claims the other startup's repository.
         built.config.refresh_from_db()
         self.assertIsNone(built.config.github_repo)
         self.assertIsNone(built.config.website_connection)
-
-    def test_successful_bind_writes_owner_click_and_keeps_other_marker_keys(self):
-        built = make_new_journey_org(domain="banksia.studio")
-        before = read_marker(built.organization)
-        self.callback(built, [_repo("founder/banksia-studio")])
-        after = read_marker(built.organization)
-        self.assertTrue(after["ownerClickRequired"])
-        self.assertEqual({key: value for key, value in after.items() if key != "ownerClickRequired"}, before)
 
     @override_settings(MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED=False)
     def test_legacy_org_bind_writes_nothing_and_keeps_todays_behaviour_with_the_kill_switch_off(self):
@@ -267,9 +249,10 @@ class LinkedRepositoryCallbackTests(TestCase):
     github = CallbackBindingTests.github
     callback = CallbackBindingTests.callback
     reason = CallbackBindingTests.reason
+    work = CallbackBindingTests.work
 
     def linked(self, *, state="connected", name="founder/old-name"):
-        built = make_new_journey_org(domain="banksia.studio")
+        built = make_new_journey_org(domain=f"b{uuid.uuid4().hex[:6]}.studio")
         connection = WebsiteConnection.objects.create(organization=built.organization, github_repo=name,
             repository_id=4242, installation_id="77", branch="main", site_url=built.organization.domain, state=state)
         built.config.website_connection = connection
@@ -283,16 +266,18 @@ class LinkedRepositoryCallbackTests(TestCase):
     def verify_by_id(self, *, user, repo, repository_id=None):
         return {"repository_id": 4242, "github_repo": repo, "installation_id": "77", "branch": "main"}
 
-    def test_a_renamed_connected_repository_keeps_its_setup(self):
-        built, connection = self.linked()
-        generation = connection.generation
-        response = self.callback(built, [self.renamed_repo()], verify=self.verify_by_id)
-        self.assertEqual(self.reason(response), reasons.CONNECTED)
-        connection.refresh_from_db()
-        self.assertEqual((connection.github_repo, connection.generation, connection.state),
-                         ("founder/banksia-studio", generation, "connected"))
-        self.assertEqual(self.verify.call_args.kwargs["repository_id"], 4242)
-        self.prepare.assert_called_once()
+    def test_a_renamed_repository_stays_the_same_website(self):
+        for name in ("founder/old-name", "founder/banksia-studio"):
+            with self.subTest(name):
+                built, connection = self.linked(name=name)
+                response = self.callback(built, [self.renamed_repo()], verify=self.verify_by_id)
+                self.assertEqual(self.reason(response), reasons.CONNECTED)
+                connection.refresh_from_db()
+                self.assertEqual((connection.github_repo, connection.state), ("founder/banksia-studio", "connected"))
+                self.assertEqual(self.verify.call_args.kwargs["repository_id"], 4242)
+                self.assertEqual(self.work(built), [("connect", "queued")], "one from before begins the new way")
+                OrganizationContentConfig.objects.all().delete()
+                WebsiteConnection.objects.all().delete()
 
     def test_a_revoked_repository_is_reconnected(self):
         built, connection = self.linked(state="revoked")
@@ -305,16 +290,3 @@ class LinkedRepositoryCallbackTests(TestCase):
         built, _ = self.linked()
         other = {**_repo("founder/banksia-studio"), "id": 9999}
         self.assertEqual(self.reason(self.callback(built, [other], verify=self.verify_by_id)), reasons.MULTIPLE_REPOS)
-
-    def test_an_already_connected_repository_skips_the_github_round_trip(self):
-        built, connection = self.linked(name="founder/banksia-studio")
-        generation = connection.generation
-
-        def unavailable(**kwargs):
-            raise AssertionError("an already connected repository is not re-verified")
-        response = self.callback(built, [self.renamed_repo()], verify=unavailable)
-        self.assertEqual(self.reason(response), reasons.CONNECTED)
-        self.verify.assert_not_called()
-        self.prepare.assert_called_once()
-        connection.refresh_from_db()
-        self.assertEqual((connection.generation, connection.state), (generation, "connected"))

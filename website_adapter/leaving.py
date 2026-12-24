@@ -61,14 +61,14 @@ def read(organization, user, *, article: str = "") -> Dict[str, Any]:
             "now": now, "last": ways_out.last(website) if owner else None, "pollAfterMs": ways_out.ask_again_in(now)}
 
 
-def offers_removal(connection, user) -> bool:
+def offers_removal(connection) -> bool:
     """Whether the older lists of articles offer to take one off the website, and send the founder here for it. Their own
     switches stay with the older removal, so that an app that doesn't know this page offers nothing it can't do."""
-    return connection.state != connection.State.DISCONNECTED and (on_new_path(connection) or older.leaves_here(connection, user))
+    return connection.state != connection.State.DISCONNECTED and (on_new_path(connection) or older.leaves_here(connection))
 
 
 def _website(organization, user, *, locked: bool = False) -> publishing.Website:
-    website = publishing.Website(organization, locked=locked, older=older.leaves_here(publishing.connection_of(organization), user))
+    website = publishing.Website(organization, locked=locked, older=older.leaves_here(publishing.connection_of(organization)))
     if website.older:
         website.host = older.host_of(website.connection)
     return website

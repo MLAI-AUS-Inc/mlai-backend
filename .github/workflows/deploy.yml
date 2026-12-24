@@ -1458,8 +1458,8 @@ jobs:
           content_factory.tests_r3_publish_child_admission \
           content_factory.tests_r3_legacy_publication_roundtrip \
           content_factory.tests_website_connections.WebsiteReviewRegressionTests.test_reconnect_requires_reviewed_binding \
-          content_factory.tests_website_connections.WebsiteReviewRegressionTests.test_reconnecting_a_connected_website_keeps_its_setup_and_running_work \
-          content_factory.tests_website_connections.WebsiteReviewRegressionTests.test_reconnecting_a_paused_website_without_a_known_owner_starts_a_new_generation \
+          content_factory.tests_website_connections.WebsiteReviewRegressionTests.test_choosing_the_same_repository_brings_a_website_over_once \
+          content_factory.tests_website_connections.WebsiteReviewRegressionTests.test_a_paused_website_goes_on_the_new_way \
           --noinput --verbosity 2
 
     # Exercise the article chain before the expensive graph-rewind regressions,
@@ -2125,7 +2125,7 @@ jobs:
         CONTENT_FACTORY_SETUP_DELIVERY_RECONCILIATION_ENABLED: ${{ vars.CONTENT_FACTORY_SETUP_DELIVERY_RECONCILIATION_ENABLED || '' }}
         CONTENT_FACTORY_ARTICLE_DELIVERY_V1_APPLY_ENABLED: ${{ vars.CONTENT_FACTORY_ARTICLE_DELIVERY_V1_APPLY_ENABLED || '' }}
         WEBSITE_VERIFICATION_PAGE_REFRESH_ENABLED: ${{ vars.WEBSITE_VERIFICATION_PAGE_REFRESH_ENABLED || '' }}
-        WEBSITE_ADAPTER_NEW_CONNECTIONS: ${{ vars.WEBSITE_ADAPTER_NEW_CONNECTIONS || '' }}
+        WEBSITE_ADAPTER_DAILY_USD: ${{ vars.WEBSITE_ADAPTER_DAILY_USD || '' }}
         COMMUNITY_CHAT_INVITE_TOKEN_DEFAULT_TTL_HOURS: ${{ vars.COMMUNITY_CHAT_INVITE_TOKEN_DEFAULT_TTL_HOURS || '' }}
         COMMUNITY_CHAT_INVITE_TOKEN_MAX_TTL_HOURS: ${{ vars.COMMUNITY_CHAT_INVITE_TOKEN_MAX_TTL_HOURS || '' }}
         COMMUNITY_CHAT_DEVICE_AUTH_MAX_LIFETIME_SECONDS: ${{ vars.COMMUNITY_CHAT_DEVICE_AUTH_MAX_LIFETIME_SECONDS || '' }}

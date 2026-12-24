@@ -168,7 +168,7 @@ def live_since(article) -> str:
         return ""
 
 
-def writes_on_new_path(organization, user) -> bool:
+def writes_on_new_path(organization) -> bool:
     """Whether a new article for this startup is written and reviewed here rather than on the older path."""
     adapter = _adapter()
-    return adapter is not None and adapter.comes_here(connection_of(organization), user)
+    return adapter is not None and adapter.comes_here(connection_of(organization))

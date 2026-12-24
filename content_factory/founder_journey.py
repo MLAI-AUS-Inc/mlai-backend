@@ -938,8 +938,7 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
                                            user=user, now=now)
 
     if decision is None:
-        decision = _publishing_or_done(organization=organization, config=config, marker=marker, run=run,
-                                       connection=connection)
+        decision = _publishing_or_done(organization=organization, config=config, run=run, connection=connection)
 
     if decision is None and not has_website and not _one_liner(organization):
         decision = _decide("website", None, "website", next_kind="add_website")
@@ -1125,7 +1124,7 @@ def _one_liner(organization) -> str:
 def _setup_decision(*, organization, company, config, user, marker, connection, setup_run, run):
     """Rule 7: a website setup that asks the owner something."""
     from website_adapter import comes_here
-    if connection is None and setup_run is None or comes_here(connection, user):
+    if connection is None and setup_run is None or comes_here(connection):
         return None
     approval = _mapping(marker.get("setupApproval"))
     owner_click = _requires_owner_click(organization)
@@ -1361,7 +1360,7 @@ def _files_only_delivery(organization, run):
     return _decide("done", "done", "done_files", next_kind="view_draft", run_id=run.run_id)
 
 
-def _publishing_or_done(*, organization, config, marker, run, connection):
+def _publishing_or_done(*, organization, config, run, connection):
     """Rules 8 and 9: publishing while the site updates, then done."""
     from .founder_journey_contract import effective_approval_state
     if run is not None and run.status in DELIVERED_STATUSES and effective_approval_state(run) == "approved" \
@@ -1379,11 +1378,6 @@ def _publishing_or_done(*, organization, config, marker, run, connection):
             return _decide("publishing", "working", "publishing", holding="website_update", run_id=run.run_id)
         return _decide("done", "done", "done_live", next_kind="view_article", run_id=run.run_id,
                        url=_https_or_none(live.live_url))
-    approval = _mapping(marker.get("setupApproval"))
-    if approval.get("merge") == "auto" and approval.get("runId") and not cohorts.has_connected_website(organization):
-        approved_run = _setup_run(organization, approval.get("runId"))
-        if approved_run is None or approved_run.status not in SETUP_STOPPED_STATUSES:
-            return _decide("publishing", "working", "publishing", holding="website_update")
     if run is not None and run.status in DELIVERED_STATUSES:
         live = _live_article(organization, run)
         if live is not None and _https_or_none(live.live_url):

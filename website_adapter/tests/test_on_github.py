@@ -6,7 +6,7 @@ from django.core.cache import cache
 from django.test import override_settings
 from django.utils import timezone
 
-from content_factory.models import OrganizationContentConfig
+from content_factory.models import OrganizationContentConfig, WrittenArticle
 from content_factory.website_models import WebsiteConnection
 from content_factory.website_reconciliation import handle_website_github_event
 from integrations.models import GitHubInstallation
@@ -241,7 +241,10 @@ class TheList(_Founder):
         OrganizationContentConfig.objects.filter(organization=there.organization).update(website_connection=None)
         OrganizationContentConfig.objects.filter(organization=self.company.organization).update(website_connection=None)
         WebsiteConnection.objects.all().delete()
-        self.assertEqual(self.app.choose(self.github, "ada/site").status_code, 409, "one that was connected before there were connections")
+        article = WrittenArticle.objects.create(organization=there.organization, title="How to pitch", slug="how-to-pitch", publish_status="live")
+        self.assertEqual(self.app.choose(self.github, "ada/site").status_code, 409, "from before there were connections, and an article of theirs is in it")
+        article.delete()
+        self.assertEqual(self.app.choose(self.github, "ada/site").status_code, 202, "only its name is written down there")
 
     def test_only_the_owner_has_it(self):
         stranger = App(founder("bo"), self.company)

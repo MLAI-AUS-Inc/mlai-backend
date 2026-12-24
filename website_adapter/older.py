@@ -1,30 +1,29 @@
-"""A website that was connected before there was this app, when its owner leaves or takes articles off.
+"""A website that was connected before there was this app.
 
 Nobody wrote down then what MLAI changed in the code. A worker finds it in the history of the repository, starting from
-what the older tables know, and puts it on the list of changes. From then on the ways out are the same as for any other
-website. That is all that this app does with it: there is no record of it here, and the older code goes on looking after
-it. What counts as ours is content-factory's decision 2026-12-23-older-websites.
+what the older tables know, and puts it on the list of changes. From then on it is like any other website. That happens
+when its owner gets it ready here, which is one press, and when they leave or take articles off before that. Until one
+of these there is no record of it here. What counts as ours is content-factory's decision 2026-12-23-older-websites.
 """
 from __future__ import annotations
 
 from collections import Counter
 from datetime import timedelta
 import re
-from typing import Any, Collection, Dict, Iterable, List, Optional, Set, Tuple, TYPE_CHECKING
+from typing import Any, Collection, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from django.db.models import Q
 from django.utils import timezone
 
 from content_factory.models import ArticlePublishStatus, OrganizationContentConfig, WrittenArticle
-from content_factory.website_lifecycle import removal_in_progress
 from content_factory.website_models import WebsiteConnection, WebsiteConnectionOperation, WebsiteConnectionTarget, WebsiteRepositoryMutation
 from content_factory.website_removal_manifest import ACTION, archive_records
 from content_factory.website_reset import retained_placements
 
-from . import is_leaving, new_path_open, on_new_path, queue
+from . import comes_here, on_new_path, queue
 from .changes import what_is_on
-from .models import WebsiteChange, WebsiteJob
+from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 
 if TYPE_CHECKING:
     from .publishing import Website
@@ -35,26 +34,39 @@ _PULL_REQUEST = re.compile(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)")
 _TAKES_OFF = (WebsiteJob.REMOVE, WebsiteJob.DISCONNECT)
 
 
-def leaves_here(connection, user) -> bool:
-    """Whether the owner of an older website takes the ways out of this app: once new websites come here, and while one of
-    them is on its way. What began in the older code ends there."""
+def leaves_here(connection) -> bool:
+    """Whether the owner of an older website takes the ways out of this app. What began in the older code ends there."""
     if connection is None or on_new_path(connection):
         return False
-    ours = WebsiteJob.objects.filter(connection=connection, kind__in=_TAKES_OFF)
     if connection.state == WebsiteConnection.State.DISCONNECTED:
-        return ours.filter(kind=WebsiteJob.DISCONNECT, state=WebsiteJob.DONE).exists()
-    return new_path_open(user) and not removal_in_progress(connection) or ours.exclude(state__in=queue.ENDED).exists()
+        return WebsiteJob.objects.filter(connection=connection, kind=WebsiteJob.DISCONNECT, state=WebsiteJob.DONE).exists()
+    return comes_here(connection)
 
 
-def never_ready(connection) -> bool:
-    """Whether the older setup of a website never found a place for articles, and no article of ours reached it. Once it had
-    found one, that stays written down. Its owner begins here, as with a new website, unless they are about to leave."""
-    if not isinstance(connection, WebsiteConnection) or connection._state.adding or on_new_path(connection):
-        return False
-    if removal_in_progress(connection) or is_leaving(connection) or connection.targets.exists():
-        return False
-    published = (ArticlePublishStatus.MERGED, ArticlePublishStatus.LIVE)
-    return not WrittenArticle.objects.filter(organization=connection.organization_id, publish_status__in=published).exists()
+def begins_here(connection) -> bool:
+    """Whether this is a website from before this app, which its owner gets ready here with one press."""
+    there = connection is not None and connection.state in (WebsiteConnection.State.CONNECTED, WebsiteConnection.State.PAUSED)
+    return there and not on_new_path(connection) and comes_here(connection)
+
+
+def may_hold_ours(connection, rows: Sequence[WebsiteChange] = ()) -> bool:
+    """Whether something of ours may be in the code of a website from before that isn't on its list of changes (``rows``): the
+    setup once found a place for articles, which stays written down, or an article of ours reached it."""
+    if not rows and connection.targets.exists():
+        return True
+    known = {row.article_id for row in rows if row.article_id}.union(_elsewhere(connection))
+    return published([connection.organization_id]).exclude(pk__in=known).exists()
+
+
+def published(organizations):
+    """The articles of these startups that reached the code of a website the older way."""
+    return WrittenArticle.objects.filter(organization__in=organizations, publish_status__in=(ArticlePublishStatus.MERGED, ArticlePublishStatus.LIVE))
+
+
+def is_unseen(connection, facts: Mapping[str, Any], rows: Sequence[WebsiteChange]) -> bool:
+    """Whether nobody has looked yet what of ours is in the code of a website from before that begins here. Its connect job
+    does that first, and then knows who hosts it."""
+    return "host" not in facts and may_hold_ours(connection, rows)
 
 
 # --- what of ours is in their code ---------------------------------------------------------------------------------
@@ -67,11 +79,12 @@ def is_known(website: "Website") -> bool:
 
 def look(website: "Website", user) -> Optional[WebsiteJob]:
     """Have a worker look, unless one just did. Gives the job that the founder has to wait for, while nobody can say yet
-    what is there. It changes nothing in their code."""
+    what is there. It changes nothing in their code. A job that connects the website looks too, before anything else."""
     since, known = _since(website), is_known(website)
     if website.connection.state == WebsiteConnection.State.DISCONNECTED or since is not None and since < _FRESH:
         return None
-    job = next((job for job in reversed(website.jobs) if queue.LOOK_BACK in job.about and not queue.is_ending(job)), None)
+    looks = (job for job in reversed(website.jobs) if queue.LOOK_BACK in job.about or job.kind == WebsiteJob.CONNECT)
+    job = next((job for job in looks if not queue.is_ending(job)), None)
     try:
         if job is None:
             job = queue.ask(website.connection, WebsiteJob.CHECK, about=[queue.LOOK_BACK], user=user)
@@ -103,11 +116,13 @@ def host_of(connection) -> str:
 
 # --- what a worker starts from --------------------------------------------------------------------------------------
 
-def look_back(job: WebsiteJob, connection: WebsiteConnection, *, has_record: bool) -> Dict[str, Any]:
+def look_back(job: WebsiteJob, connection: WebsiteConnection, setup: Optional[WebsiteSetup], rows: Sequence[WebsiteChange]) -> Dict[str, Any]:
     """What to add to the request of a job, so that it finds what was changed before there was a list. That is for every job on
-    an older website, and for each that connects one: a setup that never finished may have been merged, and nobody wrote that
-    down. Where the older app never was, it costs one question to GitHub."""
-    return {"look_back": _what_we_know(connection)} if not has_record or job.kind == WebsiteJob.CONNECT else {}
+    an older website until one has looked, and for each that connects one: a setup that never finished may have been merged,
+    and nobody wrote that down. Where the older app never was, it costs one question to GitHub. What the founder asked for
+    before the website came here is done as they read it then."""
+    looks = setup is None or job.kind == WebsiteJob.CONNECT or job.created_at < setup.created_at or is_unseen(connection, setup.facts, rows)
+    return {"look_back": _what_we_know(connection)} if looks else {}
 
 
 def _what_we_know(connection: WebsiteConnection) -> Dict[str, Any]:
@@ -120,16 +135,20 @@ def _what_we_know(connection: WebsiteConnection) -> Dict[str, Any]:
     changed = WebsiteRepositoryMutation.objects.filter(connection__in=ever).exclude(pr_url="").values_list("pr_url", flat=True).distinct()
     pulls = [found for each in changed if (found := _pull_request(each))]
     names = {connection.github_repo.lower(), *(repository for repository, _ in pulls)}        # It may have had another name.
-    placed = retained_placements(connection.organization_id)
-    elsewhere = [each for each, there in placed.items() if there.get("repositoryId") != str(connection.repository_id)]
     articles = []
-    for article in WrittenArticle.objects.filter(organization=connection.organization_id).exclude(pk__in=elsewhere):
+    for article in WrittenArticle.objects.filter(organization=connection.organization_id).exclude(pk__in=_elsewhere(connection)):
         repository, number = _pull_request(article.pr_url or "") or ("", 0)
         if not repository or repository in names:
             articles.append({"article_id": str(article.pk), "title": article.title, "slug": article.slug, "date": _day(article),
                              "address": _address(article, connection), "pull_requests": [number] if number else []})
     return {"website": str(connection.pk), "articles_at": _articles_at(ever, [each["address"] for each in articles]), "articles": articles,
             "pull_requests": sorted({number for _, number in pulls}.union(*(each["pull_requests"] for each in articles)))}
+
+
+def _elsewhere(connection: WebsiteConnection) -> List[str]:
+    """The articles that went to another website of theirs."""
+    placed = retained_placements(connection.organization_id)
+    return [each for each, there in placed.items() if there.get("repositoryId") != str(connection.repository_id)]
 
 
 def _pull_request(link: str) -> Optional[Tuple[str, int]]:

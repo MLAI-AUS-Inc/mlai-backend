@@ -177,28 +177,25 @@ class LinkedRepositoryRebindTests(WebsiteDatabaseFixture, TestCase):
     def renamed(self, *, installation_id="45", name="example/site-renamed"):
         return {"repository_id": 123, "github_repo": name, "installation_id": installation_id, "branch": "main"}
 
-    def test_reconnecting_a_renamed_repository_keeps_setup_and_refreshes_the_name(self):
+    def test_reconnecting_a_renamed_repository_refreshes_the_name(self):
         from .website_connections import bind_website, contract_for
-        generation = self.website.generation
         self.website.blockers = [{"code": "github_access_required", "message": "x", "retryable": False}]
         self.website.save(update_fields=["blockers"])
         with patch("content_factory.website_connections.verify_repository_access", return_value=self.renamed()) as verify:
-            bind_website(self.config, user=None, repo="example/site", app_root="", branch="main",
-                         site_url=self.org.domain, reconnect=True, expected=contract_for(self.website), repository_id=123)
+            connection = bind_website(self.config, user=self.owner(), repo="example/site", app_root="", branch="main",
+                                      site_url=self.org.domain, reconnect=True, expected=contract_for(self.website), repository_id=123)
         self.assertEqual(verify.call_args.kwargs["repository_id"], 123)
         self.website.refresh_from_db()
         self.config.refresh_from_db()
-        self.assertEqual((self.website.state, self.website.generation), ("connected", generation))
+        self.assertEqual((connection.pk, self.website.state), (self.website.pk, "connected"))
         self.assertEqual((self.website.github_repo, self.config.github_repo), ("example/site-renamed",) * 2)
-        self.assertEqual(self.website.blockers, [])
-        self.assertEqual(self.config.publish_targets, [{"target_id": "native"}])
-        self.assertEqual(self.config.article_template, "# Article\nTemplate")
+        self.assertFalse([item for item in self.website.blockers if item["code"] == "github_access_required"])
 
     def test_rebinding_a_moved_repository_records_the_new_installation(self):
         from .website_connections import bind_website
         with patch("content_factory.website_connections.verify_repository_access",
                    return_value=self.renamed(installation_id="99", name="Agency/site")):
-            bind_website(self.config, user=None, repo="Agency/site", branch="main", site_url=self.org.domain)
+            bind_website(self.config, user=self.owner(), repo="Agency/site", branch="main", site_url=self.org.domain)
         self.website.refresh_from_db()
         self.config.refresh_from_db()
         self.assertEqual((self.website.installation_id, self.config.github_installation_id), ("99", "99"))
@@ -210,7 +207,7 @@ class LinkedRepositoryRebindTests(WebsiteDatabaseFixture, TestCase):
         transition_connection(self.config, action="disconnect", expected=self.binding)
         self.config.refresh_from_db()
         with patch("content_factory.website_connections.verify_repository_access", return_value=self.renamed()):
-            connection = bind_website(self.config, user=None, repo="example/site-renamed", branch="main",
+            connection = bind_website(self.config, user=self.owner(), repo="example/site-renamed", branch="main",
                                       site_url=self.org.domain)
         self.assertEqual(connection.pk, self.website.pk)
         connection.refresh_from_db()
