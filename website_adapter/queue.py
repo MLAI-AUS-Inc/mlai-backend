@@ -441,8 +441,8 @@ def _save_setup(connection_id, setup: Optional[Mapping[str, Any]]) -> None:
 def _with_its_website(job: WebsiteJob) -> Dict[str, Any]:
     connection = WebsiteConnection.objects.select_related("organization").get(pk=job.connection_id)
     setup = WebsiteSetup.objects.filter(pk=connection.pk).defer("look").first()
-    rows = WebsiteChange.objects.filter(connection=connection).order_by("number")
-    request = {**job.request, **_as_live(job, rows), **older.look_back(job, connection, has_record=setup is not None)}
+    rows = list(WebsiteChange.objects.filter(connection=connection).order_by("number"))
+    request = {**job.request, **_as_live(job, rows), **older.look_back(job, connection, setup, rows)}
     return {"id": str(job.pk), "kind": job.kind, "request": request, "saved": job.saved, "attempts": job.attempts,
             "website": about(connection, setup), "setup": _setup(setup), "author": author(job, connection),
             "changes": [list_of_changes.sent(row, contents=row.state in (WebsiteChange.WAITING, WebsiteChange.PUBLISHING)) for row in rows],

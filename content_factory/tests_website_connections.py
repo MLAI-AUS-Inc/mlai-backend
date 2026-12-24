@@ -321,6 +321,10 @@ class WebsiteSetupProjectionTests(SimpleTestCase):
 
 
 class WebsiteDatabaseFixture:
+    def owner(self):
+        from django.contrib.auth import get_user_model
+        return get_user_model().objects.create_user(email=f'{uuid.uuid4().hex}@example.test')
+
     def setUp(self):
         self.org = Organization.objects.create(domain='site.example.test', name='Synthetic')
         self.website = WebsiteConnection.objects.create(organization=self.org, github_repo='example/site',
@@ -829,7 +833,7 @@ class WebsiteLifecycleTests(WebsiteDatabaseFixture, TestCase):
     def test_repository_rebind_clears_derived_state(self, verify):
         verify.return_value = {'repository_id': 987, 'github_repo': 'other/site', 'installation_id': '99', 'branch': 'main'}
         old_id = self.website.pk
-        new = bind_website(self.config, user=None, repo='other/site', expected=self.binding)
+        new = bind_website(self.config, user=self.owner(), repo='other/site', expected=self.binding)
         self.website.refresh_from_db(); self.config.refresh_from_db()
         self.assertEqual(self.website.state, 'disconnected')
         self.assertNotEqual(new.pk, old_id)
@@ -1437,7 +1441,7 @@ class WebsiteReviewRegressionTests(WebsiteDatabaseFixture, TestCase):
     @patch('content_factory.website_connections.verify_repository_access')
     def test_archives_old_repository_seeds_under_original_connection(self, verify):
         verify.return_value = {'repository_id': 987, 'github_repo': 'other/site', 'installation_id': '99', 'branch': 'main'}
-        new = bind_website(self.config, user=None, repo='other/site', expected=self.binding)
+        new = bind_website(self.config, user=self.owner(), repo='other/site', expected=self.binding)
         self.assertTrue(WebsiteTemplateRevision.objects.filter(connection=self.website, purpose='article_template').exists())
         self.assertFalse(WebsiteTemplateRevision.objects.filter(connection=new).exists())
 
@@ -1451,57 +1455,42 @@ class WebsiteReviewRegressionTests(WebsiteDatabaseFixture, TestCase):
         self.assertEqual(self.website.state, 'disconnected')
 
     @patch('content_factory.website_connections.verify_repository_access')
-    def test_reconnecting_a_connected_website_keeps_its_setup_and_running_work(self, verify):
-        # 29 Oct 2026 audit: "Reconnect website" on a connected site bumped the
-        # generation, cancelled running work and cleared publish targets.
+    def test_choosing_the_same_repository_brings_a_website_over_once(self, verify):
+        # 29 Oct 2026 audit: every "Reconnect website" ended the work on a connected website. Now only the first one ends
+        # what the older setup had on its way.
         verify.return_value = {'repository_id': 123, 'github_repo': 'example/site', 'installation_id': '46', 'branch': 'main'}
         running = WebsiteConnectionOperation.objects.create(connection=self.website, generation=self.website.generation,
             action='setup', state='running', idempotency_key='running-setup')
-        generation = self.website.generation
-        connection = bind_website(self.config, user=None, repo='example/site', app_root=self.website.app_root,
-            branch=self.website.branch, site_url=self.website.site_url, reconnect=True, expected=self.binding)
-        self.assertEqual(connection.pk, self.website.pk)
-        self.website.refresh_from_db(); running.refresh_from_db(); self.config.refresh_from_db()
-        self.assertEqual((self.website.generation, self.website.state, self.website.installation_id), (generation, 'connected', '46'))
-        self.assertEqual(running.state, 'running')
-        self.assertEqual(self.config.publish_targets, [{'target_id': 'native'}])
-        self.assertTrue(self.config.auto_publish)
-        self.assertTrue(self.website.capabilities['publishingReady'])
+        owner, generation = self.owner(), self.website.generation
+        for time in ('the first', 'another'):
+            with self.subTest(time):
+                self.website.refresh_from_db()
+                connection = bind_website(self.config, user=owner, repo='example/site', reconnect=True, expected=contract_for(self.website))
+                self.assertEqual((connection.pk, connection.generation, connection.state, connection.installation_id),
+                    (self.website.pk, generation + 1, 'connected', '46'))
+                self.assertEqual(self.work(), [('connect', 'queued')])
+        running.refresh_from_db()
+        self.assertEqual(running.state, 'cancelled')
+
+    def work(self):
+        from website_adapter.models import WebsiteJob
+        return list(WebsiteJob.objects.filter(connection__organization=self.org).values_list('kind', 'state'))
 
     @patch('content_factory.website_connections.verify_repository_access')
-    def test_resuming_a_paused_website_keeps_its_generation(self, verify):
-        from django.contrib.auth import get_user_model
-        owner = get_user_model().objects.create_user(email='paused-owner@example.test', password='synthetic-password')
-        self.website.authorized_by = owner
-        self.website.save(update_fields=['authorized_by'])
+    def test_a_paused_website_goes_on_the_new_way(self, verify):
         verify.return_value = {'repository_id': 123, 'github_repo': 'example/site', 'installation_id': '45', 'branch': 'main'}
         transition_connection(self.config, action='pause', expected=self.binding)
         self.website.refresh_from_db()
-        paused_generation = self.website.generation
-        bind_website(self.config, user=owner, repo='example/site', app_root=self.website.app_root, branch=self.website.branch,
-            site_url=self.website.site_url, reconnect=True, expected=contract_for(self.website))
+        bind_website(self.config, user=self.owner(), repo='example/site', reconnect=True, expected=contract_for(self.website))
         self.website.refresh_from_db()
-        # B20: same repository, installation and owner resume in place.
-        self.assertEqual((self.website.state, self.website.generation), ('connected', paused_generation))
+        self.assertEqual((self.website.state, self.work()), ('connected', [('connect', 'queued')]))
 
     @patch('content_factory.website_connections.verify_repository_access')
-    def test_reconnecting_a_paused_website_without_a_known_owner_starts_a_new_generation(self, verify):
-        verify.return_value = {'repository_id': 123, 'github_repo': 'example/site', 'installation_id': '45', 'branch': 'main'}
-        transition_connection(self.config, action='pause', expected=self.binding)
-        self.website.refresh_from_db()
-        paused_generation = self.website.generation
-        bind_website(self.config, user=None, repo='example/site', app_root=self.website.app_root, branch=self.website.branch,
-            site_url=self.website.site_url, reconnect=True, expected=contract_for(self.website))
-        self.website.refresh_from_db()
-        self.assertEqual((self.website.state, self.website.generation), ('connected', paused_generation + 1))
-
-    @patch('content_factory.website_connections.verify_repository_access')
-    def test_explicit_default_branch_selection_rebinds_custom_branch(self, verify):
+    def test_choosing_the_same_repository_keeps_the_branch_of_the_website(self, verify):
         self.website.branch = 'custom'; self.website.save()
         verify.return_value = {'repository_id': 123, 'github_repo': 'example/site', 'installation_id': '45', 'branch': 'main'}
-        selected = bind_website(self.config, user=None, repo='example/site', branch='', expected=self.binding)
-        self.assertEqual(selected.branch, 'main')
-        self.assertNotEqual(selected.pk, self.website.pk)
+        selected = bind_website(self.config, user=self.owner(), repo='example/site', branch='', expected=self.binding)
+        self.assertEqual((selected.pk, selected.branch), (self.website.pk, 'custom'))
 
     def test_new_inventory_sha_invalidates_previous_publish_capability(self):
         self.website.verified_sha = SHA; self.website.save()

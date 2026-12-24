@@ -220,7 +220,7 @@ class WebsiteConnectionActionView(APIView):
             connection = getattr(config, "website_connection", None)
             if action == "disconnect":
                 operation = _disconnect(context, config, request)
-            elif action != "github-revoke" and connecting.takes_older_button(connection, request.user, action):
+            elif action != "github-revoke" and connecting.takes_older_button(connection, action):
                 operation = None
                 connecting.older_button(connection, request.user, action)
             elif reviewed_reset:
@@ -297,14 +297,7 @@ class WebsiteConnectionActionView(APIView):
                 bind_website(config, user=request.user, repo=current.github_repo, app_root=current.app_root,
                     branch=current.branch, site_url=current.site_url, reconnect=True, expected=request.data,
                     repository_id=current.repository_id)
-                from .website_prepare import start_prepare, advance_prepare
-                config.refresh_from_db()
-                # A connected website keeps its generation and saved preparation,
-                # so retry that preparation as "prepare" does instead of returning
-                # one that stalled waiting for this reconnect.
-                operation = start_prepare(config, company_id=context.company.pk, user=request.user, retry=True)
-                advance_prepare(operation.pk)
-                operation.refresh_from_db()
+                operation = None
             else:
                 operation = transition_connection(config, action=action, expected=request.data,
                     idempotency_key=key)

@@ -288,7 +288,8 @@ class DraftReadyOutboxTests(TestCase):
                     _draft(built.organization, status="awaiting_approval")
                     _sweep()
                     self.assertFalse(_rows().exists())
-                    self.assertFalse(outbox.can_notify(built.organization, built.owner))
+                    # Their next article is kept in founder_articles, and that one is announced.
+                    self.assertTrue(outbox.can_notify(built.organization, built.owner))
         self.assertEqual(self.providers.emails, [])
         self.assertEqual(self.providers.events, [])
 
@@ -327,12 +328,12 @@ class DraftReadyOutboxTests(TestCase):
         no_email = type("NoEmail", (), {"email": ""})()
         cases = (
             (FLAGS, self.org, self.owner, True),
-            (FLAG_OFF, self.org, self.owner, False),
+            (FLAG_OFF, self.org, self.owner, True),              # A new article is kept in founder_articles, for everybody.
             (V2_OFF, self.org, self.owner, False),
             ({**FLAGS, "RESEND_API_KEY": ""}, self.org, self.owner, False),
             (FLAGS, self.org, no_email, False),
             (FLAGS, self.org, None, False),
-            (FLAGS, legacy.organization, legacy.owner, False),
+            (FLAGS, legacy.organization, legacy.owner, True),
             (FLAGS, None, self.owner, False),
         )
         for flags, org, user, expected in cases:

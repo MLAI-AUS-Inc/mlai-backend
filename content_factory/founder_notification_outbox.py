@@ -100,7 +100,7 @@ def can_notify(organization, user) -> bool:
         return False
     if not str(getattr(user, "email", "") or "").strip() or recipient_checks_enabled(organization) and not verified_email(user):
         return False
-    return enabled() and cohort.is_new_journey(organization) or writes_on_new_path(organization, user)
+    return enabled() and cohort.is_new_journey(organization) or writes_on_new_path(organization)
 
 
 def event_id(organization_id, run_id, channel) -> str:

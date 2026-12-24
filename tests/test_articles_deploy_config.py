@@ -21,7 +21,7 @@ JOURNEY_VALUES = {
     "ARTICLES_READINESS_DOMAINS": "talathrive.com,fixture.example.com",
     "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS": "mlai.au,talathrive.com",
     "ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION": "2ff3ff8a-7c45-43ac-9c5d-045f5c704149",
-    "WEBSITE_ADAPTER_NEW_CONNECTIONS": "staff",
+    "WEBSITE_ADAPTER_DAILY_USD": "0",
     "MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT": "2026-11-07T09:00:00+11:00",
     "MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT": "2026-11-21T09:00:00+11:00",
     "MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS": "123, pawshare.com.au",
@@ -122,7 +122,8 @@ class ArticlesDeployConfigTests(unittest.TestCase):
                            ("COMMUNITY_CHAT_INVITE_RESOLVE_RATE", "30/fortnight"),
                            ("COMMUNITY_CHAT_INVITE_RESOLVE_RATE", "0/minute"),
                            ("COMMUNITY_CHAT_INVITE_RESOLVE_RATE", "sensitive"),
-                           ("WEBSITE_ADAPTER_NEW_CONNECTIONS", "sensitive")):
+                           ("WEBSITE_ADAPTER_DAILY_USD", "-5"),
+                           ("WEBSITE_ADAPTER_DAILY_USD", "sensitive")):
             with self.subTest(key=key, value=value[:40]), self.assertRaises(ValueError) as caught:
                 validate({key: value})
             self.assertNotIn("sensitive", str(caught.exception))

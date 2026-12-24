@@ -252,7 +252,7 @@ def request_reset(config, *, context, user, data, key):
         schedule.pause(config, previous)
         if prepared:
             # Retain old connection, placements, source revisions and provenance. Never send a teardown patch.
-            new_site = bind_verified_website(config, prepared, user=user, expected=data, check_merge_ability=False)
+            new_site = bind_verified_website(config, prepared, user=user, expected=data)
             previous_op = current.operations.get(generation=current.generation + 1, action="disconnect")
             op = WebsiteConnectionOperation(connection=new_site, generation=new_site.generation, action="reset",
                 state="rechecking", payload={"wait_for": str(previous_op.pk)}, receipt={"status": "checking"})

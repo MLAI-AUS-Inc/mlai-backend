@@ -119,12 +119,6 @@ class Choices(_OnTheirWebsite, TestCase):
         self.assertEqual((seen["ways"], seen["now"], seen["last"], seen["website"]["state"]), ([], None, None, "not_connected"))
         self.assertEqual(self.app.leave("disconnect_keep").json()["detail"], "Your website isn't connected.")
 
-    def test_a_website_on_the_older_path_has_none_of_this(self):
-        self.begin()
-        WebsiteSetup.objects.all().delete()
-        self.assertEqual(self.app.leaving()["ways"], [])
-        self.assertEqual((self.app.leave("disconnect_take_out").status_code, WebsiteJob.objects.count()), (409, 0))
-
 
 @override_settings(ROO_API_KEY=KEY)
 class Press(_OnTheirWebsite, TestCase):

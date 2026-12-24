@@ -120,6 +120,8 @@ def _of(website: "Website", thing: _Thing) -> _Shown:
 def website_first(website: "Website") -> Tuple[str, str, Button]:
     """Nothing can be published before the website is ready for it."""
     state, words, action = (website.standing[name] for name in ("state", "words", "action"))
+    if website.begins_here:
+        return state, "Get your website ready first. It is one press, and nothing on it changes before you publish.", button("Get it ready", "try_again")
     if state == NOT_CONNECTED and not action:
         return state, "Connect your website, and publish it there in one press.", button("Connect your website", "connect")
     if state == GETTING_READY:

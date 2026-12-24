@@ -13,6 +13,7 @@ from integrations.models import GitHubInstallation
 from integrations.services import github_callback_reasons as reasons
 from integrations.services import github_owner_requests as owner_requests
 from integrations.tests_github_callback_reasons import CallbackReasonTestBase
+from website_adapter.models import WebsiteJob
 
 
 FOUNDER_LOGIN = "Founder-Login"
@@ -35,9 +36,13 @@ class OwnerApprovalTests(CallbackReasonTestBase):
                   side_effect=lambda *, user, repo, **kw: {"repository_id": 4242, "github_repo": repo,
                                                            "installation_id": "555", "branch": "main"}),
             patch("content_factory.website_prepare.start_prepare", return_value=Obj(pk=1)),
-            patch("content_factory.website_prepare.advance_prepare"),
+            # What GitHub says about the repositories beside the event, and whether the founder may change them.
+            patch("website_adapter.access.list_key", return_value="synthetic-key"),
+            patch("website_adapter.access.listed", return_value=[]),
+            patch("website_adapter.access.may_change", return_value=True),
+            patch("website_adapter.back_from_github.host_config_hints", return_value={}),
         ]
-        self.verify, self.prepare, _ = [item.start() for item in patches]
+        self.verify, self.prepare, *_ = [item.start() for item in patches]
         for item in patches:
             self.addCleanup(item.stop)
 
@@ -88,7 +93,8 @@ class OwnerApprovalTests(CallbackReasonTestBase):
                                                           account_login="agency").exists())
         self.assertNotIn(owner_requests.KEY, self.new.config.article_system)
         self.assertEqual(read_marker(self.new.organization)["githubReturn"]["reason"], reasons.CONNECTED)
-        self.prepare.assert_called_once()
+        self.assertEqual(list(WebsiteJob.objects.values_list("connection", "kind", "state")), [(connection.pk, "connect", "queued")])
+        self.prepare.assert_not_called()
 
     def test_repositories_added_later_also_connects(self):
         self.request(self.new)
@@ -96,19 +102,6 @@ class OwnerApprovalTests(CallbackReasonTestBase):
                    "requester": {"login": "founder-login"},
                    "repositories_added": [{"id": 9, "full_name": "agency/banksia-studio"}]}
         self.assertEqual(handle_website_github_event("installation_repositories", payload)["owner_requests_connected"], 1)
-
-    def test_owner_grant_keeps_articles_check_separate_from_preparation(self):
-        url = f"/my-startup/onboarding?step=repository&company_id={self.new.company.pk}"
-        with patch.object(owner_requests, "login_from_code", return_value=FOUNDER_LOGIN):
-            self.callback(self.params(self.chat_state(self.new, return_url="https://chat.example" + url),
-                                      setup_action="request", installation_id=None))
-        grant = installation_created("agency/banksia-studio")
-        grant["repositories"][0]["id"] = 4242  # Same permanent ID as the authorized lookup.
-        with patch.object(reasons, "_start_inventory") as scan, patch.object(reasons, "_start_prepare") as prepare:
-            result = handle_website_github_event("installation", grant)
-        self.assertEqual(result["owner_requests_connected"], 1)
-        scan.assert_called_once()
-        prepare.assert_not_called()
 
     def test_a_legacy_founder_is_connected_too(self):
         legacy = make_named_legacy_org("mlai", domain="legacy-banksia.studio")
@@ -128,8 +121,8 @@ class OwnerApprovalTests(CallbackReasonTestBase):
             self.assertEqual(result["owner_requests_connected"], 0)
         twin.config.article_system = {}
         twin.config.save(update_fields=["article_system"])
-        with self.subTest("no repository named like the domain"):
-            result = handle_website_github_event("installation", installation_created("agency/unrelated"))
+        with self.subTest("none of several belongs to the domain"):
+            result = handle_website_github_event("installation", installation_created("agency/unrelated", "agency/other"))
             self.assertEqual(result["owner_requests_connected"], 0)
         with self.subTest("request older than the window"):
             self.request(self.new, days_ago=owner_requests.REQUEST_DAYS + 1)

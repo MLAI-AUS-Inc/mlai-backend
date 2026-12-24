@@ -8292,7 +8292,7 @@ def _restart_article_payload_from_run(*, run, context, config, actor_id):
     if article_voice:
         payload["article_voice"] = article_voice
     from founder_articles import runs as saved_articles
-    return saved_articles.again(run, payload, organization=context.organization, user=context.profile.user)
+    return saved_articles.again(run, payload, organization=context.organization)
 
 
 def _draft_recovery_blocks_restart(run):
@@ -18959,7 +18959,7 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
         command = ContentCommand(user=command.user, data=copy_ready_request(command.data))
     from founder_articles import runs as saved_articles
     from founder_articles.website import writes_on_new_path
-    saved_here = goal_operation_id is None and writes_on_new_path(context.organization, user)
+    saved_here = goal_operation_id is None and writes_on_new_path(context.organization)
     if saved_here:
         # Written without the website, then read, changed and published from the copy we keep.
         command, website_contract = ContentCommand(user=command.user, data=saved_articles.request_of(command.data)), None

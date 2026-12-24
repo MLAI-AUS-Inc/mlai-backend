@@ -10,10 +10,8 @@ the fleet norm, since all 20 repo-connected orgs have expired/absent user tokens
 generation with the misleading "Connect and verify the article repository location…" message,
 even though the platform could mint a write token for the repo right then.
 
-These tests retain App credential support while requiring current owner consent
-and native integration proof before dispatch. The setup goal repairs integration
-before the article endpoint can spend or publish; legacy scaffold labels alone
-cannot grant that authority.
+These tests retain App credential support. An article itself no longer waits for the
+website: it is written without it, kept here, and published with one press later.
 """
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -397,16 +395,8 @@ class ArticleGenerationGateEndpointTests(TestCase):
     )
     @patch("content_factory.vibe_marketing_views.github_app_credentials_configured", return_value=True)
     @patch("content_factory.vibe_marketing_views.http_client.post")
-    def test_operable_repo_without_surface_waits_for_verified_integration(self, post, _creds):
-        # The owned setup goal must establish native proof before paid generation.
-        post.return_value = _QueuedResponse(
-            {
-                "run_id": "cowork-repair-parent-1",
-                "status": "precondition_failed",
-                "repair_status": "queued",
-                "repair_run_id": "cowork-repair-scan-1",
-            }
-        )
+    def test_an_article_does_not_wait_for_the_place_an_older_setup_was_looking_for(self, post, _creds):
+        post.return_value = _QueuedResponse({"run_id": "cowork-article-1", "status": "queued"})
         self.config.github_installation_id = "144909617"
         self.config.article_system = {
             "state": "ambiguous",
@@ -427,21 +417,14 @@ class ArticleGenerationGateEndpointTests(TestCase):
         self.client.website_fixture = self.config.website_connection
         install_github_provider_fixture(self, self.config.website_connection)
 
-        # Discriminates from the credential-leg 409: the repo IS operable here, so the
-        # block is specifically the article-surface leg (a revert of the operability swap
-        # would compute github_ready False and take the github_auth_required branch instead).
-        self.assertTrue(_github_repo_operable(self.config))
-
         response = self.client.post(
             self.ARTICLE_URL,
-            {"topic": "How coworking boosts focus", "targetKeyword": "coworking focus"},
+            {"expectedCostPoints": 12, "topic": "How coworking boosts focus", "targetKeyword": "coworking focus"},
             format="json",
         )
 
-        self.assertEqual(response.status_code, 409, response.data)
-        self.assertEqual(response.data.get('reasonCode'), 'integration_required')
-        post.assert_not_called()
+        self.assertEqual(response.status_code, 202, response.data)
         self.user.points_account.refresh_from_db()
-        self.assertEqual(self.user.points_account.balance, 20)
-        self.assertFalse(ContentFactoryRun.objects.filter(organization=self.org,
-            workflow__in={'article_generation', 'direct_generate'}).exists())
+        self.assertEqual(self.user.points_account.balance, 8)
+        run = ContentFactoryRun.objects.get(organization=self.org, workflow="article_generation")
+        self.assertEqual((run.run_request["delivery_mode"], run.run_request["github_repo"]), ("content_only", ""))

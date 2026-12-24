@@ -17,6 +17,7 @@ from .website_journey import current_operation
 from .website_models import WebsiteConnectionOperation
 from .website_operations import operation_summary
 from .website_status import status_for_context
+from website_adapter.connecting import NEWER
 
 
 @override_settings(ARTICLES_WEBSITE_STATUS_V1_ENABLED=True, ARTICLES_WEBSITE_REMOVAL_ENABLED=True)
@@ -163,77 +164,33 @@ class WebsiteResetTests(LifecycleSite, TestCase):
         self.assertEqual(child.generation, op.generation)
         self.assertEqual(child.receipt["scan_run_id"], run.run_id)
 
-    def test_action_endpoint_crosses_revision_only_for_replay_of_the_same_review(self):
+    def test_an_older_app_begins_no_older_setup_with_it(self):
         from rest_framework.test import APIRequestFactory, force_authenticate
         from .website_views import WebsiteConnectionActionView
         company_id = str(self.built.company.pk)
-        def post(**changes):
-            request = APIRequestFactory().post(f"/website-connection/reset?company_id={company_id}",
-                {"company_id": company_id, **self.scope, **changes}, format="json")
-            force_authenticate(request, user=self.built.owner)
-            return WebsiteConnectionActionView.as_view()(request, action="reset")
-        with patch("content_factory.vibe_marketing_views._article_capabilities_for_context", return_value={}):
-            review = post(review_only=True)
-            self.assertEqual(review.status_code, 200, review.data)
-            self.assertFalse(self.connection.operations.filter(action="reset").exists())
-            body = {"confirmed": True, "reset_review": review.data["resetReview"]["token"]}
-            first, repeated = post(**body), post(**body)
-            self.assertEqual(first.status_code, 200, first.data)
-            self.assertEqual(repeated.status_code, 200, repeated.data)
-            self.assertEqual(first.data["operation"]["id"], repeated.data["operation"]["id"])
-            self.assertEqual(first.data["websiteStatus"]["state"], "working")
-            self.assertEqual(first.data["websiteJourney"]["resetBlocker"], "busy")
-            self.assertEqual(first.data["websiteJourney"]["operation"]["action"], "reset")
-            self.assertIsNone(first.data["websiteJourney"]["nextAction"])
-            self.assertEqual(post(confirmed=True, reset_review="different").status_code, 409)
+        for asked in ({"review_only": True}, {"confirmed": True, "reset_review": "any"}, {"destination": {"githubRepo": "banksia/new"}}):
+            with self.subTest(asked):
+                request = APIRequestFactory().post(f"/website-connection/reset?company_id={company_id}",
+                    {"company_id": company_id, **self.scope, **asked}, format="json")
+                force_authenticate(request, user=self.built.owner)
+                answer = WebsiteConnectionActionView.as_view()(request, action="reset")
+                self.assertEqual((answer.status_code, answer.data["detail"]), (409, NEWER))
+        self.assertFalse(self.connection.operations.filter(action="reset").exists())
 
-    def test_changed_website_requires_positive_selection_and_waits_for_old_work(self):
+    def test_another_website_is_refused_while_our_articles_are_in_this_one(self):
         from .website_connections import PreparedWebsiteBinding
-        from .website_removal_manifest import archived_run, capabilities, current_articles
-        self.post.source_run_id = "old-source"
-        self.post.save(update_fields=["source_run_id"])
         prepared = PreparedWebsiteBinding(metadata=self.metadata(repository_id=999, github_repo="banksia/new"),
             app_root="", branch="main", site_url=self.built.organization.domain)
         dst = {"githubRepo": "banksia/new", "branch": "main"}
         with patch.object(reset, "prepare_website_binding", return_value=prepared), \
-                patch("content_factory.website_source_sync.read_head", return_value="f" * 40) as read_head:
+                patch("content_factory.website_source_sync.read_head", return_value="f" * 40):
             offer = self.start(review_only=True, destination=dst)
-            self.assertEqual(offer["destination"]["repositoryId"], "999")
-            self.assertEqual(self.config.website_connection_id, self.connection.pk)
-            with self.assertRaises(WebsiteAuthorityError):
-                self.start(confirmed=True, reset_review=offer["token"])
-            read_head.return_value = "a" * 40
-            with self.assertRaises(WebsiteAuthorityError):
+            with self.assertRaisesMessage(WebsiteAuthorityError, "Your articles are still in banksia/website"):
                 self.start(confirmed=True, reset_review=offer["token"], destination=dst)
-            read_head.return_value = "f" * 40
-            op = self.start(confirmed=True, reset_review=offer["token"], destination=dst)
-            self.assertEqual(self.start(confirmed=True, reset_review=offer["token"], destination=dst).pk, op.pk)
-        self.assertNotEqual(op.connection_id, self.connection.pk)
-        self.assertEqual(op.connection.repository_id, 999)
-        self.assertEqual(op.payload["source"]["repository_id"], 777)
-        self.assertTrue(self.connection.targets.filter(generation=self.connection.generation).exists())
-        self.assertTrue(self.connection.operations.filter(action="disconnect", pk=op.payload["wait_for"]).exists())
-        self.assertEqual(reset._check(op)[1]["status"], "waiting_for_previous_site")
-        self.post.refresh_from_db()
-        self.assertEqual(self.post.content_path, "blog/kept.md")
         self.config.refresh_from_db()
         self.connection.refresh_from_db()
-        self.assertEqual(self.connection.state, "disconnected")
-        with self.assertRaises(WebsiteAuthorityError):
-            validate_authority(self.connection, self.scope, action="publish")
-        with self.assertRaises(WebsiteAuthorityError):
-            validate_authority(op.connection, contract_for(op.connection), action="publish")
-        self.assertFalse(op.connection.targets.exists())
-        self.assertFalse(self.config.auto_publish or self.config.daily_discovery_enabled)
-        retained = reset.retained_placements(self.config.organization_id)
-        self.assertEqual(set(retained), {str(self.post.pk)})
-        self.assertEqual(retained[str(self.post.pk)]["connectionId"], str(self.connection.pk))
-        self.assertTrue(archived_run(self.config.organization_id, "old-source"))
-        self.assertEqual(list(current_articles(self.config.organization).values_list("pk", flat=True)), [self.draft.pk])
-        summary = capabilities(self.config)
-        self.assertEqual((summary["previousPublishedCount"], summary["publishedCount"]), (1, 0))
-        self.assertEqual(summary["previousSite"]["githubRepo"], self.connection.github_repo)
-        self.assertNotIn("installationId", summary["previousSite"])
+        self.assertEqual((self.config.website_connection_id, self.connection.state), (self.connection.pk, "connected"))
+        self.assertTrue(self.config.daily_discovery_enabled, "nothing was paused for it either")
 
     def test_reconcile_then_dispatch_once_and_stop_if_owner_withdraws(self):
         from .website_reconciliation import process_website_connection_operations

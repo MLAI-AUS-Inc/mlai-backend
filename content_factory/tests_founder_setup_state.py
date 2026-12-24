@@ -143,7 +143,7 @@ def _connect(organization, *, state="connected", repo="example/site", verified=F
     return connection
 
 
-GITHUB_SHAPES = ("none", "revoked", "no_repository", "connected", "verified")
+GITHUB_SHAPES = ("none", "revoked", "no_repository", "connected", "verified", "ready")
 
 
 def _shape(organization, github):
@@ -153,8 +153,11 @@ def _shape(organization, github):
         _connect(organization, repo="")
     elif github == "connected":
         _connect(organization)
-    elif github == "verified":
+    elif github == "verified":                  # Set up the older way.
         _connect(organization, verified=True)
+    elif github == "ready":
+        from website_adapter.models import WebsiteSetup
+        WebsiteSetup.objects.create(connection=_connect(organization), method_version=1)
 
 
 @override_settings(**ALL_P1_FLAGS_ON)
@@ -199,9 +202,9 @@ class SetupStateBothCohortsTests(TestCase):
                 self.assertEqual(state["steps"][2]["state"], "done" if authors else "todo")
                 if expected_github:
                     self.assertEqual((state["current"], state["ask"]["id"]), ("github", expected_github))
-                elif github == "verified":
+                elif github == "ready":
                     self.assertEqual((state["current"], state["ask"]), (setup.COMPLETE, None))
-                else:
+                else:                           # One press gets it ready, also where the older setup had found a place.
                     self.assertEqual((state["current"], state["ask"]["id"]), ("articles_page", "set_up_articles_page"))
                 # The same facts give the same state whatever the cohort.
                 self.assertEqual(state, setup.setup_state(built.organization, company=built.company, user=built.owner))
@@ -234,61 +237,19 @@ class SetupStateBothCohortsTests(TestCase):
                          {key: value for key, value in journeys.legacy_payload(legacy.company.pk).items()
                           if key != "etag"})
 
-    def test_a_setup_pull_request_waiting_on_github_is_the_one_ask(self):
-        built = self.build("legacy", "connected", True, True)
+    def test_whatever_an_older_setup_left_behind_one_press_gets_it_ready(self):
         from workflow_runs.models import ContentFactoryRun
-        run = ContentFactoryRun.objects.create(
-            run_id=f"setup-{uuid4().hex[:10]}", workflow="article_system_setup", domain=built.organization.domain,
-            organization=built.organization, status="blocked",
-            result={"failure_class": "needs_user", "user_action": {"id": "merge_pr"},
-                    "pr_url": "https://github.com/example/site/pull/9"})
-        with patch("content_factory.founder_journey.registry_action_id", return_value="merge_pr"):
-            state = self.journey(built, include_setup=True)["setup"]
-        self.assertEqual((state["current"], state["ask"]["id"], state["ask"]["url"]),
-                         ("articles_page", "approve_on_github", "https://github.com/example/site/pull/9"))
-        run.status = "running"
-        run.result = {}
-        run.save(update_fields=["status", "result"])
-        state = self.journey(built, include_setup=True)["setup"]
-        self.assertEqual((state["current"], state["state"], state["ask"]), ("articles_page", "working", None))
-        run.status = "failed"
-        run.result = {"error_code": "SOMETHING_OURS", "failure_class": "transient"}
-        run.save(update_fields=["status", "result"])
-        state = self.journey(built, include_setup=True)["setup"]
-        self.assertEqual((state["current"], state["state"], state["ask"]), ("articles_page", "fixing", None))
-
-    def test_a_setup_stopped_by_a_website_action_starts_again_and_is_not_ours_to_fix(self):
         built = self.build("legacy", "connected", True, True)
-        from workflow_runs.models import ContentFactoryRun
-        connection = journeys._connection(built.organization)
-        run = ContentFactoryRun.objects.create(
-            run_id=f"setup-{uuid4().hex[:10]}", workflow="article_system_setup", domain=built.organization.domain,
-            organization=built.organization, status="cancelled", error="Website connection changed.",
-            result={"cancellation_reason": "system_stop", "cancelled_by": "system", "cancellation_transition": "reset"})
-        expected = ("articles_page", "your_turn", "set_up_articles_page")
-
-        def current():
-            state = self.journey(built, include_setup=True)["setup"]
-            return state["current"], state["state"], (state["ask"] or {}).get("id")
-
-        # Clear saved setup (reset) cancelled it.
-        self.assertEqual(current(), expected)
-        # The owner pressed Stop on the website operation.
-        run.error, run.result = "Website operation cancelled.", {}
-        run.save(update_fields=["error", "result"])
-        self.assertEqual(current(), expected)
-        # A staff cancel stays ours to fix.
-        run.error = "Website connection changed."
-        run.result = {"cancellation_reason": "system_stop", "cancelled_by": "staff", "cancellation_transition": "reset"}
-        run.save(update_fields=["error", "result"])
-        self.assertEqual(current(), ("articles_page", "fixing", None))
-        # A setup that had already failed before a reset bumped the generation.
-        run.status, run.error, run.result = "failed", "", {"error_code": "SOMETHING_OURS"}
-        run.run_request = {"website_connection_id": str(connection.pk), "connection_generation": connection.generation}
-        run.save(update_fields=["status", "error", "result", "run_request"])
-        self.assertEqual(current(), ("articles_page", "fixing", None))
-        type(connection).objects.filter(pk=connection.pk).update(generation=connection.generation + 1)
-        self.assertEqual(current(), expected)
+        run = ContentFactoryRun.objects.create(run_id=f"setup-{uuid4().hex[:10]}", workflow="article_system_setup",
+                                               domain=built.organization.domain, organization=built.organization)
+        waiting = {"failure_class": "needs_user", "user_action": {"id": "merge_pr"}, "pr_url": "https://github.com/example/site/pull/9"}
+        for status, result in (("running", {}), ("blocked", waiting), ("failed", {"error_code": "SOMETHING_OURS"}),
+                               ("cancelled", {"cancellation_reason": "system_stop", "cancelled_by": "staff"})):
+            with self.subTest(status=status):
+                ContentFactoryRun.objects.filter(pk=run.pk).update(status=status, result=result)
+                state = self.journey(built, include_setup=True)["setup"]
+                self.assertEqual((state["current"], state["state"], state["ask"]["id"]),
+                                 ("articles_page", "your_turn", "set_up_articles_page"))
 
 
 @override_settings(**ALL_P1_FLAGS_ON)

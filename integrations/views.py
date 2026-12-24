@@ -763,10 +763,6 @@ def github_callback(request):
         )
 
     retried = False
-    # A legacy Chat return may bind the domain's repository only for an
-    # organisation with no repository setup yet; set below, before this
-    # callback stores a repository.
-    legacy_auto_bind_allowed = False
     if is_org_oauth:
         # ====== ORG-LEVEL OAUTH ======
         # Store credentials in OrganizationContentConfig for the domain
@@ -809,8 +805,6 @@ def github_callback(request):
             ))
 
         previous_repo = str(config.github_repo or "").strip()
-        if flow is not None and not flow.new_journey:
-            legacy_auto_bind_allowed = not github_callback_reasons.has_repository_setup(config)
         if not selected_repo and len(repo_names) > 1 and previous_repo:
             selected_repo = next(
                 (repo_name for repo_name in repo_names if repo_name.casefold() == previous_repo.casefold()),
@@ -831,9 +825,9 @@ def github_callback(request):
             if not previous_repo:
                 config.github_installation_id = installation_id
         elif not config.website_connection_id:
-            # A new-journey Chat flow saves a repository only through its bind
-            # below (push access, the domain match, the ownership check).
-            config.github_repo = repo_to_store if repo_to_store and (flow is None or not flow.new_journey) else None
+            # A Chat flow saves a repository only through its bind below
+            # (push access, which one is theirs, the ownership check).
+            config.github_repo = repo_to_store if flow is None else None
             config.github_installation_id = installation_id
         config.github_scopes = []
         if flow and flow.inventory_only:
@@ -948,43 +942,17 @@ def github_callback(request):
             except Exception as e:
                 logger.error(f"Failed to auto-retry job {job_id}: {e}")
 
-    if flow is not None and is_org_oauth and chat_company is not None:
-        import website_adapter
-        if website_adapter.comes_here(config.website_connection, chat_user):
-            from website_adapter.back_from_github import came_back
-            try:
-                if repos_data.get("total_count", len(repos)) != len(repos):
-                    repos = github_callback_reasons.installation_inventory(access_token, installation_id)
-                reason = came_back(config, chat_user, repos, installation_id)
-            except Exception:
-                logger.exception("website_not_connected organization=%s", org.pk)
-                reason = github_callback_reasons.UNAVAILABLE
-            return flow.redirect(reason)
-    if flow and flow.inventory_only and is_org_oauth and chat_company is not None:
-        if repos_data.get("total_count", len(repos)) != len(repos):
-            # A second matching website may be on an unseen installation page.
-            return flow.redirect(github_callback_reasons.MULTIPLE_REPOS)
-        return flow.redirect(github_callback_reasons.bind_inventory_repository(
-            config=config, user=chat_user, company=chat_company, repositories=repos,
-            installation_id=installation_id, owner_click=flow.new_journey))
-    if flow is not None and not flow.new_journey and is_org_oauth and chat_company is not None \
-            and legacy_auto_bind_allowed:
-        # A legacy Chat flow with no repository setup yet binds and starts
-        # setup when exactly one repository is named like the domain;
-        # otherwise (and for an organisation that already has a repository,
-        # templates or components) the return below, as before.
-        bound = github_callback_reasons.bind_legacy_domain_repository(
-            config=config, user=chat_user, company=chat_company,
-            repositories=repos, installation_id=installation_id)
-        if bound:
-            selected_repo = bound
-    elif flow is not None and flow.new_journey:
-        # New-journey Chat flows bind the domain's repository and start setup.
-        reason = github_callback_reasons.NO_WEBSITE
-        if is_org_oauth and chat_company is not None:
-            reason = github_callback_reasons.bind_new_journey_repository(
-                config=config, user=chat_user, company=chat_company,
-                repositories=repos, installation_id=installation_id)
+    if flow is not None:
+        # Always for a startup (begin_callback). Which repository is theirs, and the work on it.
+        from website_adapter.back_from_github import came_back
+        try:
+            if repos_data.get("total_count", len(repos)) != len(repos):
+                # Another website of theirs may be on a page we haven't read.
+                repos = github_callback_reasons.installation_inventory(access_token, installation_id)
+            reason = came_back(config, chat_user, repos, installation_id)
+        except Exception:
+            logger.exception("website_not_connected organization=%s", org.pk)
+            reason = github_callback_reasons.UNAVAILABLE
         return flow.redirect(reason)
 
     # Send the user back to the mlai.au page they started from. The origin URL

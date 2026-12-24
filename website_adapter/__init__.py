@@ -7,10 +7,6 @@ from __future__ import annotations
 
 from typing import Any, Dict, Mapping
 
-#: While this app is open to our staff only, the founders in this group of users come here too. Our staff puts them there, in
-#: the admin's list of users.
-INVITED = "New website path"
-
 
 # --- which websites are ours ---------------------------------------------------------------------------------------
 
@@ -25,35 +21,18 @@ def on_new_path(connection) -> bool:
     return WebsiteSetup.objects.filter(connection=connection).exists()
 
 
-def new_path_open(user) -> bool:
-    """Whether a website that ``user`` connects now comes to this app."""
-    from django.conf import settings
+def comes_here(connection) -> bool:
+    """Whether what a founder does about their website is for this app. ``connection`` is the one their startup has, or None.
+    It is, whoever they are, and a website from before this app begins here with their next press. Only while the older code
+    takes articles off it, that goes to its end there."""
+    from content_factory.website_lifecycle import removal_in_progress
+    from content_factory.website_models import WebsiteConnection
 
-    who = settings.WEBSITE_ADAPTER_NEW_CONNECTIONS
-    return who == "on" or who == "staff" and (bool(getattr(user, "is_staff", False)) or _invited(user))
-
-
-def _invited(user) -> bool:
-    groups = getattr(user, "groups", None)              # Nobody may be signed in.
-    return groups is not None and groups.filter(name=INVITED).exists()
-
-
-def invite(users, *, come: bool = True) -> None:
-    """Our staff lets these founders come here, or no longer. A website that is looked after here already stays."""
-    from django.contrib.auth.models import Group
-
-    group, _ = Group.objects.get_or_create(name=INVITED)
-    (group.user_set.add if come else group.user_set.remove)(*users)
-
-
-def comes_here(connection, user) -> bool:
-    """Whether what ``user`` does to connect a startup's website is for this app. ``connection`` is the one it has, or None.
-    One from before comes here too when its setup never got ready: the older code has nothing there to look after."""
-    from .older import never_ready
-
-    if on_new_path(connection):
+    if connection is None:
         return True
-    return new_path_open(user) and (connection is None or connection.state == "disconnected" or never_ready(connection))
+    if not isinstance(connection, WebsiteConnection) or connection._state.adding:       # Not in the database yet.
+        return False
+    return on_new_path(connection) or not removal_in_progress(connection)
 
 
 def is_leaving(connection) -> bool:
@@ -71,9 +50,9 @@ def is_leaving(connection) -> bool:
 def leave_alone(connection) -> None:
     """Older code calls this before it changes anything. It ends there when this app looks after the website."""
     if on_new_path(connection):
-        from .connecting import CantConnect
+        from .connecting import NEWER, CantConnect
 
-        raise CantConnect("MLAI looks after this website in a newer way now. Update your app to see it.")
+        raise CantConnect(NEWER)
 
 
 # --- what others ask and tell --------------------------------------------------------------------------------------

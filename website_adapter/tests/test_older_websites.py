@@ -91,7 +91,7 @@ class _Older(TestCase):
         return WebsiteConnection.objects.get(pk=self.website.pk)
 
 
-@override_settings(ROO_API_KEY=KEY, WEBSITE_ADAPTER_NEW_CONNECTIONS="on")
+@override_settings(ROO_API_KEY=KEY)
 class Looking(_Older):
     """Before anybody can say how many pages would stop working."""
 
@@ -162,21 +162,10 @@ class Looking(_Older):
             self.assertIn("look_back", self.worker.claim()["request"])
             self.assertIsNone(self.worker.claim())
 
-    def test_only_for_whom_it_is_open(self):
-        for who, here in (("off", False), ("staff", False), ("on", True)):
-            with self.subTest(who), override_settings(WEBSITE_ADAPTER_NEW_CONNECTIONS=who):
-                self.assertEqual((self.app.leaving()["here"], WebsiteJob.objects.exists()), (here, here))
-        self.looked()
-        self.app.leave("remove_all")
-        with override_settings(WEBSITE_ADAPTER_NEW_CONNECTIONS="off"):
-            self.assertEqual((self.app.leaving()["here"], self.app.leaving()["now"]["does"]), (True, "remove_all"), "one that is on its way is seen to its end")
-            self.turn("done", changes=[self.gone(11, 12)], result=self.told(self.pitch, self.hire))
-            seen = self.app.leaving()
-            self.assertEqual((seen["here"], seen["ways"], self.app.leave("disconnect_keep", pages=0).status_code), (False, [], 409))
-
     def test_what_began_in_the_older_code_ends_there(self):
         removal = WebsiteConnectionOperation.objects.create(connection=self.website, generation=1, idempotency_key="removal", action="remove-articles", state="awaiting_merge")
-        self.assertFalse(self.app.leaving()["here"])
+        seen = self.app.leaving()
+        self.assertEqual((seen["here"], seen["ways"], self.app.leave("disconnect_take_out").status_code, WebsiteJob.objects.count()), (False, [], 409, 0))
         removal.delete()
         self.assertTrue(self.app.leaving()["here"])
         self.turn("done", result={"looked_at": "tip", "added": 0})
@@ -204,7 +193,7 @@ class Looking(_Older):
                 self.worker.finish(job, "cancelled")
 
 
-@override_settings(ROO_API_KEY=KEY, WEBSITE_ADAPTER_NEW_CONNECTIONS="on")
+@override_settings(ROO_API_KEY=KEY)
 class WaysOut(_Older):
     """The four presses."""
 
@@ -332,7 +321,7 @@ class WaysOut(_Older):
         self.assertEqual((note["title"], note["items"][0]["link"]), ("Good to know", delete))
 
 
-@override_settings(ROO_API_KEY=KEY, WEBSITE_ADAPTER_NEW_CONNECTIONS="on")
+@override_settings(ROO_API_KEY=KEY)
 class BesideTheOlderCode(_Older):
     """The older code looks after the website until the very end."""
 
@@ -365,12 +354,10 @@ class BesideTheOlderCode(_Older):
             return journey["leavesHere"], journey["removalEnabled"]
 
         self.assertEqual(offered(), (True, False), "apart from the switch of the older removal")
-        with override_settings(WEBSITE_ADAPTER_NEW_CONNECTIONS="off"):
-            self.assertEqual(offered(), (False, False))
-            WebsiteSetup.objects.create(connection=self.website)
-            self.assertEqual(offered(), (True, False), "one that this app looks after")
-            transition_connection(OrganizationContentConfig.objects.get(), action="disconnect", expected=contract_for(self.website))
-            self.assertEqual(offered(), (False, False), "nothing comes off a website that isn't connected")
+        WebsiteSetup.objects.create(connection=self.website)
+        self.assertEqual(offered(), (True, False), "one that this app looks after")
+        transition_connection(OrganizationContentConfig.objects.get(), action="disconnect", expected=contract_for(self.website))
+        self.assertEqual(offered(), (False, False), "nothing comes off a website that isn't connected")
 
     def test_another_end_of_the_connection_ends_this_too(self):
         self.looked()

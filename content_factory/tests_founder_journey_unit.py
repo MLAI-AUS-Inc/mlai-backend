@@ -21,7 +21,6 @@ from workflow_runs.models import ContentFactoryRun
 from . import first_article_entitlement as first_article
 from . import founder_journey as journeys
 from . import founder_notification_outbox as outbox
-from . import website_setup_owner_approval as owner_approval
 from . import vibe_marketing_views as views
 from .founder_journey_testing import ALL_P1_FLAGS_ON, make_named_legacy_org, make_new_journey_org
 from .models import ArticlePublishStatus, WrittenArticle
@@ -115,6 +114,21 @@ class JourneyFixture:
             self.built.config.save(update_fields=["website_connection", "updated_at"])
         return connection
 
+    def manual_setup(self):
+        """An owner-approved setup run ("Let me review it on GitHub") whose pull request opened on SHA a."""
+        url = "https://github.com/example/site/pull/9"
+        run = make_run(self.org, workflow="article_system_setup", status="completed", step="create_pull_request",
+                       approval_state="approved", request={"github_repo": "example/site", "expected_source_sha": "a" * 40},
+                       result={"status": "pr_created", "merge_status": "not_merged", "pr_url": url, "pr_number": 9,
+                               "article_system_setup": {"status": "pr_created", "merge_status": "not_merged",
+                                                        "pr_url": url, "pr_number": 9}})
+        strategy = dict(self.built.config.pillar_strategy)
+        strategy["founder_journey"] = {**strategy["founder_journey"],
+                                       "setupApproval": {"runId": run.run_id, "merge": "manual"}}
+        self.built.config.pillar_strategy = strategy
+        self.built.config.save(update_fields=["pillar_strategy", "updated_at"])
+        return run, url
+
 
 class ContractFixtureTests(JourneyFixture, TestCase):
     """The 14 fixtures of IF-P1-03."""
@@ -149,37 +163,31 @@ class ContractFixtureTests(JourneyFixture, TestCase):
         self.assertStep(body, "first_article", None, next_kind="write_first_article")
         self.assertEqual(body["website"]["publishAutomatically"], "in_progress")
 
-    def test_05_setup_needing_the_owner_click(self):
-        run = self.setup_run("awaiting_approval")
-        # The real be-github-b module: every new-journey startup needs the owner click.
-        self.assertTrue(owner_approval.requires_owner_click(self.org))
-        body = self.journey()
-        self.assertStep(body, "setup", "your_turn", ask="approve_setup")
-        self.assertEqual((body["headline"], body["body"], body["action"]["label"], body["runId"]),
-                         ("Your blog page is ready", "Take a look, then add it to your website.", "Take a look",
-                          run.run_id))
+    def test_05_an_older_setup_asks_nothing_whatever_it_waits_for(self):
+        """One press on the website's own page starts it afresh, so Home goes on with the article."""
+        self.connection(verified=False)
+        pull = "https://github.com/example/site/pull/7"
+        needs = lambda ask: {"failure_class": "needs_user", "pr_html_url": pull, "failure": {"action": {"id": ask}}}  # noqa: E731
+        for name, (status, result) in {"its owner's yes": ("awaiting_approval", {}),
+                                       "access on GitHub": ("blocked", needs("review_github_permissions")),
+                                       "a merge on GitHub": ("blocked", needs("merge_pr"))}.items():
+            with self.subTest(name):
+                self.setup_run(status, result=result)
+                self.assertStep(self.journey(), "first_article", None, next_kind="write_first_article")
+        with self.subTest("the page to use"):
+            self.website_facts = {**NO_WEBSITE_FACTS, "operation": {
+                "state": "needs_user", "failureClass": "needs_user", "actionId": "choose_articles_page", "url": None, "pagePolicy": "pick"}}
+            self.assertStep(self.journey(), "first_article", None, next_kind="write_first_article")
+        with self.subTest("a pull request that its owner reviews on GitHub"):
+            run, _url = self.manual_setup()
+            self.website_facts = {**NO_WEBSITE_FACTS, "sourceSha": "a" * 40, "setupPullRequest": {"runId": run.run_id, "prUrl": pull}}
+            self.assertStep(self.journey(), "first_article", None, next_kind="write_first_article")
 
     def test_06_unsupported_runtime(self):
         self.connection(state=WebsiteConnection.State.DISCONNECTED, verified=False)
         self.website_facts = {**NO_WEBSITE_FACTS, "operation": {"state": "failed", "failureClass": "unsupported",
                                                                 "actionId": None, "url": None}}
         self.assertStep(self.journey(), "first_article", None, next_kind="write_first_article")
-
-    def test_06b_page_choice_under_pick_consent_is_asked_on_home(self):
-        # Plan A9 follow-up: the founder's consent says they choose the page, so
-        # Home shows the ask instead of retiring it as Working on it.
-        self.connection(verified=False)
-        operation = {"state": "needs_user", "failureClass": "needs_user", "actionId": "choose_articles_page",
-                     "url": None, "pagePolicy": "pick"}
-        self.website_facts = {**NO_WEBSITE_FACTS, "operation": operation}
-        body = self.journey()
-        self.assertStep(body, "setup", "your_turn", ask="choose_articles_page")
-        self.assertEqual((body["headline"], body["action"]["label"]), ("Choose your articles page", "Choose a page"))
-        for policy in (None, "auto", "explicit"):
-            with self.subTest(policy=policy):
-                self.website_facts = {**NO_WEBSITE_FACTS, "operation": {**operation, "pagePolicy": policy}}
-                body = self.journey()
-                self.assertNotEqual((body["action"] or {}).get("id"), "choose_articles_page")
 
     def test_07_verified_site_without_an_article_keeps_the_free_first_article(self):
         self.connection()
@@ -362,74 +370,6 @@ class ExtraCaseTests(JourneyFixture, TestCase):
         body = self.journey()
         self.assertStep(body, "writing", "your_turn", ask="buy_points")
         self.assertEqual(body["action"]["label"], "Get 10 more points")
-
-    def test_authorize_github(self):
-        self.setup_run("blocked", result={"failure_class": "needs_user",
-                                          "failure": {"action": {"id": "review_github_permissions"}}})
-        body = self.journey()
-        self.assertStep(body, "setup", "your_turn", ask="authorize_github")
-        self.assertEqual((body["headline"], body["action"]["label"]),
-                         ("We need permission to read your website on GitHub", "Give access on GitHub"))
-
-    def test_approve_on_github_carries_the_pull_request_url(self):
-        url = "https://github.com/example/site/pull/7"
-        self.setup_run("blocked", result={"failure_class": "needs_user", "pr_html_url": url,
-                                          "failure": {"action": {"id": "merge_pr"}}})
-        body = self.journey()
-        self.assertStep(body, "setup", "your_turn", ask="approve_on_github")
-        self.assertEqual((body["action"]["url"], body["action"]["label"], body["body"]),
-                         (url, "Open on GitHub", "Approve it on GitHub when you're ready."))
-
-    def manual_setup(self, *, merge_status="not_merged", status="pr_created"):
-        """An owner-approved setup run ("Let me review it on GitHub") whose pull request opened on SHA a."""
-        url = "https://github.com/example/site/pull/9"
-        run = make_run(self.org, workflow="article_system_setup", status="completed", step="create_pull_request",
-                       approval_state="approved", request={"github_repo": "example/site", "expected_source_sha": "a" * 40},
-                       result={"status": status, "merge_status": merge_status, "pr_url": url, "pr_number": 9,
-                               "article_system_setup": {"status": status, "merge_status": merge_status,
-                                                        "pr_url": url, "pr_number": 9}})
-        strategy = dict(self.built.config.pillar_strategy)
-        strategy["founder_journey"] = {**strategy["founder_journey"],
-                                       "setupApproval": {"runId": run.run_id, "merge": "manual"}}
-        self.built.config.pillar_strategy = strategy
-        self.built.config.save(update_fields=["pillar_strategy", "updated_at"])
-        return run, url
-
-    def test_manual_setup_approval_shows_the_open_pull_request(self):
-        _run, url = self.manual_setup()
-        body = self.journey()
-        self.assertStep(body, "setup", "your_turn", ask="approve_on_github")
-        self.assertEqual(body["action"]["url"], url)
-
-    def test_manual_setup_ask_ends_once_the_pull_request_is_no_longer_open(self):
-        """Merged, recorded closed, or still open but every other stop: no stale approve_on_github."""
-        for merge_status, status in (("merged", "pr_created"), ("pr_closed", "pr_closed")):
-            with self.subTest(merge_status=merge_status):
-                self.manual_setup(merge_status=merge_status, status=status)
-                self.assertNotEqual((self.journey()["action"] or {}).get("id"), "approve_on_github")
-
-    def test_manual_setup_ask_ends_when_the_branch_moved_on(self):
-        """A moved base (a stale PR, or the owner merged it with other changes) is the website journey's to scan."""
-        _run, url = self.manual_setup()
-        self.connection(verified=False)
-        self.website_facts = {**NO_WEBSITE_FACTS, "sourceSha": "a" * 40}
-        self.assertEqual(self.journey()["action"]["url"], url)
-        self.website_facts = {**NO_WEBSITE_FACTS, "sourceSha": "c" * 40}
-        self.assertNotEqual((self.journey()["action"] or {}).get("id"), "approve_on_github")
-
-    def test_manual_setup_follows_the_website_journeys_open_pull_request(self):
-        run, _url = self.manual_setup()
-        self.connection(verified=False)
-        other = "https://github.com/example/site/pull/10"
-        self.website_facts = {**NO_WEBSITE_FACTS, "setupPullRequest": {"runId": run.run_id, "prUrl": other}}
-        self.assertEqual(self.journey()["action"]["url"], other)
-        self.website_facts = {**NO_WEBSITE_FACTS, "setupPullRequest": {"runId": "another-setup", "prUrl": other}}
-        self.assertNotEqual((self.journey()["action"] or {}).get("id"), "approve_on_github")
-
-    def test_manual_setup_ask_ends_once_the_website_is_verified(self):
-        self.manual_setup()
-        self.connection()
-        self.assertNotEqual((self.journey()["action"] or {}).get("id"), "approve_on_github")
 
     def test_daily_cap_is_busy_today(self):
         with override_settings(ARTICLES_FREE_FIRST_ARTICLE_DAILY_CAP=1):
@@ -670,11 +610,10 @@ class EmailClauseTests(JourneyFixture, TestCase):
             body = self.journey()
         self.assertNotIn(journeys.EMAIL_CLAUSE, body["body"])
 
-    def test_the_real_outbox_says_no_without_a_sender_or_with_its_flag_off(self):
-        """be-draft's ``can_notify``: no Resend key, or the outbox flag off, means no email clause."""
+    def test_the_real_outbox_says_no_without_a_sender(self):
+        """be-draft's ``can_notify``: no Resend key means no email clause."""
         make_run(self.org, status="running", step="write_article")
         for label, flags in (("no sender", {"RESEND_API_KEY": ""}),
-                             ("flag off", {"RESEND_API_KEY": "re_test", "ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED": False}),
                              ("v2 off", {"RESEND_API_KEY": "re_test", "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED": False})):
             with self.subTest(label), override_settings(**flags):
                 self.assertFalse(outbox.can_notify(self.org, self.owner))
@@ -704,28 +643,6 @@ class EmailClauseTests(JourneyFixture, TestCase):
         retrying = self.journey()
         self.assertEqual(retrying["stage"], "writing")
         self.assertNotIn(journeys.EMAIL_CLAUSE, retrying["body"] or "")
-
-    def test_the_real_owner_approval_moves_the_setup_past_the_owner_click(self):
-        """be-github-b's receipt for this exact run ends the approve_setup ask."""
-        self.connection(verified=False)
-        run = self.setup_run("awaiting_approval")
-        self.assertStep(self.journey(), "setup", "your_turn", ask="approve_setup")
-        # A receipt for another run still asks.
-        owner_approval.on_owner_setup_approve(organization=self.org, user=self.owner,
-                                              run=SimpleNamespace(run_id="another-run"), data={})
-        self.assertStep(self.journey(), "setup", "your_turn", ask="approve_setup")
-        self.assertEqual(owner_approval.on_owner_setup_approve(organization=self.org, user=self.owner, run=run, data={}),
-                         {"merge": "auto"})
-        body = self.journey()
-        self.assertStep(body, "publishing", "working")
-        self.assertEqual((body["holdingReason"], body["website"]["publishAutomatically"]),
-                         ("website_update", "in_progress"))
-
-    def test_the_real_owner_approval_check_failing_keeps_the_registry_mapping(self):
-        self.setup_run("awaiting_approval")
-        with patch.object(owner_approval, "requires_owner_click", side_effect=RuntimeError("boom")):
-            body = self.journey()
-        self.assertStep(body, "first_article", None, next_kind="write_first_article")
 
 
 @override_settings(**FLAGS)

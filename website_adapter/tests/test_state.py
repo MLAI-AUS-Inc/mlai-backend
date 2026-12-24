@@ -6,6 +6,7 @@ from django.test import TestCase, override_settings
 
 import website_adapter
 from content_factory.models import ContentFactoryCallbackEvent, OrganizationContentConfig
+from content_factory.website_models import WebsiteConnection
 
 from .. import queue, tell, words
 from ..models import WebsiteJob, WebsiteSetup
@@ -62,11 +63,11 @@ class State(TestCase):
         self.assertEqual(self.after("disconnect", {"state": "needs_founder", "problem": "needs_review_on_github"})["state"], "needs_you")
         self.assertEqual(self.after("disconnect", {"state": "needs_founder", "problem": "host_is_full"})["state"], "we_are_on_it", "it goes on tomorrow without them")
 
-    def test_who_comes_to_the_new_path(self):
-        staff = founder(is_staff=True)
-        for setting, anybody, ours in (("off", False, False), ("staff", False, True), ("on", True, True), ("yes please", False, False)):
-            with override_settings(WEBSITE_ADAPTER_NEW_CONNECTIONS=setting):
-                self.assertEqual((website_adapter.new_path_open(self.founder), website_adapter.new_path_open(staff)), (anybody, ours), setting)
+    def test_every_website_comes_here(self):
+        site = website(self.founder)
+        self.assertEqual((website_adapter.comes_here(None), website_adapter.comes_here(site), website_adapter.comes_here(WebsiteConnection())), (True, True, False))
+        WebsiteSetup.objects.all().delete()
+        self.assertEqual((website_adapter.on_new_path(site), website_adapter.comes_here(site)), (False, True), "one from before does with its owner's next press")
 
     def test_every_problem_has_one_plain_sentence(self):
         for problem in words.PROBLEMS:

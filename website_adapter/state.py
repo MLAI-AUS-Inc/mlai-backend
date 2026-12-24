@@ -22,16 +22,18 @@ def state_of(connection) -> Dict[str, Any]:
 
 def standing(connection) -> Tuple[Dict[str, Any], Optional[WebsiteJob]]:
     """The same, and the job that it is about."""
-    setup = WebsiteSetup.objects.filter(connection=connection).only("facts", "method_version").first() if connection else None
-    if setup is None or connection.state == WebsiteConnection.State.DISCONNECTED:
+    if connection is None or connection.state == WebsiteConnection.State.DISCONNECTED:
         return _is(NOT_CONNECTED), None
-    host = str(setup.facts.get("host") or "")
-    if connection.state == WebsiteConnection.State.REVOKED:
+    setup = WebsiteSetup.objects.filter(connection=connection).only("facts", "method_version").first()
+    host = str(setup.facts.get("host") or "") if setup else ""
+    if setup and connection.state == WebsiteConnection.State.REVOKED:
         return _is(NOT_CONNECTED, **said("reconnect_github")), None
     jobs = unfinished(connection)
     leaving = next((job for job in jobs if job.kind == WebsiteJob.DISCONNECT), None)
     if leaving:
         return _of(leaving, host, at_work=LEAVING), leaving
+    if setup is None:                   # From before this app, and its owner hasn't pressed yet.
+        return _is(NOT_CONNECTED), None
     if held_up := next((job for job in jobs if job.problem in WHOLE_WEBSITE), None):
         return _of(held_up, host, at_work=READY), held_up
     if setup.method_version:

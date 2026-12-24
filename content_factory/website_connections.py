@@ -1361,11 +1361,7 @@ def prepare_website_binding(config, *, user, repo, app_root="", branch="", site_
     repo = str(repo or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+", repo) or repo.split("/")[-1] in {".", ".."}:
         raise WebsiteAuthorityError("invalid_github_repository", "Choose a GitHub owner/repository.", status=400)
-    from .founder_journey_cohort import is_new_journey
-    new_journey = is_new_journey(config.organization)
-    if new_journey and str(app_root or "").strip() in ROOT_FOLDER_SPELLINGS:
-        # D-09: "the whole repository" spelled as a folder never blocks a
-        # new-journey founder's publishing.
+    if str(app_root or "").strip() in ROOT_FOLDER_SPELLINGS:
         app_root = ""
     app_root = safe_repository_path(app_root, allow_empty=True)
     if len(app_root) > 500:
@@ -1388,19 +1384,19 @@ def prepare_website_binding(config, *, user, repo, app_root="", branch="", site_
         # with the missing permission named, not later inside a paid setup.
         from .website_repository_selection import permission_check
         permission_check(metadata["installation_id"])
-    if new_journey and branch and branch.removeprefix("refs/heads/") == metadata["branch"]:
-        # D-09: naming the repository's default branch is the same as leaving it empty.
+    if branch.removeprefix("refs/heads/") == metadata["branch"]:
+        # Naming the repository's default branch is the same as leaving it empty.
         branch = ""
     return PreparedWebsiteBinding(metadata=metadata, app_root=app_root, branch=branch, site_url=site_url)
 
 
-def bind_verified_website(config, prepared, *, user, reconnect=False, expected=None, check_merge_ability=True):
-    """Persist the result of prepare_website_binding without calling GitHub."""
-    import website_adapter
+def bind_verified_website(config, prepared, *, user, reconnect=False, expected=None):
+    """Persist the result of prepare_website_binding without calling GitHub. The work on the website begins with that
+    (``website_adapter``)."""
     from website_adapter import connecting
     metadata = prepared.metadata
     repo = metadata["github_repo"]
-    app_root, branch, site_url = prepared.app_root, prepared.branch, prepared.site_url
+    branch = prepared.branch or metadata["branch"]
     with transaction.atomic():
         Organization.objects.select_for_update().get(pk=config.organization_id)
         config.refresh_from_db()
@@ -1414,137 +1410,69 @@ def bind_verified_website(config, prepared, *, user, reconnect=False, expected=N
             contract = connection_contract(expected)
             if contract and (contract["website_connection_id"] != str(current.pk) or contract["connection_generation"] != current.generation):
                 raise WebsiteAuthorityError("website_connection_changed", "The connection changed during authorization. Refresh and retry.")
-        if website_adapter.on_new_path(current):
-            # There the repository alone says which website it is, and the rest of this function is not for it.
-            if current.repository_id == metadata["repository_id"]:
-                _refresh_same_repository(config, current, metadata, user=user, reconnect=True)
-                connecting.linked_again(current, user, branch=branch or metadata["branch"])
-                return current
-            connecting.make_room(current)
-        as_new = website_adapter.comes_here(current, user)
-        same = bool(current and current.repository_id == metadata["repository_id"] and current.app_root == app_root
-                    and current.branch == (branch or metadata["branch"]) and current.site_url == (site_url or config.organization.domain))
-        if same and current.state == "connected" and not as_new:
-            # The same repository (by permanent id) and target: this only
-            # refreshes GitHub's current name and authorization. Running it as
-            # a lifecycle transition cancelled in-flight runs and held goals
-            # and cleared publish targets, auto-publish and discovery. "Reset
-            # saved setup" starts over.
-            _refresh_same_repository(config, current, metadata, user=user, reconnect=reconnect)
+        if current and _is_repository_of(current, metadata):
+            # The repository alone says which website it is.
+            _refresh_same_repository(config, current, metadata, user=user)
+            connecting.linked_again(current, user, branch=branch)
             return current
-        if same and current.state != "connected" and not reconnect:
-            # Choosing the same repository again is the explicit reconnect.
-            reconnect = True
-        if same and current.state == "paused" and _same_owner(current, metadata, user) and not as_new:
-            # B20: resume keeps generation, proof, targets and runs. Pushes were
-            # tracked while paused, so the verified source is still current.
-            return _resume_paused(config, current, metadata, user=user)
-        restorable = revoked_proof(current, metadata, user) if same else None
-        kept_config = ({name: getattr(config, name) for name in REPOSITORY_CONFIG_FIELDS if hasattr(config, name)}
-            if restorable else None)
         if current:
+            connecting.make_room(current)
             archive_repository_templates(config, current)
+            from .website_reset import placements_before_switch
+            placements = placements_before_switch(current)
+            previous = transition_connection(config, action="disconnect", expected=contract_for(current), idempotency_key=f"bind:{uuid.uuid4()}")
+            if placements:
+                previous.payload = {**previous.payload, "retained_placements": placements}
+                previous.save(update_fields=["payload"])
         elif any(getattr(config, key) for key in ("article_template", "design_guide", "resource_prompt")):
             legacy = WebsiteConnection.objects.create(organization=config.organization, github_repo=config.github_repo or repo,
                 site_url=config.organization.domain, state="disconnected", blockers=[{"code": "legacy_archived", "message": "Historical templates require fresh repository verification."}])
             archive_repository_templates(config, legacy)
-        if current:
-            placements = []
-            if not same and getattr(getattr(current, "_state", None), "adding", None) is False:
-                from .website_reset import placements_before_switch
-                placements = placements_before_switch(current)
-            previous = transition_connection(config, action="reconnect" if same else "disconnect",
-                expected=contract_for(current), idempotency_key=f"bind:{uuid.uuid4()}", verified_reconnect=same)
-            if placements:
-                previous.payload = {**previous.payload, "retained_placements": placements}
-                previous.save(update_fields=["payload"])
-            current.refresh_from_db()
-        if same:
-            connection = current
-            connection.installation_id = metadata["installation_id"]
-            connection.authorized_by = user
-            connection.github_repo = metadata["github_repo"]
-            connection.save(update_fields=["installation_id", "authorized_by", "github_repo", "updated_at"])
-        else:
-            connection = WebsiteConnection.objects.create(organization=config.organization, authorized_by=user, app_root=app_root,
-                site_url=site_url or config.organization.domain, **{**metadata, "branch": branch or metadata["branch"]})
-            # What MLAI added to this code before can still be taken out of it.
-            from website_adapter.ending import follow
-            follow(connection)
-        target_blocker = None
-        if connection.app_root:
-            target_blocker = {"code": "APPLICATION_ROOT_VERIFICATION_REQUIRED", "message": "Inventory is available. Native website changes need an adapter verified for this application root."}
-        elif connection.branch != metadata["branch"]:
-            target_blocker = {"code": "SETUP_BRANCH_VERIFICATION_REQUIRED", "message": "Inventory is available. Native website changes need an adapter verified for this selected branch."}
-        if target_blocker:
-            connection.blockers = [*connection.blockers, target_blocker]
-            connection.save(update_fields=["blockers", "updated_at"])
+        connection = WebsiteConnection.objects.create(organization=config.organization, authorized_by=user, app_root=prepared.app_root,
+            site_url=prepared.site_url or config.organization.domain, **{**metadata, "branch": branch})
+        # What MLAI added to this code before can still be taken out of it.
+        from website_adapter.ending import follow
+        follow(connection)
         config.website_connection = connection
         invalidate_repository_config(config, archive_templates=False)
-        config.github_repo = metadata["github_repo"]
+        config.github_repo = repo
         config.github_installation_id = metadata["installation_id"]
         config.save(update_fields=["website_connection", "github_repo", "github_installation_id", "updated_at"])
-        if (as_new or not same) and connecting.begin(connection, user):
-            return connection
-    if restorable:
-        # D17: the same repository, installation and owner reconnected after a
-        # revoke. Proof comes back only after a fresh head read; runs never do.
-        _restore_after_reconnect(config, connection, restorable, kept_config)
-    if not same and check_merge_ability:
-        # Plan E8: can the founder merge alone? Advice for the journey's ask
-        # only; every merge still re-reads the live policy (never raises).
-        from .website_repository_selection import record_merge_ability
-        record_merge_ability(connection, user=user)
+        connecting.begin(connection, user)
     return connection
 
 
-def _restore_after_reconnect(config, connection, restorable, kept_config):
-    """Put back the revoked proof and its repository settings, or keep the fresh scan (never raises)."""
-    try:
-        if kept_config:
-            config.refresh_from_db()
-            fields = [name for name in kept_config if name not in {"publish_targets", "default_publish_target_id"}]
-            for name in fields:
-                setattr(config, name, kept_config[name])
-            restored = restore_revoked_proof(config, connection, restorable)
-            if restored and fields:
-                OrganizationContentConfig.objects.filter(pk=config.pk).update(
-                    **{name: kept_config[name] for name in fields}, updated_at=timezone.now())
-            config.refresh_from_db()
-            connection.refresh_from_db()
-    except Exception:
-        logger.exception("website_reconnect_proof_restore_failed connection=%s", connection.pk)
+def _is_repository_of(connection, metadata):
+    """The very same repository, whatever its name is now. Very old connections only have a name."""
+    if connection.repository_id is None:
+        return connection.github_repo.casefold() == metadata["github_repo"].casefold()
+    return connection.repository_id == metadata["repository_id"]
 
 
-def _refresh_same_repository(config, connection, metadata, *, user, reconnect):
-    """Store GitHub's current name and installation for the already connected repository.
+def _refresh_same_repository(config, connection, metadata, *, user):
+    """Store GitHub's current name and installation for the already connected repository, and whose access it is.
 
     Generation, setup, publish targets and running work are kept. Access was
     just verified, so a "give MLAI access" blocker is cleared.
     """
     from .website_repository_identity import ACCESS_BLOCKER
-    fields = []
-    if connection.github_repo != metadata["github_repo"]:
-        connection.github_repo = metadata["github_repo"]
-        fields.append("github_repo")
-    if reconnect or connection.installation_id != metadata["installation_id"]:
-        connection.installation_id = metadata["installation_id"]
-        connection.authorized_by = user
-        fields += ["installation_id", "authorized_by"]
+    connection.repository_id, connection.github_repo = metadata["repository_id"], metadata["github_repo"]
+    connection.installation_id, connection.authorized_by = metadata["installation_id"], user
+    fields = ["repository_id", "github_repo", "installation_id", "authorized_by"]
     blockers = [item for item in connection.blockers or [] if not (isinstance(item, dict) and item.get("code") == ACCESS_BLOCKER)]
     if blockers != (connection.blockers or []):
         connection.blockers = blockers
         fields.append("blockers")
-    if fields:
-        connection.save(update_fields=[*fields, "updated_at"])
+    connection.save(update_fields=[*fields, "updated_at"])
     if config.github_repo != metadata["github_repo"] or config.github_installation_id != metadata["installation_id"]:
         config.github_repo = metadata["github_repo"]
         config.github_installation_id = metadata["installation_id"]
         config.save(update_fields=["github_repo", "github_installation_id", "updated_at"])
 
 
-def transition_connection(config, *, action, expected, idempotency_key="", verified_reconnect=False):
-    """Commit revocation before async cancellation, retaining customer content."""
+def transition_connection(config, *, action, expected, idempotency_key="", verified_reconnect=False, keep_drafts=False):
+    """Commit revocation before async cancellation, retaining customer content. With ``keep_drafts`` an article that waits for
+    the founder stays as it is: nobody works on it, so nothing of it has to stop."""
     if action not in {"pause", "disconnect", "reconnect", "reset", "cleanup", "revoke", "purge"}:
         raise WebsiteAuthorityError("invalid_connection_action", "Unknown website action.", status=400)
     if action == "reconnect" and not verified_reconnect:
@@ -1589,7 +1517,6 @@ def transition_connection(config, *, action, expected, idempotency_key="", verif
                     "setup_run_ids": list(connection.repository_mutations.exclude(run_id="").values_list("run_id", flat=True)), "attempt": 1},
                 receipt={"status": "proposal_requested", "requires_review": True, "repository_modified": False})
         old_generation = connection.generation
-        restorable = _restorable_proof(config, connection) if action == "revoke" else None
         from .website_first_article_billing import cancel_held_goals
         cancel_held_goals(connection)
         retiring = connection.operations.filter(generation=old_generation)
@@ -1671,7 +1598,10 @@ def transition_connection(config, *, action, expected, idempotency_key="", verif
                         or current.get("connection_generation") != old_generation):
                     continue
             scoped_run_rows.append(run)
-        from .run_status_contract import TERMINAL
+        from .run_status_contract import TERMINAL, is_awaiting
+        if keep_drafts:
+            from .run_state import ARTICLE_WORKFLOWS
+            scoped_run_rows = [run for run in scoped_run_rows if run.workflow not in ARTICLE_WORKFLOWS or not is_awaiting(run.status)]
         active_runs = [run for run in scoped_run_rows if run.status not in TERMINAL]
         runs = [run.run_id for run in active_runs]
         # A terminal run can still own a hosted preview. Stop its runtime without
@@ -1702,8 +1632,7 @@ def transition_connection(config, *, action, expected, idempotency_key="", verif
         return WebsiteConnectionOperation.objects.create(connection=connection, generation=connection.generation, idempotency_key=key,
             action=action, state="pending", payload={"cancel_run_ids": runs, "stop_preview_run_ids": stop_preview_runs, "previous_generation": old_generation, "disable_auto_merge_prs": sorted(set(pending_auto_merge_prs)), "attempt": 1, "deletion_epoch": watermark,
                 "cancel_run_bindings": cancel_bindings,
-                "preserve_published_articles": True,
-                **({"restorable_proof": restorable} if restorable else {})},
+                "preserve_published_articles": True},
             receipt={"authority_revoked": action != "reconnect", "repository_modified": False,
                 "retained": ["published_articles", "website_files", "company_details", "editorial_policy", "history"],
                 "artifact_retention": {"status": "retained", "erasure_performed": False,
@@ -1727,142 +1656,6 @@ def _pause_connection(config, connection, *, key):
 
 # What a pause keeps; only repository writes wait for resume.
 PAUSE_KEEPS = ("generation", "verified_source", "publish_targets", "settings", "runs")
-
-
-def _restorable_proof(config, connection):
-    """The proof a revoke may hand back to a reconnect of the very same repository (D17).
-
-    Only a build-proof target (one whose Ready rests on MLAI's own build, not
-    the founder's sealed CI) is restorable: its proof needs no operation of
-    the old generation. Returns None when nothing may be restored.
-    """
-    from .website_contract import SHA_PATTERN
-    key = str(config.default_publish_target_id or "")
-    target = connection.targets.filter(generation=connection.generation, target_key=key).first() if key else None
-    if (target is None or not target.verified_at or not SHA_PATTERN.fullmatch(connection.verified_sha or "")
-            or target.source_sha != connection.verified_sha or not (connection.capabilities or {}).get("publishingReady")):
-        return None
-    from .website_source_carry import carriable
-    if not carriable(connection, target):
-        return None
-    return {"generation": connection.generation, "target_key": key, "verified_sha": connection.verified_sha,
-        "repository_id": connection.repository_id, "installation_id": str(connection.installation_id or ""),
-        "authorized_by_id": connection.authorized_by_id, "branch": connection.branch, "app_root": connection.app_root,
-        "capabilities": dict(connection.capabilities or {}),
-        "last_verified_at": connection.last_verified_at.isoformat() if connection.last_verified_at else None,
-        "publish_targets": list(config.publish_targets or [])}
-
-
-def _resume_paused(config, connection, metadata, *, user):
-    """Resume a paused website in place: same repository, installation and owner (B20)."""
-    connection.state = "connected"
-    connection.disconnected_at = None
-    connection.github_repo = metadata["github_repo"]
-    connection.save(update_fields=["state", "disconnected_at", "github_repo", "updated_at"])
-    WebsiteConnectionOperation.objects.create(connection=connection, generation=connection.generation,
-        idempotency_key=f"{connection.pk}:resume:{uuid.uuid4()}", action="reconnect", state="completed",
-        payload={"attempt": 1, "resumed_from": "paused"},
-        receipt={"status": "resumed", "authority_revoked": False, "repository_modified": False, "retained": list(PAUSE_KEEPS)})
-    if config.github_repo != metadata["github_repo"]:
-        config.github_repo = metadata["github_repo"]
-        config.save(update_fields=["github_repo", "updated_at"])
-    return connection
-
-
-def _same_owner(connection, metadata, user):
-    """Same installation and same consenting owner as the saved connection."""
-    owner = getattr(user, "pk", None)
-    return (owner is not None and str(connection.installation_id or "") == str(metadata.get("installation_id") or "")
-        and connection.authorized_by_id == owner)
-
-
-def revoked_proof(connection, metadata, user):
-    """The proof the latest revoke of this connection kept, if this reconnect may restore it (D17).
-
-    Same repository id, installation and owner as at revoke time, on the
-    generation the revoke created. Anything else starts from a fresh scan.
-    """
-    if connection.state != "revoked":
-        return None
-    revoke = connection.operations.filter(action="revoke").order_by("-created_at").first()
-    saved = (revoke.payload or {}).get("restorable_proof") if revoke else None
-    if (not isinstance(saved, dict) or revoke.generation != connection.generation
-            or saved.get("repository_id") != metadata.get("repository_id")
-            or saved.get("repository_id") != connection.repository_id
-            or saved.get("installation_id") != str(metadata.get("installation_id") or "")
-            or saved.get("authorized_by_id") is None or saved.get("authorized_by_id") != getattr(user, "pk", None)
-            or saved.get("branch") != connection.branch or saved.get("app_root") != connection.app_root):
-        return None
-    return saved
-
-
-def restore_revoked_proof(config, connection, saved):
-    """After a reconnect, restore the revoked proof only once GitHub's head is read again (D17).
-
-    The head is read fresh. At the saved verified commit the proof is restored
-    as it was; past it, only when one GitHub compare shows the articles setup
-    files untouched (the same carry rule a push uses). Runs are never revived:
-    the revoke cancelled them and only their "start again" notice remains.
-    Returns the restored source, or "" when the reconnect keeps its fresh scan.
-    """
-    from datetime import datetime
-    from .website_source_sync import read_head
-    from . import website_source_carry as carry
-    try:
-        require_unlocked_remote_call()
-    except RuntimeError:
-        return ""
-    head = read_head(connection)
-    if not head:
-        return ""
-    old_sha = saved["verified_sha"]
-    decision = {"carry": True, "from_sha": old_sha}
-    if head != old_sha:
-        cache = getattr(config, "article_system_setup_cache", None)
-        comparison = carry.compare_sources(connection, old_sha, head)
-        decision = {**carry.decide(cache, comparison, owned_merge=False), "from_sha": old_sha} if comparison else {"carry": False}
-        if not decision.get("carry"):
-            return ""
-    with transaction.atomic():
-        Organization.objects.select_for_update().get(pk=config.organization_id)
-        website = WebsiteConnection.objects.select_for_update().get(pk=connection.pk)
-        old = website.targets.filter(generation=saved["generation"], target_key=saved["target_key"]).first()
-        if (website.state != "connected" or website.generation <= saved["generation"] or old is None
-                or old.source_sha != old_sha or website.verified_sha
-                or website.targets.filter(generation=website.generation).exists()):
-            return ""
-        target = WebsiteConnectionTarget.objects.create(connection=website, target_key=old.target_key,
-            generation=website.generation, version=old.version, adapter=old.adapter, adapter_version=old.adapter_version,
-            source_sha=old.source_sha, contract=dict(old.contract or {}),
-            capabilities={**(old.capabilities or {}), "restoredFromGeneration": saved["generation"]}, verified_at=old.verified_at)
-        if not carry.carriable(website, target):
-            target.delete()
-            return ""
-        website.verified_sha = old_sha
-        if head != old_sha and not carry.apply_carry(website, target.target_key, head, decision):
-            target.delete()
-            return ""
-        website.capabilities = {**(website.capabilities or {}), **{key: value for key, value in saved["capabilities"].items()
-            if key in CAPABILITY_KEYS}}
-        website.blockers = [item for item in website.blockers or [] if not (isinstance(item, dict)
-            and item.get("code") in {"scan_required", "repository_source_changed"})]
-        stamp = saved.get("last_verified_at")
-        website.last_verified_at = datetime.fromisoformat(stamp) if stamp else old.verified_at
-        website.save(update_fields=["verified_sha", "capabilities", "blockers", "last_verified_at", "updated_at"])
-        WebsiteScanSnapshot.objects.get_or_create(connection=website, generation=website.generation,
-            run_id=f"github-head:{head}", fingerprint=evidence_digest({"source_sha": head}),
-            defaults={"source_sha": head, "detector_version": "github_head", "evidence": {"source": "reconnect_head_read",
-                "branch": website.branch}})
-        current = OrganizationContentConfig.objects.select_for_update().get(pk=config.pk)
-        current.default_publish_target_id = saved["target_key"]
-        current.publish_targets = saved.get("publish_targets") or []
-        current.save(update_fields=["default_publish_target_id", "publish_targets", "updated_at"])
-        WebsiteConnectionOperation.objects.create(connection=website, generation=website.generation,
-            idempotency_key=f"{website.pk}:restore-proof:{website.generation}", action="reconnect", state="completed",
-            payload={"attempt": 1, "restored_from_generation": saved["generation"], "head_sha": head, "carried_from": old_sha if head != old_sha else ""},
-            receipt={"status": "proof_restored", "authority_revoked": False, "repository_modified": False, "runs_revived": False})
-    logger.info("website_reconnect_proof_restored connection=%s generation=%s head=%s", connection.pk, website.generation, head)
-    return head
 
 
 def offboard_website_connections(organization, *, user=None, purge=False):
