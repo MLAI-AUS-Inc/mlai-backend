@@ -85,13 +85,15 @@ _AFTER_LEAVING: Mapping[str, str] = {
     "not_seen_live": "Visitors can still open the pages until {host} has updated your website.",
 }
 #: Where a founder finds their website at a host, when the host gave us no link of its own.
-_AT_HOST = {"vercel": "https://vercel.com/dashboard", "netlify": "https://app.netlify.com/", "cloudflare": "https://dash.cloudflare.com/",
+_AT_HOST = {"vercel": "https://vercel.com/dashboard", "netlify": "https://app.netlify.com/", "cloudflare": "https://dash.cloudflare.com/?to=/:account/workers-and-pages",
             "lovable": "https://lovable.dev/projects", "render": "https://dashboard.render.com/", "replit": "https://replit.com/", "bolt": "https://bolt.new/",
             "base44": "https://base44.com/", "chatgpt": "https://chatgpt.com/sites"}
 #: What a founder does there before visitors see what is in the code. Elsewhere they press Publish, and that is all. ChatGPT has no button
 #: that takes anything from GitHub.
 _PUBLISH = {"replit": "press Pull in the Git pane and then Publish there", "bolt": "press Publish and then Update there",
             "chatgpt": "ask it to get the newest code from GitHub and publish your website"}
+#: These put a website online by themselves whenever its code changes, once they are connected to GitHub. Until then the founder does it by hand.
+_CAN_FOLLOW = frozenset({"vercel", "netlify", "cloudflare", "render"})
 
 #: Something of ours is in their code, and no visitor finds it.
 NOT_SHOWN = frozenset({"publish_it_yourself", "not_seen_live"})
@@ -111,6 +113,8 @@ def said(problem: str, *, host: str = "", link: str = "", off: bool = False) -> 
     something was taken off their website."""
     found = PROBLEMS.get(problem) or PROBLEMS["needs_a_person"]
     words = _OFF.get(problem, found.words) if off else found.words
+    if problem == "publish_it_yourself" and host in _CAN_FOLLOW and not link:       # With a link, their host said why it left this out.
+        words += " Once {host} follows your code on GitHub, one press here is enough."
     link = link or (_AT_HOST.get(host, "") if "{host}" in found.button else "")
     return {"words": _fill(words, host), "action": action(found.does, _fill(found.button, host), link)}
 

@@ -90,6 +90,12 @@ class State(TestCase):
         self.assertEqual([words.said("publish_it_yourself", host=host)["action"] for host in ("netlify", "")],
                          [{"does": "link", "text": "Open Netlify", "link": "https://app.netlify.com/"}, None], "a website somebody puts online by hand")
         self.assertIn("until your website is published again", words.after_leaving("publish_it_yourself"))
+        self.assertEqual(words.said("publish_it_yourself", host="cloudflare"), {
+            "words": "It is in your website's code, but the page doesn't show yet. If you usually publish your website yourself, do that now. We keep looking and "
+                     "tell you when it is live. Once Cloudflare follows your code on GitHub, one press here is enough.",
+            "action": {"does": "link", "text": "Open Cloudflare", "link": "https://dash.cloudflare.com/?to=/:account/workers-and-pages"}})
+        for host, link in (("", ""), ("github_pages", ""), ("vercel", "https://vercel.com/jane/site/left-out")):
+            self.assertNotIn("one press here", words.said("publish_it_yourself", host=host, link=link)["words"], "nobody knows how, or it follows and has a rule")
 
 
 @override_settings(ROO_API_KEY=KEY, MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=True, COMMUNITY_CHAT_FRONTEND_URL="https://chat.mlai.au")
