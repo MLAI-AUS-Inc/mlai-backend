@@ -28,7 +28,7 @@ class UserAdmin(MemberAudienceAuthorityAdminMixin, BaseUserAdmin):
     inlines = (UserEmailAliasInline,)
     add_form = CustomUserCreationForm
     form = CustomUserChangeForm
-    actions = ('ban_mlai_accounts',)
+    actions = ('ban_mlai_accounts', 'let_in_to_new_website_path', 'take_out_of_new_website_path')
 
     def get_inlines(self, request, obj=None):
         """Show read-only alias history only for an existing account."""
@@ -48,6 +48,19 @@ class UserAdmin(MemberAudienceAuthorityAdminMixin, BaseUserAdmin):
                 self.message_user(request, f'Account {user.pk} banned' + ('; chat revocation pending' if ban.revocation_pending else ''))
             except APIException as exc:
                 self.message_user(request, str(exc), level='error')
+
+    # Saving the page of a user ends their Slack rooms here until those are worked out again. These two leave them alone.
+    @admin.action(description='New website path: let these founders in', permissions=['change'])
+    def let_in_to_new_website_path(self, request, queryset):
+        from website_adapter import invite
+        invite(queryset)
+        self.message_user(request, f'Let in: {queryset.count()}. They get their website ready the new way from now on.')
+
+    @admin.action(description='New website path: no longer let these founders in', permissions=['change'])
+    def take_out_of_new_website_path(self, request, queryset):
+        from website_adapter import invite
+        invite(queryset, come=False)
+        self.message_user(request, f'No longer let in: {queryset.count()}. A website that came in already stays.')
 
     model = User
     list_display = ('email', 'first_name', 'last_name', 'slack_id', 'is_staff', 'email_verified_at', 'date_joined', 'updated', 'avatar_preview')

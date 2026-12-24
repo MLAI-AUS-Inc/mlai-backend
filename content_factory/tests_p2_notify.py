@@ -58,7 +58,7 @@ class TopicHandoffNoticeTests(SimpleTestCase):
         self.assertEqual(discovery_handoff.pending_selection(cfg), (row, [{"sourceRunId": "original", "id": "topic"}]))
         query.assert_any_call(organization_id=3, workflow="auto_discovery")
         query.return_value.order_by.assert_called_with("-created_at", "-pk")
-        query.assert_any_call(organization_id=3, workflow__in=("article_generation", "confirmed_topic"))
+        query.assert_any_call(organization_id=3, workflow__in=("article_generation", "direct_generate", "confirmed_topic"))
         for request in ({"client_request_id": "automation-research:1"},
                         {"request_source": "mlai_backend_scheduler"}, {"notification_context": {"automation": 1}}):
             row.run_request = request
@@ -114,7 +114,7 @@ class TopicHandoffNoticeTests(SimpleTestCase):
         accepted.return_value = SimpleNamespace(run_id="paid-child", status="queued")
         replay = views.start_article_generation(user=user, context=context, data=data)
         self.assertEqual((replay.status_code, replay.data["runId"]), (202, "paid-child"))
-        query.assert_called_once_with(organization_id=3, workflow="article_generation",
+        query.assert_called_once_with(organization_id=3, workflow__in=("article_generation", "direct_generate"),
             run_request__source_run_id="source", run_request__client_request_id=key,
             run_request__topic_candidate_id="choice", slack_user_id__in=actor_ids_for_user(user))
         accepted.return_value = None
@@ -688,22 +688,45 @@ class NotificationTests(TransactionTestCase):
                     result={"callback_nonce": "new-cf-state"})
             finally:
                 done.set();connections.close_all()
-        manager = OrganizationContentConfig.objects
-        original = manager.bulk_update
-        def reserve(*args, **kwargs):
-            value = original(*args, **kwargs)
-            ready.set()
-            self.assertTrue(done.wait(5))
-            return value
+        original = alerts.save_json_rows
+        def reserve(rows, field, **kwargs):
+            original(rows, field, **kwargs)
+            if field == "pillar_strategy":
+                ready.set()
+                self.assertTrue(done.wait(5))
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(callback)
-            with patch.object(manager, "bulk_update", side_effect=reserve):
+            with patch.object(alerts, "save_json_rows", side_effect=reserve):
                 alerts.queue_founder_journey_alerts_batch([{"organization": self.org, "alert_reason": "unregistered_failure_code", "run": run}], now=self.now)
             future.result()
         run.refresh_from_db()
         self.assertEqual((run.status, run.updated_at), ("running", moved_at))
         self.assertEqual(run.result["callback_nonce"], "new-cf-state")
         self.assertIn("unregistered_failure_code", run.result["ops_alerts"])
+
+    def test_many_json_rows_are_saved_as_bulk_update_saves_them_and_nothing_else_moves(self):
+        from workflow_runs.models import ContentFactoryRun
+        from .json_rows import save_json_rows
+        values = [{}, {"said": "it's \"quoted\" \\ {a,b}", "nothing": None, "NULL": "NULL"},
+                  {"café 你好 🛶": "a\nb\tc\u2028d"}, {"deep": [{"n": 1}, [], [1.5, -2e-7, 12345678901234567890, True]]},
+                  {"long": "x" * 70_000}]
+        first, second, other = ([self.make_run({"before": True}) for _ in values] for _ in range(3))
+        for old, new, value in zip(first, second, values):
+            old.result, new.result = value, value
+            new.status = "failed"
+        ContentFactoryRun.objects.bulk_update(first, ["result"])
+        with CaptureQueriesContext(connection) as queries:
+            save_json_rows((run for run in second), "result", batch_size=2)
+        if connection.vendor == "postgresql":
+            self.assertEqual(len(queries), 3)
+        saved = ContentFactoryRun.objects.in_bulk()
+        for old, new, value in zip(first, second, values):
+            self.assertEqual(saved[old.pk].result, value)
+            self.assertEqual((saved[new.pk].result, saved[new.pk].status, saved[new.pk].updated_at),
+                             (value, "blocked", new.updated_at))
+        self.assertTrue(all(saved[run.pk].result == {"before": True} for run in other))
+        with self.assertNumQueries(0):
+            save_json_rows([], "result")
 
     def test_staff_batch_five_hundred_reservations_have_bounded_queries_and_all_receipts(self):
         from organizations.models import Organization

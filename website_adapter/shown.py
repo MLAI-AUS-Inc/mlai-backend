@@ -10,7 +10,7 @@ from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, TYP
 from . import queue
 from .models import WebsiteChange, WebsiteJob
 from .state import GETTING_READY, LEAVING, NEEDS_YOU, NOT_CONNECTED, READY, WE_ARE_ON_IT
-from .words import FOUNDER, GOES_ON, said
+from .words import FOUNDER, GOES_ON, not_seen, said
 
 if TYPE_CHECKING:
     from .publishing import Website
@@ -39,7 +39,6 @@ _BEHIND = "Something else on your website is being finished first. This one foll
 _EARLIER = "The version from before your last change is going live now. Publish again for this one."
 _WITH_PAGE = "This also puts your articles page on your website."
 _OLDER_LIVE = "Your website still shows it without your last changes."
-_NOT_OPENED = "It is in your website's code. We couldn't open your website to look at it."
 #: Why something isn't there as it was published last, when nobody planned that in the app.
 ENDED = {"look_again": "Your articles page changed after you pressed Publish. Look at it once more, then publish again.",
          "closed_on_github": "This was closed on GitHub, so nothing changed on your website. Publish again when you want it there.",
@@ -64,7 +63,7 @@ def article(website: "Website", article_id: str, version: str, *, not_ready: str
     name, live = queue.of_article(article_id, version), website.newest(article_id)
     thing = _Thing(name, live, website.is_live(name), live and view("View article", website.address(live)),
                    button("See that page", "articles_page") if website.brings_page else None, not_ready)
-    return {"version": version, "liveVersion": live.article_version if live else "", **_as_sent(thing, _of(website, thing), may)}
+    return {"version": version, "liveVersion": live.article_version if live and not website.left else "", **_as_sent(thing, _of(website, thing), may)}
 
 
 def articles_page(website: "Website", *, may: bool) -> Optional[Dict[str, Any]]:
@@ -104,7 +103,7 @@ def _of(website: "Website", thing: _Thing) -> _Shown:
         return on_its_way(website, job, name=thing.name, view=thing.view)
     if thing.is_live:
         opened = thing.live.landed.get("seen_live_at") or thing.live.imported or not thing.live.made.get("files")
-        return LIVE, "" if opened else _NOT_OPENED, thing.view, None
+        return LIVE, "" if opened else f"It is in your website's code. {not_seen(website.facts)}", thing.view, None
     if thing.not_ready:
         return NOT_READY, thing.not_ready, button("Publish", ""), thing.view
     if website.standing["state"] != READY:

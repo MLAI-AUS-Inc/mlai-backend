@@ -15,11 +15,11 @@ from django.db.models import Q
 from django.utils import timezone
 
 from content_factory.models import OrganizationContentConfig
-from content_factory.website_connections import valid_branch
+from content_factory.website_connections import contract_for, transition_connection, valid_branch
 from content_factory.website_contract import WebsiteAuthorityError, safe_repository_path
 from content_factory.website_models import WebsiteConnection
 
-from . import access, leave_alone, new_path_open, on_new_path, queue
+from . import access, comes_here, leave_alone, new_path_open, on_new_path, older, queue
 from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .words import CHOOSE
@@ -60,10 +60,24 @@ def begin(connection, user) -> bool:
 
 def _taken(connection) -> bool:
     """With two lists of changes for one place in the code, neither could take its own out again."""
-    others = WebsiteConnection.objects.exclude(organization=connection.organization_id).exclude(state=_DISCONNECTED)
-    older = OrganizationContentConfig.objects.exclude(organization=connection.organization_id).filter(website_connection=None)
-    return (others.filter(Q(repository_id=connection.repository_id) | Q(github_repo__iexact=connection.github_repo)).exists()
-            or older.filter(github_repo__iexact=connection.github_repo).exists())
+    same = Q(repository_id=connection.repository_id) | Q(github_repo__iexact=connection.github_repo)
+    others = WebsiteConnection.objects.filter(same).exclude(organization=connection.organization_id).exclude(state=_DISCONNECTED)
+    named = OrganizationContentConfig.objects.exclude(organization=connection.organization_id).filter(website_connection=None)
+    return any(not older.never_ready(each) for each in others) or named.filter(github_repo__iexact=connection.github_repo).exists()
+
+
+def _from_before(connection, user) -> bool:
+    """Whether this is a website from before that begins here with the next press, because its setup never got ready."""
+    return connection is not None and connection.state == _CONNECTED and not on_new_path(connection) and comes_here(connection, user)
+
+
+@transaction.atomic
+def _bring_over(connection, user) -> None:
+    """What the older code still has on its way for it ends, as when a founder connects the same website again."""
+    config = OrganizationContentConfig.objects.get(website_connection=connection)
+    transition_connection(config, action="reconnect", expected=contract_for(connection), verified_reconnect=True)
+    connection.refresh_from_db()
+    begin(connection, user)
 
 
 @transaction.atomic
@@ -141,6 +155,8 @@ def holds_ours(connection) -> bool:
 def press(connection, user, *, folder: Optional[str] = None, branch: str = "", address: str = "", note: str = "") -> None:
     """Another go, with what the founder says about their website. Another folder or branch may hold another website, and
     ``note`` says in their own words what isn't right. Each of these begins from the start."""
+    if _from_before(connection, user):
+        _bring_over(connection, user)
     if not on_new_path(connection) or connection.state != _CONNECTED:
         raise CantConnect("Connect GitHub first.")
     with transaction.atomic():
@@ -173,8 +189,14 @@ def press(connection, user, *, folder: Optional[str] = None, branch: str = "", a
             _carry_on(connection, user, **({"only": "address"} if address else {}))
 
 
+def takes_older_button(connection, user, action: str) -> bool:
+    """Whether a button in an app that doesn't know our screens yet is for this app. For a website that isn't looked after
+    here yet, that is only another go."""
+    return on_new_path(connection) or action in _TRY_AGAIN and _from_before(connection, user)
+
+
 def older_button(connection, user, action: str) -> None:
-    """A button in an app that doesn't know our screens yet."""
+    """What such a button does."""
     if action not in _TRY_AGAIN:
         leave_alone(connection)
     press(connection, user)

@@ -386,12 +386,13 @@ def _seconds(value: Any) -> timedelta:
 
 
 def _failed(job: WebsiteJob, words: str, again_in: Optional[float] = None) -> None:
-    """Our own side failed. It is tried again, with longer and longer pauses, and then a person looks at it."""
+    """Our own side failed. It is tried again, with longer and longer pauses, and then a person looks at it. GitHub may say
+    how long to wait (``again_in``), and it wants that to grow as well when it says so again."""
     job.problem_words = words[:4000]
     if job.attempts >= MOST_FAILURES:
         job.state, job.problem, job.link, job.not_before = WebsiteJob.NEEDS_US, "our_machine", "", None
     else:
-        pause = PAUSES[min(max(job.attempts, 1), len(PAUSES)) - 1] if again_in is None else _seconds(again_in)
+        pause = max(PAUSES[min(max(job.attempts, 1), len(PAUSES)) - 1], _seconds(again_in or 0))
         job.state, job.not_before = WebsiteJob.QUEUED, timezone.now() + pause
 
 

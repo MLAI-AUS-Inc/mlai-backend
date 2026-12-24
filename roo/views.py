@@ -58,6 +58,7 @@ from .permissions import (
     PermissionDeniedError,
 )
 from .committee_candidates import CommitteeCandidateEmailService
+from core.actor_ids import internal_actor_user_id
 from core.models import SlackFounderAccountLink, User
 from core.slack_founder_links import (
     ConflictingSlackFounderLinkError,
@@ -1325,13 +1326,19 @@ class TaskViewSet(viewsets.ModelViewSet):
 
 
 class UserBalanceViewSet(viewsets.ViewSet):
-    """Get points balance for a user by Slack ID."""
+    """Get points balance for a user by Slack ID, or by MLAI account id (``mlai_user:<id>``)."""
     permission_classes = [HasAPIKey | HasRooApiKey]
 
     def retrieve(self, request, pk=None):
         slack_user_id = pk
         
-        user = PointsService.get_user_by_slack_id(slack_user_id)
+        # A founder without Slack goes by their MLAI account. The article writer
+        # asks with that id before it starts research they have paid for.
+        account_id = internal_actor_user_id(slack_user_id)
+        if account_id is None:
+            user = PointsService.get_user_by_slack_id(slack_user_id)
+        else:
+            user = User.objects.filter(pk=account_id, is_active=True).first()
         if user:
             balance_data = PointsService.get_balance(user)
             available_microroo = PointsService.get_available_microroo(user)

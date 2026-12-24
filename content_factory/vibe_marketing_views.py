@@ -117,7 +117,7 @@ from content_analytics.services.config import (
     analytics_article_manifest,
     analytics_config_for_content_factory,
 )
-from content_factory.website_removal_manifest import archived_run, current_articles
+from content_factory.website_removal_manifest import archived_run, current_articles, shown_articles
 from content_factory.article_publish_status import (
     advance_publish_status,
     article_bucket,
@@ -3139,7 +3139,7 @@ def _recent_written_topics(organization, *, limit=8):
     # by slug changes) still yields up to `limit` cards.
     articles = _collapse_written_articles_by_topic(
         list(
-            current_articles(organization)
+            shown_articles(organization)
             .order_by("-created_at")[: max(limit * 5, 40)]
         )
     )[:limit]
@@ -12145,7 +12145,11 @@ def _serialize_run(
     saved_request = _run_mapping(getattr(run, "run_request", {}))
     from content_factory.billing import public_run_billing_receipt
     from .first_article_entitlement import entitlement_payload
+    from .island_research import topic_research_by_founder
     billing_receipt = public_run_billing_receipt(saved_request, result)
+    if topic_research_by_founder(run):
+        # The apps tell a founder who comes back that their own research failed, never that an automation's did.
+        billing_receipt["startedByFounder"] = True
     saved_brief = saved_request.get("editorial_brief") or saved_request.get("editorialBrief")
     editorial_snapshot = ({"schema_version": 1, "writing_run_id": run.run_id,
         "recorded_at": run.created_at.isoformat(), "brief": saved_brief,
@@ -12593,6 +12597,10 @@ def _bootstrap_state_fingerprint(organization, company, config) -> str:
     # Our own publishing changes no run, so an article that goes live or comes off counts by itself.
     articles = WrittenArticle.objects.filter(organization=organization).aggregate(
         c=Count("id"), m=Max("created_at"), live=Count("id", filter=Q(publish_status=ArticlePublishStatus.LIVE)), seen=Max("live_verified_at"))
+    # Deleting an article leaves its run's state as it is, and its row too while it is on a website that was disconnected.
+    from founder_articles.publishing import deleted_runs
+
+    deleted = deleted_runs(organization).count()
     baseline_updated = WebsiteBaselineSnapshot.objects.filter(organization=organization).aggregate(m=Max("updated_at"))["m"]
     from content_factory.models import NotificationChannel as _NotificationChannel
 
@@ -12614,7 +12622,7 @@ def _bootstrap_state_fingerprint(organization, company, config) -> str:
         runs["c"], runs["m"], run_states,
         keywords["c"], keywords["m"],
         feedback["c"], feedback["m"],
-        articles["c"], articles["m"], articles["live"], articles["seen"],
+        articles["c"], articles["m"], articles["live"], articles["seen"], deleted,
         channels["c"], channels["m"],
         islands["c"], islands["m"], islands.get("r"),
         island_members["c"], island_members["m"],
@@ -14268,7 +14276,7 @@ def _article_system_setup_current_retry_attempt(*payloads) -> bool:
     return False
 
 
-def _merge_job_billing_into_run_request(run) -> None:
+def _merge_job_billing_into_run_request(run, payload=None) -> None:
     """Carry a ContentFactoryJob's recorded Roo-points charge onto the run's run_request when missing.
 
     The article-generation service records the charge on the ContentFactoryJob (billing_status +
@@ -14277,6 +14285,10 @@ def _merge_job_billing_into_run_request(run) -> None:
     revision flow then rejects it. Mirror the job's billing onto the run_request so the payment link is
     persisted at run materialization. Additive only: never overwrites an existing authorization, only
     fills it in from a real (charged/reused) job charge. Best-effort; never raises.
+
+    ``payload`` is the request this run was started with. When it carries the same charge, its own words
+    are kept: research is not an article, and every later report of a worker that repeats what it was
+    sent is refused while the run says something else.
     """
     from .run_ownership import owner_receipt
     if owner_receipt(run) is not None:
@@ -14300,18 +14312,22 @@ def _merge_job_billing_into_run_request(run) -> None:
 
         domain = str(getattr(run, "domain", "") or run_request.get("domain") or "").strip()
         merged = dict(run_request)
-        merged.update(
-            build_roo_points_authorization_payload(
-                domain=domain,
-                action=CONTENT_FACTORY_ACTION_ARTICLE_GENERATION,
-                cost_points=int(getattr(job, "billing_amount", 0) or 0)
-                or get_content_factory_article_cost_points(domain),
-                required_points=get_content_factory_ai_agent_required_points(domain),
-                current_balance=None,
-                billing_status=billing_status,
-                ledger_id=ledger_id,
+        own = {key: value for key, value in (payload or {}).items() if key.startswith("roo_points_")}
+        if str(own.get("roo_points_ledger_id") or "") == str(ledger_id):
+            merged.update(own)
+        else:
+            merged.update(
+                build_roo_points_authorization_payload(
+                    domain=domain,
+                    action=CONTENT_FACTORY_ACTION_ARTICLE_GENERATION,
+                    cost_points=int(getattr(job, "billing_amount", 0) or 0)
+                    or get_content_factory_article_cost_points(domain),
+                    required_points=get_content_factory_ai_agent_required_points(domain),
+                    current_balance=None,
+                    billing_status=billing_status,
+                    ledger_id=ledger_id,
+                )
             )
-        )
         job_crid = str(getattr(job, "client_request_id", "") or "").strip()
         if job_crid and not merged.get("client_request_id"):
             merged["client_request_id"] = job_crid
@@ -14549,7 +14565,7 @@ def _create_local_run_authorized(*, workflow, domain, github_repo="", actor_id="
     # 2) A paid article's run synced from content-factory lacks the web roo_points_* fields, but its
     #    ContentFactoryJob carries the real charge — mirror it back onto the run_request.
     _persist_web_article_billing_to_job(run, payload)
-    _merge_job_billing_into_run_request(run)
+    _merge_job_billing_into_run_request(run, payload)
     return run
 
 def _call_content_factory_run_status(run_id, *, workflow="", include_review_draft=False):

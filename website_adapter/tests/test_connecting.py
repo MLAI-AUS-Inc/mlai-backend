@@ -110,6 +110,20 @@ class FromGitHub(_Founder):
                 self.assertEqual(self.connection.repository_id, github.repositories[-1]["id"])
                 self.assertEqual(WebsiteJob.objects.filter(connection=self.connection, kind="connect").count(), 1)
 
+    def test_the_repository_named_like_the_first_word_of_their_address_is_theirs(self):
+        for number, address in enumerate(("wattle{0}.vercel.app", "wattle{0}.com.au", "wattle-{0}.pages.dev")):
+            with self.subTest(address):
+                user = founder()
+                self.company, github = startup(user, address.format(number), "Something else"), GitHub()
+                for name in ("api", f"wattle{number}-app", f"Wattle{number}"):
+                    github.repository(f"ada/{name}", 100 * number + len(github.repositories) + 1)
+                self.assertEqual(App(user, self.company).connect(github), "connected")
+                self.assertEqual(self.connection.github_repo, f"ada/Wattle{number}")
+        self.company = startup(self.user, "getwattle.example", "Wattle")
+        for name in ("wattle", "wattle-site"):
+            self.github.repository(f"ada/{name}")
+        self.assertEqual(App(self.user, self.company).connect(self.github), "multiple_repos", "the name of the startup alone is not enough")
+
     def test_when_nothing_says_which_one_they_choose_once(self):
         self.github.repository("ada/one")
         self.github.repository("ada/two")
@@ -152,7 +166,7 @@ class FromGitHub(_Founder):
             self.app.connect(self.github, way=way)
             self.assertFalse(on_new_path(self.connection))
         self.assertEqual((WebsiteJob.objects.count(), WebsiteSetup.objects.count()), (0, 0))
-        self.assertEqual(self.app.website(), {"newPath": False}, "a website that is connected the older way stays there when the switch goes on")
+        self.assertEqual(self.app.website()["title"], "Let's get your website ready", "when the switch goes on, it waits for one press of theirs")
 
 
 @override_settings(**ON)
@@ -268,6 +282,14 @@ class LaterOn(_Founder):
         self.app.say(branch="main")
         self.worker.beat(job, setup={"branch": "live"})
         self.assertEqual(self.connection.branch, "main", "the founder has said since that it is this one")
+
+    def test_a_worker_finds_the_branch_under_another_name(self):
+        self.connected()
+        job = self.worker.claim()
+        self.worker.finish(job, "later", again_in=0, setup={"branch": "trunk"})
+        self.assertEqual((self.connection.branch, self.app.website()["state"]), ("trunk", "getting_ready"), "and nobody is asked")
+        again = self.worker.claim()
+        self.assertEqual((again["id"], again["website"]["branch"]), (job["id"], "trunk"))
 
     def test_what_is_not_text_or_not_a_folder(self):
         self.connected()

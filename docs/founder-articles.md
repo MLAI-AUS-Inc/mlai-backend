@@ -11,8 +11,9 @@ a plain page. Publishing belongs to `website_adapter`, which asks `founder_artic
 
 ## From a request to a draft
 
-- A startup is on this path when its website has a `WebsiteSetup` row, or, without a website, when
-  `WEBSITE_ADAPTER_NEW_CONNECTIONS` is open for the person who asks. `founder_articles.website.writes_on_new_path` decides.
+- A startup is on this path when its website has a `WebsiteSetup` row. Without a website, or with one whose older setup never
+  got ready, it is when `WEBSITE_ADAPTER_NEW_CONNECTIONS` is open for the person who asks (`website_adapter.comes_here`).
+  `founder_articles.website.writes_on_new_path` decides.
 - Such a run carries `run_request["saved_article"]` and never names a website. Content Factory writes it, and once it has a
   draft no later failure takes the draft away.
 - `ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE` asks a founder to connect a website before the first article. A website
@@ -39,6 +40,20 @@ except the ones that were denied or cancelled.
 - An article that its founder stopped takes the older way of settling the points and sends no letter. Its page says that
   they stopped it and what became of the points (`after_their_stop`), and the home page goes on with their next step.
 
+### Drafts from before
+
+A startup whose website moves to the new path may have drafts of the older way, which can put nothing on such a website.
+`older.py` gives each a page of its own, in the minute sweep: at once when one of the startup's runs has ended, and otherwise
+within the hour.
+
+- What moves is what the older lists show as a draft, each article once: the newest version whose words are there. A change
+  that was asked for the older way is a run of its own, so an article is known by its first run, not by its topic.
+- A draft waits while a change to it is being written, for a day at most. What is live, in an open pull request, deleted, or
+  put online by the founder stays as it is.
+- The run gets the mark of this path, so everything that leads to an article finds it: lists, letters, links and older apps.
+  Its row in the older table (`WrittenArticle`) names the same run. Nobody is told again that the draft is ready.
+- A draft that Content Factory has thrown away stays on the older page, where its words can still be copied.
+
 ## The page
 
 The server draws every part, at first and after each change, so what a founder sees is what is stored. The page is a
@@ -51,7 +66,7 @@ through messages. The app passes each request on with the founder's own sign-in.
 | `GET articles/<id>` | one article: `page` (`url`, a path on this server that works for 15 minutes, and `key`), `notice` (why the page doesn't look like their website, or nothing), `notes`, `number`, `undo`, `redo`, `working`, `failed`, `version`, `notReady`, `canDelete` |
 | `GET articles/<id>/copy` | the article for the clipboard: `html`, and `text` as Markdown |
 | `DELETE articles/<id>` | 204, or 409 with `detail` while the website has it. Only the owner may |
-| `POST articles/<id>/page/<verb>` | what the page asks for: `edits`, `undo`, `redo`, `latest`, `change`, `picture` |
+| `POST articles/<id>/page/<verb>` | what the page asks for: `edits`, `undo`, `redo`, `latest`, `change`, `picture` (made for them, or their own) |
 | `POST articles/<id>/prepare` | the founder stopped typing: a connected website starts to build and check the real page |
 | `GET article-page/<token>/` | the page itself. Its address is the permission |
 
@@ -78,8 +93,15 @@ the apps put "Check your website" before the founder's article.
 A frame checks `event.source` and `key`. The phone app receives the same messages through the handler `mlaiArticle`.
 
 **A picture that could not be made** keeps its place in the article: its `url` is empty and `asked` says what belongs there.
-The page shows a grey box, and the founder makes the picture at no cost or leaves it out. Until then it is one of the
-`notes`. Only the founder sees that place: it is left out of what is copied, published or given to an agent.
+The page shows a grey box, and the founder makes the picture at no cost, uses one of their own, or leaves it out. Until then
+it is one of the `notes`. Only the founder sees that place: it is left out of what is copied, published or given to an agent.
+
+**A picture the founder has** (`own_picture.py`) comes with the verb `picture`: `{press, number, part, own: {name, data}}`, and
+`add` when it gets a new place after `part`. `data` is a data address. "Use your own" stands beside "Make the picture", and a
+picture can be pasted or dropped. It costs no points. The page makes it smaller before it is sent, and smaller again when the
+connection is slow. The server reads it once more and writes it anew, without where and when a photo was taken: at most 1,600
+pixels wide and 400 KB. All pictures of an article together weigh 4.5 MB at most, because they travel to the founder's
+repository in one change of their website, and that holds 6 MB. What doesn't fit is refused with 409 and a sentence.
 
 **A change asked for in words** is made in content-factory (`POST /api/article-changes`). It gets the part, a few parts around
 it, the title and the description, and nothing about the website. `result.parts` is what goes in the place of that part, in the
@@ -89,6 +111,15 @@ which fact is missing, or which button does what they asked for.
 
 **A save** names what it changes and carries a `press` of its own, so sending it twice saves it once. It is refused only when
 somebody else changed the same parts since `number`. The answer then holds the article as it is, and nothing typed is lost.
+Saves, undo and redo go to the server one after the other, in the order in which the founder made them.
+
+**Undo and redo** show at once: the page remembers every state it has seen on this visit, and the server follows. What the
+founder did before this visit is known to the server only, so the page says "Undoing…" until the answer is there. The page
+draws only what differs, in its place, and never moves the words the founder is reading, unless the change is out of sight.
+`around` in what the page starts with, and in every answer, holds what stands outside the text (title, main picture, author).
+
+**The day** that an article carries on its website is `day` in what the page starts with (`website.live_since`). An article
+that isn't online shows today, because that is what it would get.
 
 ## The look of a website
 
@@ -132,5 +163,5 @@ A connection for private drafts only never reaches an article that has been publ
 ## Tests
 
 - `founder_articles.tests.test_words`, `test_document` and `test_page` need no database.
-- `founder_articles.tests.test_store`, `test_runs`, `test_unwritten` and `test_agents` need PostgreSQL. `test_unwritten` runs with
-  the switch values that founders have today.
+- `founder_articles.tests.test_store`, `test_runs`, `test_older`, `test_unwritten` and `test_agents` need PostgreSQL.
+  `test_unwritten` runs with the switch values that founders have today.

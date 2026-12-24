@@ -21,7 +21,7 @@ from . import older, queue
 from .models import WebsiteChange, WebsiteJob
 from .shown import LATER, LONGER, ON_US, SOON, STAY, TAKE_OFF, WHILE, busy, button, is_out, leads, on_its_way
 from .state import NEEDS_YOU
-from .words import FOUNDER, after_leaving, said
+from .words import FOUNDER, after_leaving, not_seen, said
 
 if TYPE_CHECKING:
     from .publishing import Website
@@ -71,9 +71,9 @@ def going(website: "Website", article_id: str = "", *, disconnects: bool = False
 # --- before the press ----------------------------------------------------------------------------------------------
 
 def article(website: "Website", article_id: str, titles: Mapping[str, str]) -> Optional[Dict[str, Any]]:
-    """How to take this one off. None when it isn't on the website."""
+    """How to take this one off. None when it isn't on the website, or when that is disconnected."""
     what = going(website, article_id)
-    if not what.articles:
+    if website.left or not what.articles:
         return None
     words = f"{_so_many(what)}: this article and your articles page. The page comes back with your next article. {_OWN}" if what.page else \
         f"{_so_many(what)}: this article. Everything else on your website stays as it is."
@@ -198,11 +198,14 @@ def last(website: "Website") -> Optional[Dict[str, Any]]:
         return None
     notes = [{"title": title, "items": [_line(each) for each in job.result[name]]} for name, title in _AFTERWARDS.items() if job.result.get(name)]
     gone = job.kind == WebsiteJob.DISCONNECT and website.connection.state == WebsiteConnection.State.DISCONNECTED
-    back = any(website.newest(str(each.get("article_id"))) for each in job.result.get("removed") or ())      # Published again, or put back on GitHub.
-    if not gone and (back or job.ended_at < timezone.now() - (_LONG if notes else _SHORT)):
+    removed = job.result.get("removed") or []
+    off = [each for each in removed if not website.newest(str(each.get("article_id")))]         # The others are published again, or put back on GitHub.
+    if not gone and (removed and not off or job.ended_at < timezone.now() - (_LONG if notes else _SHORT)):
         return None
-    subject, words = ended(job)
-    if back:
+    if not gone:
+        job.result = {**job.result, "removed": off}
+    subject, words = ended(job, website.facts)
+    if gone and len(off) < len(removed):
         words, notes = PUT_BACK, []
     buttons = [button("See the change on GitHub", "link", link=job.result["pull_request"])] if job.result.get("pull_request") else []
     if gone and website.on:
@@ -214,8 +217,8 @@ def last(website: "Website") -> Optional[Dict[str, Any]]:
     return {"does": does(job), "title": subject, "words": words, "notes": notes, "buttons": buttons}
 
 
-def ended(job: WebsiteJob) -> Tuple[str, str]:
-    """``(title, sentence)`` for a removal or a disconnect that ended."""
+def ended(job: WebsiteJob, facts: Mapping[str, Any]) -> Tuple[str, str]:
+    """``(title, sentence)`` for a removal or a disconnect that ended. ``facts`` are the ones about their website."""
     where = (job.connection.site_url or job.connection.organization.domain or "your website").split("://")[-1].strip("/")
     if job.state == WebsiteJob.CANCELLED:
         return {REMOVE_ARTICLE: "Your article is still on your website", REMOVE_ALL: "Your articles are still on your website"}.get(
@@ -228,9 +231,10 @@ def ended(job: WebsiteJob) -> Tuple[str, str]:
         return "Your website is disconnected", _with(words, result)
     if not removed:                 # The founder had taken them out already.
         return "Your articles are off your website", f"None of them was on {where} any more."
-    if len(removed) == 1:
-        return "Your article is off your website", _with(f"{str(removed[0].get('title') or 'It')[:180]} is no longer on {where}.", result)
-    return "Your articles are off your website", _with(f"{len(removed)} articles are no longer on {where}.", result)
+    whose, what = ("Your article is", f"{str(removed[0].get('title') or 'It')[:180]} is") if len(removed) == 1 else ("Your articles are", f"{len(removed)} articles are")
+    if result.get("pull_request") and not result.get("opened", True):       # Out of the code, and that is all we know.
+        return f"{whose} out of your website's code", _with(f"{what} no longer in your website's code. {not_seen(facts, where)}", result)
+    return f"{whose} off your website", _with(f"{what} no longer on {where}.", result)
 
 
 def is_left(job: WebsiteJob) -> bool:

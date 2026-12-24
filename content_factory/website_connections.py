@@ -1052,8 +1052,9 @@ def guarded_service_write(action, *, only_repository=False, remote_actions=(), p
                 with transaction.atomic():
                     original = ContentFactoryRun.objects.select_for_update().filter(run_id=run_id).first() if run_id else None
                     if original is None and run_id:
-                        from .dispatch_binding import bind_portable_dispatch_snapshot
-                        original = bind_portable_dispatch_snapshot(remote_run_id=run_id, payload=payload)
+                        from .dispatch_binding import bind_portable_dispatch_snapshot, sent_portable_revision
+                        original = (bind_portable_dispatch_snapshot(remote_run_id=run_id, payload=payload)
+                                    or sent_portable_revision(remote_run_id=run_id, payload=payload))
                     if portable_run_update_allowed(original, payload, event_type=str(payload.get("event_type") or payload.get("event") or "")):
                         return method(self, request, *args, **kwargs)
             if only_repository and not needs_repository_authority(payload):
@@ -1420,10 +1421,10 @@ def bind_verified_website(config, prepared, *, user, reconnect=False, expected=N
                 connecting.linked_again(current, user, branch=branch or metadata["branch"])
                 return current
             connecting.make_room(current)
-        as_new = current is None or current.state == "disconnected"
+        as_new = website_adapter.comes_here(current, user)
         same = bool(current and current.repository_id == metadata["repository_id"] and current.app_root == app_root
                     and current.branch == (branch or metadata["branch"]) and current.site_url == (site_url or config.organization.domain))
-        if same and current.state == "connected":
+        if same and current.state == "connected" and not as_new:
             # The same repository (by permanent id) and target: this only
             # refreshes GitHub's current name and authorization. Running it as
             # a lifecycle transition cancelled in-flight runs and held goals
@@ -1434,7 +1435,7 @@ def bind_verified_website(config, prepared, *, user, reconnect=False, expected=N
         if same and current.state != "connected" and not reconnect:
             # Choosing the same repository again is the explicit reconnect.
             reconnect = True
-        if same and current.state == "paused" and _same_owner(current, metadata, user):
+        if same and current.state == "paused" and _same_owner(current, metadata, user) and not as_new:
             # B20: resume keeps generation, proof, targets and runs. Pushes were
             # tracked while paused, so the verified source is still current.
             return _resume_paused(config, current, metadata, user=user)

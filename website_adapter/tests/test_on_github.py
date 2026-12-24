@@ -8,6 +8,7 @@ from django.utils import timezone
 
 from content_factory.models import OrganizationContentConfig
 from content_factory.website_models import WebsiteConnection
+from content_factory.website_reconciliation import handle_website_github_event
 from integrations.models import GitHubInstallation
 from integrations.services import github_callback_reasons as github
 
@@ -72,6 +73,60 @@ class SeveralAccounts(_Founder):
         now = self.app.website()
         self.assertEqual((now["button"]["text"], now["button"]["does"], now["other"]["does"]), ("Try again", "sign_in", "connect"))
         self.assertIn("didn't answer", now["words"])
+
+
+@override_settings(**ON)
+class AnOwnerSaysYes(_Founder):
+    """Ada works at Wattle Labs. Somebody else there owns their organisation on GitHub, so she can only ask for us."""
+
+    def setUp(self):
+        super().setUp()
+        GitHubInstallation.objects.all().delete()
+        self.github.also_in("456", "wattle-labs")
+        self.assertEqual(self.app.connect(self.github, setup_action="request"), "owner_approval_requested")
+        self.assertIn("owner", self.app.website()["words"])
+
+    def says_yes(self, *names, **about):
+        """GitHub tells us about it, with little more than the names of what we may see."""
+        for name in names:
+            self.github.repository(name, at="456", **about)
+        with self.github:
+            return handle_website_github_event("installation", {
+                "action": "created", "installation": {"id": 456, "account": self.github.accounts["456"]}, "requester": {"login": "Ada-Codes"},
+                "repositories": [{"id": each["id"], "full_name": each["full_name"]} for each in self.github.repositories]})
+
+    def test_the_website_gets_ready_whatever_its_code_is_called(self):
+        self.says_yes("wattle-labs/lovable-project-7")
+        self.assertEqual((self.app.website()["state"], self.jobs()), ("getting_ready", [("connect", "queued")]))
+        self.assertEqual((self.connection.github_repo, self.connection.installation_id), ("wattle-labs/lovable-project-7", "456"))
+        self.assertIn(("GET", "https://api.github.com/repos/wattle-labs/lovable-project-7/collaborators/ada-codes/permission"), self.github.asked)
+
+    def test_among_several_it_is_the_one_that_belongs_to_their_address(self):
+        self.github.repository("wattle-labs/www", at="456", homepage="https://www.banksia.example")
+        self.says_yes("wattle-labs/api", "wattle-labs/notes")
+        self.assertEqual((self.connection.github_repo, self.jobs()), ("wattle-labs/www", [("connect", "queued")]))
+
+    def test_a_list_that_does_not_have_it_yet_is_in_nobodys_way(self):
+        with patch("website_adapter.access.listed", return_value=[]):
+            self.says_yes("wattle-labs/www")
+        self.assertEqual(self.connection.github_repo, "wattle-labs/www")
+
+    def test_what_the_owner_let_in_for_somebody_else_does_not_count(self):
+        self.github.repository("wattle-labs/of-a-colleague", at="456", homepage="https://www.banksia.example")
+        with self.github:
+            handle_website_github_event("installation_repositories", {
+                "action": "added", "installation": {"id": 456, "account": self.github.accounts["456"]}, "requester": {"login": "ada-codes"},
+                "repositories_added": [{"id": 7, "full_name": self.github.repository("wattle-labs/www", 7, at="456")["full_name"]}]})
+        self.assertEqual(self.connection.github_repo, "wattle-labs/www")
+
+    def test_when_it_is_not_clear_she_chooses(self):
+        for why, about in (("two of them", {}), ("she may only read it", {"permissions": {"push": False}}), ("GitHub is away", {})):
+            with self.subTest(why):
+                self.github.repositories, self.github.away = [], why == "GitHub is away"
+                self.says_yes("wattle-labs/www", *(["wattle-labs/shop"] if why == "two of them" else []), **about)
+                now = self.app.website()
+                self.assertEqual((now["state"], now["button"]["does"], self.jobs()), ("not_connected", "choose_repository", []))
+                self.assertIn("Where is your website's code", now["words"])
 
 
 @override_settings(**ON)

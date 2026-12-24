@@ -1310,7 +1310,9 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
         local scheduler_tick_mtime=0
         local attempt
 
-        for attempt in \$(seq 1 24); do
+        # At least six minutes. A first round took up to 3 min 40 s, and Docker
+        # asks for it every 30 s.
+        for attempt in \$(seq 1 72); do
             scheduler_container_id=\$(docker compose ps -q scheduler || true)
             if [ -n "\$scheduler_container_id" ]; then
                 scheduler_image_id=\$(
@@ -1408,15 +1410,21 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
         return 1
     }
 
+    # "ready" also wants a round of the scheduler from the last five minutes.
+    # After a table change that is the new scheduler's first round, which came
+    # 3 min to 3 min 40 s after its start on 24 December 2026. 45 attempts
+    # lasted 3 min 20 s, and a release with nothing wrong ended red. 150 last
+    # 5 minutes when each is answered at once, and 11 on a server as busy as
+    # that one. "live" asks only whether this release serves.
     wait_for_origin_web_health() {
         local port="\$1" expected_release="\$2" expected_slot="\${3:-}"
-        local max_attempts="\${4:-45}" curl_timeout="\${5:-5}" retry_delay="\${6:-2}"
+        local max_attempts="\${4:-150}" curl_timeout="\${5:-5}" retry_delay="\${6:-2}" page="\${7:-ready}"
         local headers body attempt
         headers=\$(mktemp)
         for attempt in \$(seq 1 "\$max_attempts"); do
             body=\$(curl -fsS --max-time "\$curl_timeout" -D "\$headers" \
                 -H 'Host: api.mlai.au' -H 'X-Forwarded-Proto: https' \
-                "http://127.0.0.1:\$port/healthz/ready" 2>/dev/null || true)
+                "http://127.0.0.1:\$port/healthz/\$page" 2>/dev/null || true)
             if printf '%s\n' "\$body" | python3 -c \
                 'import json,sys; data=json.load(sys.stdin); sys.exit(0 if data.get("status") == "ok" and data.get("release") == sys.argv[1] else 1)' \
                 "\${expected_release:0:12}" 2>/dev/null \
@@ -1506,6 +1514,13 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
             fi
         done
         writer_watchdog_units_to_restore=()
+    }
+    say_how_the_writer_pause_ends() {
+        # Nothing else starts these units again, not even a release that ends green.
+        echo "   Once every service is up and 'migrate --check' is clean, on this host: rm \$writer_pause_sentinel"
+        if [ "\${#writer_watchdog_units_to_restore[@]}" -gt 0 ]; then
+            echo "   And then: systemctl start \${writer_watchdog_units_to_restore[*]}"
+        fi
     }
     pause_runtime_writers_for_migration() {
         local service container_ids container_id running
@@ -1744,9 +1759,11 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
                 rm -f "\$writer_pause_sentinel" || echo "❌ Clear the writer pause sentinel manually after recovery." >&2
             else
                 echo "❌ Host watchdog recovery is incomplete; writer pause sentinel remains." >&2
+                say_how_the_writer_pause_ends >&2
             fi
         else
             echo "❌ New runtime recovery is incomplete; writer watchdog remains paused." >&2
+            say_how_the_writer_pause_ends >&2
         fi
     }
 
@@ -2049,6 +2066,22 @@ PY
             web_proxy_candidate_verified=1
         fi
     fi
+    if [ "\$migrations_pending" = "1" ]; then
+        # Nothing answers since the pause. Alone the web serves after 15 to 35 s,
+        # beside eighteen other services that start after two to three minutes.
+        # It can't be "ready" before the scheduler runs again, so ask for "live".
+        # The tables were checked right after the migration.
+        new_runtime_replacement_started=1
+        docker compose up -d --no-deps --force-recreate web
+        wait_for_origin_web_health 8001 "$APP_RELEASE" "" 60 5 2 live
+        services_beside_web=()
+        for runtime_service in "\${runtime_start_services[@]}"; do
+            if [ "\$runtime_service" != "web" ]; then
+                services_beside_web+=("\$runtime_service")
+            fi
+        done
+        runtime_start_services=("\${services_beside_web[@]}")
+    fi
     if [ "\$migrations_pending" != "1" ]; then
         verify_current_main_release_on_host
     fi
@@ -2133,8 +2166,10 @@ PY
     fi
 
     echo "🩺 Verifying external health release..."
+    # After a code-only release the last round of the old scheduler can get too
+    # old here, while the new one still does its first. Leave time for that.
     release_ok=0
-    for attempt in \$(seq 1 12); do
+    for attempt in \$(seq 1 48); do
         health_body=\$(curl -fsS https://api.mlai.au/healthz/ready || true)
         if printf '%s\n' "\$health_body" | grep -F "\"release\": \"$APP_RELEASE_SHORT\"" >/dev/null; then
             release_ok=1
@@ -2150,7 +2185,7 @@ PY
 
     echo "🩺 Verifying the required scheduler reached a healthy successful tick..."
     scheduler_ok=0
-    for attempt in \$(seq 1 24); do
+    for attempt in \$(seq 1 72); do
         scheduler_container_id=\$(docker compose ps -q scheduler)
         if [ -n "\$scheduler_container_id" ]; then
             scheduler_health=\$(docker inspect --format \

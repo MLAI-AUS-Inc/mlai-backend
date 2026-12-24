@@ -6,14 +6,14 @@ one press: the screen shows the repository we took, and another one can be chose
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence
 
 from content_factory.models import OrganizationContentConfig
 from content_factory.website_contract import WebsiteAuthorityError
 from content_factory.website_repository_selection import host_config_hints, rank_repositories
 from integrations.services import github_callback_reasons as github
 
-from . import comes_here, repositories as choice
+from . import access, comes_here, repositories as choice
 from .connecting import Taken
 
 logger = logging.getLogger(__name__)
@@ -62,6 +62,21 @@ def which_account(organization, user, *, user_token: str, **signed_in: Any) -> O
     return found[0]["installationId"] if len(found) == 1 else None
 
 
+def let_in(config, login: str, repositories: Sequence[Mapping[str, Any]], installation_id) -> List[Mapping[str, Any]]:
+    """The owner of an organisation said yes to a founder who had asked for us, and the founder isn't here to choose. The
+    answer is the one of ``repositories`` that is theirs, if GitHub lets ``login`` change it, or nothing."""
+    try:
+        key = access.list_key(str(installation_id))
+        known = {each["id"]: each for each in access.listed(key, "installation/repositories", "repositories")}
+        # GitHub's event has little more than names. Permissions in this list are those of our app, so the person's come below.
+        there = [{**each, **known.get(each.get("id"), {}), "installationId": str(installation_id), "permissions": {"push": True}} for each in repositories]
+        found = _theirs(config, [each for each in there if not each.get("archived")])
+        return found if len(found) == 1 and access.may_change(key, found[0]["full_name"], login) else []
+    except (access.NoAccess, access.Unavailable) as why:
+        logger.warning("website_owner_said_yes_unread organization=%s why=%s", config.organization_id, why)
+        return []
+
+
 def _possible(repositories: Sequence[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
     return [each for each in github.push_candidates(repositories) if not each.get("archived")]
 
@@ -74,12 +89,13 @@ def _theirs(config, possible: List[Mapping[str, Any]]) -> List[Mapping[str, Any]
 
 
 def _surely(organization, possible: List[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
-    """Files are only read when what GitHub's list says is not enough."""
+    """Files are only read when what GitHub's list says is not enough. When they don't help either, the first word of the
+    address does: ``yourname`` is the code of yourname.vercel.app or of yourname.com.au."""
     about: Dict[str, Any] = {"domain": organization.domain or "", "brand": organization.name or ""}
 
-    def sure(**known: Any) -> List[Mapping[str, Any]]:
-        names = {row["fullName"] for row in rank_repositories(possible, **about, **known) if _SURE & set(row["reasons"])}
+    def tied(reasons: Collection[str], **known: Any) -> List[Mapping[str, Any]]:
+        names = {row["fullName"] for row in rank_repositories(possible, **known) if set(reasons) & set(row["reasons"])}
         return [each for each in possible if each["full_name"] in names]
 
-    return (sure() or sure(hints=host_config_hints(possible, rank_repositories(possible, **about), domain=about["domain"]))
-            or github.domain_matches(about["domain"], possible))
+    return (tied(_SURE, **about) or tied(_SURE, **about, hints=host_config_hints(possible, rank_repositories(possible, **about), domain=about["domain"]))
+            or github.domain_matches(about["domain"], possible) or tied({"name_matches_brand"}, domain=about["domain"]))

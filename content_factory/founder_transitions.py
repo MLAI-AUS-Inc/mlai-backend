@@ -368,6 +368,11 @@ def item_state(organization, run, *, config, now):
         # A blog-page setup awaiting the founder is not an article draft: never
         # tell them "Your draft is ready. Read your article" for it.
         ask = "approve_setup"
+    if ask == "review_draft":
+        from website_adapter import on_new_path
+        if on_new_path(getattr(config, "website_connection", None)):
+            # Drafts from before have pages of their own there (founder_articles.older). This is an earlier version of one.
+            return {"state": "done", "ask": None, "copyId": None, "run_id": run.run_id, "run": run}
     return {"state": decision["state"], "ask": ask,
         "copyId": decision.get("copyId"), "run_id": run.run_id, "run": run}
 
@@ -859,7 +864,7 @@ def run_transition_sweep(now=None, limit=None):
     for candidate in configs:
         # Every cohort (plan E7, D15): the legacy cohort is reminded too.
         with transaction.atomic():
-            Organization.objects.select_for_update().get(pk=candidate.organization_id)
+            Organization.objects.select_for_update().only("pk").get(pk=candidate.organization_id)
             config = OrganizationContentConfig.objects.select_for_update().get(pk=candidate.pk)
             config.organization = candidate.organization
             checked += 1

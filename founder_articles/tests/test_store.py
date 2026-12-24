@@ -1,6 +1,9 @@
 """Keeping, changing and opening articles, on a real database."""
+from base64 import b64encode
 from datetime import timedelta
+from io import BytesIO
 import json
+import random
 from unittest import mock
 from uuid import uuid4
 
@@ -10,12 +13,15 @@ from rest_framework.test import APIClient
 
 from content_factory.founder_journey_testing import make_new_journey_org
 from content_factory.models import OrganizationContentConfig
-from founder_articles import asked, lease, publishing, runs, store, website
+from content_factory.website_models import WebsiteConnection
+from founder_articles import asked, lease, own_picture, publishing, runs, store, website
 from founder_articles.edits import changed
 from founder_articles.models import Article, ArticleEdit
 from founder_articles.tests.sample import MISSING, STORE, article, part, without_pictures
 from founder_articles.writer import Answer
+from PIL import Image, ImageDraw
 from roo.permissions import InsufficientBalanceError
+from website_adapter.models import WebsiteChange, WebsiteSetup
 from workflow_runs.models import ContentFactoryRun
 
 
@@ -135,6 +141,31 @@ class OpeningTests(_WithArticle):
         with mock.patch.object(lease, "LIFETIME", -1):
             self.assertEqual(APIClient().get(address).status_code, 410)
         self.assertEqual(APIClient().get("/api/v1/my-startup/article-page/forged/").status_code, 410)
+
+    def test_the_page_carries_the_day_that_the_article_went_live_with(self):
+        def day():
+            html = APIClient().get(self.client_.get(self.url()).data["page"]["url"]).content.decode()
+            return json.loads(html.split('id="mlai-start"', 1)[1].split(">", 1)[1].split("</script>", 1)[0])["day"]
+
+        def change(number, **values):
+            WebsiteChange.objects.create(id=uuid4(), connection=connection, number=number, kind=WebsiteChange.ARTICLE, article_id=str(self.article.pk),
+                                         **{"state": WebsiteChange.LIVE, "landed": {"at": f"2026-12-2{number}T05:00:00+00:00"}, **values})
+
+        self.assertEqual(day(), "")
+        connection = WebsiteConnection.objects.create(organization=self.organization, repository_id=42, github_repo="ada/site", installation_id="123",
+                                                      branch="main", site_url="https://example.test")
+        OrganizationContentConfig.objects.update_or_create(organization=self.organization, defaults={"website_connection": connection})
+        WebsiteSetup.objects.create(connection=connection)
+        change(1, state=WebsiteChange.WAITING, made={"date": "2026-12-01"})
+        self.assertEqual(day(), "")
+        change(2, made={"date": "2026-12-20"})
+        self.assertEqual(day(), "2026-12-20")
+        change(3, made={"date": "2026-12-20T09:00:00+11:00"})
+        self.assertEqual(day(), "2026-12-20")
+        change(4, made={"words": "Older changes don't name a day."})
+        self.assertEqual(day(), "")
+        with mock.patch.object(website, "_publishing", side_effect=RuntimeError), self.assertLogs(website.logger, "ERROR"):
+            self.assertEqual(day(), "")
 
     def test_the_address_stops_when_the_person_leaves_the_startup(self):
         address = self.client_.get(self.url()).data["page"]["url"]
@@ -377,6 +408,16 @@ class AskedTests(_WithArticle):
         self.assertNotIn(STORE + "new.webp", self.ask("undo", press=press()).data["body"])
 
     @mock.patch("founder_articles.asked.picture_cost", return_value=0)
+    def test_two_pictures_with_the_same_description_are_two_files(self, _cost):
+        for part_id in ("map", "main-picture"):
+            name = press()
+            self.ask("picture", part=part_id, words="A wattle", press=name)
+            self.answers[name] = Answer(200, {"status": "done", "result": {"picture": {"url": STORE + part_id, "name": "a-wattle.jpg", "type": "image/jpeg"}}})
+            self.ask("latest", number=0)
+        sent = publishing.package_of(Article.objects.get())["pictures"]
+        self.assertEqual([picture["name"] for picture in sent if "wattle" in picture["name"]], ["a-wattle-2.jpg", "a-wattle.jpg"])
+
+    @mock.patch("founder_articles.asked.picture_cost", return_value=0)
     def test_an_article_without_a_main_picture_gets_one(self, _cost):
         Article.objects.update(document=article(main_picture=""))
         name = press()
@@ -421,6 +462,151 @@ class AskedTests(_WithArticle):
             self.answers[name] = Answer(200, {"status": "done", "result": result})
             self.assertEqual(set(self.ask("latest", number=0).data["failed"]), {"points"}, result)
         self.assertEqual(Article.objects.get().document, article())
+
+
+def photo(width=300, height=200, *, kind="JPEG", colour="green", exif=None, noise=False):
+    """A picture as the article's page sends it."""
+    picture = Image.new("RGBA" if len(colour) == 9 else "RGB", (width, height), colour)
+    if noise:
+        picture = Image.frombytes(picture.mode, picture.size, random.Random(1).randbytes(width * height * len(picture.getbands())))
+    file = BytesIO()
+    picture.save(file, format=kind, **({"exif": exif} if exif else {}))
+    return f"data:image/{kind.lower()};base64,{b64encode(file.getvalue()).decode()}"
+
+
+class OwnPictureTests(_WithArticle):
+    """A founder's own picture instead of one that is made for them."""
+
+    def setUp(self):
+        super().setUp()
+        self.kept = {}
+        patcher = mock.patch("core.firebase_utils.upload_file_to_storage", side_effect=self.keep)
+        self.storage = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def keep(self, file, path, content_type):
+        self.kept[STORE + path] = (Image.open(BytesIO(file.read())), content_type)
+        return STORE + path
+
+    def put(self, part_id, data=None, *, name="IMG 2041.HEIC", press_=None, number=0, **more):
+        return self.ask("picture", part=part_id, words="", number=number, press=press_ or press(), own={"name": name, "data": data or photo()}, **more)
+
+    def shown(self, part_id):
+        document = Article.objects.get().document
+        return document["pictures"][document["main_picture"] if part_id == "main-picture" else part(document, part_id)["picture"]]
+
+    def test_it_takes_the_place_of_a_picture_and_undo_brings_the_old_one_back(self):
+        with mock.patch("roo.services.PointsService.spend") as spend:
+            answer = self.put("map")
+        picture = self.shown("map")
+        stored, kind = self.kept[picture["url"]]
+        self.assertEqual((answer.status_code, answer.data["number"], stored.size, kind), (200, 1, (300, 200), "image/jpeg"))
+        self.assertEqual({key: picture[key] for key in ("name", "type", "width", "height", "alt", "caption", "asked")},
+                         {"name": "img-2041.jpg", "type": "image/jpeg", "width": 300, "height": 200, "alt": "", "caption": "Shade * at noon", "asked": ""})
+        self.assertRegex(picture["url"], f"^{STORE}article-pictures/{self.article.pk}/[0-9a-f]{{32}}\\.jpg$")
+        self.assertEqual(list(answer.data["parts"]), ["map"])
+        self.assertIn(picture["url"], answer.data["parts"]["map"])
+        self.assertEqual(answer.data["details"]["pictures"]["map"], {"alt": "", "caption": "Shade * at noon", "asked": "", "made": True})
+        spend.assert_not_called()
+        self.assertEqual(ArticleEdit.objects.get().kind, ArticleEdit.PICTURE)
+        self.ask("undo", press=press())
+        self.assertEqual(self.shown("map")["url"], STORE + "shade.webp")
+
+    def test_it_gets_a_new_place_after_a_part_or_before_the_first(self):
+        after, first = self.put("intro", add=True), self.put("", add=True)
+        parts = Article.objects.get().document["parts"]
+        self.assertEqual([each["kind"] for each in parts[:4]], ["picture", "text", "picture", "heading"])
+        self.assertEqual([list(answer.data["parts"]) for answer in (first, after)], [[parts[0]["id"]], [parts[2]["id"]]])
+        self.assertEqual([self.shown(parts[index]["id"])["name"] for index in (0, 2)], ["img-2041-2.jpg", "img-2041.jpg"])
+
+    def test_it_can_be_the_main_picture_also_where_none_was_made(self):
+        for document in (article(), article(main_picture=""), without_pictures()):
+            Article.objects.update(document=document)
+            answer = self.put("main-picture", number=Article.objects.get().number)
+            self.assertEqual(answer.data["around"]["main-picture.url"], self.shown("main-picture")["url"])
+        self.assertEqual(self.put("map", number=3).status_code, 200)
+        self.assertEqual([note["part"] for note in Article.objects.get().document["notes"]], ["intro"])
+        self.assertEqual(len(self.client_.get(self.url()).data["notReady"]) > 0, True)
+
+    def test_a_picture_that_is_sent_twice_is_kept_once(self):
+        name = press()
+        first, second = self.put("intro", press_=name, add=True), self.put("intro", press_=name, add=True)
+        self.assertEqual((first.data["parts"], first.data["number"]), (second.data["parts"], second.data["number"]))
+        self.assertEqual((len(self.kept), Article.objects.get().number), (1, 1))
+
+    def test_a_photo_stands_upright_and_does_not_say_where_it_was_taken(self):
+        sideways = Image.Exif()
+        sideways[0x0112] = 6
+        sideways.get_ifd(0x8825).update({1: "S", 2: (37.0, 48.0, 50.0)})
+        self.put("map", photo(exif=sideways))
+        stored, _ = self.kept[self.shown("map")["url"]]
+        self.assertEqual((stored.size, dict(stored.getexif()), self.shown("map")["height"]), ((200, 300), {}, 300))
+
+    def test_it_is_light_enough_for_a_page_and_a_logo_or_a_screenshot_stays_sharp(self):
+        for data, kind, size in ((photo(2000, 1000), "image/jpeg", (1600, 800)), (photo(500, 6000), "image/jpeg", (400, 4800)),
+                                 (photo(kind="PNG"), "image/png", (300, 200)), (photo(kind="PNG", colour="#ff000080"), "image/png", (300, 200)),
+                                 (photo(1500, 1000, kind="PNG", noise=True), "image/jpeg", None),
+                                 (photo(1500, 1000, kind="PNG", colour="#ff000080", noise=True), "image/webp", None)):
+            made = own_picture.made_from(data)
+            stored = Image.open(BytesIO(made.data))
+            self.assertEqual((f"image/{made.kind.lower()}", stored.format), (kind, made.kind))
+            self.assertEqual(stored.size, size or stored.size)
+            self.assertEqual((made.width, made.height), stored.size)
+        self.assertEqual(max(stored.size), 1000)
+        self.assertEqual(stored.mode, "RGBA")
+
+    def test_what_is_no_picture_is_refused_with_words(self):
+        moving = BytesIO()
+        Image.new("RGB", (9, 9), "red").save(moving, format="WEBP", save_all=True, append_images=[Image.new("RGB", (9, 9), "blue")])
+        for data in ("", "words", "data:image/png;base64,", "data:image/png;base64,####", "data:image/png;base64," + b64encode(b"<svg>").decode(),
+                     photo(kind="GIF"), "data:image/webp;base64," + b64encode(moving.getvalue()).decode(), {"not": "words"}):
+            answer = self.put("map", data or "-")
+            self.assertEqual((answer.status_code, answer.data["detail"]), (400, own_picture.NOT_ONE), str(data)[:40])
+        with mock.patch("content_factory.author_photos.MAX_PHOTO_PIXELS", 100):
+            self.assertEqual(self.put("map").data["detail"], own_picture.TOO_LARGE)
+        for own in ("words", None, [1]):
+            self.assertEqual(self.ask("picture", part="map", words="", number=0, press=press(), own=own).status_code, 400)
+        self.assertEqual((self.kept, Article.objects.get().number), ({}, 0))
+
+    def test_all_pictures_of_an_article_fit_in_one_change_of_the_website(self):
+        document = article()
+        for key in ("hero", "face"):
+            document["pictures"][key]["bytes"] = 2_000_000
+        document["pictures"]["shade"]["bytes"] = 500_000
+        Article.objects.update(document=document)
+        full = self.put("intro", add=True)
+        self.assertEqual((full.status_code, full.data["detail"], self.kept), (409, own_picture.FULL, {}))
+        self.assertEqual(self.put("map").status_code, 200)  # The one it takes the place of doesn't count.
+
+    def test_a_place_that_is_gone_or_was_changed_by_someone_else_is_told(self):
+        for part_id, more in (("nothing", {}), ("nothing", {"add": True}), ("intro", {}), ("author", {}), ("title", {"add": True})):
+            answer = self.put(part_id, **more)
+            self.assertEqual((answer.status_code, answer.data["detail"]), (409, "The place for that picture is no longer in the article."), part_id)
+            self.assertIn("body", answer.data)
+        self.put("map")
+        late = self.put("map", number=0)
+        self.assertEqual((late.status_code, late.data["detail"], late.data["number"]), (409, "Someone else changed this just now.", 1))
+
+    def test_a_picture_that_could_not_be_made_is_old_news_once_the_founder_has_their_own(self):
+        Article.objects.update(working={"map": {"kind": "picture", "job": "job", "failed": "It could not be made."}})
+        self.assertEqual(self.put("map").data["failed"], {})
+        Article.objects.update(working={"map": {"kind": "picture", "job": "job"}})
+        busy = self.put("map", number=1)
+        self.assertEqual((busy.status_code, busy.data["detail"]), (409, "A new picture is already being made here."))
+        self.assertEqual(self.put("map", number=1, add=True).status_code, 200)
+
+    def test_storage_that_does_not_answer_and_too_many_in_a_day_change_nothing(self):
+        self.storage.side_effect = OSError("down")
+        broken = self.put("map")
+        with mock.patch.object(asked, "A_DAY", 1):
+            many = self.put("map")
+        self.assertEqual((broken.status_code, broken.data["detail"], many.status_code), (502, own_picture.NOT_KEPT, 429))
+        self.assertEqual(Article.objects.get().document, article())
+
+    def test_only_the_startup_of_the_article_can_add_one(self):
+        self.client_.force_authenticate(make_new_journey_org().owner)
+        self.assertEqual(self.put("map").status_code, 404)
+        self.assertEqual(self.kept, {})
 
 
 class HistoryTests(_WithArticle):

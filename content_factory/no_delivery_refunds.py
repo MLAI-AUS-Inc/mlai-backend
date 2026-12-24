@@ -16,6 +16,7 @@ from .article_publication_evidence import publication_state, useful_delivery
 from .billing_lineage import original_article_spend_for_run, paid_article_request
 from .first_article_entitlement import entitled_request, release_entitlement
 from .incident_guards import delivered_content
+from .json_rows import save_json_rows
 from . import registry_policy
 
 TERMINAL_STATUSES = frozenset({"failed", "blocked", "cancelled", "denied", "stopped"})
@@ -396,7 +397,7 @@ def run_refund_sweep(now=None, limit=None) -> dict:
     # locked batch, so the common 500-organization sweep has bounded queries.
     with transaction.atomic():
         plain = []
-        for run in list(query.select_for_update()[:limit]):
+        for run in list(query.select_related("organization").select_for_update(of=("self",))[:limit]):
             request = _mapping(run.run_request)
             if (not paid_article_request(request) and not entitled_request(request)
                     and not _delivery(run) and publication_state(run) != "unknown"
@@ -408,8 +409,7 @@ def run_refund_sweep(now=None, limit=None) -> dict:
                     plain.append(run)
                     continue
             remaining.append(run)
-        if plain:
-            ContentFactoryRun.objects.bulk_update(plain, ["result"], batch_size=500)
+        save_json_rows(plain, "result")
         result["processed"] = len(plain)
     for run in remaining:
         decision = refund_decision(run, now=now)

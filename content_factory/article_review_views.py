@@ -532,10 +532,12 @@ def apply_article_review_update(*, user, context, run, data, portable_text_batch
     feedback = {"id": payload["operationId"], "sourceRunId": run.run_id,
                 "revisionRunId": revision_id, "status": "running" if accepted else "submitted"} if track_feedback else None
     if accepted and revision_id and revision_id != run.run_id and "child_dispatch_v1" not in contract:
+        from .portable_drafts import PORTABLE_CONSENT, original_portable_run
         child = views._create_local_run(
             workflow="article_system_setup" if run.workflow == "article_system_setup" else "article_revision",
             domain=context.organization.domain, github_repo=run.github_repo or "",
-            actor_id=views.founder_actor_id_for_user(command.user), payload=remote_payload,
+            actor_id=views.founder_actor_id_for_user(command.user),
+            payload={**remote_payload, **(PORTABLE_CONSENT if original_portable_run(run) else {})},
             remote_data={"run_id": revision_id, "status": "queued"},
             preserve_existing=True,
         )

@@ -196,3 +196,131 @@ class IslandResearchContractTests(ContentIslandBootstrapTestCase):
         self.assertEqual(keyword.status, 'written')
         self.assertEqual(ContentIsland.objects.filter(organization=self.organization, status='visible',
             memberships__keyword=keyword).count(), 1)
+
+
+class TopicResearchThatFailsTests(ContentIslandBootstrapTestCase):
+    """A founder's own search for topics takes 4 points. When it fails they get them back, whatever arrives first
+    from the worker, and whether or not anything else does."""
+
+    def start(self, key="one", **more):
+        from content_factory import vibe_marketing_views as views
+
+        def dispatch(**kwargs):
+            payload = kwargs["payload"]
+            run = ContentFactoryRun.objects.create(run_id=f"research-{key}", domain=self.organization.domain, organization=self.organization,
+                workflow="auto_discovery", status="queued", slack_user_id=f"mlai_user:{self.user.pk}", run_request=payload)
+            views._persist_web_article_billing_to_job(run, payload)
+            return run
+        with patch.object(views, "_queue_content_factory_run", side_effect=dispatch):
+            response = self.client.post("/api/v1/vibe-marketing/discovery", {"clientRequestId": f"topic-research-{key}", **more}, format="json")
+        self.assertEqual(response.status_code, 202, response.data)
+        self.assertEqual(self.balance(), 16)
+        return ContentFactoryRun.objects.get(run_id=f"research-{key}")
+
+    def balance(self):
+        return PointsAccount.objects.get(user=self.user).balance
+
+    def refunds(self):
+        return Ledger.objects.filter(user=self.user, kind="REFUND").count()
+
+    def worker(self):
+        from tests.website_fixtures import CallbackFixtureClient
+        client = CallbackFixtureClient()
+        client.credentials(HTTP_X_API_KEY="synthetic-test-key")
+        return client
+
+    def report(self, run, status="failed"):
+        """The state of the run as the worker saves it. It says nothing about points."""
+        answer = self.worker().put(f"/api/content-factory/runs/{run.run_id}/", {
+            "run_id": run.run_id, "workflow": "auto_discovery", "domain": run.domain, "slack_user_id": run.slack_user_id, "status": status,
+            "current_step": "research_sources", "error": "Research found no viable opportunities.", "step_states": {},
+            "run_request": {"run_id": run.run_id, "workflow": "auto_discovery", "domain": run.domain, "slack_user_id": run.slack_user_id},
+            "result": {"status": status, "error_code": "NO_OPPORTUNITIES", "error": "Research found no viable opportunities."},
+        }, format="json")
+        self.assertEqual(answer.status_code, 200, answer.content)
+
+    def message(self, run, **more):
+        """The worker's message about the failure."""
+        with patch("integrations.services.slack.SlackService.send_dm") as slack:
+            answer = self.worker().post("/api/content-factory/callback", {
+                "event": "generation_failed", "event_type": "generation_failed", "job_id": run.run_id, "run_id": run.run_id,
+                "domain": run.domain, "slack_user_id": run.slack_user_id, "status": "error", "error_code": "NO_OPPORTUNITIES",
+                "error": "Research found no viable opportunities.", "resume_available": False, "refundable": True,
+                "workflow": "auto_discovery", **more}, format="json")
+        self.assertEqual(answer.status_code, 200, answer.content)
+        return slack.call_args[0][1] if slack.call_args else ""
+
+    def given_back_once(self, run):
+        run.refresh_from_db()
+        self.assertEqual((self.balance(), self.refunds()), (20, 1))
+        self.assertEqual((run.workflow, run.status), ("auto_discovery", "failed"))
+        # It is no article: nothing waits for a proof that no article was delivered.
+        self.assertNotIn("article_terminal_refund", run.result)
+        self.assertFalse(run.result.get("reconciliation_refund_pending"))
+
+    @override_settings(ROO_API_KEY="synthetic-test-key", INTERNAL_API_KEY="synthetic-test-key")
+    def test_the_points_come_back_once_whatever_arrives_first(self):
+        from content_factory.models import ContentFactoryJob
+        for order in (("report", "message", "report"), ("message", "report", "message")):
+            with self.subTest(order[0]):
+                Ledger.objects.filter(user=self.user, kind="REFUND").delete()
+                PointsAccount.objects.filter(user=self.user).update(balance=20, earned_balance=20)
+                run = self.start(order[0])
+                for step in order:
+                    getattr(self, step)(run)
+                    self.given_back_once(run)
+                self.assertEqual(ContentFactoryJob.objects.get(job_id=run.run_id).billing_status, "refunded")
+                self.assertEqual(_serialize_run(run, mode="status")["refundStatus"], "refunded")
+
+    @override_settings(ROO_API_KEY="synthetic-test-key", INTERNAL_API_KEY="synthetic-test-key")
+    def test_the_report_alone_is_enough_and_the_app_is_told(self):
+        run = self.start()
+        self.report(run, "running")
+        self.assertEqual((self.balance(), self.refunds()), (16, 0))
+        self.report(run)
+        self.given_back_once(run)
+        self.assertEqual(_serialize_run(run, mode="status")["refundStatus"], "refunded")
+
+    @override_settings(ROO_API_KEY="synthetic-test-key", INTERNAL_API_KEY="synthetic-test-key")
+    def test_research_that_was_blocked_gives_them_back_too(self):
+        run = self.start()
+        self.report(run, "blocked")
+        run.refresh_from_db()
+        self.assertEqual((run.status, self.balance(), self.refunds()), ("blocked", 20, 1))
+        self.report(run, "blocked")
+        self.assertEqual((self.balance(), self.refunds()), (20, 1))
+
+    @override_settings(ROO_API_KEY="synthetic-test-key", INTERNAL_API_KEY="synthetic-test-key")
+    def test_topics_that_are_ready_keep_their_price(self):
+        run = self.start()
+        self.report(run, "awaiting_confirmation")
+        run.refresh_from_db()
+        refund_empty_or_failed_research(run)
+        self.assertEqual((self.balance(), self.refunds()), (16, 0))
+
+    @override_settings(ROO_API_KEY="synthetic-test-key", INTERNAL_API_KEY="synthetic-test-key")
+    def test_a_message_without_a_workflow_does_not_make_an_article_of_it(self):
+        run = self.start()
+        self.message(run, workflow="", error_code="INTERNAL_ERROR", error="list index out of range")
+        run.refresh_from_db()
+        self.assertEqual((run.workflow, run.status), ("auto_discovery", "failed"))
+        self.report(run)
+        self.given_back_once(run)
+
+    @override_settings(ROO_API_KEY="synthetic-test-key", INTERNAL_API_KEY="synthetic-test-key")
+    def test_slack_never_gets_the_worker_s_own_words(self):
+        said = self.message(self.start(), error_code="INTERNAL_ERROR", error="list index out of range")
+        self.assertIn("Something went wrong on our side", said)
+        self.assertIn("Your 4 Roo points were refunded automatically", said)
+        self.assertNotIn("list index", said)
+
+    def test_research_of_a_daily_automation_keeps_its_own_rules(self):
+        run = self.start()
+        self.assertIs(_serialize_run(run, mode="summary")["startedByFounder"], True)
+        run.status = "failed"
+        for more in ({"client_request_id": "automation-research:7"}, {"notification_context": {"automation_run_id": "slot-1"}}):
+            run.run_request = {**run.run_request, **more}
+            run.save()
+            refund_empty_or_failed_research(run)
+            self.assertEqual((self.balance(), self.refunds()), (16, 0))
+            self.assertNotIn("startedByFounder", _serialize_run(run, mode="summary"))

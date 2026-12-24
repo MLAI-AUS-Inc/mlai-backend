@@ -110,6 +110,14 @@ def after_leaving(problem: str, *, host: str = "") -> str:
     return _fill(_AFTER_LEAVING.get(problem, _AFTER_LEAVING["not_seen_live"]), host)
 
 
+def not_seen(facts: Mapping[str, Any], where: str = "your website") -> str:
+    """For what is in their code, or out of it, when nobody can tell whether visitors see that: their website keeps us out, or the page
+    looks the same. Where the founder puts everything online themselves, their host doesn't tell either. ``facts`` are the ones about
+    their website."""
+    theirs = _fill("{host} shows the change once you press {publish} there. ", str(facts.get("host") or "")) if facts.get("publishes_by_hand") else ""
+    return f"{theirs}We couldn't check it on {where}."
+
+
 def _fill(text: str, host: str) -> str:
     text = text.replace("{host}", host_name(host)).replace("{publish}", _PUBLISH.get(host, "Publish"))
     return text[:1].upper() + text[1:]

@@ -6,7 +6,9 @@ those. It is one job in the queue before it is answered, so nothing gets lost, a
 """
 from __future__ import annotations
 
+from datetime import date, timedelta
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.apps import apps
 from django.db import transaction
@@ -22,6 +24,7 @@ from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .state import NEEDS_YOU, READY, standing
 
 _MOST_AT_ONCE = 50
+_HOME = "Australia/Melbourne"           # Where most startups are.
 
 
 class CantPublish(Exception):
@@ -45,12 +48,13 @@ def read(organization, user, *, only: Optional[Sequence[str]] = None) -> Dict[st
             "pollAfterMs": shown.ask_again_in(website, [page, *articles.values()])}
 
 
-def press(organization, user, *, articles: Sequence[Mapping[str, str]], articles_page: str = "") -> None:
+def press(organization, user, *, articles: Sequence[Mapping[str, str]], articles_page: str = "", day: str = "") -> None:
     """Publish these versions of articles, each ``{"id", "version"}``, and the articles page when it isn't there yet.
-    ``articles_page`` is the one the founder saw. Without any article only that page is published."""
+    ``articles_page`` is the one the founder saw, and ``day`` the day on their screen, such as 2026-12-24. Without any
+    article only that page is published."""
     if not may_publish(user, organization):
         raise CantPublish(shown.NOT_YOURS, 403)
-    packages = _packages(organization, articles)
+    packages = _packages(organization, articles, day)
     with transaction.atomic():
         if connection := connection_of(organization):
             queue.lock(connection.pk)
@@ -66,8 +70,8 @@ def press(organization, user, *, articles: Sequence[Mapping[str, str]], articles
 def holds(organization, article_id: str) -> bool:
     """Whether an article is on the website of a startup, or on its way there or out of there. Then it can't just be deleted."""
     website = Website(organization)
-    return website.newest(article_id) is not None or any(
-        article_id in map(queue.id_in, job.about) for job in website.jobs if job.kind != WebsiteJob.CHECK)
+    return not website.left and (website.newest(article_id) is not None or any(
+        article_id in map(queue.id_in, job.about) for job in website.jobs if job.kind != WebsiteJob.CHECK))
 
 
 def progress(organization, article) -> Optional[Dict[str, str]]:
@@ -141,11 +145,12 @@ def _articles(organization, only: Optional[Sequence[str]] = None) -> Iterable[An
     return articles if only is None else articles.filter(pk__in=only)
 
 
-def _packages(organization, asked: Sequence[Mapping[str, str]]) -> Dict[str, Any]:
+def _packages(organization, asked: Sequence[Mapping[str, str]], day: str) -> Dict[str, Any]:
     """Each article as it goes to the website, when it still is what the founder saw."""
     if len(asked) > _MOST_AT_ONCE:
         raise CantPublish(f"Publish at most {_MOST_AT_ONCE} articles at a time.", 400)
     found, packages = {str(article.pk): article for article in _articles(organization, [each["id"] for each in asked])}, {}
+    today = day_of(organization, day)
     for each in asked:
         article = found.get(each["id"])
         if article is None:
@@ -155,8 +160,26 @@ def _packages(organization, asked: Sequence[Mapping[str, str]]) -> Dict[str, Any
         package = _written().package_of(article)
         if package["version"] != each["version"]:
             raise CantPublish("This article changed since you looked. Read it once more, then publish.")
-        packages[queue.of_article(each["id"], each["version"])] = package
+        packages[queue.of_article(each["id"], each["version"])] = {**package, "date": today}
     return packages
+
+
+def day_of(organization, seen: str = "") -> str:
+    """The day an article is published on, as the founder knows it: the one on their screen, when it is that day somewhere
+    on earth now. Otherwise, as from an older app or before anybody pressed, the day where the startup is."""
+    now = timezone.now()
+    try:
+        day = date.fromisoformat(seen)
+    except ValueError:
+        day = date.min
+    if (now - timedelta(hours=12)).date() <= day <= (now + timedelta(hours=14)).date():
+        return day.isoformat()
+    zone = OrganizationContentConfig.objects.filter(organization=organization).values_list("default_timezone", flat=True).first()
+    try:
+        there = ZoneInfo(zone or _HOME)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        there = ZoneInfo(_HOME)
+    return now.astimezone(there).date().isoformat()
 
 
 # --- the website ---------------------------------------------------------------------------------------------------
@@ -190,6 +213,11 @@ class Website:
         self.setup = next((row for row in reversed(self.rows) if row.kind == WebsiteChange.SETUP and row.state in (
             WebsiteChange.WAITING, WebsiteChange.PUBLISHING)), None)
         self.jobs = queue.unfinished(self.connection, locked=locked)
+
+    @property
+    def left(self) -> bool:
+        """The founder disconnected it. What stayed there is in their own code, and nobody here can change it any more."""
+        return self.connection is not None and self.connection.state == self.connection.State.DISCONNECTED
 
     @property
     def brings_page(self) -> bool:

@@ -5,6 +5,7 @@ and kept all the same: only the picture of the website is then left out.
 """
 from __future__ import annotations
 
+from datetime import date
 from functools import lru_cache
 import logging
 from typing import Any, Dict, Mapping, Optional
@@ -55,6 +56,17 @@ def connected(organization) -> bool:
     except Exception:
         logger.exception("Whether a website is connected could not be read.")
         return False
+
+
+def startups():
+    """The startups whose website is on the new path, ready or not."""
+    from content_factory.models import OrganizationContentConfig
+    from content_factory.website_models import WebsiteConnection
+
+    if _adapter() is None:
+        return OrganizationContentConfig.objects.none().values("organization")
+    return OrganizationContentConfig.objects.filter(website_connection__website_setup__isnull=False).exclude(
+        website_connection__state=WebsiteConnection.State.DISCONNECTED).values("organization")
 
 
 def look_of(organization) -> look.Look:
@@ -142,10 +154,21 @@ def progress_of(article) -> Optional[Dict[str, str]]:
         return None
 
 
+def live_since(article) -> str:
+    """The day that an article carries on its website, such as 2026-12-24. Nothing while it isn't live."""
+    try:
+        if _adapter() is None or connection_of(article.organization) is None:
+            return ""
+        on_it = _publishing().Website(article.organization).newest(str(article.pk))
+        return date.fromisoformat(str(on_it.made.get("date") or "")[:10]).isoformat() if on_it else ""
+    except ValueError:
+        return ""
+    except Exception:
+        logger.exception("The day an article went live could not be read.")
+        return ""
+
+
 def writes_on_new_path(organization, user) -> bool:
     """Whether a new article for this startup is written and reviewed here rather than on the older path."""
     adapter = _adapter()
-    if adapter is None:
-        return False
-    connection = connection_of(organization)
-    return bool(adapter.on_new_path(connection) if connection else adapter.new_path_open(user))
+    return adapter is not None and adapter.comes_here(connection_of(organization), user)

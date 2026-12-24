@@ -18,7 +18,7 @@ from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun
 
-from .. import ending, leaving, queue, tell
+from .. import ending, leaving, publishing, queue, tell
 from ..models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .support import KEY, App, change, founder, later, packed, website
 from .test_publishing import _Startup
@@ -325,6 +325,27 @@ class Press(_OnTheirWebsite, TestCase):
         WebsiteJob.objects.update(ended_at=timezone.now() - timedelta(hours=2), result=self.told(self.one))
         self.assertIsNone(self.app.leaving()["last"], "with nothing left to do it is old news soon")
 
+    def test_what_nobody_saw_is_not_said_to_be_off_the_website(self):
+        self.app.leave("remove_article", self.one)
+        self.turn("done", changes=[self.gone(self.one)], result=self.told(self.one, opened=False))
+        code = "How to pitch is no longer in your website's code. "
+        for facts, words in (({}, ""), ({"host": "lovable", "publishes_by_hand": True}, "Lovable shows the change once you press Publish there. ")):
+            WebsiteSetup.objects.filter(pk=self.website.pk).update(facts=facts)
+            last = self.app.leaving()["last"]
+            self.assertEqual((last["title"], last["words"]), ("Your article is out of your website's code", f"{code}{words}We couldn't check it on example.test."))
+        WebsiteJob.objects.update(result=self.told(self.one, opened=False, pull_request=""))
+        self.assertEqual(self.app.leaving()["last"]["words"], "How to pitch is no longer on example.test.", "they had taken it out themselves before")
+
+    def test_an_article_that_is_back_on_the_website_is_not_said_to_be_off(self):
+        self.app.leave("remove_all")
+        self.turn("done", changes=[self.gone(self.one, self.two, page=True)], result=self.told(self.one, self.two, articles_page="gone"))
+        self.assertEqual(self.app.leaving()["last"]["words"], "2 articles are no longer on example.test.")
+        self.record(self.live(self.one))
+        last = self.app.leaving()["last"]
+        self.assertEqual((last["title"], last["words"]), ("Your article is off your website", "How to hire is no longer on example.test."))
+        self.record(self.live(self.two))
+        self.assertIsNone(self.app.leaving()["last"])
+
     # --- who may
 
     def test_the_team_may_take_an_article_off_and_only_the_owner_may_do_the_rest(self):
@@ -376,6 +397,9 @@ class Disconnecting(_OnTheirWebsite, TestCase):
         self.assert_disconnected()
         self.assertEqual({(row.kind, row.state) for row in WebsiteChange.objects.all()}, {("setup", "live"), ("article", "live"), ("article_edit", "dropped")},
                          "the list stays, or nobody could ever take them out")
+        seen = self.app.see(self.one)
+        self.assertEqual((seen["label"], seen["liveVersion"], self.app.leaving(self.one)["article"]), ("Live", "", None), "we can't take it off any more")
+        self.assertFalse(publishing.holds(self.website.organization, str(self.one.pk)), "so the founder can delete it here")
         last = self.app.leaving()["last"]
         self.assertEqual((last["title"], [(each["does"], each["link"]) for each in last["buttons"]]),
                          ("Your website is disconnected", [("by_hand", ""), ("link", "https://github.com/settings/installations/123")]))
@@ -393,6 +417,8 @@ class Disconnecting(_OnTheirWebsite, TestCase):
         self.assertEqual((self.app.see()["website"]["state"], self.app.leaving()["ways"], self.app.leaving()["now"]), ("not_connected", [], None))
         self.assertEqual((self.app.see(self.one)["button"]["does"], self.app.leave("disconnect_keep").status_code), ("link", 409))
         self.assertIsNone(self.worker.claim())
+        older = self.app.http.get("/api/v1/my-startup/vibe-marketing/website-connection/", {"company_id": str(self.company.pk)}).json()["websiteJourney"]
+        self.assertIsNone(older["operation"], "it is over for the founder, whatever is still being tidied up")
         for _ in range(3):
             process_website_connection_operations(now=timezone.now() + timedelta(days=1))
         self.assertEqual({(operation.action, operation.state) for operation in connection.operations.all()}, {("disconnect", "completed")})

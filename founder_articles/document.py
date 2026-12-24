@@ -33,7 +33,7 @@ TEXT, HEADING, LIST, QUOTE, TABLE, PICTURE, CODE, QUESTION, BUTTON, SOURCE, FILE
     "text", "heading", "list", "quote", "table", "picture", "code", "question", "button", "source", "file")
 # The parts of the page around the body. They always exist, so they are never added, moved or removed.
 FIXED = ("title", "description", "main-picture", "author")
-NO_PICTURE = "We couldn't make this picture. Make it again at no cost, or leave it out."
+NO_PICTURE = "We couldn't make this picture. Make it again at no cost, use your own, or leave it out."
 AUTHOR_FIELDS = ("name", "role", "bio", "link", "picture")
 
 
@@ -136,8 +136,8 @@ def checked_part(part: Any, *, pictures: Mapping, files: Mapping) -> Optional[Di
 
 
 def _named(value: Any, extension: str, fallback: str) -> str:
-    name = re.sub(r"[^a-z0-9.-]+", "-", value.lower()).strip("-.") if isinstance(value, str) else ""
-    return name[-100:] or f"{fallback}.{extension}"
+    name = re.sub(r"[^a-z0-9.-]+", "-", value.lower())[-100:].strip("-.") if isinstance(value, str) else ""
+    return name or f"{fallback}.{extension}"
 
 
 _PICTURE_TYPES = {"image/webp": "webp", "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/avif": "avif", "image/svg+xml": "svg"}

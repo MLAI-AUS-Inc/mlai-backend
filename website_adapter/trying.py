@@ -1,7 +1,7 @@
 """A finished article on a copy of the founder's website, before anybody presses Publish.
 
 It shows how the article looks there, and finds what doesn't fit while there is time to mend it. A press on Publish puts
-online exactly what was tried, as long as their code has not changed since.
+online exactly what was tried, as long as it is the same day and their code has not changed since.
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from django.db import transaction
 
 from . import files, queue
 from .models import WebsiteChange, WebsiteJob
-from .publishing import Website
+from .publishing import Website, day_of
 from .state import READY
 
 
@@ -31,7 +31,9 @@ def start(connection, package: Mapping[str, Any], user=None) -> Optional[Website
     for job in same:
         if name not in job.about:
             queue.stop(job)             # An older version, that nobody will publish.
-    return queue.ask(connection, WebsiteJob.CHECK, about=[name], user=user, request={"articles": [package], "live": website.packages_on([article])})
+    today = day_of(connection.organization)         # The one a press of today will ask for, so nothing has to be built again for it.
+    return queue.ask(connection, WebsiteJob.CHECK, about=[name], user=user, request={
+        "articles": [{**package, "date": today}], "live": website.packages_on([article])})
 
 
 def seen(connection, article_id: str, version: str) -> Optional[Dict[str, Any]]:

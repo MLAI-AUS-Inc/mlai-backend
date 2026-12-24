@@ -94,9 +94,9 @@ class PublishingView(_Founder):
         articles, page = _versions(request.data.get("articles")), request.data.get("articlesPage") or ""
         if not isinstance(page, str) or not articles and not page:
             raise ValidationError({"detail": "Say what to publish."})
-        names = [each["id"] for each in articles]
+        names, day = [each["id"] for each in articles], request.data.get("day")
         try:
-            publishing.press(self._organization(), request.user, articles=articles, articles_page=page)
+            publishing.press(self._organization(), request.user, articles=articles, articles_page=page, day=day if isinstance(day, str) else "")
         except publishing.CantPublish as why:
             return Response({**self._read(names), "detail": why.words}, status=why.status)
         return Response(self._read(names), status=202)

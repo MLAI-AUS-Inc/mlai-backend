@@ -17,7 +17,7 @@ from django.core.cache import cache
 from django.db.models import Q
 from django.utils import timezone
 
-from . import asked, progress, store, unwritten, website, writer
+from . import asked, older, progress, store, unwritten, website, writer
 from .document import NotAnArticle
 from .models import Article
 from .publishing import not_ready, package_of
@@ -130,7 +130,7 @@ def fetch(run, *, someone_waits: bool = False) -> Optional[Article]:
     article = article_of(run)
     if article is not None or not marked(run) or run.status not in ENDED or is_hidden_run(run) or unwritten.closed(run):
         return article
-    since, given_up = _since_it_ended(run), unwritten.given_up(run)
+    since, given_up = since_it_ended(run), unwritten.given_up(run)
     if someone_waits:
         due = _wait(f"seen:{run.pk}", 5)
     else:
@@ -157,7 +157,7 @@ def _keep(run, document: Mapping) -> Optional[Article]:
     return article
 
 
-def _since_it_ended(run) -> timedelta:
+def since_it_ended(run) -> timedelta:
     return timezone.now() - unwritten.ended_at(run)
 
 
@@ -169,8 +169,8 @@ def _started_by(run):
 
 
 def collect(now=None, *, clock=time.monotonic) -> Dict[str, Any]:
-    """Every minute: keep each draft that is finished, close the runs that will not bring one, and bring in what
-    founders asked for before they left."""
+    """Every minute: keep each draft that is finished, close the runs that will not bring one, bring in what founders asked
+    for before they left, and give the drafts from before a page once their startup's website is looked after here."""
     from content_factory.founder_journey_alerts import queue_founder_journey_alert
     from workflow_runs.models import ContentFactoryRun
 
@@ -191,7 +191,7 @@ def collect(now=None, *, clock=time.monotonic) -> Dict[str, Any]:
                 saved += 1
             elif unwritten.closed(run):
                 closed += 1
-            elif (run.status == "completed" or unwritten.given_up(run)) and _since_it_ended(run) >= OVERDUE and _wait(f"overdue:{run.pk}", 86_400):
+            elif (run.status == "completed" or unwritten.given_up(run)) and since_it_ended(run) >= OVERDUE and _wait(f"overdue:{run.pk}", 86_400):
                 queue_founder_journey_alert(organization=run.organization, alert_reason="finished_draft_not_saved", run=run)
         except Exception:
             # One startup's article never holds up the others.
@@ -205,7 +205,13 @@ def collect(now=None, *, clock=time.monotonic) -> Dict[str, Any]:
         except Exception:
             logger.exception("What was asked of article %s could not be settled.", article.pk)
             broken += 1
-    return {"status": "completed", "saved": saved, "closed": closed, "settled": settled, "broken": broken}
+    try:
+        from_before = older.move(now, time_is_up=lambda: clock() >= deadline)
+    except Exception:
+        logger.exception("The drafts from before could not be looked at.")
+        from_before = {"moved": 0, "broken": 1}
+    return {"status": "completed", "saved": saved, "closed": closed, "settled": settled, "moved": from_before["moved"],
+            "broken": broken + from_before["broken"]}
 
 
 def about(article: Optional[Article]) -> Optional[Dict[str, str]]:

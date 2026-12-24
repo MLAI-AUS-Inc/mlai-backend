@@ -1124,8 +1124,8 @@ def _one_liner(organization) -> str:
 
 def _setup_decision(*, organization, company, config, user, marker, connection, setup_run, run):
     """Rule 7: a website setup that asks the owner something."""
-    from website_adapter import on_new_path
-    if connection is None and setup_run is None or on_new_path(connection):
+    from website_adapter import comes_here
+    if connection is None and setup_run is None or comes_here(connection, user):
         return None
     approval = _mapping(marker.get("setupApproval"))
     owner_click = _requires_owner_click(organization)
@@ -1292,9 +1292,9 @@ def _latest_run_updated_at(organization):
 
 def _live_article(organization, run=None):
     from .models import ArticlePublishStatus
-    from .website_removal_manifest import current_articles
-    articles = current_articles(organization).filter(publish_status=ArticlePublishStatus.LIVE,
-                                             live_url__isnull=False).exclude(live_url="")
+    from .website_removal_manifest import shown_articles
+    articles = shown_articles(organization).filter(publish_status=ArticlePublishStatus.LIVE,
+                                           live_url__isnull=False).exclude(live_url="")
     if run is not None:
         articles = articles.filter(source_run_id=run.run_id)
     return articles.order_by("-live_verified_at", "-published_at").first()

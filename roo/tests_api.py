@@ -14,6 +14,7 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient, APITestCase
+from core.actor_ids import preferred_actor_id_for_user
 from .models import (
     ChannelFirstPost,
     CoworkingBooking,
@@ -881,6 +882,54 @@ class CurrentUserBalanceViewTests(APITestCase):
         self.assertEqual(response.data['lifetime_purchased_topup'], 10)
         self.assertEqual(response.data['lifetime_spent'], 13)
         self.assertEqual(response.data['expired_or_reversed_points'], 2)
+
+
+@override_settings(ROO_API_KEY='roo-key')
+class UserBalanceByActorTests(APITestCase):
+    """Another service asks for the points of whoever started something, by the id they go by."""
+
+    def balance_of(self, actor_id):
+        response = self.client.get(reverse('user-balance', args=[actor_id]), HTTP_X_API_KEY='roo-key')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        return response.data['balance']
+
+    def founder(self, name, points, **more):
+        founder = User.objects.create_user(email=f'{name}@example.com', **more)
+        PointsService.award(
+            user=founder, delta=points, source='MANUAL', description='For the test',
+            created_by_slack_id='system', idempotency_key=f'actor-balance:{name}',
+        )
+        return founder
+
+    def test_a_founder_without_slack_is_found_by_their_account(self):
+        founder = self.founder('no-slack', 96)
+        self.founder('somebody-else', 7, slack_id='USOMEBODY')
+
+        self.assertEqual(preferred_actor_id_for_user(founder), f'mlai_user:{founder.pk}')
+        self.assertEqual(self.balance_of(preferred_actor_id_for_user(founder)), 96)
+        self.assertEqual(self.balance_of(f'web_{founder.pk}'), 96)
+
+    def test_a_founder_with_slack_is_found_by_either(self):
+        founder = self.founder('with-slack', 12, slack_id='UWITHSLACK')
+
+        self.assertEqual(self.balance_of(preferred_actor_id_for_user(founder)), 12)
+        self.assertEqual(self.balance_of(f'mlai_user:{founder.pk}'), 12)
+
+    def test_an_account_that_is_closed_or_unknown_has_nothing(self):
+        founder = self.founder('closed', 30)
+        User.objects.filter(pk=founder.pk).update(is_active=False)
+
+        for actor_id in (f'mlai_user:{founder.pk}', f'mlai_user:{founder.pk + 1000}', 'mlai_user:', 'mlai_user:x', 'UNOBODY'):
+            with self.subTest(actor_id):
+                self.assertEqual(self.balance_of(actor_id), 0)
+
+    def test_it_is_for_other_services_only(self):
+        founder = self.founder('private', 5)
+
+        self.assertIn(
+            self.client.get(reverse('user-balance', args=[f'mlai_user:{founder.pk}'])).status_code,
+            (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN),
+        )
 
 
 class PointsPacksViewTests(APITestCase):

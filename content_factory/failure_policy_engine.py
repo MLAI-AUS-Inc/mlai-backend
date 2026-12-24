@@ -377,7 +377,7 @@ def _alert(organization, reason, *, run=None, slot=None, details=None):
 
 def _locked_config(organization):
     from organizations.models import Organization
-    Organization.objects.select_for_update().get(pk=organization.pk)
+    Organization.objects.select_for_update().only('pk').get(pk=organization.pk)
     try:
         # The normal path needs one fresh locked read, rather than an ordinary
         # get_or_create read followed by a second read of the same config.
@@ -486,7 +486,7 @@ def _execute_run(run, decision, *, now):
             # The engine's own stop code; recorded beside the original (B2), never over it.
             code = 'SELF_HEAL_DEADLINE_REACHED' if decision.cap == 'wall' else 'SELF_HEAL_ATTEMPTS_EXHAUSTED'
             with transaction.atomic():
-                current = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
+                current = ContentFactoryRun.objects.select_for_update().only('result').get(pk=run.pk)
                 saved = mapping(current.result)
                 original = _code(saved)
                 if preserve_code_enabled():
@@ -500,9 +500,9 @@ def _execute_run(run, decision, *, now):
                    details=_stop_details(run.organization, original, decision.cap, code))
         else:
             _alert(run.organization, 'codeless_terminal' if _code(mapping(run.result)) == 'TERMINAL_CODE_MISSING' else 'our_team_item', run=run)
-        from .no_delivery_refunds import refund_decision, apply_refund_decision
-        run.refresh_from_db()
-        return apply_refund_decision(run, refund_decision(run, now=now), now=now)
+        from .no_delivery_refunds import apply_refund_decision
+        # It reads the run afresh under its own lock and decides there, whatever is handed over.
+        return apply_refund_decision(run, {}, now=now)
     if decision.action in {'retry', 'resume', 're_pin', 'rescan'}:
         result = mapping(run.result)
         if result.get('publish_reviewed_v1') and mapping(result.get('article_approval_v1')).get('source') == 'publish_reviewed':
@@ -569,9 +569,18 @@ def _execute_run(run, decision, *, now):
     return {}
 
 
+def _recorded_entry(code, organization, config):
+    """The registry entry that a receipt or an alert names, by the config its caller has read already.
+
+    It only words a record. What an action may do is still asked live, by ``policy_mode``.
+    """
+    with registry_policy.organization_read_scope(organization, config):
+        return registry_policy.effective_entry(code, organization)
+
+
 def _stop_details(organization, original, cap, code):
     """Alert details for an engine stop: the original code, its class, the cap and the stop code (B2)."""
-    entry = registry_policy.effective_entry(original, organization) if original else None
+    entry = _recorded_entry(original, organization, _config(organization)) if original else None
     return {'cap': cap, 'stop_code': code, 'original_code': original or 'none',
             'failure_class': mapping(entry).get('failure_class') or 'unregistered'}
 
@@ -627,7 +636,7 @@ def apply(subject, decision, *, now=None):
             return old
         failed_at = min(run_failed_at(current) or now, now)
         receipt = {**old, 'version': 1, 'mode': 'policy', 'code': _code(mapping(current.result)),
-            'policy': mapping(registry_policy.effective_entry(_code(mapping(current.result)), organization)).get('retry_policy'),
+            'policy': mapping(_recorded_entry(_code(mapping(current.result)), organization, config)).get('retry_policy'),
             'attempts': _count(old.get('attempts')), 'first_failed_at': old.get('first_failed_at') or failed_at.isoformat(),
             'next_at': decision.at.isoformat() if decision.at else None, 'capped': bool(decision.cap),
             'rung': _rung(mapping(current.result), request),

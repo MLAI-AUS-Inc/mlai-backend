@@ -1,10 +1,13 @@
 """An article on a copy of the website, before anybody presses Publish."""
+from datetime import datetime
 from unittest.mock import patch
 
 from django.core.cache import cache
 from django.test import TestCase, override_settings
 
-from .. import check_for, queue, start_check
+from content_factory.models import OrganizationContentConfig
+
+from .. import check_for, publishing, queue, start_check
 from ..models import WebsiteChange, WebsiteJob
 from .support import KEY, Worker, change, founder, later, website
 
@@ -38,7 +41,7 @@ class Trying(TestCase):
         self.assertEqual(self.start().pk, job.pk, "it is on its way")
         self.assertIsNone(check_for(self.website, "article-1", "v1"))
         claimed = self.worker.claim()
-        self.assertEqual((claimed["request"]["articles"], claimed["request"]["live"]), ([package()], {}))
+        self.assertEqual((claimed["request"]["articles"], claimed["request"]["live"]), ([{**package(), "date": publishing.day_of(self.website.organization)}], {}))
         self.tried(claimed)
         self.assertEqual(check_for(self.website, "article-1", "v1"), {
             "address": "/blog/one", "remarks": ["The table scrolls on a phone"],
@@ -46,6 +49,13 @@ class Trying(TestCase):
         self.assertIsNone(self.start(), "nothing is left to try")
         self.assertIsNone(check_for(self.website, "article-1", "v2"))
         self.assertIsNotNone(self.start("v2"))
+
+    def test_it_is_tried_with_the_day_that_a_press_of_today_asks_for(self):
+        """Its page says that day. So the press finds the files it needs, and their website is not built a second time while they wait."""
+        for number, (zone, day) in enumerate((("", "2026-12-24"), ("America/New_York", "2026-12-23"))):
+            OrganizationContentConfig.objects.filter(organization=self.website.organization).update(default_timezone=zone)
+            with self.subTest(zone), patch.object(publishing.timezone, "now", return_value=datetime.fromisoformat("2026-12-23T21:30:00+00:00")):
+                self.assertEqual(self.start(article=f"article-{number}").request["articles"][0]["date"], day)
 
     def test_an_older_version_that_waits_is_not_tried_any_more(self):
         self.start()

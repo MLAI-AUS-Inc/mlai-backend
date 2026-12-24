@@ -133,6 +133,17 @@ class Queue(TestCase):
         queue.again(self.job(), user=self.founder)
         self.assertEqual(self.worker.claim()["attempts"], 1)
 
+    def test_github_may_ask_for_a_longer_pause_and_never_gets_a_shorter_one(self):
+        """It says "wait a minute" each time that it has had too much of us, which can go on for most of an hour."""
+        self.ask()
+        for asked, minutes in ((1, 1), (30, 30), (1, 15), (None, 60)):
+            self.worker.finish(self.worker.claim(), "again", words="You have exceeded a secondary rate limit", again_in=asked and asked * 60)
+            self.assertEqual(self.job().state, "queued")
+            self.assertAlmostEqual(seconds_until(self.job().not_before), minutes * 60, delta=5)
+            later(minutes=minutes)
+        self.worker.finish(self.worker.claim(), "done")
+        self.assertEqual(self.job().state, "done")
+
     def test_waiting_costs_nothing(self):
         self.ask()
         for _ in range(7):

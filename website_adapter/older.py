@@ -16,13 +16,13 @@ from urllib.parse import urlsplit
 from django.db.models import Q
 from django.utils import timezone
 
-from content_factory.models import OrganizationContentConfig, WrittenArticle
+from content_factory.models import ArticlePublishStatus, OrganizationContentConfig, WrittenArticle
 from content_factory.website_lifecycle import removal_in_progress
 from content_factory.website_models import WebsiteConnection, WebsiteConnectionOperation, WebsiteConnectionTarget, WebsiteRepositoryMutation
 from content_factory.website_removal_manifest import ACTION, archive_records
 from content_factory.website_reset import retained_placements
 
-from . import new_path_open, on_new_path, queue
+from . import is_leaving, new_path_open, on_new_path, queue
 from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob
 
@@ -44,6 +44,17 @@ def leaves_here(connection, user) -> bool:
     if connection.state == WebsiteConnection.State.DISCONNECTED:
         return ours.filter(kind=WebsiteJob.DISCONNECT, state=WebsiteJob.DONE).exists()
     return new_path_open(user) and not removal_in_progress(connection) or ours.exclude(state__in=queue.ENDED).exists()
+
+
+def never_ready(connection) -> bool:
+    """Whether the older setup of a website never found a place for articles, and no article of ours reached it. Once it had
+    found one, that stays written down. Its owner begins here, as with a new website, unless they are about to leave."""
+    if not isinstance(connection, WebsiteConnection) or connection._state.adding or on_new_path(connection):
+        return False
+    if removal_in_progress(connection) or is_leaving(connection) or connection.targets.exists():
+        return False
+    published = (ArticlePublishStatus.MERGED, ArticlePublishStatus.LIVE)
+    return not WrittenArticle.objects.filter(organization=connection.organization_id, publish_status__in=published).exists()
 
 
 # --- what of ours is in their code ---------------------------------------------------------------------------------
