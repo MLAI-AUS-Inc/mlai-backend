@@ -488,7 +488,9 @@ def journey_for_context(context, config, *, capabilities=None, owner_view=False)
         saved_goal = mapping(mapping(getattr(latest, "receipt", None)).get("goal"))
         if hosted_enabled(connection) and valid_consent(saved_goal) and scope_matches(saved_goal.get("scope"), scope_for(connection, context.company.pk)):
             proof["hostedVerificationSelected"] = saved_goal["consent"]["answers"]["ci_mode"] == "hosted"
-        operation = operation_summary(latest) if latest else None
+        from website_adapter import on_new_path
+        # The newer way says itself what it does. The older end of a connection only tidies up behind it.
+        operation = operation_summary(latest) if latest and not on_new_path(connection) else None
         if owner_view:
             from .website_preview_progress import prepare_build_progress
             build_progress = prepare_build_progress(latest, connection)

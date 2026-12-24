@@ -224,6 +224,22 @@ class RetiredRunWriterTests(TransactionTestCase):
             {key: value for key, value in before[0].items() if key != "status"})
         self.assertEqual(after[1], before[1])
 
+    def test_owned_topic_research_that_failed_never_infers_money(self):
+        from .island_research import refund_empty_or_failed_research, refund_failed_topic_research
+        raw = {"domain": self.org.domain, "client_request_id": "retired-topics-original"}
+        research = bind_admitted_run(reserve_admitted_run(organization=self.org,
+            principal=user_principal(self.user.pk, self.actor), workflow="auto_discovery", payload=raw), "retired-topics-worker")
+        ContentFactoryRun.objects.filter(pk=research.pk).update(status="failed")
+        research.refresh_from_db()
+        before = self.snapshot(research)
+        with patch("integrations.services.article_generation.refund_content_factory_topic_generation_for_user") as refund, \
+                patch("content_factory.first_article_entitlement.release_topic_batch") as release:
+            refund_empty_or_failed_research(research)
+            self.assertEqual(refund_failed_topic_research(research), 0)
+        refund.assert_not_called()
+        release.assert_not_called()
+        self.assertEqual(self.snapshot(research), before)
+
     def test_denied_legacy_callback_cannot_record_an_owned_failure(self):
         from .website_models import WebsiteConnection
         from .website_connections import contract_for, record_denied_terminal_callback

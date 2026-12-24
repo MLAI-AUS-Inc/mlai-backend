@@ -64,6 +64,16 @@ def current_articles(organization):
     return WrittenArticle.objects.filter(organization=organization).exclude(pk__in=inactive_placements(organization))
 
 
+def shown_articles(organization):
+    """The current articles that a founder still sees here: all but the ones they deleted.
+
+    One of those may still be live, on a website they disconnected. Its topic stays covered.
+    """
+    from founder_articles.publishing import deleted_runs
+
+    return current_articles(organization).exclude(source_run_id__in=deleted_runs(organization))
+
+
 def can_manage(site, user):
     """Mirror the operator check for the owner-facing action projection and API."""
     from founder_tools.services import user_may_use_organization

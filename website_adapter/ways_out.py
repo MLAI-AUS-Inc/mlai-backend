@@ -71,9 +71,9 @@ def going(website: "Website", article_id: str = "", *, disconnects: bool = False
 # --- before the press ----------------------------------------------------------------------------------------------
 
 def article(website: "Website", article_id: str, titles: Mapping[str, str]) -> Optional[Dict[str, Any]]:
-    """How to take this one off. None when it isn't on the website."""
+    """How to take this one off. None when it isn't on the website, or when that is disconnected."""
     what = going(website, article_id)
-    if not what.articles:
+    if website.left or not what.articles:
         return None
     words = f"{_so_many(what)}: this article and your articles page. The page comes back with your next article. {_OWN}" if what.page else \
         f"{_so_many(what)}: this article. Everything else on your website stays as it is."
@@ -201,6 +201,11 @@ def last(website: "Website") -> Optional[Dict[str, Any]]:
     back = any(website.newest(str(each.get("article_id"))) for each in job.result.get("removed") or ())      # Published again, or put back on GitHub.
     if not gone and (back or job.ended_at < timezone.now() - (_LONG if notes else _SHORT)):
         return None
+    if removed := job.kind == WebsiteJob.REMOVE and job.result.get("removed"):
+        there = articles_of(website.on)
+        job.result = {**job.result, "removed": [each for each in removed if each.get("article_id") not in there]}
+        if not job.result["removed"]:
+            return None                 # The founder has put them back since.
     subject, words = ended(job)
     if back:
         words, notes = PUT_BACK, []

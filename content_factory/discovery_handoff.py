@@ -7,11 +7,14 @@ from workflow_runs.models import ContentFactoryRun
 
 from .research_workspace import current_research_runs, research_paused
 
+# An article keeps our own name for it only until the worker's first report calls it "direct_generate".
+STARTED_ARTICLES = ("article_generation", "direct_generate")
+
 
 def selection_started(run):
     """The founder already used this research through the article form or topic confirmation."""
     return ContentFactoryRun.objects.filter(
-        organization_id=run.organization_id, workflow__in=("article_generation", "confirmed_topic"),
+        organization_id=run.organization_id, workflow__in=(*STARTED_ARTICLES, "confirmed_topic"),
     ).filter(Q(run_request__source_run_id=run.run_id) | Q(run_request__sourceRunId=run.run_id)).exists()
 
 
@@ -47,7 +50,7 @@ def previously_started_article(config, source_id, candidate_id, request_id, user
     from core.actor_ids import actor_ids_for_user
 
     return ContentFactoryRun.objects.filter(
-        organization_id=config.organization_id, workflow="article_generation",
+        organization_id=config.organization_id, workflow__in=STARTED_ARTICLES,
         run_request__source_run_id=source_id, run_request__client_request_id=request_id,
         run_request__topic_candidate_id=candidate_id, slack_user_id__in=actor_ids_for_user(user),
     ).only("run_id", "status").first()

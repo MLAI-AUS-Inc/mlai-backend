@@ -58,7 +58,7 @@ class TopicHandoffNoticeTests(SimpleTestCase):
         self.assertEqual(discovery_handoff.pending_selection(cfg), (row, [{"sourceRunId": "original", "id": "topic"}]))
         query.assert_any_call(organization_id=3, workflow="auto_discovery")
         query.return_value.order_by.assert_called_with("-created_at", "-pk")
-        query.assert_any_call(organization_id=3, workflow__in=("article_generation", "confirmed_topic"))
+        query.assert_any_call(organization_id=3, workflow__in=("article_generation", "direct_generate", "confirmed_topic"))
         for request in ({"client_request_id": "automation-research:1"},
                         {"request_source": "mlai_backend_scheduler"}, {"notification_context": {"automation": 1}}):
             row.run_request = request
@@ -114,7 +114,7 @@ class TopicHandoffNoticeTests(SimpleTestCase):
         accepted.return_value = SimpleNamespace(run_id="paid-child", status="queued")
         replay = views.start_article_generation(user=user, context=context, data=data)
         self.assertEqual((replay.status_code, replay.data["runId"]), (202, "paid-child"))
-        query.assert_called_once_with(organization_id=3, workflow="article_generation",
+        query.assert_called_once_with(organization_id=3, workflow__in=("article_generation", "direct_generate"),
             run_request__source_run_id="source", run_request__client_request_id=key,
             run_request__topic_candidate_id="choice", slack_user_id__in=actor_ids_for_user(user))
         accepted.return_value = None

@@ -1511,8 +1511,17 @@ def maybe_auto_refund_terminal_failure(
         return False, 0
 
     from content_factory.first_article_entitlement import TOPIC_ACTIONS, entitled_request, release_topic_batch
+    from content_factory.island_research import refund_failed_topic_research
     from content_factory.run_state import ARTICLE_WORKFLOWS
     from workflow_runs.models import ContentFactoryRun
+    # Research a founder started in the app: its run knows what was paid for it, the job's copy does not.
+    own_research = ContentFactoryRun.objects.filter(run_id=job.job_id, workflow="auto_discovery").first() if getattr(
+        job, "job_id", None) else None
+    points_back = refund_failed_topic_research(own_research) if own_research else 0
+    if points_back:
+        job.billing_status = CONTENT_FACTORY_BILLING_STATUS_REFUNDED
+        save_job_facts(job, update_fields=["billing_status", "updated_at"])
+        return True, points_back
     topic_request = dict(getattr(job, "request_meta", {}) or {})
     if not topic_request.get("roo_points_billing_status") and getattr(job, "job_id", None):
         # The research run keeps the billing stamp even when the job's copy lacks it.
@@ -1532,7 +1541,9 @@ def maybe_auto_refund_terminal_failure(
     # A terminal failure signal queues settlement, but never proves an absence
     # of side effects. Article credit also needs the bound worker stop below.
     resolved_error_code = str(error_code or "").strip().upper()
-    research_paid = (getattr(job, "request_meta", {}) or {}).get("roo_points_action") == CONTENT_FACTORY_ACTION_CONTENT_ISLAND_TOPIC_GENERATION
+    # Research is no article, also where only its run says that it is research.
+    research_paid = CONTENT_FACTORY_ACTION_CONTENT_ISLAND_TOPIC_GENERATION in {
+        (getattr(job, "request_meta", {}) or {}).get("roo_points_action"), topic_request.get("roo_points_action")}
     from content_factory.incident_guards import NO_DELIVERY_REFUND_CODES
     from workflow_runs.models import ContentFactoryRun
     run = ContentFactoryRun.objects.filter(run_id=job.job_id).first() if not research_paid and getattr(job, "job_id", None) else None
@@ -1625,7 +1636,7 @@ def maybe_auto_refund_terminal_failure(
     request_meta = dict(getattr(billed_job, "request_meta", {}) or {})
     request_meta.setdefault("client_request_id", client_request_id)
     resolved_domain = getattr(billed_job, "domain", "") or request_meta.get("domain")
-    if request_meta.get("roo_points_action") == CONTENT_FACTORY_ACTION_CONTENT_ISLAND_TOPIC_GENERATION:
+    if research_paid:
         refund_points = int(getattr(billed_job, "billing_amount", 0) or 0)
         if refund_points <= 0:
             return False, 0
