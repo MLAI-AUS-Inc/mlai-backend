@@ -8,7 +8,7 @@ from organizations.models import Organization
 from integrations.models import ReconciliationProfile
 from integrations.services.reconciliation import (
     ReconciliationReportService,
-    luma_api_key_for_organization,
+    luma_service_for_organization,
 )
 from integrations.services.xero_reconciliation import persist_report, serialize_payout
 
@@ -29,7 +29,7 @@ class Command(BaseCommand):
             raise CommandError("Organisation was not found")
         until = datetime.now(timezone.utc)
         report = ReconciliationReportService(
-            luma_api_key=luma_api_key_for_organization(organization)
+            luma_service=luma_service_for_organization(organization)
         ).build_report(
             since=until - timedelta(days=days),
             until=until,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import csv
+import hashlib
 import io
 import json
 import re
@@ -12,9 +13,33 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
 from django.conf import settings
+from django.core import signing
 
 
 MELBOURNE_TIMEZONE = "Australia/Melbourne"
+
+
+# An explicit key, including an empty one from a disconnected account, must
+# never grant the organisation access to the community calendars.
+COMMUNITY_CALENDARS = object()
+
+
+def community_luma_keys() -> dict[str, str]:
+    """Return primary-first service credentials with stable CRM source names."""
+    primary = str(getattr(settings, "LUMA_AUSTRALIAN_AI_API_KEY", "") or "").strip()
+    legacy = str(getattr(settings, "LUMA_API_KEY", "") or "").strip()
+    keys = {}
+    if primary:
+        keys["australian_ai"] = primary
+    if legacy and legacy != primary and getattr(settings, "LUMA_LEGACY_SYNC_ENABLED", True):
+        # Existing guest-sync checkpoints use this name for MLAI only.
+        keys["community"] = legacy
+    return keys
+
+
+def community_luma_cache_scope() -> str:
+    """Invalidate community projections when either calendar changes."""
+    return hashlib.sha256(json.dumps(community_luma_keys()).encode()).hexdigest()[:16]
 
 
 class LumaConfigurationError(RuntimeError):
@@ -30,17 +55,22 @@ class LumaAPIError(RuntimeError):
 
 
 class LumaAttendeeReportService:
-    """Fetch Luma events/guests and build attendee report payloads for Roo."""
+    """Fetch Luma events/guests and build attendee report payloads for Roo.
+
+    Omit api_key for the community calendars. A supplied key always selects
+    one account, even if that account is also a community calendar.
+    """
 
     def __init__(
         self,
         *,
-        api_key: Optional[str] = None,
+        api_key=COMMUNITY_CALENDARS,
         base_url: Optional[str] = None,
         session: Optional[requests.Session] = None,
         timeout: float = 30.0,
     ):
-        raw_api_key = api_key if api_key is not None else getattr(settings, "LUMA_API_KEY", None)
+        keys = community_luma_keys() if api_key is COMMUNITY_CALENDARS else {}
+        raw_api_key = next(iter(keys.values()), "") if api_key is COMMUNITY_CALENDARS else api_key
         raw_base_url = (
             base_url
             if base_url is not None
@@ -50,6 +80,72 @@ class LumaAttendeeReportService:
         self.base_url = str(raw_base_url or "https://public-api.luma.com").rstrip("/")
         self.session = session or requests.Session()
         self.timeout = timeout
+        # Explicitly scoped clients (including founder accounts) never recurse.
+        # Keep the original single-calendar path available for rollback.
+        self._sources = []
+        if "australian_ai" in keys:
+            self._sources = [
+                LumaAttendeeReportService(
+                    api_key=key, base_url=self.base_url, session=self.session, timeout=timeout,
+                )
+                for key in keys.values()
+            ]
+        self._routes = None
+
+    def _managed_events(self):
+        """Map event ID to one authoritative record and client for this operation."""
+        if self._routes is None:
+            routes = {}
+            for source in self._sources:
+                for event in source.list_crm_events(strict_pagination=True):
+                    event_id = _clean_string(event.get("id"))
+                    if event_id and calendar_manages_luma_event(event):
+                        routes.setdefault(event_id, (event, source))
+            # A failed second scan must never leave a partial route table.
+            self._routes = routes
+        return self._routes
+
+    def _guest_source(self, event_id):
+        route = self._managed_events().get(event_id)
+        if not route:
+            raise LumaAPIError("No community calendar manages this event.", status_code=403)
+        return route[1]
+
+    def _ended_community_events(self, now_utc, *, event_date=None, tz=None, after=None):
+        """Sort managed events by latest start, then ID for simultaneous events."""
+        results = []
+        for event_id, (event, _) in self._managed_events().items():
+            start = _parse_datetime(event.get("start_at"))
+            end = _parse_datetime(event.get("end_at"))
+            if not start or not end or end > now_utc:
+                continue
+            if event_date is not None and start.astimezone(tz).date() != event_date:
+                continue
+            key = (-start.timestamp(), event_id)
+            if after is None or key > after:
+                results.append((key, event))
+        return sorted(results, key=lambda item: item[0])
+
+    def _community_ended_page(self, now_utc, cursor, limit):
+        # A provider cursor belongs to only one calendar. Anchor merged pages
+        # to a sort key so newer insertions cannot displace a page boundary.
+        signer = signing.Signer(salt="integrations.luma.ended.v1")
+        after = None
+        if cursor:
+            try:
+                if not isinstance(cursor, str) or len(cursor) > 1024:
+                    raise ValueError
+                stamp, event_id = signer.unsign_object(cursor)
+                after = (float(stamp), str(event_id))
+            except (signing.BadSignature, ValueError, TypeError) as exc:
+                raise LumaAPIError("Invalid community calendar cursor.", status_code=400) from exc
+        rows = self._ended_community_events(now_utc, after=after)
+        more = len(rows) > limit
+        return {
+            "events": [event for _, event in rows[:limit]],
+            "has_more": more,
+            "next_cursor": signer.sign_object(rows[limit - 1][0]) if more else None,
+        }
 
     def get_calendar(self) -> Dict[str, Any]:
         """Read the authenticated calendar identity for this API key."""
@@ -67,7 +163,7 @@ class LumaAttendeeReportService:
         include_csv: bool = False,
     ) -> Dict[str, Any]:
         if not self.api_key:
-            raise LumaConfigurationError("LUMA_API_KEY is not configured on mlai-backend.")
+            raise LumaConfigurationError("No Luma calendar configured (LUMA_AUSTRALIAN_AI_API_KEY or LUMA_API_KEY).")
 
         count = max(1, min(int(event_count or 3), 10))
         if event_date:
@@ -117,6 +213,8 @@ class LumaAttendeeReportService:
         timezone_name: str = MELBOURNE_TIMEZONE,
     ) -> List[Dict[str, Any]]:
         now_utc = _local_now_utc(now, timezone_name)
+        if self._sources:
+            return [event for _, event in self._ended_community_events(now_utc)[:count]]
         events: List[Dict[str, Any]] = []
         cursor = None
         while len(events) < count:
@@ -156,6 +254,8 @@ class LumaAttendeeReportService:
 
         if not self.api_key:
             raise LumaConfigurationError("Luma API key is not configured for this connection.")
+        if self._sources:
+            return [event for event, _ in self._managed_events().values()]
         return self._paginate(
             "/v1/calendars/events/list",
             params={
@@ -173,19 +273,24 @@ class LumaAttendeeReportService:
         write anything; malformed or incomplete pages must not look complete.
         """
         if not self.api_key:
-            raise LumaConfigurationError("LUMA_API_KEY is not configured on mlai-backend.")
-        events: List[Dict[str, Any]] = []
+            raise LumaConfigurationError("No Luma calendar configured (LUMA_AUSTRALIAN_AI_API_KEY or LUMA_API_KEY).")
+        return self._calendar_listings(strict_pagination=strict_pagination)
+
+    def _calendar_listings(self, *, after=None, strict_pagination=True):
+        events = []
         cursor = None
         seen_cursors = set()
-        for _ in range(100):
+        for _ in range(10 if after else 100):
             params: Dict[str, Any] = {
                 "pagination_limit": 100,
                 "sort_column": "start_at",
-                "sort_direction": "desc",
+                "sort_direction": "asc" if after else "desc",
                 "status": "approved",
                 "access": ["manage", "view"],
                 "platforms": ["luma", "external"],
             }
+            if after:
+                params["after"] = _isoformat_z(after)
             if cursor:
                 params["pagination_cursor"] = cursor
             page = self._get("/v1/calendars/events/list", params=params)
@@ -219,54 +324,28 @@ class LumaAttendeeReportService:
         is an error rather than a silently truncated calendar.
         """
         if not self.api_key:
-            raise LumaConfigurationError("LUMA_API_KEY is not configured on mlai-backend.")
+            raise LumaConfigurationError("No Luma calendar configured (LUMA_AUSTRALIAN_AI_API_KEY or LUMA_API_KEY).")
 
         result_limit = max(1, min(int(limit), 10)) if limit is not None else None
         now_utc = _local_now_utc(now, timezone_name)
-        events: List[Dict[str, Any]] = []
-        seen_events = set()
-        cursor = None
-        seen_cursors = set()
-        pages_fetched = 0
-
-        while pages_fetched < 10:
-            pages_fetched += 1
-            params: Dict[str, Any] = {
-                "after": _isoformat_z(now_utc),
-                "pagination_limit": 100,
-                "sort_column": "start_at",
-                "sort_direction": "asc",
-                "status": "approved",
-                "access": ["manage", "view"],
-                "platforms": ["luma", "external"],
-            }
-            if cursor:
-                params["pagination_cursor"] = cursor
-
-            page = self._get("/v1/calendars/events/list", params=params)
-            entries = page.get("entries")
-            if not isinstance(entries, list):
-                raise LumaAPIError("Luma returned an invalid calendar page.")
-            for raw_event in entries:
-                event = _public_upcoming_event(raw_event, now_utc=now_utc)
-                if event is None or event["id"] in seen_events:
+        events = {}
+        restricted = set()
+        for source in self._sources or [self]:
+            for raw in source._calendar_listings(after=now_utc):
+                event_id = _clean_string(raw.get("id"))
+                if raw.get("visibility") != "public":
+                    # If calendars disagree about visibility, withhold the card.
+                    restricted.add(event_id)
                     continue
-                seen_events.add(event["id"])
-                events.append(event)
-                if result_limit is not None and len(events) >= result_limit:
-                    break
-
-            if (result_limit is not None and len(events) >= result_limit) or not page.get("has_more"):
-                break
-            next_cursor = str(page.get("next_cursor") or "").strip()
-            if not next_cursor or next_cursor in seen_cursors:
-                raise LumaAPIError("Luma returned incomplete calendar pagination.")
-            seen_cursors.add(next_cursor)
-            cursor = next_cursor
-        else:
-            raise LumaAPIError("Luma calendar pagination exceeded the request budget.")
-
-        return sorted(events, key=lambda event: event["start_at"])[:result_limit]
+                event = _public_upcoming_event(raw, now_utc=now_utc)
+                if event is None:
+                    continue
+                # Keep primary copy, but support old-calendar perks when the
+                # primary calendar has only a public listing.
+                card = events.setdefault(event["id"], event)
+                card["mlai_managed"] |= event["mlai_managed"]
+        public = [event for key, event in events.items() if key not in restricted]
+        return sorted(public, key=lambda event: event["start_at"])[:result_limit]
 
     def get_ended_events_for_date(
         self,
@@ -278,6 +357,9 @@ class LumaAttendeeReportService:
     ) -> List[Dict[str, Any]]:
         tz = ZoneInfo(timezone_name)
         now_utc = _local_now_utc(now, timezone_name)
+        if self._sources:
+            rows = self._ended_community_events(now_utc, event_date=event_date, tz=tz)
+            return [event for _, event in rows[:count]]
         before_utc = datetime.combine(event_date, time.max, tzinfo=tz).astimezone(timezone.utc)
         if before_utc > now_utc:
             before_utc = now_utc
@@ -345,50 +427,36 @@ class LumaAttendeeReportService:
             else None
         )
         now_utc = _local_now_utc(now, timezone_name)
-        results: List[Dict[str, Any]] = []
-        cursor = None
-        while True:
-            params: Dict[str, Any] = {
-                "before": _isoformat_z(now_utc),
-                "pagination_limit": 100,
-                "sort_column": "start_at",
-                "sort_direction": "desc",
-                "status": "approved",
-            }
-            if cursor:
-                params["pagination_cursor"] = cursor
-
-            page = self._get("/v1/calendar/list-events", params=params)
-            for event in page.get("entries", []):
-                event_id = str(event.get("id") or "").strip()
-                start_at = _parse_datetime(event.get("start_at"))
-                if not start_at:
-                    continue
-                end_at = _parse_datetime(event.get("end_at"))
-                if end_at and end_at > now_utc:
-                    # Scheduled / in-progress event — not yet "run".
-                    continue
-                if wanted is not None and event_id not in wanted:
-                    continue
-
-                guests = self.list_guests(event_id=event_id, approval_status=approval_status)
-                checked_in_count = sum(1 for guest in guests if _guest_checked_in(guest))
-                results.append(
-                    {
-                        "event": event,
-                        "start_at": start_at,
-                        "registration_count": len(guests),
-                        "checked_in_count": checked_in_count,
-                    }
-                )
-
-            if not page.get("has_more"):
-                break
-            cursor = page.get("next_cursor")
-            if not cursor:
-                break
-
+        if self._sources:
+            events = (event for _, event in self._ended_community_events(now_utc))
+        else:
+            events = self._single_calendar_ended_events(now_utc)
+        results = []
+        for event in events:
+            event_id = _clean_string(event.get("id"))
+            if wanted is not None and event_id not in wanted:
+                continue
+            guests = self.list_guests(event_id=event_id, approval_status=approval_status)
+            results.append({
+                "event": event,
+                "start_at": _parse_datetime(event["start_at"]),
+                "registration_count": len(guests),
+                "checked_in_count": sum(1 for guest in guests if _guest_checked_in(guest)),
+            })
         return results
+
+    def _single_calendar_ended_events(self, now_utc):
+        cursor = None
+        seen = set()
+        while True:
+            page = self.list_ended_events(now=now_utc, cursor=cursor, limit=100)
+            yield from page["events"]
+            if not page["has_more"]:
+                return
+            cursor = page["next_cursor"]
+            if not isinstance(cursor, str) or not cursor or cursor in seen:
+                raise LumaAPIError("Luma returned incomplete calendar pagination.")
+            seen.add(cursor)
 
     def list_ended_events(
         self,
@@ -403,9 +471,12 @@ class LumaAttendeeReportService:
             raise LumaConfigurationError("Luma API key is not configured for this connection.")
 
         now_utc = _local_now_utc(now, timezone_name)
+        page_limit = max(1, min(int(limit or 50), 100))
+        if self._sources:
+            return self._community_ended_page(now_utc, cursor, page_limit)
         params: Dict[str, Any] = {
             "before": _isoformat_z(now_utc),
-            "pagination_limit": max(1, min(int(limit or 50), 100)),
+            "pagination_limit": page_limit,
             "sort_column": "start_at",
             "sort_direction": "desc",
             "status": "approved",
@@ -434,6 +505,10 @@ class LumaAttendeeReportService:
         self, *, event_id: str, approval_status: Optional[str] = "approved"
     ) -> List[Dict[str, Any]]:
         """Return an event's guests; ``approval_status=None`` returns every status."""
+        if self._sources:
+            return self._guest_source(event_id).list_guests(
+                event_id=event_id, approval_status=approval_status,
+            )
         params = {
             "event_id": event_id,
             "approval_status": approval_status,
@@ -452,6 +527,8 @@ class LumaAttendeeReportService:
         identifier = str(identifier or "").strip()
         if not event_id or not identifier:
             raise LumaAPIError("Luma guest lookup requires an event and guest identifier.")
+        if self._sources:
+            return self._guest_source(event_id).get_guest(event_id=event_id, identifier=identifier)
         return self._get(
             "/v1/events/guests/get",
             params={"event_id": event_id, "id": identifier},
@@ -460,23 +537,30 @@ class LumaAttendeeReportService:
     def _paginate(self, path: str, *, params: Dict[str, Any]) -> List[Dict[str, Any]]:
         entries: List[Dict[str, Any]] = []
         cursor = None
+        seen = set()
         while True:
             page_params = dict(params)
             if cursor:
                 page_params["pagination_cursor"] = cursor
 
             page = self._get(path, params=page_params)
-            entries.extend(page.get("entries", []))
-
-            if not page.get("has_more"):
-                break
+            # CRM marks missing registrations removed. Never accept a partial
+            # or malformed guest roster as an authoritative empty snapshot.
+            rows = page.get("entries")
+            if (not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows)
+                    or not isinstance(page.get("has_more"), bool)):
+                raise LumaAPIError("Luma returned an invalid page.")
+            entries.extend(rows)
+            if not page["has_more"]:
+                return entries
             cursor = page.get("next_cursor")
-            if not cursor:
-                break
-
-        return entries
+            if not isinstance(cursor, str) or not cursor or cursor in seen:
+                raise LumaAPIError("Luma returned incomplete pagination.")
+            seen.add(cursor)
 
     def _get(self, path: str, *, params: Dict[str, Any]) -> Dict[str, Any]:
+        if not self.api_key:
+            raise LumaConfigurationError("Luma API key is not configured for this connection.")
         url = f"{self.base_url}{path}"
         headers = {"x-luma-api-key": self.api_key}
         try:

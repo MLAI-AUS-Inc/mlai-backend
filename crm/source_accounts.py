@@ -1,10 +1,11 @@
 """Explicit MLAI-admin source selection; private founder accounts stay private."""
+from django.conf import settings
 from django.db import transaction
 from django.core.cache import cache
 from django.utils import timezone
 from community_chat.admin_access import require_mlai_admin
 from integrations.models import ExternalServiceConnection
-from integrations.services.luma import LumaAPIError, LumaConfigurationError
+from integrations.services.luma import LumaAPIError, LumaConfigurationError, calendar_manages_luma_event
 from roo.permissions import is_mlai_admin_user
 
 CRM_KEY = "mlai_crm_source_v1"
@@ -62,24 +63,29 @@ class CombinedLumaSource:
         by_id = {}
         provenance = {}
         for source_id, service in self.sources.items():
-            for raw in service.list_crm_events():
+            for raw in service.list_crm_events(strict_pagination=True):
                 if not isinstance(raw, dict) or not raw.get("id"):
                     continue
                 event_id = str(raw["id"])
                 provenance.setdefault(event_id, {})[source_id] = {
                     "access": raw.get("access"), "platform": raw.get("platform")}
                 current = by_id.get(event_id)
-                manageable = raw.get("access") == "manage" and raw.get("platform") == "luma"
-                if current is None or manageable and current.get("access") != "manage":
+                if current is None or (
+                    calendar_manages_luma_event(raw) and not calendar_manages_luma_event(current)
+                ):
                     by_id[event_id] = dict(raw)
+        self.routes = {}
         for event_id, raw in by_id.items():
             raw["crm_sources"] = provenance[event_id]
             self.routes[event_id] = self._managed_sources(provenance[event_id])
         return list(by_id.values())
 
     def _managed_sources(self, provenance):
-        return [key for key, value in provenance.items() if key in self.sources
-            and isinstance(value, dict) and value.get("access") == "manage" and value.get("platform") == "luma"]
+        # A stored JSON object's key order need not match calendar priority.
+        return [
+            key for key in self.sources
+            if isinstance(provenance.get(key), dict) and calendar_manages_luma_event(provenance[key])
+        ]
 
     def can_read_guests(self, raw):
         """Recheck current selected accounts before a queued guest read."""
@@ -106,13 +112,15 @@ class CombinedLumaSource:
         return self.sources[candidates[0]].list_guests(event_id=event_id, approval_status=approval_status)
 
 
-def build_combined_luma_source(community_service, make_service):
-    sources = {}
-    if community_service is not None:
-        sources["community"] = community_service
+def build_combined_luma_source(community_services, make_service):
+    """Keep community calendar routes stable alongside admin opt-ins."""
+    sources = dict(community_services)
+    legacy_key = str(getattr(settings, "LUMA_API_KEY", "") or "").strip()
     for row in selected_luma_sources():
         if not row.access_token:
             raise LumaConfigurationError("A selected CRM calendar needs to be reconnected.")
+        if not settings.LUMA_LEGACY_SYNC_ENABLED and legacy_key and row.access_token.strip() == legacy_key:
+            continue
         sources[f"connection:{row.pk}"] = make_service(row.access_token)
     if not sources:
         raise LumaConfigurationError("No CRM calendars are configured.")

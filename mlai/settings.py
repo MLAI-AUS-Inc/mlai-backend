@@ -2609,12 +2609,18 @@ ORG_MEMORY_CONSOLIDATION_ESTIMATED_INPUT_TOKENS = int(
 )
 ORG_MEMORY_SCHEDULER_POLL_SECONDS = int(os.environ.get('ORG_MEMORY_SCHEDULER_POLL_SECONDS', '60'))
 
+# Keep the original credential stable for historical CRM source references.
 LUMA_API_KEY = os.environ.get('LUMA_API_KEY')
+LUMA_AUSTRALIAN_AI_API_KEY = os.environ.get('LUMA_AUSTRALIAN_AI_API_KEY')
+LUMA_LEGACY_SYNC_ENABLED = _env_is_true('LUMA_LEGACY_SYNC_ENABLED', True)
+# Both IDs and the stored credential must match before combining an account.
+LUMA_COMMUNITY_ORGANIZATION_ID = int(os.environ.get('LUMA_COMMUNITY_ORGANIZATION_ID') or 0)
+LUMA_COMMUNITY_CONNECTION_ID = int(os.environ.get('LUMA_COMMUNITY_CONNECTION_ID') or 0)
 LUMA_BASE_URL = os.environ.get('LUMA_BASE_URL', 'https://public-api.luma.com')
 LUMA_CALENDAR_URL = os.environ.get(
     'LUMA_CALENDAR_URL',
-    'https://luma.com/mlai_au',
-).strip() or 'https://luma.com/mlai_au'
+    'https://luma.com/australian-ai',
+).strip() or 'https://luma.com/australian-ai'
 LUMA_API_TIMEOUT_SECONDS = max(
     0.1,
     float(os.environ.get('LUMA_API_TIMEOUT_SECONDS', '5')),

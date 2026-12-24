@@ -1,6 +1,6 @@
 """Store MLAI's Luma guests as contacts and event registrations.
 
-Uses the MLAI calendar key (``LUMA_API_KEY``). Luma is the source of truth for
+Uses the configured community calendars. Luma is the source of truth for
 registrations and check-ins; contact profile fields are only filled when blank
 so manual edits and imports are never overwritten. The scheduler and commands
 call this with no acting account, so it has no MLAI admin gate.
@@ -28,6 +28,7 @@ from integrations.services.luma import (
     LumaAPIError,
     LumaAttendeeReportService,
     LumaConfigurationError,
+    community_luma_keys,
 )
 
 from .contact_fields import fill_phone, grant_whatsapp_opt_in
@@ -96,13 +97,13 @@ class PacedSession(requests.Session):
 
 
 def build_luma_service():
-    """Use the community calendar and only explicitly selected admin sources."""
+    """Use the community calendars and only explicitly selected admin sources."""
     from .source_accounts import build_combined_luma_source
     def service(api_key):
         return LumaAttendeeReportService(api_key=api_key,
             session=PacedSession(settings.CRM_LUMA_REQUESTS_PER_MINUTE))
-    key = str(getattr(settings, "LUMA_API_KEY", "") or "").strip()
-    return build_combined_luma_source(service(key) if key else None, service)
+    calendars = {name: service(key) for name, key in community_luma_keys().items()}
+    return build_combined_luma_source(calendars, service)
 
 
 def sync_event_catalog(service: LumaAttendeeReportService) -> list[CrmEvent]:

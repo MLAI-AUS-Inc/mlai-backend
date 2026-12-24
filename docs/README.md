@@ -8,6 +8,7 @@ subsystem-specific contracts and runbooks.
 - [Studio hours in Chat Projects](chat-project-hours.md) — access, review boundaries, charts and reconciliation
 - [Private Studio report source](studio-report-source.md) — scoped hours/invoice/payment refresh and missing-data barriers
 - [Studio treasury and meetings](studio-treasury.md) — approved work, customer coverage, private payment reviews and calendar occurrences
+- [Australian AI and MLAI calendar integration](luma-calendars.md)
 - [Contacts store](crm.md) — MLAI Luma guest sync, CSV opt-in import, consent rules and the `crm` migration
 - [System email](system-email.md) — sign-in, reset and notification email through Resend on `notify.mlai.au`, per-message switch off Customer.io
 - [Daily startup grants scan](startup-grants.md) — Roo's grants and free-offers post in #help-and-startup-support, switches and manual runs
