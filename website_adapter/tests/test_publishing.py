@@ -1,5 +1,6 @@
 """One press puts an article on a founder's website, and every screen says how far it is."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import hashlib
 import hmac
 import json
@@ -115,6 +116,22 @@ class Press(_Startup, TestCase):
             self.assertIn(said, answer.json()["detail"])
             self.assertEqual(answer.json()["articles"][str(self.one.pk)]["state"], "ready", "the answer has what they need to press again")
         self.assertEqual(self.jobs(), [])
+
+    def test_an_article_gets_the_day_on_its_founders_screen(self):
+        def day(zone="", **said):
+            OrganizationContentConfig.objects.filter(organization=self.website.organization).update(default_timezone=zone)
+            WebsiteJob.objects.all().delete()
+            with patch.object(publishing.timezone, "now", return_value=datetime.fromisoformat("2026-12-23T21:30:00+00:00")):
+                self.assertEqual(self.app.press(self.one, **said).status_code, 202)
+            return self.jobs()[0].request["articles"][0]["date"]
+
+        # It is half past eight in the morning of the 24th in Melbourne, and the afternoon of the 23rd in New York.
+        self.assertEqual((day(day="2026-12-24"), day(day="2026-12-23"), day("America/New_York", day="2026-12-24")), ("2026-12-24", "2026-12-23", "2026-12-24"))
+        for nonsense in ("2026-12-25", "2026-12-22", "today", "", None, 20261224, ["2026-12-24"]):
+            with self.subTest(nonsense):
+                self.assertEqual(day(day=nonsense), "2026-12-24")
+        # An older app doesn't say. Then it is the day where the startup is.
+        self.assertEqual((day(), day("America/New_York"), day("Nowhere/At all"), day("Australia")), ("2026-12-24", "2026-12-23", "2026-12-24", "2026-12-24"))
 
     def test_an_articles_page_that_had_to_change_is_looked_at_once_more(self):
         """The founder's own website changed, and the page they saw did not fit it any more."""

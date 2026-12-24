@@ -276,10 +276,10 @@ class App:
         with github:
             return self.say(repository=repository, **said)
 
-    def press(self, *articles, page="", company=None):
+    def press(self, *articles, page="", company=None, **said):
         """Publish these, in the version they have now."""
         return self.http.post("/api/v1/my-startup/publishing", {"company_id": str((company or self.company).pk), "articlesPage": page, "articles": [
-            {"id": str(article.pk), "version": article.version} for article in articles]}, format="json")
+            {"id": str(article.pk), "version": article.version} for article in articles], **said}, format="json")
 
     def leaving(self, article=None):
         """The ways out of the website, or of one article."""
