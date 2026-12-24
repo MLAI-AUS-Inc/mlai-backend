@@ -39,7 +39,9 @@ _LONG = timedelta(minutes=20)           # In the queue, before we say so.
 #: In milliseconds, how soon a screen asks again: while we work, while something may have changed, and otherwise.
 _SOON, _LATER, _SELDOM = 4_000, 15_000, 60_000
 _LIVE = "Your articles page is on your website."
-_SAMPLES = "The pictures show sample articles of ours, which never go online."
+#: Their website is built without their keys, so a home page may say "Map disabled" in its picture.
+_SAMPLES = ("The pictures show sample articles of ours, which never go online. A map or a login can look different in them, because "
+            "your keys stay with you.")
 _NOT_OPENED = "We couldn't open your website at {address}, so we went by its code alone."
 _NO_ADDRESS = "We don't know the address of your website yet, so we went by its code alone."
 _SEVERAL = "There is more than one website in this code. Choose the one your articles belong to."

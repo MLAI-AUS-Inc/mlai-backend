@@ -141,7 +141,9 @@ class WebsiteScreen(TestCase):
         WebsiteJob.objects.create(connection=self.website, kind="connect", state="cancelled")
         found = self.app.website()["found"]["pictures"]
         self.assertEqual([each["text"] for each in found], ["Your articles page", "Your home page", "How an article looks"])
-        self.assertIn("sample articles of ours", self.app.website()["words"])
+        words = self.app.website()["words"]
+        self.assertIn("sample articles of ours", words)
+        self.assertIn("because your keys stay with you", words, "their own map may say that it has none")
         self.assertTrue(found[0]["link"].startswith("https://signed.test/website-adapter/"))
         self.app.website()
         self.assertEqual(self.signed.call_count, 1, "an open screen asks again and again, and the picture stays the same")
