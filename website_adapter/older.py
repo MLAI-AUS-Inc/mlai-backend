@@ -93,12 +93,10 @@ def host_of(connection) -> str:
 # --- what a worker starts from --------------------------------------------------------------------------------------
 
 def look_back(job: WebsiteJob, connection: WebsiteConnection, *, has_record: bool) -> Dict[str, Any]:
-    """What to add to the request of a job, so that it finds what was changed before there was a list. That is for every
-    job on an older website, and for the first one after such a website was connected anew."""
-    if has_record and job.kind != WebsiteJob.CONNECT:
-        return {}
-    known = _what_we_know(connection)
-    return {"look_back": known} if not has_record or known["pull_requests"] else {}
+    """What to add to the request of a job, so that it finds what was changed before there was a list. That is for every job on
+    an older website, and for each that connects one: a setup that never finished may have been merged, and nobody wrote that
+    down. Where the older app never was, it costs one question to GitHub."""
+    return {"look_back": _what_we_know(connection)} if not has_record or job.kind == WebsiteJob.CONNECT else {}
 
 
 def _what_we_know(connection: WebsiteConnection) -> Dict[str, Any]:
@@ -165,11 +163,15 @@ def titles(organization, articles: Collection[str]) -> Dict[str, Dict[str, str]]
     return {str(article.pk): {"title": article.title, "date": _day(article)} for article in rows}
 
 
-def taken_off(job: WebsiteJob) -> None:
-    """The older app lists articles by what it knows itself. What this job took off goes to the articles that it keeps apart
-    because they aren't on the website any more: one that was removed there leaves the same receipt."""
+def follow(job: WebsiteJob) -> None:
+    """The older app lists articles by what it knows itself. One that isn't on the website any more after this job goes to the
+    articles that it keeps apart for that: one that was removed there leaves the same receipt. One that is on it again leaves it."""
     rows = list(WebsiteChange.objects.filter(connection=job.connection_id).defer("contents", "checked"))
-    gone: Set[str] = {row.article_id for row in rows if row.imported and row.article_id} - {row.article_id for row in what_is_on(rows)}
+    known, there = ({row.article_id for row in some if row.article_id} for some in ([row for row in rows if row.imported], what_is_on(rows)))
+    if not known:
+        return
+    put_back(job.connection_id, known & there)
+    gone: Set[str] = known - there
     if not gone:
         return
     connection = WebsiteConnection.objects.select_related("organization").get(pk=job.connection_id)
@@ -184,3 +186,11 @@ def taken_off(job: WebsiteJob) -> None:
             connection=connection, generation=connection.generation, idempotency_key=f"{connection.pk}:website-job:{job.pk}", action=ACTION, state="completed",
             payload={"scope": "article", "website_job": str(job.pk), "inventory": {"selected": selected}},
             receipt={"status": "completed", "scope": "article", "message": "Taken off your website."})
+
+
+def put_back(connection_id, articles: Collection[str]) -> None:
+    """Somebody undid that. So the receipt doesn't count any more, and the older app lists them as it did before."""
+    for receipt in WebsiteConnectionOperation.objects.filter(connection=connection_id, action=ACTION, state="completed", payload__has_key="website_job"):
+        if any(each["id"] in articles for each in receipt.payload["inventory"]["selected"]):
+            receipt.state, receipt.receipt = "cancelled", {**receipt.receipt, "status": "cancelled", "message": "It is on your website again."}
+            receipt.save(update_fields=["state", "receipt", "updated_at"])

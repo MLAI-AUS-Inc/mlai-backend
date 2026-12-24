@@ -187,9 +187,21 @@ class Looking(_Older):
     def test_a_website_that_is_connected_anew_is_looked_back_at_too(self):
         queue.ask(self.website, CONNECT)
         self.assertEqual(self.worker.claim()["request"]["look_back"]["pull_requests"], [7, 11, 12])
-        new = website(founder(), repository_id=43)
+
+    def test_a_setup_that_never_finished_is_looked_for_although_nobody_wrote_it_down(self):
+        """It may have been merged all the same, and then our articles page would count as the founder's."""
+        new = website(founder(), repository_id=43, ready=False)
         queue.ask(new, CONNECT)
-        self.assertNotIn("look_back", self.worker.claim()["request"])
+        job = self.worker.claim()
+        known = job["request"]["look_back"]
+        self.assertEqual((known["website"], known["articles"], known["pull_requests"]), (str(new.pk), [], []))
+        self.worker.finish(job, "done")
+        for kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE, WebsiteJob.DISCONNECT):
+            with self.subTest(kind):
+                queue.ask(new, kind)
+                job = self.worker.claim()
+                self.assertEqual((job["kind"], "look_back" in job["request"]), (kind, False), "what we did since is on the list")
+                self.worker.finish(job, "cancelled")
 
 
 @override_settings(ROO_API_KEY=KEY, WEBSITE_ADAPTER_NEW_CONNECTIONS="on")
@@ -229,6 +241,38 @@ class WaysOut(_Older):
         self.turn("done", changes=[self.gone(11)], result=self.told(self.pitch))
         self.assertEqual({each["run_id"] for each in archive_records(self.website.organization).values()}, {"run- hire", "publish-11"})
         self.assertEqual((WebsiteConnectionOperation.objects.filter(action="remove-articles").count(), self.connection().state), (2, "connected"))
+
+    def test_the_older_lists_know_what_somebody_put_back_on_github(self):
+        self.looked()
+        for number, article in ((12, self.hire), (11, self.pitch)):
+            self.app.leave("remove_article", article)
+            self.turn("done", changes=[{**self.gone(number), "landed": {"pull_request": 90 + number, "commit": "c" * 40}}], result=self.told(article))
+        self.assertEqual((set(current_articles(self.website.organization)), self.app.leaving(self.hire)["article"]), ({self.draft}, None))
+        website_adapter.heard_from_github("pull_request", {"action": "closed", "repository": {"id": 42}, "pull_request": {
+            "merged": True, "body": "Reverts ada/site#102", "base": {"ref": "main"}}})
+        self.assertEqual((set(current_articles(self.website.organization)), set(archive_records(self.website.organization))), ({self.hire, self.draft}, {str(self.pitch.pk)}))
+        self.assertEqual((self.app.leaving(self.hire)["article"]["pages"], self.app.leaving(self.pitch)["article"]), (1, None))
+        self.assertEqual({row.state: row.receipt["message"] for row in WebsiteConnectionOperation.objects.filter(action="remove-articles")}, {
+            "completed": "Taken off your website.", "cancelled": "It is on your website again."})
+
+    def test_the_older_lists_know_what_somebody_deleted_themselves(self):
+        """A website that this app looks after since it was connected anew. For an older one the next look back is soon enough: opening the screen asks for it."""
+        def look(state="", *articles):
+            website_adapter.heard_from_github("push", {"repository": {"id": 42}, "ref": "refs/heads/main", "after": "f" * 40, "commits": [{"removed": ["content/how-to-pitch.md"]}]})
+            if not articles:
+                return self.assertIsNone(self.worker.claim())
+            self.turn("done", changes=[{"id": str(uuid.uuid5(self.website.pk, f"pull request {article.pr_number}")), "state": state} for article in articles])
+
+        self.looked()
+        look()
+        WebsiteSetup.objects.create(connection=self.website)
+        look("taken_back", self.pitch, self.hire)
+        self.assertEqual((set(current_articles(self.website.organization)), set(archive_records(self.website.organization))), ({self.draft}, {str(self.pitch.pk), str(self.hire.pk)}))
+        look("live", self.pitch)
+        self.assertEqual((set(current_articles(self.website.organization)), set(archive_records(self.website.organization))), ({self.pitch, self.draft}, {str(self.hire.pk)}))
+        look("live", self.hire)
+        self.assertEqual((set(current_articles(self.website.organization)), archive_records(self.website.organization)), ({self.pitch, self.hire, self.draft}, {}))
+        self.assertEqual([row.state for row in WebsiteConnectionOperation.objects.filter(action="remove-articles")], ["cancelled", "cancelled"])
 
     def test_taking_everything_out_ends_what_the_older_code_has_going(self):
         run = ContentFactoryRun.objects.create(run_id="run-1", organization=self.website.organization, workflow="article_generation", status="running", github_repo="ada/site",

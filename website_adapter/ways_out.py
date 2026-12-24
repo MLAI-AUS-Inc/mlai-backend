@@ -36,6 +36,7 @@ _AFTERWARDS = {"still_named": "Your own pages still speak of something that is g
                "went": "These files went too, because they were there for nothing else. The history on GitHub still has them.",
                "edited": "You had changed what MLAI had added here, and that went too. The history on GitHub still has it."}
 CLOSED = "This was closed on GitHub, so nothing changed on your website."
+PUT_BACK = "Taking out what MLAI had added was undone, so it is in your code again."
 
 
 class Going(NamedTuple):
@@ -193,13 +194,16 @@ def last(website: "Website") -> Optional[Dict[str, Any]]:
         return None
     job = WebsiteJob.objects.filter(connection=website.connection, kind__in=(WebsiteJob.REMOVE, WebsiteJob.DISCONNECT), state__in=queue.ENDED).defer(
         "saved").order_by("-ended_at").first()
-    if job is None or job.state == WebsiteJob.CANCELLED and "closed_on_github" not in job.result:
+    if job is None or job.state == WebsiteJob.CANCELLED and not job.result.keys() & {"closed_on_github", "undone_on_github"}:
         return None
     notes = [{"title": title, "items": [_line(each) for each in job.result[name]]} for name, title in _AFTERWARDS.items() if job.result.get(name)]
     gone = job.kind == WebsiteJob.DISCONNECT and website.connection.state == WebsiteConnection.State.DISCONNECTED
-    if not gone and job.ended_at < timezone.now() - (_LONG if notes else _SHORT):
+    back = any(website.newest(str(each.get("article_id"))) for each in job.result.get("removed") or ())      # Published again, or put back on GitHub.
+    if not gone and (back or job.ended_at < timezone.now() - (_LONG if notes else _SHORT)):
         return None
     subject, words = ended(job)
+    if back:
+        words, notes = PUT_BACK, []
     buttons = [button("See the change on GitHub", "link", link=job.result["pull_request"])] if job.result.get("pull_request") else []
     if gone and website.on:
         words += " To take them out later, connect your website again, or do it yourself."
@@ -215,7 +219,7 @@ def ended(job: WebsiteJob) -> Tuple[str, str]:
     where = (job.connection.site_url or job.connection.organization.domain or "your website").split("://")[-1].strip("/")
     if job.state == WebsiteJob.CANCELLED:
         return {REMOVE_ARTICLE: "Your article is still on your website", REMOVE_ALL: "Your articles are still on your website"}.get(
-            does(job), "Your website isn't disconnected"), CLOSED
+            does(job), "Your website isn't disconnected"), PUT_BACK if job.result.get("undone_on_github") else CLOSED
     removed, result = job.result.get("removed") or [], job.result
     if job.kind == WebsiteJob.DISCONNECT:
         kept = int(result.get("kept") or 0)

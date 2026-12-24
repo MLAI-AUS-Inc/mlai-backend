@@ -40,9 +40,10 @@ _EARLIER = "The version from before your last change is going live now. Publish 
 _WITH_PAGE = "This also puts your articles page on your website."
 _OLDER_LIVE = "Your website still shows it without your last changes."
 _NOT_OPENED = "It is in your website's code. We couldn't open your website to look at it."
-#: Why a publish ended without getting there, when nobody planned that in the app.
+#: Why something isn't there as it was published last, when nobody planned that in the app.
 ENDED = {"look_again": "Your articles page changed after you pressed Publish. Look at it once more, then publish again.",
-         "closed_on_github": "This was closed on GitHub, so nothing changed on your website. Publish again when you want it there."}
+         "closed_on_github": "This was closed on GitHub, so nothing changed on your website. Publish again when you want it there.",
+         "taken_out": "What you published was taken out of your website's code. Publish again when you want it there."}
 
 Button = Optional[Dict[str, Any]]
 _Shown = Tuple[str, str, Button, Button]        # The state, one sentence, what to press, and what else to press.
@@ -111,7 +112,7 @@ def _of(website: "Website", thing: _Thing) -> _Shown:
     if any(not job.problem for job in publishing):
         words = _EARLIER
     else:
-        ended = website.cancelled.get(queue.id_in(thing.name), {})
+        ended = {} if publishing else website.not_there.get(queue.id_in(thing.name), {})
         words = next((words for how, words in ENDED.items() if how in ended), _OLDER_LIVE if thing.live else _WITH_PAGE if thing.page else "")
     other = thing.view or (thing.page if words in (_WITH_PAGE, ENDED["look_again"]) else None)
     return CHANGED if thing.live else READY, words, button("Publish changes" if thing.live else "Publish", "publish"), other
