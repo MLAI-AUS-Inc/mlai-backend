@@ -7,7 +7,7 @@ from django.test import TestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIRequestFactory
 from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun
-from .models import OrganizationContentConfig, ContentFactoryJob
+from .models import OrganizationContentConfig, ContentFactoryJob, VibeMarketingComponentComment
 from .service_views import ContentFactoryCallbackView, ContentFactoryRunView, ContentFactoryOrgConfigView
 from .website_connections import portable_run_update_allowed
 from .tests_website_portable_wire import admitted_portable_snapshot
@@ -112,6 +112,70 @@ class PortableWebsiteDraftTests(TestCase):
         self.assertEqual(response.status_code, 409, response.data)
         self.run.refresh_from_db()
         self.assertEqual(self.run.status, "running")
+
+
+@override_settings(ROO_API_KEY="synthetic-test-key", INTERNAL_API_KEY="synthetic-test-key")
+class PortableRevisionReportTests(TestCase):
+    """A founder without a website asks for a change. The worker's first report comes before our row for that change."""
+
+    def setUp(self):
+        self.org = Organization.objects.create(domain="portable.example.test", name="Portable")
+        OrganizationContentConfig.objects.create(organization=self.org)
+        self.consent = {"delivery_mode": "content_only", "delivery_mode_confirmed": True}
+        self.draft = ContentFactoryRun.objects.create(run_id="portable-draft", organization=self.org, domain=self.org.domain,
+            workflow="confirmed_topic", status="completed", run_request={**self.consent, "source_run_id": "research-1"},
+            result={"article_review_updates": {"batch-1": {"requestHash": "h", "status": "submitted", "revisionRunId": None}}})
+
+    def report(self, run_id="review-1", **changes):
+        payload = {"workflow": "article_revision", "domain": self.org.domain, "status": "queued", "current_step": "load_context",
+                   "run_request": {**self.consent, "resolved_delivery_mode": "content_only", "source_run_id": self.draft.run_id,
+                                   "revision_source_run_id": self.draft.run_id, "feedback_batch_id": "batch-1"}, **changes}
+        request = APIRequestFactory().put("/synthetic", payload, format="json", HTTP_X_API_KEY="synthetic-test-key")
+        return ContentFactoryRunView.as_view()(request, run_id=run_id)
+
+    def test_the_change_that_was_just_sent_is_let_in_and_can_be_finished(self):
+        self.assertEqual(self.report().status_code, 201)
+        change = ContentFactoryRun.objects.get(run_id="review-1")
+        self.assertEqual((change.workflow, change.status, change.organization), ("article_revision", "queued", self.org))
+        for status in ("running", "completed"):
+            self.assertEqual(self.report(status=status).status_code, 200)
+        change.refresh_from_db()
+        self.assertEqual(change.status, "completed")
+        # A change to the changed draft goes the same way.
+        ContentFactoryRun.objects.filter(pk=change.pk).update(result={"article_review_updates": {"batch-2": {"status": "submitted"}}})
+        again = {**self.consent, "source_run_id": "review-1", "feedback_batch_id": "batch-2"}
+        self.assertEqual(self.report("review-2", run_request=again).status_code, 201)
+
+    def test_comments_that_were_sent_the_older_way_vouch_for_it_too(self):
+        self.draft.result = {}
+        self.draft.save(update_fields=["result"])
+        self.assertEqual(self.report().status_code, 409)
+        VibeMarketingComponentComment.objects.create(run=self.draft, component_id="p1", body="Shorter", status="submitted", batch_id="batch-1")
+        self.assertEqual(self.report().status_code, 201)
+
+    def test_nothing_else_is_let_in(self):
+        claims = {
+            "a batch that was never sent": {"run_request": {**self.consent, "source_run_id": self.draft.run_id, "feedback_batch_id": "batch-9"}},
+            "no draft": {"run_request": {**self.consent, "source_run_id": "unknown", "feedback_batch_id": "batch-1"}},
+            "another startup's domain": {"domain": "other.example.test"},
+            "a page on a website": {"result": {"live_preview_url": "https://preview.invalid"}},
+            "code for a website": {"resolved_delivery_mode": "publish_code"},
+            "another kind of work": {"workflow": "article_system_setup"},
+        }
+        for name, changes in claims.items():
+            with self.subTest(name):
+                self.assertEqual(self.report(**changes).status_code, 409)
+                self.assertFalse(ContentFactoryRun.objects.filter(run_id="review-1").exists())
+
+    def test_a_batch_that_has_its_run_takes_no_other(self):
+        self.draft.result["article_review_updates"]["batch-1"].update(status="accepted", revisionRunId="review-0")
+        self.draft.save(update_fields=["result"])
+        self.assertEqual(self.report().status_code, 409)
+
+    def test_a_draft_for_a_website_still_needs_the_website(self):
+        self.draft.run_request = {"delivery_mode": "review_draft", "delivery_mode_confirmed": True}
+        self.draft.save(update_fields=["run_request"])
+        self.assertEqual(self.report().status_code, 409)
 
 
 @override_settings(ROO_API_KEY="synthetic-test-key", INTERNAL_API_KEY="synthetic-test-key")
