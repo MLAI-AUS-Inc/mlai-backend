@@ -1,4 +1,7 @@
 """One article with a part of every kind, for the tests."""
+from html import unescape
+import re
+
 from founder_articles.document import FORMAT, checked
 
 STORE = "https://pictures.example/"
@@ -45,3 +48,22 @@ def without_pictures(**changes):
 
 def part(document, part_id):
     return next((item for item in document["parts"] if item["id"] == part_id), None)
+
+
+def covered(html, *, space="&nbsp;"):
+    """What Cloudflare makes of the e-mail addresses in a page that goes through it, as a browser gives it back."""
+    def code(address):
+        return bytes([0x5a, *(byte ^ 0x5a for byte in unescape(address).encode())]).hex()
+
+    def text(words, tag):
+        link = 'href="/cdn-cgi/l/email-protection" ' if tag == "a" else ""
+        return re.sub(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+",
+                      lambda found: f'<{tag} {link}class="__cf_email__" data-cfemail="{code(found[0])}">[email{space}protected]</{tag}>', words)
+    inside, pieces = False, []
+    for piece in re.split(r"(<[^>]*>)", html):
+        if piece.startswith("<"):
+            inside = piece.startswith("<a ") or inside and piece != "</a>"
+            pieces.append(re.sub('href="mailto:([^"]*)"', lambda found: f'href="/cdn-cgi/l/email-protection#{code(found[1])}"', piece))
+        else:
+            pieces.append(text(piece, "span" if inside else "a"))
+    return "".join(pieces)

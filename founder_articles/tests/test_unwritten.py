@@ -139,6 +139,15 @@ class UnwrittenTests(_OnNewPath):
         self.assertIs(unwritten.given_up(undecided, now + timedelta(minutes=31)), False)
         self.assertEqual((self.closes(), self.balance()), (0, 0))
 
+    def test_a_try_that_the_writer_never_takes_is_given_up_after_an_hour_however_often_it_is_asked(self):
+        now = timezone.now()
+        for state, over in (("uncertain", True), ("reserved", True), ("accepted", False)):
+            with self.subTest(state):
+                run = self.stopped(ended=timedelta(hours=5), self_heal_v1={
+                    "last_action": "resume", "next_at": (now + timedelta(minutes=2)).isoformat(), "pending_action": {"state": state},
+                    "history": [{"at": (now - timedelta(minutes=50)).isoformat(), "action": "resume", "attempt": 1}]})
+                self.assertEqual([unwritten.given_up(run, now + timedelta(minutes=later)) for later in (0, 9, 11)], [False, False, over])
+
     @skipUnlessDBFeature("has_select_for_no_key_update")
     def test_the_sweep_and_the_writer_do_not_wait_for_each_other(self):
         """The writer reports on a run while the sweep looks at it, and each report adds rows that belong to the startup."""

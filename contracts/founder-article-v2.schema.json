@@ -4237,6 +4237,20 @@
         "editorialBrief": {
           "$ref": "#/$defs/FounderArticleEditorialBrief"
         },
+        "firstAudience": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "description": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 280
+            }
+          },
+          "required": [
+            "description"
+          ]
+        },
         "expectedCostPoints": {
           "type": "integer",
           "minimum": 0
@@ -4306,7 +4320,6 @@
         "companyId",
         "clientRequestId",
         "authorId",
-        "editorialBrief",
         "expectedCostPoints",
         "costConfirmed",
         "topic",

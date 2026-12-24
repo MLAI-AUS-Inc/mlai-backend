@@ -9,13 +9,14 @@ from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils.decorators import method_decorator
 from django.views.decorators.clickjacking import xframe_options_exempt
+from django.views.decorators.gzip import gzip_page
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from community_chat.my_startup_views import MyStartupAccess
 
-from . import asked, deletion, lease, own_picture, page, publishing, store, website
+from . import asked, built, deletion, lease, own_picture, page, publishing, store, website
 from .document import NotAnArticle, current_notes
 from .edits import NoSuchPart
 from .models import Article, ArticleEdit
@@ -68,7 +69,8 @@ class _ArticleOf(MyStartupAccess):
         address = lease.issue(article, user=self.request.user, company_id=self.company.pk)
         return {"id": str(article.pk), "title": article.document["title"], "notice": website.notice(article.organization),
                 "page": {"url": address.address, "key": address.key},
-                "notes": len(current_notes(article.document)), "canDelete": self.may_delete, **_state(article)}
+                "notes": len(current_notes(article.document)), "canDelete": self.may_delete,
+                "canOpenBuilt": website.connected(article.organization), **_state(article)}
 
 
 class ArticlesView(_ArticleOf, APIView):
@@ -145,16 +147,23 @@ class ArticlePageActionView(_ArticleOf, APIView):
         return self._step(article, data, ArticleEdit.REDO)
 
     def _latest(self, article: Article, data) -> Response:
-        """The article as it is now: some parts, only what is new since ``number``, or everything."""
+        """The article as it is now: some parts, only what is new since ``number``, or everything. A page names the ``look``
+        it has on, the plain one with "". When the website has another one by now, it gets all of itself in that as soon as it
+        can ``dress``. ``notice`` is what the app says above it then."""
         if article.working and asked.collect(article):
             article = self.article(article.pk)
-        parts = data.get("parts")
+        parts, worn, more = data.get("parts"), data.get("look"), {}
         if isinstance(parts, list) and all(isinstance(part, str) for part in parts):
             return self._answer(article, touched=parts[:100])
-        if data.get("number") == article.number:
-            return self._answer(article)
+        if isinstance(worn, str):
+            more["renewing"], newest = website.renew_look(article.organization), website.look_of(article.organization)
+            more["notice"] = website.notice(article.organization)
+            if data.get("dress") is True and newest.name not in ("", worn):
+                more.update(page.redrawn(article.document, newest))
+        if "page" in more or data.get("number") == article.number:
+            return self._answer(article, **more)
         since = store.touched_since(article, data["number"]) if type(data.get("number")) is int else ()
-        return self._answer(article, touched=since, whole=True)
+        return self._answer(article, touched=since, whole=True, **more)
 
     def _ask(self, article: Article, data, kind: str) -> Response:
         part, words = data.get("part"), data.get("words")
@@ -203,7 +212,55 @@ class ArticlePrepareView(_ArticleOf, APIView):
         return Response({"check": None if waits else website.start_check(article.organization, package_of(article), request.user)})
 
 
-@method_decorator(xframe_options_exempt, name="dispatch")
+class ArticleBuiltView(_ArticleOf, APIView):
+    """The founder's own website with this article on it, as it was built. With a POST the article of now is built first, when
+    it wasn't. That goes on by itself, also when parts of it still need a look: this is where to look."""
+
+    def get(self, request, article_id):
+        return self._answer(self.article(article_id))
+
+    def post(self, request, article_id):
+        article = self.article(article_id)
+        website.start_check(article.organization, package_of(article), request.user)
+        return self._answer(article)
+
+    def _answer(self, article: Article) -> Response:
+        return Response(built.of_article(article, user=self.request.user, company_id=self.company.pk))
+
+
+def _private(response: HttpResponse, rules: str) -> HttpResponse:
+    """A page for one person, that only our own apps may show. ``no-transform`` has Cloudflare pass it on as it is: else every
+    e-mail address in it becomes "[email protected]", and a change beside one saves that. Then we compress it ourselves."""
+    response["Content-Security-Policy"] = rules
+    response["Cache-Control"] = "private, no-store, no-transform"
+    response["Referrer-Policy"] = "no-referrer"
+    response["X-Content-Type-Options"] = "nosniff"
+    response["X-Robots-Tag"] = "noindex"
+    return response
+
+
+def _gone(words: str) -> HttpResponse:
+    return _private(HttpResponse(f"<!doctype html><meta charset=utf-8><p>{words}</p>", status=410),
+                    f"default-src 'none'; frame-ancestors {lease.ancestors()}; sandbox")
+
+
+@method_decorator((gzip_page, xframe_options_exempt), name="dispatch")
+class BuiltPageView(APIView):
+    """One page of a founder's website as it was built. Its address is the permission: for one person and one page, for hours."""
+
+    authentication_classes = ()
+    permission_classes = ()
+    http_method_names = ["get", "head"]
+
+    def get(self, request, token):
+        nonce = secrets.token_urlsafe(18)
+        found = built.redeem(token, nonce)
+        if found is None:
+            return _gone("This page can't be shown any more. Open the preview again.")
+        return _private(HttpResponse(found), page.rules(nonce, ancestors=lease.ancestors()))
+
+
+@method_decorator((gzip_page, xframe_options_exempt), name="dispatch")
 class ArticlePageView(APIView):
     """The page. Its address is the permission: short-lived, for one person and one article."""
 
@@ -214,16 +271,10 @@ class ArticlePageView(APIView):
     def get(self, request, token):
         found = lease.redeem(token)
         if found is None:
-            response = HttpResponse("<!doctype html><meta charset=utf-8><p>This page has expired. Open the article again.</p>", status=410)
-            response["Content-Security-Policy"] = f"default-src 'none'; frame-ancestors {lease.ancestors()}; sandbox"
-        else:
-            article, key = found
-            nonce = secrets.token_urlsafe(18)
-            state = {**_state(article), "key": key, "picture_price": asked.picture_price(article.organization), "day": website.live_since(article)}
-            response = HttpResponse(page.page(article.document, look=website.look_of(article.organization), state=state, nonce=nonce))
-            response["Content-Security-Policy"] = page.rules(nonce, ancestors=lease.ancestors())
-        response["Cache-Control"] = "private, no-store"
-        response["Referrer-Policy"] = "no-referrer"
-        response["X-Content-Type-Options"] = "nosniff"
-        response["X-Robots-Tag"] = "noindex"
-        return response
+            return _gone("This page has expired. Open the article again.")
+        article, key = found
+        nonce = secrets.token_urlsafe(18)
+        state = {**_state(article), "key": key, "picture_price": asked.picture_price(article.organization), "day": website.live_since(article),
+                 "renewing": website.renew_look(article.organization)}
+        drawn = page.page(article.document, look=website.look_of(article.organization), state=state, nonce=nonce)
+        return _private(HttpResponse(drawn), page.rules(nonce, ancestors=lease.ancestors()))

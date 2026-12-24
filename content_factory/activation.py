@@ -329,11 +329,20 @@ def article_capabilities(config, *, domain="", user=None, account=None, evidence
 
 
 def founder_context_for_domain(user, domain):
-    """Resolve a persisted founder company by exact organization ownership."""
-    from founder_tools.models import VibeRaisingProfile
-    from founder_tools.services import FounderCompanyContext
-    profile = VibeRaisingProfile.objects.filter(user=user, role=VibeRaisingProfile.ROLE_FOUNDER).first()
-    company = profile.companies.select_related("organization").filter(organization__domain__iexact=domain).first() if profile else None
+    """The startup behind a website, for somebody who may act as its founder.
+
+    It asks the rule that every page asks: people of a shared startup have equal rights, whoever made it, and an
+    older startup belongs to whoever made it. Who was only invited to an older one is no founder of it, see
+    ``founder_tools.startup_team.member_context_for_domain``.
+    """
+    from django.db.models import Q
+    from founder_tools.membership import companies_for_user
+    from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
+    from founder_tools.services import FounderCompanyContext, get_or_create_founder_profile
+    company = companies_for_user(user).filter(
+        Q(membership_policy=VibeRaisingCompany.SHARED_ACCESS) | Q(profile__role=VibeRaisingProfile.ROLE_FOUNDER),
+        organization__domain__iexact=domain).first()
     if company is None:
         raise PermissionError("This founder does not own the selected startup website.")
+    profile = VibeRaisingProfile.objects.filter(user=user).first() or get_or_create_founder_profile(user)
     return FounderCompanyContext(profile=profile, company=company, organization=company.organization)

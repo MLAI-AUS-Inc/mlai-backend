@@ -15,6 +15,14 @@ a plain page. Publishing belongs to `website_adapter`, which asks `founder_artic
   older way (`website_adapter.comes_here`, asked by `founder_articles.website.writes_on_new_path`).
 - Such a run carries `run_request["saved_article"]` and never names a website. Content Factory writes it, and once it has a
   draft no later failure takes the draft away.
+- A press on "Write an article" is one request, also when it says for the first time whom the article is for:
+  `firstAudience: {description}`, 3 to 280 characters. The customer is saved and approved, and the article is written for them
+  (`content_first_article.with_described_customer`). So nothing is lost when the founder closes the page right after it. With
+  400 `invalid_audience` the sentence has to be typed again, and 403 `owner_only` says that only the founder adds a customer.
+- Whoever is on a startup's team may have an article written for it, whoever made the startup. There are two kinds of teams:
+  a shared startup, where everybody has the same rights (`founder_tools.membership`), and the older list of invited people,
+  who need the right to spend the startup's points (`founder_tools.startup_team`). Everything that asks whether somebody may
+  start an article has to ask through both: the press, the outbox that sends it on, and the writer before its first step.
 - `ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE` asks a founder to connect a website before the first article. A website
   on the new path counts from the moment it is connected: the article is written while the website is prepared
   (`website.connected`).
@@ -33,6 +41,12 @@ except the ones that were denied or cancelled.
 - A stopped run counts as being written as long as MLAI may try it again by itself: until the engine of
   `failure_policy_engine` gives it up, or until an hour after the last planned try. For founders whose runs are never tried
   again it is ten minutes.
+- A try ends at once when content-factory says for good that a run can't go on (`FINAL_REFUSALS` there). When it never takes a
+  try, the hour begins with the first time it was asked.
+- While our search service is out of order (`DATAFORSEO_UNAVAILABLE`), an article waits and is tried again for up to a day. The
+  line that it stands at says so, and at the end why it stopped (`progress.py`). The number that the service answers with is in
+  the message to staff (`provider_code`), for example 40210 for an account without money. A research that failed isn't tried
+  again: its points come back at once, and the founder starts a new one.
 - Then content-factory is asked once more. Only its `no_draft` closes the run. Half a draft is kept like a whole one.
 - Closing is for good and happens in the minute sweep, never while somebody looks. The points or the free article go back,
   the topic is free again, and the founder gets one letter that names the article. The status of the run stays as it is.
@@ -41,17 +55,28 @@ except the ones that were denied or cancelled.
 
 ### Drafts from before
 
-A startup whose website moves to the new path may have drafts of the older way, which can put nothing on such a website.
-`older.py` gives each a page of its own, in the minute sweep: at once when one of the startup's runs has ended, and otherwise
-within the hour.
+The pages for drafts of the older way go away with it. So `older.py` gives each draft a page of its own here, in the minute
+sweep: at once when one of the startup's runs has ended, and otherwise within the hour. It needs no website for that, and only
+waits while the older code takes articles off one.
 
-- What moves is what the older lists show as a draft, each article once: the newest version whose words are there. A change
-  that was asked for the older way is a run of its own, so an article is known by its first run, not by its topic.
-- A draft waits while a change to it is being written, for a day at most. What is live, in an open pull request, deleted, or
-  put online by the founder stays as it is.
+- What moves is what the older lists show as a draft, each article once, in its newest finished version. A change that was
+  asked for the older way is a run of its own, so an article is known by its first run, not by its topic. A try that stopped
+  halfway moves only when there is nothing better, and when Content Factory has its words.
+- A draft that waits for its founder's approval is finished. It moves and waits no more, because here an article is published
+  from its own page. Until then it outlives whatever happens to the website (`waits_for_its_founder`, asked by
+  `transition_connection`). Only a purge takes it.
+- How it was meant to reach the website doesn't matter. What is live, or in a pull request that is open or was merged, stays
+  as it is, so that nothing turns up twice. GitHub is asked about each pull request that a run or the older table names, twice
+  an hour at most. When it doesn't answer, the draft stays as long as the website is connected.
+- A finished draft moves at any age, and a try that stopped when it is younger than 90 days.
+- A draft waits while a change to it is being written, for a day at most. What was deleted, or put online by its founder,
+  stays as it is.
 - The run gets the mark of this path, so everything that leads to an article finds it: lists, letters, links and older apps.
-  Its row in the older table (`WrittenArticle`) names the same run. Nobody is told again that the draft is ready.
-- A draft that Content Factory has thrown away stays on the older page, where its words can still be copied.
+  Its row in the older table (`WrittenArticle`) names the same run. Nobody is told again that the draft is ready, and the
+  article keeps the day of its last change.
+- The older way also asked how to deliver an article, before it wrote anything. That question ends with the older setup of the
+  website, and the article is then written here, for the points that were paid (`system_stopped_runs`).
+- A draft whose words Content Factory has thrown away can't move. A copy of them is in the `result` of its run.
 
 ## The page
 
@@ -62,34 +87,44 @@ through messages. The app passes each request on with the founder's own sign-in.
 | Address, below `/api/v1/my-startup/` | |
 |---|---|
 | `GET articles` | every article of the startup, newest first, and `canDelete` |
-| `GET articles/<id>` | one article: `page` (`url`, a path on this server that works for 15 minutes, and `key`), `notice` (why the page doesn't look like their website, or nothing), `notes`, `number`, `undo`, `redo`, `working`, `failed`, `version`, `notReady`, `canDelete` |
+| `GET articles/<id>` | one article: `page` (`url`, a path on this server that works for 15 minutes, and `key`), `notice` (why the page doesn't look like their website, or nothing), `notes`, `number`, `undo`, `redo`, `working`, `failed`, `version`, `notReady`, `canDelete`, `canOpenBuilt` (there is a website to see it on) |
 | `GET articles/<id>/copy` | the article for the clipboard: `html`, and `text` as Markdown |
 | `DELETE articles/<id>` | 204, or 409 with `detail` while the website has it. Only the owner may |
 | `POST articles/<id>/page/<verb>` | what the page asks for: `edits`, `undo`, `redo`, `latest`, `change`, `picture` (made for them, or their own) |
 | `POST articles/<id>/prepare` | the founder stopped typing: a connected website starts to build and check the real page |
 | `GET article-page/<token>/` | the page itself. Its address is the permission |
+| `POST articles/<id>/built` | the founder's own website with this article on it, as it was built. The version of now is built when it wasn't |
+| `GET articles/<id>/built` | the same, and nothing is started |
+| `GET built-page/<token>/` | one page of it. Its address is the permission |
 
 A run on this path gives `article: {id, title}`, or `null` while its draft is on its way. Until then it shows as being
 written, and `writing` holds six lines on how far that is (`progress.py`), each `Done`, `Now` or `Up next`. In a founder's
 journey the same lines are `article.progress`, and `url` of the step to review the draft is the address of the article in
 the apps.
 
-For a website on the new path, `websiteStatus` says that no older setup step is left (`website.no_older_steps`). Without it
-the apps put "Check your website" before the founder's article.
+For every website, `websiteStatus` says that no older setup step is left (`website.no_older_steps`), also for one that still
+waits for the press that brings it to the new path. Without it the apps put "Check your website" before the founder's article,
+and some founders can't start one. `notice` tells them about that press.
 
 **From the page to the app:** `{source: "mlai-article", v: 1, key, type}`, with `type`
 
 - `ready`
-- `state`: `number, saved, saving, trouble ("" or "waiting"), undo, redo, title, working, notes, version, notReady`
+- `state`: `number, saved, saving, trouble ("" or "waiting"), undo, redo, title, working, notes, version, notReady`, and
+  `notice` when the page knows better than the answer that opened it why it doesn't look like their website
 - `ask`: `id, verb, body`. The app posts `body` to `page/<verb>` and answers.
 
 **From the app to the page:** `{source: "mlai-app", key, type}`, with `type`
 
 - `answer`: `id, status, body`. `status` is 0 when nothing came back, and the page tries again. So it does after a 401.
 - `undo`, `redo`, `save` (send what is typed now), `check` (go to the next place that needs a look)
-- `show`: `part`, the part to go to. `look`: `appearance`, `"kindness"` for square corners
+- `show`: `part`, the part to go to
+- `look`: `appearance`, `"kindness"` for square corners, and `notice`, true from an app that shows the `notice` of `state`
 
 A frame checks `event.source` and `key`. The phone app receives the same messages through the handler `mlaiArticle`.
+
+**An e-mail address** stays as the founder wrote it. Cloudflare stands before this server and replaces every address in a page
+by a piece of its own, unless the answer says `no-transform`. That also stops it from packing the answer, so these pages are
+packed here. In what an app sends back, a piece that was replaced before becomes the address again (`inline.with_addresses`).
 
 **A picture that could not be made** keeps its place in the article: its `url` is empty and `asked` says what belongs there.
 The page shows a grey box, and the founder makes the picture at no cost, uses one of their own, or leaves it out. Until then
@@ -102,6 +137,9 @@ connection is slow. The server reads it once more and writes it anew, without wh
 pixels wide and 400 KB. All pictures of an article together weigh 4.5 MB at most, because they travel to the founder's
 repository in one change of their website, and that holds 6 MB. What doesn't fit is refused with 409 and a sentence.
 
+**A new picture** is fetched before the page shows it, and what the founder reads or types stays where it is on the screen. The
+page holds that place itself (`stayPut`), because Safari, and with it the Mac and iPhone apps, does nothing of that kind.
+
 **A change asked for in words** is made in content-factory (`POST /api/article-changes`). It gets the part, a few parts around
 it, the title and the description, and nothing about the website. `result.parts` is what goes in the place of that part, in the
 format of the document but without ids: another kind of part, several, or none. The first of the same kind keeps the id, so its
@@ -110,7 +148,8 @@ which fact is missing, or which button does what they asked for.
 
 **A save** names what it changes and carries a `press` of its own, so sending it twice saves it once. It is refused only when
 somebody else changed the same parts since `number`. The answer then holds the article as it is, and nothing typed is lost.
-Saves, undo and redo go to the server one after the other, in the order in which the founder made them.
+Saves, undo and redo go to the server one after the other, in the order in which the founder made them. What is typed without a
+pause is one save, however slow the server is, so that one Undo takes it back. Whoever never pauses is saved every ten seconds.
 
 **Undo and redo** show at once: the page remembers every state it has seen on this visit, and the server follows. What the
 founder did before this visit is known to the server only, so the page says "Undoing…" until the answer is there. The page
@@ -122,11 +161,11 @@ that isn't online shows today, because that is what it would get.
 
 ## The look of a website
 
-`WebsiteSetup.look` is a finished test article on the founder's website, saved once: gzip JSON
+`WebsiteSetup.look` is a finished test article on the founder's website: gzip JSON
 `{"v": 1, "page": html, "blocks": {name: example}}`, at most 8 MB. Words are swapped for markers (`%%MLAI:TITLE%%`), and
 `blocks` has one example for each kind of part. `look.py` lists the names and the markers each needs. An example that can't
 be used is left out and the plain tag takes its place. A missing or damaged look gives the plain page. content-factory makes
-it, in `backend/page_look`.
+it, in `backend/page_look`, when a website is connected and again when its design has changed.
 
 In `page`, `%%MLAI:BODY%%` stands once, and these as often as the website shows them:
 
@@ -142,6 +181,46 @@ What only some articles have stands between `<!--mlai:if NAME-->` and `<!--mlai:
   below that one, and `contents-small` in there is one of them. The page draws the lists again after each change.
 
 A tag with `data-mlai-date` shows the day of reading, written the way the website writes a date.
+
+**Another design.** A founder may change how their website looks at any time, and nobody tells us. So `website.renew_look` has
+a worker see whether they did: when an article is asked for, when its draft is kept, and when somebody opens its page or comes
+back to it, from another tab, app or window. The next page that is opened has the new design. One that is open changes in its
+place:
+
+- What a page starts with and every answer name the `look` that they are drawn in. `renewing` is true while nobody knows yet
+  whether there is another one. For that long the page asks again every eight seconds, for about five minutes.
+- `latest` always says which `look` the page has on, and with `dress` that it can change now. When the website has another one,
+  the answer is `page`, all of it in the new design, and `fresh`, an empty part of each kind. The page can change when nobody is
+  typing, choosing or scrolling. The words, undo and the place where the founder is reading stay as they are.
+- Until then the page draws nothing in the other design. What changed meanwhile is there once it has put that on.
+- A plain page can become their website too. It names an empty `look`, and `renewing` is true for as long as the website is
+  being prepared. That can take half an hour, so the page asks every twenty seconds after the first five minutes, for about an
+  hour. `notice` in the answer is what the app says above the page now, and it is empty once the page looks like their website.
+- An app that never takes back why the page is plain doesn't say `notice` in `look`. There a plain page stays as it is until it
+  is opened again.
+
+## The built website
+
+The page above is quick and can be edited, but it is a drawing. What a visitor will find is the founder's own website with
+the article on it, and their website builds that. A worker does it for each finished article, checks the result, and saves
+the pages while they are open: the article, and the articles page that lists it, on a computer and on a phone. They are kept
+in our private storage, for the people of that startup only (`built.py`). Nothing of it is online anywhere.
+
+- Every article is built once when it is finished, also when places in it still need a look. After that when its founder
+  stops typing or leaves (`prepare`), and when somebody opens the preview (`POST built`). A version that was built isn't
+  built again.
+- The answer: `state` is `building`, `waiting` (something is in the way), `ready`, or `none`. `words` is one sentence to
+  show, and `step` is what is happening. `pages` has one row for each page: `name` (`article`, `articles` or `home`), `text`,
+  `place` (its path on the website), and the addresses `computer` and `phone`. `builtAt` says when, and `link` where the
+  article is live.
+- While a newer version is being built, `pages` holds the one from before, and `newest` is false. Ask again after
+  `pollAfterMs`, and not at all when that is 0. An address stays the same for three hours, so a screen that asks again
+  doesn't load the page again.
+- An address works for six hours, and only while the person may see the startup. After that the answer is 410.
+- Such a page runs nothing of the website. Its one script is ours (`built.js`). It tells the app `{source: "mlai-built", v: 1}`
+  with `show`, the `place` of another of these pages, or with `open`, an address for the browser. The phone app hears it
+  through the handler `mlaiBuilt`.
+- A page for a computer is 1,280 pixels wide, and says so to a phone, which then shows all of it smaller.
 
 ## A founder's own AI agent
 
@@ -162,5 +241,5 @@ A connection for private drafts only never reaches an article that has been publ
 ## Tests
 
 - `founder_articles.tests.test_words`, `test_document` and `test_page` need no database.
-- `founder_articles.tests.test_store`, `test_runs`, `test_older`, `test_unwritten` and `test_agents` need PostgreSQL.
+- `founder_articles.tests.test_store`, `test_runs`, `test_older`, `test_unwritten`, `test_agents` and `test_built` need PostgreSQL.
   `test_unwritten` runs with the switch values that founders have today.

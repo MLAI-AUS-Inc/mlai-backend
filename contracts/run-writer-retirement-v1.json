@@ -538,7 +538,7 @@
       "identity": "content_factory/failure_policy_engine.py:_execute_run:9dafb5e1e6a42ea00eca1cb80c500dba33bc4beac02348091989e208f5012c33:1",
       "path": "content_factory/failure_policy_engine.py",
       "function": "_execute_run",
-      "line": 545,
+      "line": 583,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -550,7 +550,7 @@
         "operation"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "333d341954c32fed0a10e484a6a062285df2d1955f3c4d1194d70055766ee2ec",
+      "function_sha256": "22cf415e00821bccb75cabb2000b8c83c31308c2f9873608c5c1129d6eed89f1",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -558,7 +558,7 @@
         "content_factory/tests_self_heal_class_before_wall.py",
         "content_factory/tests_p2_policy.py"
       ],
-      "reason": "This newly inferred save is WebsiteConnectionOperation receipt/payload/state, not Run; the enclosing legacy policy executor freshly refuses owned Run before effects. A capped stop records the engine stop under self_heal_v1.stop beside the unchanged original error_code (B2, flagged). Only an exact versioned refusal for this setup recovery key proves the task was never reserved. A conflict transfers the uncertain attempt to staff. The saved statement is unchanged; the stop branch no longer reads and decides a settlement that the locked settlement repeats.",
+      "reason": "This newly inferred save is WebsiteConnectionOperation receipt/payload/state, not Run; the enclosing legacy policy executor freshly refuses owned Run before effects. A capped stop records the engine stop under self_heal_v1.stop beside the unchanged original error_code (B2, flagged). Only an exact versioned refusal for this setup recovery key proves the task was never reserved. A conflict transfers the uncertain attempt to staff. The saved statement is unchanged; the stop branch no longer reads and decides a settlement that the locked settlement repeats. An exact versioned refusal for a run's own key also proves that no task was reserved for it. With one of FINAL_REFUSALS the run ends in the next sweep; any other refusal ends only this attempt, and the next one has a key of its own.",
       "guard": "_fresh_owned_run early return; decide/apply/scheduler owned-goal child defer; operation queryset/type.",
       "pending_owner": null
     },
@@ -1804,7 +1804,7 @@
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:ac89f7bd3a2285e6edde28c30c70017042f938eb77e3d4aa9e781b14b934eeb0:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9466,
+      "line": 9470,
       "kind": "model_get_or_create",
       "fields": [],
       "statement_sha256": "ac89f7bd3a2285e6edde28c30c70017042f938eb77e3d4aa9e781b14b934eeb0",
@@ -1831,7 +1831,7 @@
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:9658931d6d53055eee98af491523a9fdefd04dfbcab343675a7105cb3d5ebd7e:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9572,
+      "line": 9576,
       "kind": "model_update_or_create",
       "fields": [],
       "statement_sha256": "9658931d6d53055eee98af491523a9fdefd04dfbcab343675a7105cb3d5ebd7e",
@@ -1856,7 +1856,7 @@
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:eb8e3160ac24440e1adcedc82dc3d63ab1d882e4828e51493f88dce3eccb93dc:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9576,
+      "line": 9580,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -1885,7 +1885,7 @@
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:af11c36f9a6d10b772242707fadaad759efadf45fe07524f7b03c35a26e84460:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9611,
+      "line": 9615,
       "kind": "model_delete",
       "fields": [],
       "statement_sha256": "af11c36f9a6d10b772242707fadaad759efadf45fe07524f7b03c35a26e84460",
@@ -1964,7 +1964,7 @@
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:da0d7c616ae6a1c5835d56850ae0983c99bad7f33731172fc294909113dd3b9a:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9588,
+      "line": 9592,
       "kind": "model_create",
       "fields": [],
       "statement_sha256": "da0d7c616ae6a1c5835d56850ae0983c99bad7f33731172fc294909113dd3b9a",
@@ -2013,7 +2013,7 @@
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:9c242e937382cdb29a1d60bc83cef8504e97c62ffa1b377bd3fe3ac902833b01:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9603,
+      "line": 9607,
       "kind": "model_create",
       "fields": [],
       "statement_sha256": "9c242e937382cdb29a1d60bc83cef8504e97c62ffa1b377bd3fe3ac902833b01",
@@ -3663,15 +3663,16 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "7523c2e290bd029ac4bd03baf89962fb78a8ecda1cb8fc971a660d45e9840b77",
+      "function_sha256": "94b81725a161d8ff21aba1f31601cb8d933aee24d969b59afc64bc209fc7496f",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_owned_cancellation.py",
         "content_factory/tests_website_removal.py",
         "website_adapter/tests/test_leaving.py",
-        "website_adapter/tests/test_from_before.py"
+        "website_adapter/tests/test_from_before.py",
+        "founder_articles/tests/test_older.py"
       ],
-      "reason": "Durable consent revocation and cancellation command capture remain; Run bulkcancel excludes current event owners. The existing organization and site locks now hold competing transitions while approved removal is active. They still exclude each other, and since 23 December they let a report add rows that belong to the startup (FOR NO KEY UPDATE), so the two can't deadlock. Disconnect and revocation retain their separate handling. Revocation stops the pending removal. A disconnect or a purge of a saved connection also tells the website adapter, which forgets what it knew about that website and stops its own jobs. That writes the adapter's own tables only. A website from before the adapter comes over to it as a verified reconnect. That caller alone gives keep_drafts: the Run of an article that waits for the founder then stays as it is, and no cancellation and no stop of its preview is written for it. Nobody works on such a Run, so nothing of it has to end. A revocation no longer keeps a proof for a later reconnect. Both only take writes away.",
+      "reason": "Durable consent revocation and cancellation command capture remain; Run bulkcancel excludes current event owners. The existing organization and site locks now hold competing transitions while approved removal is active. They still exclude each other, and since 23 December they let a report add rows that belong to the startup (FOR NO KEY UPDATE), so the two can't deadlock. Disconnect and revocation retain their separate handling. Revocation stops the pending removal. A disconnect or a purge of a saved connection also tells the website adapter, which forgets what it knew about that website and stops its own jobs. That writes the adapter's own tables only. A website from before the adapter comes over to it as a verified reconnect. The Run of an article that is written and waits for its founder's approval (founder_articles.older.waits_for_its_founder) stays as it is in every transition but a purge: nobody works on it, so nothing of it has to end, and no points go back for words that its founder keeps. Its preview is stopped, because that was a build of the website. A Run that takes an article to the website is no such Run and is cancelled as before. A revocation no longer keeps a proof for a later reconnect. Both only take writes away.",
       "guard": "authoritative_run candidate filtering, current execution scope and captured command/ticket hashes.",
       "pending_owner": null
     },
@@ -6119,8 +6120,8 @@
     {
       "path": "content_factory/failure_policy_engine.py",
       "function": "decide",
-      "function_sha256": "e6efff0dade149b717f3171c85e6f92a743ac4c34dace6e0d9d539612972097f",
-      "reason": "Separately reviewed execution-effect policy selector and entrypoint excludes current owners or saved owned goal children before attempts or dispatch. An indeterminate reserved remote action hands off to staff and suppresses another dispatch or refund. A refused or staff-held recovery receipt is terminal for automatic recovery. A typed SDK expiry or setup-verification stop with a PR-creation receipt returns observe before registry policy or elapsed-time selection. The existing hosted verifier or approval flow owns the next action. The selector and its entry are one function: the current owner is still excluded first, before the policy, the registry entry or an attempt is read. The policy applies to every startup, so no cohort is read, and the form for the weekly report is gone.",
+      "function_sha256": "62c0caddcffed4fea2aa34640cd66f86ea1229b56e8d9d7ad59864915fb5668f",
+      "reason": "Separately reviewed execution-effect policy selector and entrypoint excludes current owners or saved owned goal children before attempts or dispatch. An indeterminate reserved remote action hands off to staff and suppresses another dispatch or refund. A refused or staff-held recovery receipt is terminal for automatic recovery. A typed SDK expiry or setup-verification stop with a PR-creation receipt returns observe before registry policy or elapsed-time selection. The existing hosted verifier or approval flow owns the next action. A run whose attempt was refused for good is stopped, or handed to the copy-ready channel when it has a draft, instead of waiting out its wall. Setup runs keep their own rule. A research is never tried again, also not one whose attempt is still uncertain: content-factory has no way to go on with one and answers 409. The selector and its entry are one function: the current owner is still excluded first, before the policy, the registry entry or an attempt is read. The policy applies to every startup, so no cohort is read, and the form for the weekly report is gone.",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
         "content_factory/tests_background_alert_audience.py",
@@ -6133,8 +6134,8 @@
     {
       "path": "content_factory/failure_policy_engine.py",
       "function": "apply",
-      "function_sha256": "ce7d4eabc75d871901df682825ee68dc7806917b0a8dcd2d045373e44b1a2575",
-      "reason": "Private policy metadata writes use the already locked fresh Run, retain event-owner refusal and unrelated result fields, preserve the worker clock, and keep every original authority and decision check in apply. All five apply call sites and the lock-acquiring compatibility wrapper were manually reviewed. After the third ambiguous authenticated resume response the locked action receipt transfers to staff, keeping the same attempt and budget. An exact refusal releases only its unused slot after the organization, configuration and run are locked and the winning claim is rechecked. Ambiguous conflicts retain the slot. The registry policy a receipt names comes from the registry alone: it applies to every startup, so neither a cohort nor a configuration is read for it. Every check that permits an action still asks live.",
+      "function_sha256": "e56033c181b3a783dab976ab17af11a05847c79f33249f42f64ff0b9d47d70d5",
+      "reason": "Private policy metadata writes use the already locked fresh Run, retain event-owner refusal and unrelated result fields, preserve the worker clock, and keep every original authority and decision check in apply. All five apply call sites and the lock-acquiring compatibility wrapper were manually reviewed. After the third ambiguous authenticated resume response the locked action receipt transfers to staff, keeping the same attempt and budget. An exact refusal releases only its unused slot after the organization, configuration and run are locked and the winning claim is rechecked. Ambiguous conflicts retain the slot. The registry policy a receipt names comes from the registry alone: it applies to every startup, so neither a cohort nor a configuration is read for it. Every check that permits an action still asks live. A final refusal of a run other than a setup releases its unused slot under the same locks and the same recheck of the winning claim, and leaves the run due for the next sweep, which stops it. A refusal that may change marks the attempt declined and spends it.",
       "test_refs": [
         "content_factory/tests_p2_policy.py",
         "content_factory/tests_run_policy_retirement.py",
@@ -6154,8 +6155,8 @@
     {
       "path": "content_factory/failure_policy_engine.py",
       "function": "_execute_run",
-      "function_sha256": "333d341954c32fed0a10e484a6a062285df2d1955f3c4d1194d70055766ee2ec",
-      "reason": "Separately reviewed execution-effect policy selector and entrypoint excludes current owners or saved owned goal children before attempts or dispatch. Only an exact versioned refusal for this setup recovery key proves the task was never reserved. A conflict transfers the uncertain attempt to staff. A stop leaves its settlement to apply_refund_decision, which reads the run afresh under its own lock and decides there; the unlocked read and the decision handed over before were ignored by it.",
+      "function_sha256": "22cf415e00821bccb75cabb2000b8c83c31308c2f9873608c5c1129d6eed89f1",
+      "reason": "Separately reviewed execution-effect policy selector and entrypoint excludes current owners or saved owned goal children before attempts or dispatch. Only an exact versioned refusal for this setup recovery key proves the task was never reserved. A conflict transfers the uncertain attempt to staff. A stop leaves its settlement to apply_refund_decision, which reads the run afresh under its own lock and decides there; the unlocked read and the decision handed over before were ignored by it. An exact versioned refusal for a run's own key also proves that no task was reserved for it. With one of FINAL_REFUSALS the run ends in the next sweep; any other refusal ends only this attempt, and the next one has a key of its own.",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
         "content_factory/tests_self_heal_class_before_wall.py",
@@ -6501,10 +6502,11 @@
     {
       "path": "content_factory/paid_article_commands.py",
       "function": "portable_member_context",
-      "function_sha256": "7dff75e35327d2f28cb462b68a7d74952a322aebc48cab2b3cc26a9bf1e5e8a0",
-      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority.",
+      "function_sha256": "6b4fbece4e47b0399d57716e4fc3bd17938978862e1c481884d3b55e445073d1",
+      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority. Without a claim it answers only within the one request of somebody invited to a startup from before the claims, for that person, that startup and an explicit portable draft.",
       "test_refs": [
-        "content_factory/tests_paid_article_http_replay.py"
+        "content_factory/tests_paid_article_http_replay.py",
+        "founder_articles/tests/test_team.py"
       ]
     },
     {
@@ -6528,11 +6530,12 @@
     {
       "path": "content_factory/paid_article_commands.py",
       "function": "execute",
-      "function_sha256": "58fe539011d339a50973f83b93f7e4897fc01fdc55919af9a6c56436c18e33b5",
-      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority. Once the protected namespace exists, disabling new admissions refuses unseen or no-outbox keys instead of entering the legacy dispatcher; exact retained outbox replay still revalidates current authority. A retained v2 header remains bound to its original raw body even when the body caller key is removed, emptied or changed. Only protected local receipt membership, malformed retained namespace or a backend-only outbox marker refuses legacy fallthrough; genuinely unseen no-key/v1 header-only paths keep their legacy delegation. These reads grant no new authority or effects. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
+      "function_sha256": "e8cd807a727639770e8046220dac2bc73c0ec37ea64e26d9aaf90ec8e47272b2",
+      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority. Once the protected namespace exists, disabling new admissions refuses unseen or no-outbox keys instead of entering the legacy dispatcher; exact retained outbox replay still revalidates current authority. A retained v2 header remains bound to its original raw body even when the body caller key is removed, emptied or changed. Only protected local receipt membership, malformed retained namespace or a backend-only outbox marker refuses legacy fallthrough; genuinely unseen no-key/v1 header-only paths keep their legacy delegation. These reads grant no new authority or effects. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed. Somebody invited to a startup from before the claims starts without one, after the roster was read under its lock and their right to spend its points was checked as for a claim. Owners there start as before.",
       "test_refs": [
         "content_factory/tests_paid_article_http_replay.py",
-        "tests/test_content_factory_writer_read_only_contract.py"
+        "tests/test_content_factory_writer_read_only_contract.py",
+        "founder_articles/tests/test_team.py"
       ]
     },
     {
@@ -6566,10 +6569,11 @@
     {
       "path": "integrations/services/article_generation.py",
       "function": "require_article_activation",
-      "function_sha256": "ba6c06e9fa6d5376dd8524692d279cb2e3212ca35c004ab1322cc2d91ac8c765",
-      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority.",
+      "function_sha256": "82c2d8ee676ab80ad189da4eb0fb4d6b73c2d247c4b7ad9166c4899ae48984b5",
+      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority. With started, which only the outbox passes for a press that was let in and paid for, a member with the right to write articles is enough to send an explicit portable draft on, also after the request that claimed it is over. Whoever lost that right is refused.",
       "test_refs": [
-        "content_factory/tests_paid_article_http_replay.py"
+        "content_factory/tests_paid_article_http_replay.py",
+        "founder_articles/tests/test_team.py"
       ]
     },
     {
@@ -7925,8 +7929,8 @@
     {
       "path": "founder_articles/older.py",
       "function": "_keep",
-      "function_sha256": "a0d6b07ecac7043028278ece395c60c3eac447a3f9bce105b0c2f22ce9dc00c6",
-      "reason": "Marks an ended, unmarked draft of a startup that is on the new website path as one of the saved-article path, after its article was saved. Under the organization and run locks it checks again that the run ended, still has its draft, was not deleted and was not put online. It writes only the run_request mark, never the status, and points the row of the older article table to the same run.",
+      "function_sha256": "df8c70607c554eeade04471ea45f7ac5740f3d93a87a40bb5d809faee2dabe6e",
+      "reason": "Marks an ended, unmarked draft as one of the saved-article path, after its article was saved. Under the organization and run locks it checks again that the run ended or waits for its founder's approval, was not deleted and was not put online by its founder. It writes the run_request mark, and points the row of the older article table to the same run. Only a run that waited for that approval also gets a status: completed, and no approval required, because an article of this path is published from its own page and nothing would ever answer the question.",
       "test_refs": [
         "founder_articles/tests/test_older.py"
       ]
@@ -8445,6 +8449,54 @@
         "content_factory/tests_website_removal.py"
       ],
       "review": "The older setup of a website ends when its owner gets it ready in the adapter: one verified reconnect, which cancels its unfinished work and refunds held points as before. The Run of an article that waits for the founder is left out of that. Reconnecting the same repository no longer resumes, restores a revoked proof or keeps running older work, so those functions are gone. Locks and their order, fences, refunds and clocks are unchanged."
+    },
+    {
+      "scope": "A draft that waits for its founder outlives its website",
+      "source_commit": "155c55dcf4cead1ec6612957f5ce4a49218d4f63",
+      "writer_contexts": [
+        "content_factory/website_connections.py:transition_connection:85aa82ff6cfa862782d00e212631b6c8cdf066891f47a27eac4b501d6bb20ca6:1"
+      ],
+      "control_contexts": [
+        "founder_articles/older.py:_keep"
+      ],
+      "test_refs": [
+        "founder_articles/tests/test_older.py",
+        "website_adapter/tests/test_from_before.py",
+        "content_factory/tests_website_connection_lifecycle.py"
+      ],
+      "review": "Reconnecting, resetting, disconnecting or revoking a website no longer cancels an article that is written and only waits for its founder. The minute sweep of founder_articles then gives it a page of its own, like every other draft from before, and closes the question it waited with. The keep_drafts argument, which did the same for one caller, is gone. Locks and their order, fences, refunds and clocks are unchanged."
+    },
+    {
+      "scope": "A try that content-factory declines",
+      "source_commit": "87d62e8185808a9caa373edf1dfc5297edc9bf88",
+      "writer_contexts": [
+        "content_factory/failure_policy_engine.py:_execute_run:9dafb5e1e6a42ea00eca1cb80c500dba33bc4beac02348091989e208f5012c33:1"
+      ],
+      "control_contexts": [
+        "content_factory/failure_policy_engine.py:_decide",
+        "content_factory/failure_policy_engine.py:apply",
+        "content_factory/failure_policy_engine.py:_execute_run"
+      ],
+      "test_refs": [
+        "content_factory/tests_p2_policy.py",
+        "founder_articles/tests/test_unwritten.py"
+      ],
+      "review": "A run that content-factory declines for good was asked for again every minute for 48 hours, with the same key and the same answer. It is stopped in the next sweep now, and a research that failed is stopped at once. No new write to a run, no new effect outside, and no attempt more than before. Locks and their order, fences, refunds and clocks are unchanged."
+    },
+    {
+      "scope": "Everybody on a startup's team starts an article",
+      "source_commit": "87d62e8185808a9caa373edf1dfc5297edc9bf88",
+      "writer_contexts": [],
+      "control_contexts": [
+        "content_factory/paid_article_commands.py:portable_member_context",
+        "content_factory/paid_article_commands.py:execute",
+        "integrations/services/article_generation.py:require_article_activation"
+      ],
+      "test_refs": [
+        "founder_articles/tests/test_team.py",
+        "content_factory/tests_paid_article_http_replay.py"
+      ],
+      "review": "Who was invited to a startup from before the claims was refused, although the founder had given them the right to spend its points. The same check of roster, right, price and confirmation admits them now for one request, and the outbox sends their paid press on. Claims, replays, debits and refunds are unchanged."
     },
     {
       "scope": "Every startup has the same My startup",

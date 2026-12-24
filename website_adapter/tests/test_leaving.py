@@ -677,6 +677,14 @@ class Afterwards(_OnTheirWebsite, TestCase):
         self.turn("done", result={"kept": 1})
         self.assertEqual(self.letters()[2:], [("Your website is disconnected", "Your article stays on example.test, in your own code.")])
 
+    def test_two_that_ended_in_the_same_minute_are_told_in_that_order(self):
+        self.app.leave("remove_article", self.one)
+        self.turn("done", changes=[self.gone(self.one)], result=self.told(self.one))
+        self.app.leave("disconnect_keep")
+        self.turn("done", result={"kept": 1})
+        WebsiteJob.objects.filter(kind="remove").update(told="")       # That writes its row anew, so that the database gives it last.
+        self.assertEqual([subject for subject, _ in self.letters()], ["Your article is off your website", "Your website is disconnected"])
+
     def test_one_that_was_closed_on_github_and_one_they_called_off(self):
         self.app.leave("remove_all")
         self.turn("cancelled", result={"closed_on_github": "https://github.com/ada/site/pull/9"})

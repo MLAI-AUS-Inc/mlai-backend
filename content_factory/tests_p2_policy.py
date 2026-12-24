@@ -304,6 +304,92 @@ class PolicyTests(TransactionTestCase):
                 self.assertEqual(engine.decide(run, now=self.now + timedelta(minutes=3)).action,
                                  'none' if matching else 'retry')
 
+    def declined(self, run, reason, **more):
+        """Content Factory starts nothing for this attempt, and gives the same answer whenever it is sent again."""
+        def answer(**sent):
+            return {'status': 'noop', 'resume_available': False, 'reason': reason, **more, 'self_heal_resume': {
+                'version': 1, 'run_id': run.run_id, 'key': sent['payload']['self_heal_key'], 'intent': 'resume', 'state': 'refused'}}
+        return patch('content_factory.vibe_marketing_views._call_content_factory_run_action', side_effect=answer)
+
+    def test_an_article_that_content_factory_never_resumes_stops_in_the_next_minute(self):
+        for reason in sorted(engine.FINAL_REFUSALS):
+            with self.subTest(reason):
+                run = self.run_for('INSUFFICIENT_SOURCE_SUPPORT', workflow='direct_generate')
+                self.seed(run, first_failed_at=(self.now - timedelta(minutes=1)).isoformat())
+                with self.declined(run, reason) as remote, patch.object(engine, '_alert') as alert:
+                    engine.apply(run, engine.decide(run, now=self.now), now=self.now)
+                    run.refresh_from_db()
+                    healing = run.result['self_heal_v1']
+                    self.assertEqual((healing['pending_action']['state'], healing['last_action']), ('refused', 'resume'))
+                    self.assertIn(run, engine._candidates(self.now + timedelta(minutes=1), 50))
+                    engine.apply(run, engine.decide(run, now=self.now), now=self.now + timedelta(minutes=1))
+                    remote.assert_called_once()
+                run.refresh_from_db()
+                healing = run.result['self_heal_v1']
+                self.assertEqual((healing['last_action'], healing['next_at'], healing['capped']), ('stop', None, False))
+                self.assertEqual([call.args[1] for call in alert.call_args_list], ['our_team_item'])
+                self.assertEqual(run.result['error_code'], 'INSUFFICIENT_SOURCE_SUPPORT')
+                self.assertNotIn(run, engine._candidates(self.now + timedelta(hours=1), 50))
+
+    def test_an_attempt_that_was_sent_over_and_over_ends_with_the_answer_it_always_got(self):
+        run = self.run_for('INSUFFICIENT_SOURCE_SUPPORT', workflow='direct_generate')
+        hours_ago = (self.now - timedelta(hours=11)).isoformat()
+        self.seed(run, attempts=1, first_failed_at=hours_ago, last_action='resume', pending_action={
+            'state': 'uncertain', 'action': 'resume', 'attempt': 1, 'cap': None, 'reason': 'repair', 'claim': 'older', 'lease_until': hours_ago})
+        with self.declined(run, 'research_content_shortfall_not_resumable') as remote:
+            for minute in range(4):
+                run.refresh_from_db()
+                engine.apply(run, engine.decide(run, now=self.now + timedelta(minutes=minute)), now=self.now + timedelta(minutes=minute))
+        remote.assert_called_once()
+        run.refresh_from_db()
+        self.assertEqual(run.result['self_heal_v1']['last_action'], 'stop')
+
+    def test_a_refusal_that_may_change_ends_only_the_attempt(self):
+        """The run is at work already, or somebody else prepares it. Its next attempt has a key of its own."""
+        for reason in ('precondition_recovery_already_queued', None):
+            with self.subTest(reason=reason):
+                run = self.run_for('INSUFFICIENT_SOURCE_SUPPORT', workflow='direct_generate')
+                self.seed(run, first_failed_at=(self.now - timedelta(minutes=1)).isoformat())
+                with self.declined(run, reason, already_queued=True) as remote:
+                    engine.apply(run, engine.decide(run, now=self.now), now=self.now)
+                    run.refresh_from_db()
+                    self.assertEqual(run.result['self_heal_v1']['pending_action']['state'], 'declined')
+                    decision = engine.decide(run, now=self.now)
+                    self.assertEqual((decision.action, decision.attempt, decision.at), ('resume', 2, self.now + timedelta(minutes=2)))
+                    engine.apply(run, engine.decide(run, now=decision.at), now=decision.at)
+                self.assertEqual([call.kwargs['payload']['self_heal_key'] for call in remote.call_args_list],
+                                 [f'{run.run_id}:1', f'{run.run_id}:2'])
+
+    def test_a_research_ends_at_once_because_content_factory_has_no_way_to_go_on_with_one(self):
+        hours_ago = (self.now - timedelta(hours=11)).isoformat()
+        asked_for_hours = {'attempts': 1, 'first_failed_at': hours_ago, 'last_action': 'retry', 'pending_action': {
+            'state': 'uncertain', 'action': 'retry', 'attempt': 1, 'cap': None, 'reason': 'backoff', 'claim': 'older', 'lease_until': hours_ago}}
+        for workflow in sorted(engine.RESEARCHES):
+            for code, saved in (('DATAFORSEO_UNAVAILABLE', {}), ('INSUFFICIENT_SOURCE_SUPPORT', {}), ('DATAFORSEO_UNAVAILABLE', asked_for_hours)):
+                with self.subTest(workflow=workflow, code=code, saved=bool(saved)):
+                    run = self.run_for(code, workflow=workflow)
+                    self.seed(run, **{'first_failed_at': (self.now - timedelta(minutes=1)).isoformat(), **saved})
+                    decision = engine.decide(run, now=self.now)
+                    self.assertEqual((decision.action, decision.reason, decision.at), ('stop', 'terminal', None))
+                    with patch('content_factory.vibe_marketing_views._call_content_factory_run_action') as remote, patch.object(engine, '_alert'):
+                        engine.apply(run, decision, now=self.now)
+                    remote.assert_not_called()
+                    run.refresh_from_db()
+                    self.assertEqual(run.result['self_heal_v1']['last_action'], 'stop')
+                    self.assertNotIn(run, engine._candidates(self.now + timedelta(hours=1), 50))
+        article = self.run_for('DATAFORSEO_UNAVAILABLE', workflow='direct_generate')
+        self.seed(article, first_failed_at=(self.now - timedelta(minutes=1)).isoformat())
+        self.assertEqual(engine.decide(article, now=self.now).action, 'retry')
+
+    def test_a_refused_article_gives_its_pull_request_slot_back(self):
+        self.assertTrue(engine.claim_pull_request_slot(self.org, key='unrelated:1', now=self.now))
+        run = self.run_for('INSUFFICIENT_SOURCE_SUPPORT', workflow='repo_scan')
+        self.seed(run, first_failed_at=(self.now - timedelta(minutes=1)).isoformat())
+        with self.declined(run, 'failure_requires_review'):
+            engine.apply(run, engine.decide(run, now=self.now), now=self.now)
+        self.fixture.config.refresh_from_db()
+        self.assertEqual(self.fixture.config.pillar_strategy['self_heal']['pull_request_slots'], ['unrelated:1'])
+
     def test_refused_setup_preserves_a_counted_pr_or_a_newer_lease_slot(self):
         for completed in (True, False):
             with self.subTest(completed=completed):

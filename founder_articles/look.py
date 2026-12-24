@@ -9,6 +9,7 @@ real page is built and checked when the founder is happy with the article.
 from __future__ import annotations
 
 import gzip
+import hashlib
 from html import escape
 from html.parser import HTMLParser
 import io
@@ -68,6 +69,7 @@ class Look(NamedTuple):
     page: str
     blocks: Mapping[str, str]
     of_website: bool
+    name: str = ""  # Tells one design of a website from the next. The plain page has none.
 
 
 PLAIN = Look(_PLAIN_PAGE, PLAIN_BLOCKS, False)
@@ -127,7 +129,8 @@ def read(saved: Optional[bytes]) -> Look:
     # Nothing of the website may run or send the reader elsewhere. The page's own rules say so too.
     page = re.sub(r"<meta\b[^>]*http-equiv[^>]*>|<base\b[^>]*>|<script\b.*?</script\s*>", "", page, flags=re.I | re.S)
     examples = look.get("blocks") if isinstance(look.get("blocks"), dict) else {}
-    return Look(page, {**PLAIN_BLOCKS, **{name: text for name, text in examples.items() if _usable(name, text)}}, True)
+    return Look(page, {**PLAIN_BLOCKS, **{name: text for name, text in examples.items() if _usable(name, text)}}, True,
+                hashlib.sha256(bytes(saved)).hexdigest()[:16])
 
 
 def filled(template: str, values: Mapping[str, str]) -> str:

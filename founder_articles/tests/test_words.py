@@ -3,6 +3,8 @@ import random
 import unittest
 
 from founder_articles import inline
+from founder_articles.edits import html_code
+from founder_articles.tests.sample import covered
 
 
 def flat(text):
@@ -21,6 +23,25 @@ class WordsTests(unittest.TestCase):
             with self.subTest(html=html):
                 self.assertEqual(inline.from_html(html), saved)
                 self.assertEqual(inline.from_html(inline.to_html(saved)), saved)
+
+    def test_an_address_that_was_covered_on_the_way_to_the_page_comes_back(self):
+        for html in ("Write to ada@trees.example before Friday.", "<b>ada+shop@trees.example</b> or o'neil@trees.example",
+                     'Write to <a href="mailto:ada@trees.example">ada@trees.example</a>.',
+                     '<a href="mailto:ada@trees.example?subject=Trees%20&amp;%20you">Write to <i>us</i></a> or call.'):
+            for space in ("&nbsp;", "&#160;", " ", "\u00a0"):
+                with self.subTest(html=html, space=space):
+                    page = covered(html, space=space)
+                    self.assertTrue("@" not in page and "/cdn-cgi/" in page, page)
+                    self.assertEqual(inline.from_html(page), inline.from_html(html))
+        self.assertEqual(html_code(covered("to = 'ada@trees.example'<br>cc = None")), "to = 'ada@trees.example'\ncc = None")
+        self.assertEqual(inline.from_html(covered("ada@trees.example").replace("protected]", "protected] and Bob")), "ada@trees.example and Bob")
+        self.assertEqual(inline.from_html('<a href="https://shop.example/cdn-cgi/l/email-protection#5a3b1a3874393537">Us</a>'), "[Us](mailto:a@b.com)")
+
+    def test_a_cover_that_is_no_address_does_no_harm(self):
+        for html in ('<a data-cfemail="5">x</a>', '<a data-cfemail="5a">[email&nbsp;protected]</a>', '<a href="/cdn-cgi/l/email-protection#5a5">x</a>',
+                     f'<a data-cfemail="{bytes([1, *(byte ^ 1 for byte in b"<script>alert(1)</script>")]).hex()}">[email protected]</a>'):
+            with self.subTest(html=html):
+                self.assertNotIn("<script", inline.to_html(inline.from_html(html)))
 
     def test_characters_that_mean_something_in_markdown_stay_characters(self):
         for words in ("5 * 3 * 2", "snake_case_name", "# not a heading", "- not a list", "1. not a list", "2026.", "> no quote", "a [b](c)",

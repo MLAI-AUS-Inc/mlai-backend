@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from django.db import transaction
 
 from content_factory.startup_first_profile import _clean, _seed_list, fallback_seed_keywords
+from content_factory.startup_words import people
 
 _HOSTNAME = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)+")
 _CONTEXT_CHARS = 1500
@@ -57,7 +58,7 @@ def _inputs(organization):
     name = real_name(getattr(config, "brand_name", ""), organization.domain) or real_name(organization.name, organization.domain)
     description = _clean(getattr(profile, "short_description", ""), 500)
     context = _clean(getattr(config, "company_context", ""), _CONTEXT_CHARS)
-    audience = _clean(getattr(profile, "target_audience", ""), 500) or _clean(getattr(profile, "problem_solved", ""), 500)
+    audience = _clean(people(getattr(profile, "target_audience", "")), 500) or _clean(getattr(profile, "problem_solved", ""), 500)
     sources = [label for label, value in (("name", name), ("short_description", description),
                                           ("company_context", context), ("target_audience", audience)) if value]
     return {"name": name, "description": description or context, "audience": audience}, sources

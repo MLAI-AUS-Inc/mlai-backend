@@ -26,7 +26,16 @@ from .website_goal import mapping, stamp
 logger = logging.getLogger(__name__)
 # Internal evidence from the exact keyed refusal, never a field from a provider payload.
 _SETUP_RESUME_REFUSED = object()
+_RUN_RESUME_REFUSED = object()
+_RUN_RESUME_DECLINED = object()
+# With one of these reasons Content Factory says that a run can't go on, however often it is asked. Any other refusal
+# only means "not now", for example because the run is at work already.
+FINAL_REFUSALS = frozenset({'research_content_shortfall_not_resumable', 'failure_requires_review',
+                            'run_budget_exhausted', 'no_resumable_step'})
 ACTIONS = frozenset({'retry', 'resume', 're_pin', 'rescan', 'advance_rung', 'switch_channel'})
+# Content Factory can't go on with a research that failed. It answers 409 to the question, which reads like "still on
+# its way" here, so a research was asked for again and again for a day. A founder starts a new one instead.
+RESEARCHES = frozenset({'auto_discovery', 'island_refresh'})
 WORKFLOWS = ('article_generation', 'article_revision', 'confirmed_topic', 'direct_generate', 'article_system_setup', 'repo_scan', 'auto_discovery', 'island_refresh')
 # Changing website strategy or delivery channel only means something for work
 # that writes to a website: articles, setup and scans (A2). Research and
@@ -221,11 +230,12 @@ def decide(subject, *, now=None):
                 or _failed_at(subject) or now, now)
     started = min(stamp(receipt.get('last_action_at')) or first, now)
     strategy_ok = strategy_allowed(subject)
+    research = isinstance(subject, ContentFactoryRun) and subject.workflow in RESEARCHES
     class_first = class_before_wall_enabled()
 
     def finish(action, at, reason, cap):
-        if action in STRATEGY_ACTIONS and not strategy_ok:
-            # A research or discovery run has no website strategy or channel to change.
+        if (action in STRATEGY_ACTIONS and not strategy_ok) or (action in ACTIONS and research):
+            # A research or discovery run has no website strategy or channel to change, and no step to go on with.
             action, at = 'stop', None
             reason = 'cap' if cap else 'terminal'
         if mode == 'observe':
@@ -242,6 +252,10 @@ def decide(subject, *, now=None):
         # D16: refunded or released points end the run; its ask offers "start again".
         return Decision('none', None, 'terminal', attempt, None, mode)
     pending = mapping(receipt.get('pending_action'))
+    if (pending.get('state') == 'refused' and isinstance(subject, ContentFactoryRun)
+            and subject.workflow != 'article_system_setup'):
+        switches = _draft(result) and strategy_ok and _executor('switch_channel', organization)
+        return finish('switch_channel' if switches else 'stop', None, 'refused', None)
     if pending.get('state') in {'reconciliation_required', 'refused'}:
         return Decision('none', None, pending['state'], attempt, None, mode)
     if receipt.get('last_action') == 'stop':
@@ -277,7 +291,7 @@ def decide(subject, *, now=None):
         if mode == 'policy' and not _executor(action, organization):
             return Decision('observe', None, 'executor_off', attempt, 'transient_elapsed', mode)
         return Decision(action, None, 'cap' if mode == 'policy' else 'legacy_observe', attempt, 'transient_elapsed', mode)
-    if (pending.get('state') in {'reserved', 'uncertain'} and pending.get('action') in ACTIONS
+    if (pending.get('state') in {'reserved', 'uncertain'} and pending.get('action') in ACTIONS and not research
             and (strategy_ok or pending.get('action') not in STRATEGY_ACTIONS)):
         action = pending['action']
         if mode == 'policy' and not _executor(action, organization):
@@ -513,14 +527,19 @@ def _execute_run(run, decision, *, now):
         ack = mapping(mapping(outcome).get('self_heal_resume'))
         intent = 're_pin' if decision.action == 're_pin' else 'rescan' if decision.action == 'rescan' else 'resume'
         identity = {'version': 1, 'run_id': run.run_id, 'key': payload['self_heal_key'], 'intent': intent}
+        refused = type(ack.get('version')) is int and ack == {**identity, 'state': 'refused'}
         if run.workflow == 'article_system_setup':
             if mapping(outcome).get('content_factory_status_code') == 409:
                 # A conflict rejects this request. An earlier transmission of this
                 # key may have succeeded, so keep its reservation for reconciliation.
                 return {'status': 'blocked', 'reconciliation_required': True, 'reason': 'policy_setup_resume_conflict'}
-            if type(ack.get('version')) is int and ack == {**identity, 'state': 'refused'}:
+            if refused:
                 # CF durably declined this exact attempt without reserving a task.
                 return _SETUP_RESUME_REFUSED
+        elif refused:
+            # CF keeps this answer for this key, so sending the same attempt again can never help. Either
+            # nothing can, or the next attempt is due after its own pause.
+            return _RUN_RESUME_REFUSED if outcome.get('reason') in FINAL_REFUSALS else _RUN_RESUME_DECLINED
         if ack != {**identity, 'state': 'accepted'}:
             # Older CF versions ignored these keys and could accidentally queue
             # ordinary work. Only the exact durable task reservation acknowledges
@@ -681,7 +700,8 @@ def apply(subject, decision, *, now=None):
         with transaction.atomic():
             # Keep the same org -> config -> run lock order as the claim. A stale
             # reply cannot release a slot held by the lease that replaced it.
-            config = _locked_config(organization) if outcome is _SETUP_RESUME_REFUSED else None
+            refused = outcome is _SETUP_RESUME_REFUSED or outcome is _RUN_RESUME_REFUSED
+            config = _locked_config(organization) if refused else None
             locked = ContentFactoryRun.objects.select_for_update().get(pk=current.pk)
             if locked.organization_id != organization.pk or _event_owner(locked):
                 return {'status': 'deferred', 'reason': 'execution_owned'}
@@ -689,15 +709,20 @@ def apply(subject, decision, *, now=None):
             pending = mapping(receipt.get('pending_action'))
             if pending.get('attempt') == decision.attempt and pending.get('claim') == lease_claim:
                 receipt['pending_action'] = {**pending, 'state': 'uncertain' if uncertain else 'accepted'}
-                if outcome is _SETUP_RESUME_REFUSED:
+                if refused:
                     receipt['pending_action'].update(state='refused')
-                    receipt.update(last_action='none', next_at=None)
+                    if outcome is _SETUP_RESUME_REFUSED:
+                        receipt.update(last_action='none', next_at=None)
+                    else:  # The next sweep stops it, like every run that has no way on.
+                        receipt.update(next_at=now.isoformat())
                     day = _daily(config, now)
                     slot = f'{locked.run_id}:{decision.attempt}'
                     slots = day.get('pull_request_slots') or []
                     if slot in slots and slot not in (day.get('pull_request_slot_completions') or []):
                         day['pull_request_slots'] = [saved for saved in slots if saved != slot]
                         _save_daily(config, day)
+                elif outcome is _RUN_RESUME_DECLINED:
+                    receipt['pending_action'].update(state='declined')
                 elif (uncertain and mapping(outcome).get('reconciliation_required') is True
                         and outcome.get('reason') in {'policy_resume_dispatch_uncertain', 'policy_setup_resume_conflict'}):
                     due = now + timedelta(hours=24)

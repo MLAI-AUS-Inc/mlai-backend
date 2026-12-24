@@ -14,6 +14,8 @@ KEY = 'paid_article_commands'
 OUTBOX_KEY = 'article_http_command_v1'
 MAX_COMMANDS = 1024
 _active_claim = ContextVar('paid_article_http_claim', default=None)
+# Who was invited to a startup from before the claims, for this one request.
+_invited = ContextVar('paid_article_http_member', default=None)
 
 
 def _exact(value, expected):
@@ -250,13 +252,15 @@ def recheck_current_claim(context, user, payload):
 
 def portable_member_context(*, user, actor_id, domain, article_request):
     """A paid HTTP claim can authorize only a source-free portable member draft."""
+    from .portable_drafts import explicit_portable_request
     active = _active_claim.get()
     if active is None:
-        return None
+        context, member = _invited.get() or (None, None)
+        return context if (context and member.pk == user.pk and context.organization.domain == domain
+            and explicit_portable_request(article_request)) else None
     from core.actor_ids import actor_ids_for_user
     from founder_tools import startup_team
     from .founder_journey_cohort import is_new_journey
-    from .portable_drafts import explicit_portable_request
     from .website_contract import CONNECTION_FIELDS, SECRET_KEYS
     context, original_user, (_, original) = active
     forbidden = {*CONNECTION_FIELDS, *SECRET_KEYS, 'operation_id', 'operation_attempt', 'deletion_epoch',
@@ -299,6 +303,19 @@ def bind_dispatch(row, *, created):
         return
     row.payload = {**row.payload, OUTBOX_KEY: proof}
     row.save(update_fields=['payload'])
+
+
+def _start_as_invited(context, user, data, start):
+    """A startup from before keeps no claims. Who was invited there needs the same right to spend its points."""
+    from founder_tools import startup_team
+    with startup_team._locked(context.organization) as (config, roster):
+        fresh = _current_user(context, user, config, roster, confirmed_points=_confirmed_points(data),
+            cost_confirmed=_cost_confirmed(data))
+    token = _invited.set((context, fresh))
+    try:
+        return start()
+    finally:
+        _invited.reset(token)
 
 
 def finish(context, claim):
@@ -345,6 +362,7 @@ def execute(*, context, user, data, header, start):
                 'detail': str(exc), 'retryable': False}, status=exc.status)
         return start()
     allow_new = is_new_journey(context.organization)
+    keeps_claims = True
     if not allow_new:
         # Switches govern new enrollment; a retained command never loses its
         # body binding or falls through to an old dispatcher after a flag flip.
@@ -355,10 +373,13 @@ def execute(*, context, user, data, header, start):
         key = data.get('client_request_id', data.get('clientRequestId'))
         original = ContentFactoryDispatchOutbox.objects.filter(client_request_id=key).first() if type(key) is str else None
         recorded_outbox = original is not None and isinstance(original.payload, dict) and OUTBOX_KEY in original.payload
-        if not recorded_outbox and not present:
+        keeps_claims = recorded_outbox or present
+        if not keeps_claims and getattr(context, 'role', 'owner') != 'member':
             return start()
     claim = None
     try:
+        if not keeps_claims:
+            return _start_as_invited(context, user, data, start)
         claim, replay = _claim(context, user, data, header, allow_new=allow_new)
         if replay is not None:
             return replay

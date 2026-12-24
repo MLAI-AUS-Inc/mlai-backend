@@ -90,7 +90,16 @@ def start_check(connection, package: Mapping[str, Any], user=None):
 
 
 def check_for(connection, article_id: str, version: str):
-    """What that showed for one version of an article: ``{"address", "pictures", "remarks"}``. None while nobody knows."""
+    """How far that is for one version of an article, and what the newest try of it showed: its page and the articles page as
+    they were built, and pictures of them. ``trying.seen`` names each field."""
     from .trying import seen
 
     return seen(connection, article_id, version)
+
+
+def renew_look(connection) -> bool:
+    """Somebody reads an article, or will soon. When the founder has another design now, ``WebsiteSetup.look`` gets it a
+    little later. True for as long as nobody knows yet."""
+    from .trying import renew_look as ask
+
+    return ask(connection)

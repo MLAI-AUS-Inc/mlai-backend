@@ -71,8 +71,9 @@ is every press on that screen and gives the same answer, with `detail` when it c
   looked at at once.
 - A founder can be half way: an owner of their GitHub organisation has to approve first, or GitHub let us in and they have
   not said which repository it is. `words` and the buttons say which one it is.
-- `found` says where articles go, with pictures of it, once the website is ready. `canStartOver` is false as soon as
-  something of ours is in their code: from then on only a disconnect takes it out.
+- `found` says where articles go, once the website is ready. `pictures` show the home page, the articles page and a sample
+  article there, and `pages` are those pages themselves, as `built` has them in [founder-articles.md](founder-articles.md).
+  `canStartOver` is false as soon as something of ours is in their code: from then on only a disconnect takes it out.
 - Whoever is on the startup's team reads all of it, and only its owner can press.
 
 `shown_website.py` has every sentence and button, and `connecting.py` every press. When access is taken away on GitHub the
@@ -87,6 +88,19 @@ websites that have a `WebsiteSetup`. Older apps see where the website stands in 
 `start_check(connection, package, user)` tries an article on a copy of the website before anybody presses Publish, and
 `check_for(connection, article_id, version)` says what that showed. It is tried with the day it is where the startup is, so
 that a press on the same day puts online the very files that were tried.
+
+While the changed website is open for its checks, the worker saves pages of it as a visitor would find them, on a computer
+and on a phone. `connect` saves the home page, the articles page and a sample article, and `check` the articles page and the
+article. It sends each one to `jobs/<id>/files/` as `page`, packed HTML in base64, the way it sends a picture as `jpeg`: 7 MB
+packed at most, and 40 MB unpacked. `pages` stands beside `pictures` in the result and in the row's `checked`, with the same
+keys. A founder opens them from `founder_articles.built`. A version that was checked before pages were kept is checked once
+more when `start_check` asks for it, and a page that could not be saved never fails a check.
+
+`renew_look(connection)` says that somebody reads an article, or will soon. A worker then sees whether the founder has another
+design now: a `check` job about `preview`, asked `{"preview": true}`, at most once in three minutes for each website. Only the
+last one is kept. It builds something only when the founder's own code has changed since `facts.look_of`, which names the last
+commit that was looked at and the code that `WebsiteSetup.look` is of. The answer is true for as long as nobody knows yet, also
+while the website is only being prepared: then the design comes with the rest of it, and nothing extra is asked for.
 
 ## The queue
 
@@ -108,6 +122,9 @@ that a press on the same day puts online the very files that were tried.
 What a job is `about` has one spelling for everybody: `<article id>:<version>` for an article that is checked or published
 (`queue.of_article`), `setup:<change id>` for the articles page (`queue.of_setup`), and `article:<article id>` for one that
 is taken off (`queue.of_leaving`). Taking off all of them is about `setup` too. A disconnect is about `keep` or `take_out`.
+A check that nobody pressed for is about `look_back`, `look` or `preview` (`queue.BY_ITSELF`). Looking costs nothing, so these go
+on when the day's money is spent, and the founder gets no letter about them. The same workers do them that publish and remove, so
+one about `preview` is asked to stop as soon as a founder pressed a button on any website, and is done afterwards.
 
 ## Publishing
 

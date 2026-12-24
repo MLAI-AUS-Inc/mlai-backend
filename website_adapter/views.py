@@ -117,10 +117,11 @@ class TokenView(_Worker):
 
 
 class FilesView(_Worker):
-    """One picture for a founder to look at."""
+    """One picture for a founder to look at, or with ``page`` one page of their website to open."""
 
     def post(self, request, job_id):
-        return Response(files.keep(queue.held(job_id, self.worker), str(self.said.get("name") or ""), str(self.said.get("jpeg") or "")))
+        job, name, jpeg, page = queue.held(job_id, self.worker), *(str(self.said.get(each) or "") for each in ("name", "jpeg", "page"))
+        return Response(files.keep(job, name, jpeg=jpeg, page=page))
 
 
 class FinishView(_Worker):

@@ -252,17 +252,23 @@ def public_payload(user):
     }
 
 
+def _open_to(user):
+    """Every startup ``user`` can open: the ones they made, the shared ones, and those whose founder invited them."""
+    from founder_tools.membership import companies_for_user
+    from founder_tools.startup_team import member_company_ids
+    return [*companies_for_user(user).values_list("pk", flat=True), *member_company_ids(user)]
+
+
 def account_payload(user):
     """The founder profile's ``founderJourney`` object, or None while the switch is off.
 
-    ``companies`` lists every startup of this account: a released app takes a
-    startup that is missing from it for one with the older screens.
+    ``companies`` lists every startup this account can open, a team member's
+    too: a released app takes a startup that is missing from it for one with
+    the older screens.
     """
     if not v2_enabled():
         return None
-    from founder_tools.models import VibeRaisingCompany
-    companies = [] if user is None or not getattr(user, "pk", None) else list(
-        VibeRaisingCompany.objects.filter(profile__user_id=user.pk).values_list("pk", flat=True))
+    companies = _open_to(user)
     return {
         "version": 1,
         **({"contractVersion": 2} if companies else {}),

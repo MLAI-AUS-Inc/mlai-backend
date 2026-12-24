@@ -216,6 +216,14 @@ def member_context(user, company_id, *, need):
             organization=company.organization, role='member', rights=rights)
 
 
+def member_context_for_domain(user, domain, *, need):
+    """The same context, for a caller that knows the startup by its website only."""
+    organization = Organization.objects.filter(domain__iexact=domain).first()
+    company = organization and VibeRaisingCompany.objects.filter(
+        organization=organization, profile__user_id=_owner(organization)).order_by('created_at', 'pk').first()
+    return member_context(user, company.pk, need=need) if company else None
+
+
 def bind_member_context(context, *, need='read'):
     """Bind only a context already authorized by the exact route allowlist."""
     return _member_context.set((context, need))
@@ -651,6 +659,17 @@ def member_companies(user):
                 'role': 'member', 'rights': {'publish': 'publish' in rights, 'billing': 'spend_startup_points' in rights},
                 'state': 'frozen' if roster.get('frozen') else _member(roster, user)['state']})
     return rows
+
+
+def member_company_ids(user):
+    """The ids of the same startups, read without holding any of them. Every look at the profile asks for this."""
+    if not enabled() or not _valid_user(user):
+        return []
+    rosters = OrganizationContentConfig.objects.filter(pillar_strategy__has_key=KEY).exclude(
+        organization__founder_companies__membership_policy=VibeRaisingCompany.SHARED_ACCESS
+    ).order_by('pk').values_list(f'pillar_strategy__{KEY}', flat=True)
+    saved = [mapping(roster.get('company')) for roster in map(mapping, rosters) if roster.get('version') == 1 and _member(roster, user)]
+    return [company['id'] for company in saved if company.get('id')]
 
 
 def run_team_request_sweep(now=None, limit=None):

@@ -74,6 +74,15 @@ def deleted_runs(organization):
     return Article.objects.filter(_deleted(), organization=organization).values("run__run_id")
 
 
+def being_written(organization):
+    """The runs whose article is still to come. The writer names it to the older lists a few minutes before it is finished."""
+    from workflow_runs.models import ContentFactoryRun
+    from .runs import MARK
+
+    return ContentFactoryRun.objects.filter(
+        organization=organization, founder_article__isnull=True, **{f"run_request__{MARK}": True}).values("run_id")
+
+
 def listed(organization) -> List[Dict[str, Any]]:
     """The articles of a startup for a list. A document is long, so only what a list shows is read of it."""
     picture = Func(F("document"), Value("pictures"), KT("document__main_picture"), Value("url"),

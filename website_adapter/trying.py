@@ -5,25 +5,31 @@ online exactly what was tried, as long as it is the same day and their code has 
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Mapping, Optional
+from datetime import timedelta
+from typing import Any, Dict, List, Mapping, Optional
 
 from django.db import transaction
+from django.utils import timezone
 
 from . import files, queue
 from .models import WebsiteChange, WebsiteJob
 from .publishing import Website, day_of
-from .state import READY
+from .state import GETTING_READY, READY, state_of
+from .words import said
+
+_LATELY = timedelta(minutes=3)
 
 
 @transaction.atomic
 def start(connection, package: Mapping[str, Any], user=None) -> Optional[WebsiteJob]:
     """Ask for it. The job, also when it is on its way already. None when there is nothing to try: the website isn't ready,
-    this version was tried or is live, or the article is just being published or taken out."""
+    this version was tried or is live, or the article is just being published or taken out. One that was tried before pages
+    were kept is tried again, because its founder wants to open them."""
     article, version = str(package["article_id"]), str(package["version"])
     name = queue.of_article(article, version)
     queue.lock(connection.pk)
     website = Website(connection.organization, locked=True)
-    if website.connection != connection or website.standing["state"] != READY or website.is_live(name) or _tried(connection, article, version):
+    if website.connection != connection or website.standing["state"] != READY or website.is_live(name) or _pages(_tried(connection, article, version)) is not None:
         return None
     same = [job for job in website.jobs if article in map(queue.id_in, job.about) and not queue.is_ending(job)]
     if any(job.kind != WebsiteJob.CHECK for job in same):
@@ -36,15 +42,65 @@ def start(connection, package: Mapping[str, Any], user=None) -> Optional[Website
         "articles": [{**package, "date": today}], "live": website.packages_on([article])})
 
 
-def seen(connection, article_id: str, version: str) -> Optional[Dict[str, Any]]:
-    """What came of it: where the article will be, pictures of it there, and what somebody who looked at it remarked."""
-    row = _tried(connection, article_id, version)
-    if row is None:
-        return None
-    return {"address": next(iter(row.made.get("addresses") or ()), ""), "pictures": files.shown(row.checked.get("pictures") or ()),
-            "remarks": row.checked.get("remarks") or []}
+def seen(connection, article_id: str, version: str) -> Dict[str, Any]:
+    """How far that is for an article. ``state`` is ``done`` once this version was tried or is live, ``working`` while a
+    worker has it or it waits for one, ``step`` what is happening, and ``waiting`` when something is in the way, which
+    ``words`` say. Empty when nobody asked.
+
+    The rest is what the newest try of this article showed, which ``version`` names: ``at`` what time, where the article will
+    be, its page and the articles page as they were built, pictures of them, and what somebody who looked at them remarked.
+    ``live`` is the address of its page once this very version is there. ``website`` says where that stands, in ``state`` and
+    ``words``, and where its ``home`` page and its articles page are."""
+    website, name = Website(connection.organization), queue.of_article(article_id, version)
+    now, before = _tried(connection, article_id, version), _of(connection, article_id).filter(checked__has_key="pages").exclude(checked__pages=[]).last()
+    job = next((job for job in reversed(website.jobs) if name in job.about and not queue.is_ending(job)), None)
+    row = now if _pages(now) else before or now
+    live = website.is_live(name) and website.newest(article_id)
+    stopped = said(job.problem, host=website.host, link=job.link)["words"] if job and job.problem else ""
+    found = row.checked if row else {}
+    return {"state": "waiting" if stopped else "working" if job else "done" if now or live else "", "words": stopped,
+            "step": job.step if job and not stopped else "", "version": row.article_version if row else "", "at": str(found.get("at") or ""),
+            "address": next(iter(row.made.get("addresses") or ()), "") if row else "", "pages": _pages(row) or [],
+            "pictures": files.shown(found.get("pictures") or ()), "remarks": found.get("remarks") or [],
+            "live": website.address(live) if live else "", "website": {**{name: website.standing[name] for name in ("state", "words")}, **place_of(website)}}
+
+
+def place_of(website: Website) -> Dict[str, str]:
+    """Where a website and its articles page are, for who shows a page of it."""
+    return {"home": website.site, "articles_at": str(website.facts.get("articles_at") or "")}
+
+
+def _pages(row: Optional[WebsiteChange]) -> Optional[List[Dict[str, str]]]:
+    """The pages that were kept of a try, or None when it was one of the time before we kept any."""
+    return row.checked.get("pages") if row else None
+
+
+def _of(connection, article_id: str):
+    return WebsiteChange.objects.filter(connection=connection, article_id=article_id, checked__passed=True).defer("contents").order_by("number")
 
 
 def _tried(connection, article_id: str, version: str) -> Optional[WebsiteChange]:
-    there = WebsiteChange.objects.filter(connection=connection, article_id=article_id, article_version=version, checked__passed=True)
-    return there.exclude(state__in=(WebsiteChange.DROPPED, WebsiteChange.TAKEN_BACK)).defer("contents").order_by("number").last()
+    there = _of(connection, article_id).filter(article_version=version)
+    return there.exclude(state__in=(WebsiteChange.DROPPED, WebsiteChange.TAKEN_BACK)).last()
+
+
+# --- their website has another design ------------------------------------------------------------------------------
+
+@transaction.atomic
+def renew_look(connection) -> bool:
+    """Somebody reads an article, or will soon. Have a worker see whether the founder changed their code since we kept how an
+    article looks there, unless one just did. It costs nothing, and everything that a founder pressed goes first. True for as
+    long as nobody knows yet, also while the website is only being prepared."""
+    previews = WebsiteJob.objects.filter(connection=connection, about__contains=[queue.PREVIEW])
+    last = previews.defer("saved", "request").order_by("-created_at").first()
+    if last and last.updated_at > timezone.now() - _LATELY:
+        return last.state not in queue.ENDED and not last.problem
+    state = state_of(connection)["state"]
+    if state != READY:
+        return state == GETTING_READY
+    if last and last.state == WebsiteJob.NEEDS_US:
+        queue.again(last)
+    else:
+        previews.filter(state__in=queue.ENDED).delete()         # Only the last one says something.
+        queue.ask(connection, WebsiteJob.CHECK, about=[queue.PREVIEW], request={"preview": True})
+    return True
