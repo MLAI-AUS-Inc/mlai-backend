@@ -424,7 +424,7 @@ class WebHandoffRollbackTests(unittest.TestCase):
 class RuntimeStartTests(unittest.TestCase):
     """What starts when, played with stand-ins for Docker, Nginx and the health check."""
 
-    def started(self, *, migrations_pending):
+    def started(self, *stand_ins, migrations_pending):
         begin = DEPLOY.index('    echo "🌐 Starting runtime services:')
         end = DEPLOY.index('\n    if [ "\\$bridge_worker_enabled" != "1" ]; then\n        echo "🧹', begin)
         script = "\n".join([
@@ -433,26 +433,77 @@ class RuntimeStartTests(unittest.TestCase):
             f"migrations_pending={migrations_pending}", "web_proxy_preexisting=1", "web_proxy_script=/unused",
             "runtime_services=(web scheduler jobs-worker)", 'runtime_start_services=("${runtime_services[@]}")',
             'docker() { echo "docker $*"; }', 'bash() { echo "route $3"; }',
-            'wait_for_origin_web_health() { echo "health $1"; }',
+            'wait_for_origin_web_health() { echo "health $1 ${7:-ready}"; }',
             "verify_current_main_release_on_host() { :; }", "systemctl() { :; }", "nginx() { :; }", "python3() { :; }",
             "nginx_worker_snapshot() { echo 999999; }", "wait_for_nginx_workers_to_drain() { :; }",
+            *stand_ins,
             DEPLOY[begin:end].replace("\\$", "$"),
         ])
-        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=5)
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         return [line for line in result.stdout.splitlines() if line.startswith(("docker", "health", "route"))]
 
     def test_after_a_table_change_the_web_starts_alone_and_answers_first(self):
         start = "docker compose up -d --no-deps --force-recreate"
         self.assertEqual(self.started(migrations_pending=1), [
-            f"{start} web", "health 8001", f"{start} scheduler jobs-worker", "health 8001", "health 80",
+            f"{start} web", "health 8001 live", f"{start} scheduler jobs-worker", "health 8001 ready", "health 80 ready",
         ])
+
+    def test_after_a_table_change_ready_is_awaited_through_the_schedulers_first_round(self):
+        """Asks with the real check a web that answers as the live one does.
+
+        It serves as soon as it runs. It is ready only after the scheduler's
+        first round, here at the 101st look: 3 min 30 s when each takes 2.1 s.
+        """
+        check = DEPLOY[DEPLOY.index("    wait_for_origin_web_health() {"):DEPLOY.index("\n    runtime_restore_attempted=0\n")]
+        with tempfile.TemporaryDirectory() as folder:
+            events = self.started(
+                f"state={folder}", 'touch "$state/started" "$state/asked"',
+                'docker() { echo "docker $*"; echo "$*" >> "$state/started"; }',
+                'python3() { local said; said=$(cat); [ -n "$said" ] && command python3 "$@" <<< "$said"; }', "sleep() { :; }",
+                '''curl() {
+                    grep -q " web" "$state/started" || return 7
+                    if [[ "$*" == */healthz/ready ]]; then
+                        grep -q scheduler "$state/started" || return 22
+                        echo >> "$state/asked"
+                        [ "$(wc -l < "$state/asked")" -gt 100 ] || return 22
+                    fi
+                    while [ "$1" != "-D" ]; do shift; done
+                    echo "X-MLAI-Origin-Web-Slot: web" > "$2"
+                    echo '{"status": "ok", "release": "bbbbbbbbbbbb"}'
+                }''',
+                check.replace("\\$", "$"),
+                migrations_pending=1,
+            )
+        start = "docker compose up -d --no-deps --force-recreate"
+        self.assertEqual(events, [f"{start} web", f"{start} scheduler jobs-worker"])
+
+    def test_a_recovery_waits_for_the_schedulers_first_round(self):
+        """24 looks ended after 2 min 34 s. No first round on 24 December 2026 was that quick."""
+        begin = DEPLOY.index("    verify_scheduler_recovery_tick() {")
+        script = "\n".join([
+            "set -euo pipefail", "looks=$(mktemp)", "sleep() { :; }",
+            '''docker() {
+                case "$*" in
+                    "compose ps -q scheduler") echo >> "$looks"; echo container ;;
+                    *State.Running*) echo true ;;
+                    *Health*) if [ "$(wc -l < "$looks")" -gt 50 ]; then echo healthy; else echo starting; fi ;;
+                    "exec container"*) echo 100 ;;
+                    *) echo image ;;
+                esac
+            }''',
+            DEPLOY[begin:DEPLOY.index("\n    }\n", begin) + len("\n    }\n")].replace("\\$", "$"),
+            'verify_scheduler_recovery_tick "" "" 0', 'rm "$looks"',
+        ])
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("fresh successful tick", result.stdout)
 
     def test_a_code_release_hands_over_and_replaces_everything_at_once(self):
         start = "docker compose up -d --no-deps --force-recreate"
         self.assertEqual(self.started(migrations_pending=0), [
-            "health 80", f"{start} web-candidate", "health 8002", "route candidate", "health 80",
-            f"{start} web scheduler jobs-worker", "health 8001", "route web", "health 80",
+            "health 80 ready", f"{start} web-candidate", "health 8002 ready", "route candidate", "health 80 ready",
+            f"{start} web scheduler jobs-worker", "health 8001 ready", "route web", "health 80 ready",
         ])
 
     def test_a_red_end_after_a_table_change_says_how_its_pause_ends(self):

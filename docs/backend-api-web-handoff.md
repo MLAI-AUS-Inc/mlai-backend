@@ -104,8 +104,12 @@ connections and remove the stale container safely.
 
 The proxy does not make schema migrations interruption-free. A specifically
 approved migration still pauses all runtime writers, so API requests may fail
-until the new runtime starts. The web starts first and alone, because beside
-all the other services it took longer than its health check waits (24 December
+until the new runtime starts. The web starts first and alone: it then serves
+after about half a minute, beside all the other services after two to three.
+The deploy asks it for `/healthz/live` at that point, because `/healthz/ready`
+also wants a round of the scheduler from the last five minutes. The other
+services start next, and the deploy waits for `/healthz/ready`, which comes with
+the scheduler's first round, three to four minutes after its start (24 December
 2026). If a migration partially applies, existing
 forward-only recovery keeps writers stopped for audited repair. The code-only
 image rollback is not used across an incomplete schema transition.
