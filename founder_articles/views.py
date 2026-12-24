@@ -145,16 +145,21 @@ class ArticlePageActionView(_ArticleOf, APIView):
         return self._step(article, data, ArticleEdit.REDO)
 
     def _latest(self, article: Article, data) -> Response:
-        """The article as it is now: some parts, only what is new since ``number``, or everything."""
+        """The article as it is now: some parts, only what is new since ``number``, or everything. A page names the ``look``
+        it has on. When the website has another one by now, it gets all of itself in that as soon as it can ``dress``."""
         if article.working and asked.collect(article):
             article = self.article(article.pk)
-        parts = data.get("parts")
+        parts, worn, more = data.get("parts"), data.get("look"), {}
         if isinstance(parts, list) and all(isinstance(part, str) for part in parts):
             return self._answer(article, touched=parts[:100])
-        if data.get("number") == article.number:
-            return self._answer(article)
+        if isinstance(worn, str):
+            more["renewing"], newest = website.renew_look(article.organization), website.look_of(article.organization)
+            if data.get("dress") is True and newest.name not in ("", worn):
+                more.update(page.redrawn(article.document, newest))
+        if "page" in more or data.get("number") == article.number:
+            return self._answer(article, **more)
         since = store.touched_since(article, data["number"]) if type(data.get("number")) is int else ()
-        return self._answer(article, touched=since, whole=True)
+        return self._answer(article, touched=since, whole=True, **more)
 
     def _ask(self, article: Article, data, kind: str) -> Response:
         part, words = data.get("part"), data.get("words")
@@ -219,7 +224,8 @@ class ArticlePageView(APIView):
         else:
             article, key = found
             nonce = secrets.token_urlsafe(18)
-            state = {**_state(article), "key": key, "picture_price": asked.picture_price(article.organization), "day": website.live_since(article)}
+            state = {**_state(article), "key": key, "picture_price": asked.picture_price(article.organization), "day": website.live_since(article),
+                     "renewing": website.renew_look(article.organization)}
             response = HttpResponse(page.page(article.document, look=website.look_of(article.organization), state=state, nonce=nonce))
             response["Content-Security-Policy"] = page.rules(nonce, ancestors=lease.ancestors())
         response["Cache-Control"] = "private, no-store"

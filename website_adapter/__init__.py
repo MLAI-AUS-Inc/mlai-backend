@@ -115,3 +115,11 @@ def check_for(connection, article_id: str, version: str):
     from .trying import seen
 
     return seen(connection, article_id, version)
+
+
+def renew_look(connection) -> bool:
+    """Somebody reads an article, or will soon. When the founder has another design now, ``WebsiteSetup.look`` gets it a
+    little later. True for as long as nobody knows yet."""
+    from .trying import renew_look as ask
+
+    return ask(connection)

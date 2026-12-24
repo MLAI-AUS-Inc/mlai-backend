@@ -18,10 +18,11 @@ from founder_articles import asked, lease, own_picture, publishing, runs, store,
 from founder_articles.edits import changed
 from founder_articles.models import Article, ArticleEdit
 from founder_articles.tests.sample import MISSING, STORE, article, part, without_pictures
+from founder_articles.tests.test_page import site
 from founder_articles.writer import Answer
 from PIL import Image, ImageDraw
 from roo.permissions import InsufficientBalanceError
-from website_adapter.models import WebsiteChange, WebsiteSetup
+from website_adapter.models import WebsiteChange, WebsiteJob, WebsiteSetup
 from workflow_runs.models import ContentFactoryRun
 
 
@@ -180,6 +181,8 @@ class OpeningTests(_WithArticle):
             self.assertEqual(self.words("Still saved.").status_code, 200)
             prepared = self.client_.post(self.url("/prepare"), {}, format="json")
             self.assertEqual((prepared.status_code, prepared.data["check"]), (200, None))
+            latest = self.ask("latest", number=1, look="of-the-day-before", dress=True)
+            self.assertEqual((latest.status_code, latest.data["renewing"], "page" in latest.data), (200, False, False), "it stays as it is")
 
     def test_a_marked_sentence_waits_for_the_founder_and_nothing_else_does(self):
         self.assertIn("One place", publishing.not_ready(self.article))
@@ -230,6 +233,59 @@ class OpeningTests(_WithArticle):
                          (str(self.article.pk), self.run_.run_id, "How to pick a street tree", STORE + "hero.webp"))
         Article.objects.filter(pk=self.article.pk).update(document=without_pictures())
         self.assertEqual(publishing.listed(self.organization)[0]["picture"], "", "the main picture could not be made")
+
+
+class AnotherDesignTests(_WithArticle):
+    """The founder changes how their website looks, and an article shows in it a little later, also one that is open."""
+
+    def setUp(self):
+        super().setUp()
+        self.connection = WebsiteConnection.objects.create(organization=self.organization, repository_id=42, github_repo="ada/site", installation_id="123",
+                                                           branch="main", site_url="https://example.test")
+        OrganizationContentConfig.objects.update_or_create(organization=self.organization, defaults={"website_connection": self.connection})
+        WebsiteSetup.objects.create(connection=self.connection, method_version=1)
+        self.has("before")
+
+    def has(self, design):
+        """A worker brings how the website looks now."""
+        setup = WebsiteSetup.objects.get()
+        setup.look = site(f'<html><body class="{design}"><h1>%%MLAI:TITLE%%</h1>%%MLAI:BODY%%</body></html>') if design else None
+        setup.save()
+        WebsiteJob.objects.update(state=WebsiteJob.DONE)
+
+    def opened(self):
+        html = APIClient().get(self.client_.get(self.url()).data["page"]["url"]).content.decode()
+        return json.loads(html.split('id="mlai-start"', 1)[1].split(">", 1)[1].split("</script>", 1)[0])
+
+    def test_an_open_article_gets_the_new_design_and_keeps_its_words(self):
+        start = self.opened()
+        self.assertEqual((start["renewing"], [job.about for job in WebsiteJob.objects.all()]), (True, [["preview"]]))
+        self.words("Mine.")
+        waits = self.ask("latest", number=1, look=start["look"], dress=True).data
+        self.assertEqual((waits["renewing"], waits["look"], "page" in waits, "body" in waits), (True, start["look"], False, False))
+        self.has("after")
+        told = self.words("Mine as well.", number=1, part_id="why").data
+        self.assertNotIn(told["look"], ("", start["look"]), "every answer names the design that its parts are drawn in")
+        busy = self.ask("latest", number=1, look=start["look"], dress=False).data
+        self.assertEqual((busy["renewing"], busy["look"], "page" in busy, "body" in busy), (False, told["look"], False, True), "someone is typing there")
+        new = self.ask("latest", number=1, look=start["look"], dress=True).data
+        self.assertEqual((new["renewing"], new["look"], new["number"], "body" in new), (False, told["look"], 2, False))
+        for words in ('<body class="after">', "Mine.", "Mine as well."):
+            self.assertIn(words, new["page"])
+        self.assertNotIn("page", self.ask("latest", number=2, look=new["look"], dress=True).data)
+        self.assertEqual(self.opened()["look"], new["look"])
+
+    def test_nothing_is_drawn_in_another_design_that_nobody_can_put_on(self):
+        """An older page names no design, and one that shows the website's never falls back to the plain page."""
+        start = self.opened()
+        self.has("after")
+        older = self.ask("latest", number=0).data
+        self.assertEqual(("page" in older, "renewing" in older), (False, False))
+        self.has("")
+        gone = self.ask("latest", number=0, look=start["look"], dress=True).data
+        self.assertEqual(("page" in gone, gone["look"]), (False, ""))
+        for unknown in (None, 7, ["x"]):
+            self.assertNotIn("page", self.ask("latest", number=0, look=unknown, dress=True).data)
 
 
 class AskedTests(_WithArticle):

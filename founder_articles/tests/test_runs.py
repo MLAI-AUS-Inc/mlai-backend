@@ -37,7 +37,7 @@ LONG_AGO = timedelta(minutes=30)
 def adapter(on=True, **more):
     """The connect stage as this app sees it, for a startup that is on the new path or not."""
     return SimpleNamespace(on_new_path=lambda connection: on, comes_here=lambda connection, user: on, start_check=mock.Mock(return_value=None),
-                           state_of=lambda connection: {"state": "ready", "words": "", "action": None}, **more)
+                           renew_look=mock.Mock(return_value=True), state_of=lambda connection: {"state": "ready", "words": "", "action": None}, **more)
 
 
 class _OnNewPath(TestCase):
@@ -114,6 +114,7 @@ class StartTests(_OnNewPath):
                 self.assertEqual((asked["delivery_mode"], asked["github_repo"]), ("content_only", ""))
                 self.assertIs(asked["delivery_mode_confirmed"], True)
                 self.assertFalse({*CONNECTION_FIELDS, "branch", "app_root"} & asked.keys())
+                self.assertEqual(self.adapter.renew_look.call_count, 0 if name == "no website" else 1, "how it looks there now")
 
     @override_settings(**ALL_FLAGS_ON, ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE=True, ARTICLES_FREE_FIRST_ARTICLE_ENABLED=True)
     def test_a_founder_who_connected_a_website_writes_while_it_is_prepared(self):
@@ -177,7 +178,7 @@ class KeepingTests(_OnNewPath):
         self.assertEqual((kept.organization_id, kept.document["title"]), (self.organization.pk, "How to pick a street tree"))
         (_, package, user), _ = self.adapter.start_check.call_args
         self.assertEqual((package["article_id"], user), (str(kept.pk), self.user))
-        self.assertEqual(self.adapter.start_check.call_count, 1)
+        self.assertEqual((self.adapter.start_check.call_count, self.adapter.renew_look.call_count), (1, 1))
 
     def test_a_website_that_fails_does_not_keep_a_draft_from_the_founder(self):
         _connect(self.organization, self.made.config, repo="example/website")

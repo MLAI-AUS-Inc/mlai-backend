@@ -10,8 +10,9 @@ over is saved in one go or not at all. Whoever takes locks here takes the websit
 from __future__ import annotations
 
 from datetime import timedelta
-from functools import partial
+from functools import partial, reduce
 import logging
+from operator import or_
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from django.conf import settings
@@ -35,6 +36,8 @@ PAUSES = tuple(timedelta(minutes=minutes) for minutes in (1, 5, 15, 60))        
 MOST_FAILURES = 5
 ENDED = (WebsiteJob.DONE, WebsiteJob.CANCELLED)
 _WAITS_FOR_A_PERSON = (WebsiteJob.NEEDS_FOUNDER, WebsiteJob.NEEDS_US)
+#: A founder presses a button for these, and the same workers do them that look and check.
+_PRESSED = Q(kind__in=(WebsiteJob.DISCONNECT, WebsiteJob.PUBLISH, WebsiteJob.REMOVE))
 #: A founder is waiting for the first ones. A check goes last: a press on Publish checks for itself.
 _ORDER = {WebsiteJob.DISCONNECT: 0, WebsiteJob.PUBLISH: 1, WebsiteJob.REMOVE: 1, WebsiteJob.CONNECT: 2, WebsiteJob.CHECK: 3}
 #: What begins again tomorrow when today's money is spent.
@@ -46,6 +49,10 @@ KEEP, TAKE_OUT = "keep", "take_out"
 LOOK_BACK = "look_back"
 #: And one that only looks whether the list of changes is still true, after somebody touched a file of ours (``put_back.py``).
 LOOK = "look"
+#: And one that sees whether their website has another design now, because somebody is about to read an article (``trying.py``).
+PREVIEW = "preview"
+#: Nobody pressed anything for these, and looking costs nothing.
+BY_ITSELF = (LOOK_BACK, LOOK, PREVIEW)
 _LARGE = ("saved", "request", "result")
 _SETUP = ("facts", "method", "look", "notes", "prepared_commit", "prepared_at")
 _MOST_LOOK = 8 * 1024 * 1024
@@ -189,7 +196,7 @@ def claim(worker: str, kinds: Sequence[str]) -> Optional[Dict[str, Any]]:
     """The next job, with everything the worker needs to know. None when there is nothing to do."""
     may = Q(kind__in=list(kinds))
     if money_is_spent():
-        may &= ~Q(kind__in=WAITS_FOR_MONEY) | Q(about__contains=[LOOK_BACK]) | Q(about__contains=[LOOK])        # Looking costs nothing.
+        may &= ~Q(kind__in=WAITS_FOR_MONEY) | reduce(or_, (Q(about__contains=[name]) for name in BY_ITSELF))
     for _ in range(20):
         try:
             with transaction.atomic():
@@ -249,13 +256,17 @@ def nobody_came(minutes: int):
 
 
 def _next(may: Q) -> Optional[WebsiteJob]:
+    first = Case(*(When(kind=kind, then=Value(place)) for kind, place in _ORDER.items()), output_field=IntegerField())
+    return _to_be_done(may).select_for_update(skip_locked=True).order_by(first, Coalesce("not_before", "created_at"), "created_at").first()
+
+
+def _to_be_done(may: Q):
+    """What a worker can begin with now."""
     there = WebsiteJob.objects.filter(connection=OuterRef("connection")).exclude(pk=OuterRef("pk"))
     busy = there.filter(state=WebsiteJob.WORKING)
     # Their host is at work on an older change of ours. A second one now would make it hard to say which of them it can't build.
     going_live = there.filter(state=WebsiteJob.QUEUED, not_before__isnull=False, attempts=0, problem="", created_at__lt=OuterRef("created_at"))
-    first = Case(*(When(kind=kind, then=Value(place)) for kind, place in _ORDER.items()), output_field=IntegerField())
-    return (WebsiteJob.objects.select_for_update(skip_locked=True).filter(_due(timezone.now()), may, ~Exists(busy), ~Exists(going_live))
-            .order_by(first, Coalesce("not_before", "created_at"), "created_at").first())
+    return WebsiteJob.objects.filter(_due(timezone.now()), may, ~Exists(busy), ~Exists(going_live))
 
 
 def _is_over(job: WebsiteJob) -> bool:
@@ -300,6 +311,9 @@ def beat(job_id, worker: str, *, step: str = "", saved: Optional[Mapping[str, An
     if saved is not None:
         job.saved = dict(saved)
         fields.append("saved")
+    if PREVIEW in job.about and not job.stop and _to_be_done(_PRESSED).exists():
+        job.stop = _MAKE_WAY                # Somebody pressed a button on another website, and may wait for this very worker.
+        fields.append("stop")
     job.save(update_fields=fields)
     if not _is_unwanted(job):
         list_of_changes.save(job.connection_id, changes)
@@ -355,8 +369,8 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
 
 def _is_unwanted(job: WebsiteJob) -> bool:
     """The founder has said that it is another folder or another branch. What this job still finds out is about the wrong
-    website. Only connecting is like that: anything else that was done really happened."""
-    return job.kind == WebsiteJob.CONNECT and is_ending(job)
+    website. Only connecting and seeing a design are like that: anything else that was done really happened."""
+    return is_ending(job) and (job.kind == WebsiteJob.CONNECT or PREVIEW in job.about)
 
 
 def _go_on_with_the_others(job: WebsiteJob) -> None:

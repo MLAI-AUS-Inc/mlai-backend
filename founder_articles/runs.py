@@ -114,6 +114,7 @@ def start(request):
     if error is not None or not website.writes_on_new_path(context.organization, request.user):
         return None
     data = request_of(request.data)
+    website.renew_look(context.organization)  # It takes less time than an article.
     return execute(context=context, user=request.user, data=data, header=request.headers.get("Idempotency-Key"),
                    start=lambda: start_article_generation(user=request.user, context=context, data=data))
 
@@ -152,6 +153,7 @@ def _keep(run, document: Mapping) -> Optional[Article]:
         logger.exception("The draft of run %s can't be kept.", run.run_id)
         return None
     logger.info("founder_article_kept run=%s article=%s status=%s notes=%s", run.run_id, article.pk, run.status, len(article.document["notes"]))
+    website.renew_look(run.organization)
     if not not_ready(article):
         website.start_check(run.organization, package_of(article), _started_by(run))
     return article

@@ -90,6 +90,11 @@ websites that have a `WebsiteSetup`. Older apps see where the website stands in 
 `check_for(connection, article_id, version)` says what that showed. It is tried with the day it is where the startup is, so
 that a press on the same day puts online the very files that were tried.
 
+`renew_look(connection)` says that somebody reads an article, or will soon. A worker then sees whether the founder has another
+design now: a `check` job about `preview`, asked `{"preview": true}`, at most once in three minutes for each website. Only the
+last one is kept. It builds something only when the founder's own code has changed since `facts.look_of`, which names the last
+commit that was looked at and the code that `WebsiteSetup.look` is of. The answer is true for as long as nobody knows yet.
+
 ## The queue
 
 - `queue.ask(connection, kind, request=, about=, user=)` puts work in. When everything it is `about` is on its way
@@ -110,6 +115,9 @@ that a press on the same day puts online the very files that were tried.
 What a job is `about` has one spelling for everybody: `<article id>:<version>` for an article that is checked or published
 (`queue.of_article`), `setup:<change id>` for the articles page (`queue.of_setup`), and `article:<article id>` for one that
 is taken off (`queue.of_leaving`). Taking off all of them is about `setup` too. A disconnect is about `keep` or `take_out`.
+A check that nobody pressed for is about `look_back`, `look` or `preview` (`queue.BY_ITSELF`). Looking costs nothing, so these go
+on when the day's money is spent, and the founder gets no letter about them. The same workers do them that publish and remove, so
+one about `preview` is asked to stop as soon as a founder pressed a button on any website, and is done afterwards.
 
 ## Publishing
 

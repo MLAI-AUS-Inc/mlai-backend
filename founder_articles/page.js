@@ -10,6 +10,7 @@
   const AROUND = ["title", "description", "main-picture", "author"];
   const HINTS = { title: "Title", description: "A sentence that says what this article is about", text: "Write here", question: "Question",
     name: "Name of the author", role: "Role", bio: "A few words about the author" };
+  const MAC = /Mac|iP/.test(navigator.platform); // There Ctrl moves the caret, and Cmd is the key for this.
 
   /* ---------------------------------------------------------------- talking to the app */
   const waiting = new Map();
@@ -46,6 +47,9 @@
   let about = { version: start.version, notReady: start.notReady }; // What publishing asks for.
   let around = start.around; // What stands around the body, as the page shows it.
   let working = start.working || {};
+  let look = start.look; // Which design of their website this page has on. The plain page has none.
+  let other = false; // Their website has another one by now.
+  let renewing = Boolean(start.renewing); // Whether it has is being found out.
   const fresh = new Set(); // Parts on the page that hold no words yet, so nothing is saved for them.
   let typed = 0; // When something was typed last. Whoever types is not taken to another place of the page.
   const dirty = new Set(); // Parts with words that are not saved yet.
@@ -206,10 +210,13 @@
     if (dirty.has(id) || old.some((element) => element.contains(document.activeElement))) { stale.add(id); return; }
     if (!old.length || unsaved(id)) return;
     const made = fragment(html);
+    if (other) { behind ||= said(old) !== said([...made.children]); return; }
     old[0].before(made);
     old.forEach((element) => element.remove());
     outer(id).forEach((element) => ready(element));
   }
+  /* What a reader gets from it in any design. */
+  const said = (elements) => elements.map((element) => wordsOf(element) + [element, ...all("img", element)].map((each) => each.getAttribute("src") || "")).join();
   const stale = new Set(); // Parts the server drew again while they were being typed in.
   function takeAway(id) {
     for (const element of outer(id)) {
@@ -256,21 +263,25 @@
       return;
     }
     const ahead = !now && queue.some(isStep); // The page shows what is in line already, and this answer doesn't know of it.
+    if (body.page) dress(body);
+    other = Boolean(look && body.look) && body.look !== look;
+    renewing = body.renewing ?? renewing;
     number = body.number;
     details = body.details || details;
     notes = body.notes || notes;
     about = { version: body.version, notReady: body.notReady };
     working = body.working || {};
-    if (ahead || (whole && !now && queue.length) || (mine && rows > 1 && !whole)) behind = true;
-    if (whole && (now || !queue.length)) { drawBody(body.body); behind = false; }
+    if (ahead || (whole && (other || (!now && queue.length))) || (mine && rows > 1 && !whole)) behind = true;
+    if (whole && !other && (now || !queue.length)) { drawBody(body.body); behind = false; }
     else if (!whole && !ahead) for (const [id, html] of Object.entries(body.parts || {})) drawPart(id, html);
-    if (body.contents) drawBetween("contents", body.contents);
+    if (body.contents && !other) drawBetween("contents", body.contents);
     if (!ahead) drawAround(body.around, all);
     for (const element of document.querySelectorAll("[data-working]")) if (!working[element.dataset.part]) delete element.dataset.working;
     ready();
     learn(body, rows, mine);
     if (flash) show(body.changed || Object.keys(body.parts || {}), go);
     bar.draw();
+    if (other || renewing) follow();
   }
   function show(ids, go = true) {
     const found = ids.flatMap(outer);
@@ -311,6 +322,7 @@
   let timer = 0;
   let trouble = "";
   let composing = false;
+  let begun = 0; // When the first of the words that are not saved yet was typed.
   let carrying = 0; // Pictures of the founder's own on their way to the server.
   const wait = (time) => new Promise((resolve) => setTimeout(resolve, time));
   /* Worth another try: nothing came back, the server is busy, or a sign-in ran out and the app asks for a new one. */
@@ -320,13 +332,20 @@
     send({ type: "state", number, saved: !busy && !trouble, saving: busy, trouble, undo: here > oldest || dirty.size > 0, redo: here < latest && !dirty.size,
       title: wordsOf(pieces("title")[0] || document.createElement("i")), working: Object.keys(working), notes: notes.length, ...about });
   }
+  /* What is typed without a pause is one change, so that one Undo takes it back. */
   function touch(id) {
     if (!id) return;
     typed = Date.now();
+    if (!dirty.size) begun = typed;
     dirty.add(id);
     clearTimeout(timer);
-    timer = setTimeout(save, 900);
+    timer = setTimeout(save, Math.max(0, Math.min(900, begun + 10000 - typed)));
     tell();
+  }
+  function shape(id, way) {
+    document.execCommand(way);
+    touch(id);
+    bar.draw();
   }
   function values(id) {
     const kind = kindOf(id), own = pieces(id), found = { html: true };
@@ -378,12 +397,13 @@
     collect();
     mark();
     if (sending || !queue.length) { tell(); return sending; }
-    sending = isStep(queue[0]) ? deliverStep() : deliver();
-    tell();
-    await sending;
+    while (queue.length) {
+      sending = isStep(queue[0]) ? deliverStep() : deliver();
+      tell();
+      await sending;
+    }
     sending = null;
-    if (queue.length || dirty.size) await save();
-    else if (behind) await renew();
+    if (behind && !dirty.size) await renew();
     else tell();
   }
   /* Until every word typed so far is on the server. */
@@ -520,11 +540,16 @@
     tell();
   }
   const calm = () => !sending && quiet();
-  /* The article as the server has it, or nothing while someone types: then their words are newer. */
+  /* The article as the server has it, or nothing while someone types: then their words are newer. At a quiet moment it comes
+   * in the newest design of their website. */
   async function newest(about) {
     if (!calm()) return null;
-    const last = typed, was = number, { status, body } = await ask("latest", about);
-    return status === 200 && calm() && typed === last && number === was ? body : null;
+    const last = typed, was = number, { status, body } = await ask("latest", look ? { ...about, look, dress: mayDress() } : about);
+    if (status !== 200 || !calm() || typed !== last || number !== was) return null;
+    if (!body.page || mayDress()) return body;
+    other = true; // Someone has just begun with something else.
+    follow();
+    return null;
   }
   /* A change someone asked for is made elsewhere and takes a while. */
   let looking = false;
@@ -550,7 +575,13 @@
   const loaded = (target, begin) => new Promise((resolve, reject) => { target.onload = () => resolve(target); target.onerror = reject; begin(target); });
   async function readPicture(file) {
     const { result } = await loaded(new FileReader(), (reader) => reader.readAsDataURL(file));
-    return loaded(new Image(), (picture) => { picture.src = result; });
+    const shown = (address) => loaded(new Image(), (picture) => { picture.src = address; }), picture = await shown(result);
+    if (picture.naturalWidth || file.type !== "image/svg+xml") return picture;
+    // A drawing that names no size has none at all in Firefox. The frame it is drawn in tells its shape.
+    const drawing = new DOMParser().parseFromString(await file.text(), file.type).documentElement, frame = drawing.viewBox?.baseVal;
+    drawing.setAttribute("width", frame?.width || 300);
+    drawing.setAttribute("height", frame?.height || 150);
+    return shown(`data:${file.type},${encodeURIComponent(new XMLSerializer().serializeToString(drawing))}`);
   }
   /* The picture as this browser shows it: upright, small enough to send, and without the place where it was taken. */
   function drawn(picture, type, [most, quality]) {
@@ -625,9 +656,75 @@
     if (!calm() || Date.now() - seen < 20000) return;
     seen = Date.now();
     const body = await newest({ number });
-    if (!body || body.number === number) return;
+    if (!body) return;
     takeIn(body);
     tell();
+  }
+
+  /* ---------------------------------------------------------------- another design of their website */
+  /* A founder may change their website while an article is open here. Then the page puts the new design on without being opened
+   * again: every word stays, and so do the caret and what is on the screen. It waits until nobody is in the middle of something. */
+  let lively = 0; // When someone did something here last.
+  for (const name of ["pointerdown", "pointerup", "keydown", "input", "scroll"]) addEventListener(name, () => { lively = Date.now(); }, { capture: true, passive: true });
+  const resting = () => !carrying && !bar.isOpen() && Date.now() - lively > (pieceOf(document.activeElement) ? 20000 : 2000);
+  const mayDress = () => calm() && !composing && (behind || resting());
+  let following = false;
+  async function follow() {
+    if (following) return;
+    following = true;
+    for (let turn = 0; other || (renewing && turn < 40); turn += 1) {
+      await wait(other && turn < 10 ? 1000 : 8000);
+      const body = (!other || mayDress()) && (await newest({ number }));
+      if (body) { takeIn(body); tell(); }
+    }
+    following = false;
+  }
+  function dress({ page, look: next, fresh: empty }) {
+    const made = new DOMParser().parseFromString(page, "text/html"), root = document.documentElement;
+    const piece = pieceOf(document.activeElement), place = piece && selected(), stay = stayPut(piece);
+    openInsides(made);
+    made.body.append(document.getElementById("mlai-style"));
+    for (const { name } of [...root.attributes]) root.removeAttribute(name);
+    for (const each of made.documentElement.attributes) root.setAttributeNode(each.cloneNode());
+    document.head.replaceWith(made.head);
+    document.body.replaceWith(made.body);
+    look = next;
+    start.fresh = empty;
+    fresh.clear();
+    stale.clear();
+    behind = false;
+    forget();
+    writeDays();
+    ready();
+    if (!place || !backTo(place)) outline();
+    stay();
+  }
+  /* What a website keeps inside an element of its own. Only a browser that opens a page puts it there by itself. */
+  function openInsides(root) {
+    for (const template of all("template[shadowrootmode]", root)) {
+      const inside = template.parentElement.attachShadow({ mode: "open" });
+      inside.append(template.content);
+      template.remove();
+      openInsides(inside);
+    }
+  }
+  /* Remember which words are where on the screen. They stay there, also while the pictures and fonts of the new design come in. */
+  function stayPut(piece) {
+    const box = (element) => element.getBoundingClientRect(), begins = (element) => box(element).top >= 0 && box(element).top < innerHeight;
+    const near = piece && begins(piece) ? piece : scrollY > 0 && (all("[data-at]").find(begins) || all("[data-part]").find((element) => box(element).bottom > 0));
+    if (!near) return () => {};
+    const id = idOf(near), { at } = near.dataset, was = box(near).top;
+    const keep = () => {
+      const now = at ? pieces(id).find((other) => other.dataset.at === at) : outer(id)[0];
+      if (now) scrollBy({ top: box(now).top - was, behavior: "instant" });
+    };
+    return () => {
+      keep();
+      const watch = new ResizeObserver(keep), enough = () => watch.disconnect();
+      watch.observe(document.body);
+      setTimeout(enough, 4000);
+      for (const name of ["wheel", "touchstart", "pointerdown", "keydown", "input"]) addEventListener(name, enough, { once: true, capture: true, passive: true });
+    };
   }
 
   /* ---------------------------------------------------------------- the caret */
@@ -656,6 +753,13 @@
     const selection = getSelection(), range = selection.rangeCount ? selection.getRangeAt(0) : null, piece = pieceOf(range?.startContainer);
     if (!piece || !piece.contains(range.endContainer)) return null;
     return { id: idOf(piece), at: piece.dataset.at, from: lengthTo(piece, range.startContainer, range.startOffset), to: lengthTo(piece, range.endContainer, range.endOffset) };
+  }
+  function backTo({ id, at, from, to }) {
+    const piece = pieces(id).find((other) => other.dataset.at === at);
+    if (!piece) return null;
+    piece.focus({ preventScroll: true });
+    putCaret(piece, from, to);
+    return piece;
   }
   function go(piece, place = 0) {
     if (!piece) return;
@@ -867,10 +971,11 @@
 
   /* ---------------------------------------------------------------- the bar with the tools */
   let chosen = "";
+  function outline() { if (chosen && !pieceOf(document.activeElement)) outer(chosen).forEach((element) => { element.dataset.chosen = ""; }); }
   function choose(id) {
     all("[data-chosen]").forEach((element) => delete element.dataset.chosen);
     chosen = id;
-    if (id && !pieceOf(document.activeElement)) outer(id).forEach((element) => { element.dataset.chosen = ""; });
+    outline();
     bar.close();
     bar.draw();
   }
@@ -940,13 +1045,7 @@
       if (document.hasFocus()) (panel.querySelector("input,textarea") || panel.querySelector(".main") || panel.querySelector("button"))?.focus({ preventScroll: true });
     }
     function close() { panel.hidden = true; opened = ""; }
-    function back() {
-      const piece = kept && pieces(kept.id).find((other) => other.dataset.at === kept.at);
-      if (!piece) return null;
-      piece.focus({ preventScroll: true });
-      putCaret(piece, kept.from, kept.to);
-      return piece;
-    }
+    const back = () => kept && backTo(kept);
     const linkHere = () => (getSelection().anchorNode?.nodeType === 1 ? getSelection().anchorNode : getSelection().anchorNode?.parentElement)?.closest("[data-at] a");
     const row = (...buttons) => { const holder = document.createElement("div"); holder.className = "row"; holder.append(...buttons); return holder; };
 
@@ -1064,8 +1163,8 @@
       if ((head || RICH.has(kind)) && !fresh.has(id)) parts.push(button("Ask for a change", () => askPanel(id), { disabled: busy }));
       if (parts.length && (whole || bare)) parts.push(line());
       if (bare) parts.push(button("Add a main picture", () => askPanel("main-picture"), { disabled: Boolean(working["main-picture"]) }));
-      if (rich && kind !== "heading") parts.push(button("B", () => { document.execCommand("bold"); touch(id); draw(); }, { title: "Bold", cls: "b", pressed: has("bold") }),
-        button("I", () => { document.execCommand("italic"); touch(id); draw(); }, { title: "Italic", cls: "it", pressed: has("italic") }));
+      if (rich && kind !== "heading") parts.push(button("B", () => shape(id, "bold"), { title: "Bold", cls: "b", pressed: has("bold") }),
+        button("I", () => shape(id, "italic"), { title: "Italic", cls: "it", pressed: has("italic") }));
       if (rich || id in (details.links || {})) parts.push(button("Link", () => linkPanel(id)));
       if (["text", "heading", "list", "quote"].includes(kind)) parts.push(button("Style", () => menuOf("style", BECOMES.map(([to, label, more]) => [label, () => become(id, to, more)]))));
       if (kind === "table") parts.push(...rowTools(id));
@@ -1128,7 +1227,7 @@
       else if (at >= 0 && next) { event.preventDefault(); tools().at((at + next) % tools().length).focus(); }
     });
     const asksForPicture = () => opened === "ask" && Boolean(panel.querySelector("[data-own]"));
-    return { host, draw, settle, aside, focus, say, hush, close, linkPanel, asksForPicture, note: notePanel, holds: (event) => event.composedPath().includes(host) };
+    return { host, draw, settle, aside, focus, say, hush, close, isOpen: () => Boolean(opened), linkPanel, asksForPicture, note: notePanel, holds: (event) => event.composedPath().includes(host) };
   })();
 
   /* ---------------------------------------------------------------- what the founder does */
@@ -1163,7 +1262,7 @@
     setTimeout(async () => {
       if (pieceOf(document.activeElement) === piece) return;
       if (id === "title" && !wordsOf(piece)) { bar.say("An article needs a title."); piece.textContent = document.title || "Untitled"; dirty.add(id); }
-      await save();
+      await (dirty.has(id) ? save() : sending); // What is typed in another place by now waits for its own pause.
       if (fresh.has(id) && isEmpty(id) && !outer(id).some((element) => element.contains(document.activeElement)) && !bar.host.matches(":focus")) { fresh.delete(id); takeAway(id); }
       if (stale.has(id) && !dirty.has(id)) {
         stale.delete(id);
@@ -1177,8 +1276,8 @@
     const piece = pieceOf(event.target);
     if (!piece || event.isComposing) return;
     const kind = kindOf(idOf(piece)), type = event.inputType;
-    if (type === "insertParagraph" && kind !== "code") { event.preventDefault(); enter(piece); }
-    else if (type === "insertLineBreak" && kind !== "code") { if (plainOnly(piece) || kind === "heading" || kind === "table") { event.preventDefault(); enter(piece); } }
+    if (type === "insertParagraph" && kind !== "code") { event.preventDefault(); enter(piece); save(); }
+    else if (type === "insertLineBreak" && kind !== "code") { if (plainOnly(piece) || kind === "heading" || kind === "table") { event.preventDefault(); enter(piece); save(); } }
     else if (type === "deleteContentBackward" && atEdge(piece, false)) { if (backspace(piece)) event.preventDefault(); }
     else if (type === "historyUndo" || type === "historyRedo") { event.preventDefault(); step(type === "historyUndo" ? "undo" : "redo"); }
     else if (type.startsWith("format") || type === "insertOrderedList" || type === "insertUnorderedList" || type === "insertHorizontalRule") {
@@ -1203,13 +1302,20 @@
     else if (chosen && (!bar.holds(event) || bar.asksForPicture())) pastedPictures(event.clipboardData, chosen);
   });
   document.addEventListener("keydown", (event) => {
+    if (dirty.size && (event.key === "Meta" || event.key === "Control")) save(); // Cmd+Q may be next, and nothing waits for us then.
     if (bar.holds(event)) return;
-    const piece = pieceOf(event.target), command = event.metaKey || event.ctrlKey;
+    const piece = pieceOf(event.target), command = MAC ? event.metaKey : event.ctrlKey;
     if (command && !event.altKey && event.key.toLowerCase() === "z") { event.preventDefault(); step(event.shiftKey ? "redo" : "undo"); return; }
     if (command && event.key.toLowerCase() === "y") { event.preventDefault(); step("redo"); return; }
     if (command && event.key.toLowerCase() === "s") { event.preventDefault(); save(); return; }
     if (event.altKey && event.key === "F10") { event.preventDefault(); bar.focus(); return; }
     if (command && event.key.toLowerCase() === "k" && piece && !plainOnly(piece)) { event.preventDefault(); bar.linkPanel(idOf(piece)); return; }
+    const way = { b: "bold", i: "italic" }[event.key.toLowerCase()];
+    if (command && way && piece) { // Firefox would open its bookmarks.
+      event.preventDefault();
+      if (!plainOnly(piece) && kindOf(idOf(piece)) !== "heading") shape(idOf(piece), way);
+      return;
+    }
     if (!piece) {
       if (chosen && (event.key === "Backspace" || event.key === "Delete")) { event.preventDefault(); remove(chosen); choose(""); }
       if (event.key === "Escape") choose("");
@@ -1254,6 +1360,7 @@
   window.visualViewport?.addEventListener("resize", bar.settle);
   window.visualViewport?.addEventListener("scroll", bar.settle);
   document.addEventListener("visibilitychange", () => { if (document.hidden) save({ at_once: true }); else catchUp(); });
+  addEventListener("focus", catchUp); // They were in another window, and this one stayed in sight.
   addEventListener("pagehide", () => save({ at_once: true }));
 
   /* A date on the page is the day the article went live with, or today, written the way the website writes it. */
@@ -1265,20 +1372,24 @@
     if (!size && /\D/.test(sample)) text += { one: "st", two: "nd", few: "rd" }[new Intl.PluralRules("en", { type: "ordinal" }).select(count)] || "th";
     return sample === sample.toLowerCase() ? text.toLowerCase() : sample === sample.toUpperCase() ? text.toUpperCase() : text;
   }
-  for (const element of all("[data-mlai-date]")) {
-    try {
-      const { locale, padded, pieces: written } = JSON.parse(element.dataset.mlaiDate);
-      element.textContent = written.map((piece) => (typeof piece === "string" ? piece : dayPiece(locale, padded, piece))).join("");
-    } catch { /* The day of the sample stays. */ }
+  function writeDays() {
+    for (const element of all("[data-mlai-date]")) {
+      try {
+        const { locale, padded, pieces: written } = JSON.parse(element.dataset.mlaiDate);
+        element.textContent = written.map((piece) => (typeof piece === "string" ? piece : dayPiece(locale, padded, piece))).join("");
+      } catch { /* The day of the sample stays. */ }
+    }
   }
 
   try { document.execCommand("styleWithCSS", false, "false"); } catch { /* Not in this browser. */ }
+  writeDays();
   ready();
   states.set(here, stateNow());
   const hello = () => { send({ type: "ready", number }); tell(); };
   hello();
   addEventListener("flutterInAppWebViewPlatformReady", hello);
   if (Object.keys(working).length) lookAgain();
+  if (renewing) follow();
   const [why] = Object.values(start.failed || {}); // Something that was asked for could not be made while the founder was away.
   if (why) bar.say(why);
   else if (!number) { // Nobody has changed anything yet.

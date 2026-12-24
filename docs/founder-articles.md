@@ -111,7 +111,8 @@ which fact is missing, or which button does what they asked for.
 
 **A save** names what it changes and carries a `press` of its own, so sending it twice saves it once. It is refused only when
 somebody else changed the same parts since `number`. The answer then holds the article as it is, and nothing typed is lost.
-Saves, undo and redo go to the server one after the other, in the order in which the founder made them.
+Saves, undo and redo go to the server one after the other, in the order in which the founder made them. What is typed without a
+pause is one save, however slow the server is, so that one Undo takes it back. Whoever never pauses is saved every ten seconds.
 
 **Undo and redo** show at once: the page remembers every state it has seen on this visit, and the server follows. What the
 founder did before this visit is known to the server only, so the page says "Undoing…" until the answer is there. The page
@@ -123,11 +124,11 @@ that isn't online shows today, because that is what it would get.
 
 ## The look of a website
 
-`WebsiteSetup.look` is a finished test article on the founder's website, saved once: gzip JSON
+`WebsiteSetup.look` is a finished test article on the founder's website: gzip JSON
 `{"v": 1, "page": html, "blocks": {name: example}}`, at most 8 MB. Words are swapped for markers (`%%MLAI:TITLE%%`), and
 `blocks` has one example for each kind of part. `look.py` lists the names and the markers each needs. An example that can't
 be used is left out and the plain tag takes its place. A missing or damaged look gives the plain page. content-factory makes
-it, in `backend/page_look`.
+it, in `backend/page_look`, when a website is connected and again when its design has changed.
 
 In `page`, `%%MLAI:BODY%%` stands once, and these as often as the website shows them:
 
@@ -143,6 +144,19 @@ What only some articles have stands between `<!--mlai:if NAME-->` and `<!--mlai:
   below that one, and `contents-small` in there is one of them. The page draws the lists again after each change.
 
 A tag with `data-mlai-date` shows the day of reading, written the way the website writes a date.
+
+**Another design.** A founder may change how their website looks at any time, and nobody tells us. So `website.renew_look` has
+a worker see whether they did: when an article is asked for, when its draft is kept, and when somebody opens its page or comes
+back to it, from another tab, app or window. The next page that is opened has the new design. One that is open changes in its
+place:
+
+- What a page starts with and every answer name the `look` that they are drawn in. `renewing` is true while nobody knows yet
+  whether there is another one. For that long the page asks again every eight seconds, for about five minutes.
+- `latest` always says which `look` the page has on, and with `dress` that it can change now. When the website has another one,
+  the answer is `page`, all of it in the new design, and `fresh`, an empty part of each kind. The page can change when nobody is
+  typing, choosing or scrolling. The words, undo and the place where the founder is reading stay as they are.
+- Until then the page draws nothing in the other design. What changed meanwhile is there once it has put that on.
+- A plain page names no `look`. It stays plain until it is opened again, because the app around it says why it is plain.
 
 ## A founder's own AI agent
 

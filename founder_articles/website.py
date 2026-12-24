@@ -76,11 +76,22 @@ def look_of(organization) -> look.Look:
             return look.PLAIN
         connection = connection_of(organization)
         setup = apps.get_model("website_adapter", "WebsiteSetup").objects.filter(connection=connection).only(
-            "pk", "method_version", "prepared_at").first() if connection else None
-        return _opened(str(setup.pk), f"{setup.method_version} {setup.prepared_at}") if setup else look.PLAIN
+            "pk", "updated_at").first() if connection else None
+        return _opened(str(setup.pk), str(setup.updated_at)) if setup else look.PLAIN
     except Exception:
         logger.exception("The look of a website could not be read; its articles show on the plain page.")
         return look.PLAIN
+
+
+def renew_look(organization) -> bool:
+    """Somebody reads an article, or will soon. When the founder has changed their design, ``look_of`` gives the new one a
+    little later. True for as long as nobody knows yet, so that a page which is open asks again."""
+    try:
+        adapter, connection = _adapter(), connection_of(organization)
+        return adapter is not None and connection is not None and adapter.on_new_path(connection) and adapter.renew_look(connection)
+    except Exception:
+        logger.exception("Nobody could be asked for the newest look of a website; its articles show in the one from before.")
+        return False
 
 
 def state_of(organization) -> Dict[str, Any]:

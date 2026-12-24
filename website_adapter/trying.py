@@ -5,14 +5,18 @@ online exactly what was tried, as long as it is the same day and their code has 
 """
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any, Dict, Mapping, Optional
 
 from django.db import transaction
+from django.utils import timezone
 
 from . import files, queue
 from .models import WebsiteChange, WebsiteJob
 from .publishing import Website, day_of
-from .state import READY
+from .state import READY, state_of
+
+_LATELY = timedelta(minutes=3)
 
 
 @transaction.atomic
@@ -48,3 +52,24 @@ def seen(connection, article_id: str, version: str) -> Optional[Dict[str, Any]]:
 def _tried(connection, article_id: str, version: str) -> Optional[WebsiteChange]:
     there = WebsiteChange.objects.filter(connection=connection, article_id=article_id, article_version=version, checked__passed=True)
     return there.exclude(state__in=(WebsiteChange.DROPPED, WebsiteChange.TAKEN_BACK)).defer("contents").order_by("number").last()
+
+
+# --- their website has another design ------------------------------------------------------------------------------
+
+@transaction.atomic
+def renew_look(connection) -> bool:
+    """Somebody reads an article, or will soon. Have a worker see whether the founder changed their code since we kept how an
+    article looks there, unless one just did. It costs nothing, and everything that a founder pressed goes first. True for as
+    long as nobody knows yet."""
+    previews = WebsiteJob.objects.filter(connection=connection, about__contains=[queue.PREVIEW])
+    last = previews.defer("saved", "request").order_by("-created_at").first()
+    if last and last.updated_at > timezone.now() - _LATELY:
+        return last.state not in queue.ENDED and not last.problem
+    if state_of(connection)["state"] != READY:
+        return False
+    if last and last.state == WebsiteJob.NEEDS_US:
+        queue.again(last)
+    else:
+        previews.filter(state__in=queue.ENDED).delete()         # Only the last one says something.
+        queue.ask(connection, WebsiteJob.CHECK, about=[queue.PREVIEW], request={"preview": True})
+    return True

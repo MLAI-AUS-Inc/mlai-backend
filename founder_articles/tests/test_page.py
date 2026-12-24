@@ -149,6 +149,18 @@ class LookTests(unittest.TestCase):
         shown["caption"] = ""
         self.holds(f'<small>{shown["alt"]}</small></figure>', page.body_html(document, saved))
 
+    def test_a_page_that_is_open_can_be_drawn_in_another_design(self):
+        before, after = look.read(site()), look.read(site(p='<p class="lead-4"%%MLAI:PART%%%%MLAI:AT%%>%%MLAI:WORDS%%</p>'))
+        start = json.loads(page.page(article(), look=before, state=STATE, nonce="n0").split('id="mlai-start" nonce="n0">')[1].split("</script>")[0])
+        self.assertEqual([start["look"], page.answer(article(), state=STATE, look=before)["look"]], [before.name] * 2)
+        self.assertTrue(before.name and after.name and before.name != after.name)
+        self.assertEqual((page.answer(article(), state=STATE, look=look.PLAIN)["look"], look.read(b"not gzip").name), ("", ""), "the plain page is nobody's design")
+        again = page.redrawn(article(), after)
+        self.assertEqual((again["look"], again["fresh"] == start["fresh"]), (after.name, False))
+        whole = page.page(article(), look=after, state=STATE, nonce="n0")
+        self.assertEqual(re.sub(r'<(style|script)[^>]* nonce="n0">.*?</\1>', "", whole, flags=re.S), again["page"], "all but what is ours")
+        self.holds('<p class="lead-4" data-part="intro"', again["page"])
+
     def test_a_missing_or_broken_look_never_stops_an_article(self):
         for saved in (None, b"", b"not gzip", gzip.compress(b"{"), gzip.compress(b'{"v":1}'), gzip.compress(b'[]'), site("<html>no place</html>"), b"x" * 9_000_000):
             self.assertFalse(look.read(saved).of_website)

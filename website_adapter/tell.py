@@ -73,7 +73,7 @@ def _tell_staff(job: WebsiteJob, news: str) -> None:
 def _tell_founder(job: WebsiteJob, news: str) -> None:
     from content_factory.founder_transitions import notify_website_work
 
-    if queue.LOOK_BACK in job.about or queue.LOOK in job.about:
+    if not set(queue.BY_ITSELF).isdisjoint(job.about):
         return                          # They only opened a screen, or changed their own code, and read it here.
     off = job.kind in (WebsiteJob.REMOVE, WebsiteJob.DISCONNECT)
     if off and news in (_DONE, _CANCELLED):
