@@ -33,6 +33,10 @@ DEFAULT_COUNTRY = "AU"
 DESCRIPTION_MIN, DESCRIPTION_MAX = 3, 280
 NAME_MAX = 80
 NAME_WORDS = 6
+#: From here on a sentence about people no longer says who they are.
+_SAYS_MORE = frozenset("who whom whose that which where when while because if so but looking wanting trying needing seeking wishing hoping".split())
+#: And none of these ends a name.
+_LEADS_ON = frozenset("a an the to of in at on by for from with without and or their our your its".split())
 
 # Free-text startup locations ("Melbourne, Australia", "Auckland NZ") mapped to
 # ISO 3166 alpha-2 markets. Country, state and province names are matched
@@ -104,7 +108,15 @@ def _reader_task(description: str) -> str:
 
 
 def _default_name(description: str) -> str:
-    return " ".join(description.split()[:NAME_WORDS])[:NAME_MAX].strip()
+    """Who they are, without what is said about them: a founder reads "Writing for Visitors to Sydney"."""
+    words = description.split()
+    if len(words) > NAME_WORDS:
+        words = words[:NAME_WORDS]
+        ends = next((at for at, word in enumerate(words) if at and word.strip(",;:").casefold() in _SAYS_MORE), len(words))
+        words = words[:ends]
+        while len(words) > 1 and words[-1].strip(",;:").casefold() in _LEADS_ON:
+            words.pop()
+    return " ".join(words)[:NAME_MAX].strip(" ,;:.")
 
 
 def _audience_id(name: str, taken: set[str]) -> str:
