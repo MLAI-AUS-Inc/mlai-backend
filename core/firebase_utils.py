@@ -286,6 +286,19 @@ def delete_storage_object(destination_path):
         return False
 
 
+def delete_storage_folder(prefix):
+    """Delete everything below a Firebase/GCS prefix, every version of it. What is gone already is fine.
+
+    Nothing is tried twice here, so a sweep that calls this doesn't stand still while the storage is away.
+    """
+    bucket = get_storage_bucket()
+    for blob in bucket.list_blobs(prefix=prefix, versions=True, timeout=10, retry=None):
+        try:
+            bucket.blob(blob.name, generation=blob.generation).delete(timeout=10, retry=None)
+        except NotFound:
+            pass
+
+
 def configure_storage_cors(origins=None):
     """Configure CORS for direct browser uploads to Firebase/GCS."""
     bucket = get_storage_bucket()

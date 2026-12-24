@@ -207,10 +207,11 @@ press is and how the one before ended. `?article=<id>` adds the way out for that
 
 `leaving.py` is the press, `ways_out.py` what the screens show, and `ending.py` the end of a connection. That end is the
 older code's `start_disconnect`: it forgets the keys, stops what runs on this website and gives the points back. After it
-the list of changes is still there, and what we knew about the website is forgotten. When the same code is connected again
-under a new connection, because another website came in between say, the list comes along with the folder and the branch it
-is in (`ending.follow`). Our GitHub app is never uninstalled by us, because Security uses it too. The founder is told where
-to remove it.
+the list of changes is still there, and what we knew about the website is forgotten. The pictures that were kept of its
+pages are deleted in the minutes after that (`ending.tidy_up`), a few jobs in each minute's sweep, and not when our access
+is only gone. When the same code is connected again under a new connection, because another website came in between say, the
+list comes along with the folder and the branch it is in (`ending.follow`). Our GitHub app is never uninstalled by us,
+because Security uses it too. The founder is told where to remove it.
 
 ### Websites that were connected before this app
 

@@ -18,7 +18,7 @@ from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun
 
-from .. import ending, leaving, publishing, queue, tell
+from .. import ending, files, leaving, publishing, queue, tell
 from ..models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .support import KEY, App, change, founder, later, packed, website
 from .test_publishing import _Startup
@@ -26,11 +26,31 @@ from .test_publishing import _Startup
 DISCONNECT, PUBLISH, REMOVE = WebsiteJob.DISCONNECT, WebsiteJob.PUBLISH, WebsiteJob.REMOVE
 
 
+class Storage:
+    """Our private storage: the names of the files in it, and how often it was asked for a list."""
+
+    def __init__(self):
+        self.files, self.away, self.asked = [], False, 0
+
+    def list_blobs(self, *, prefix, versions, timeout, retry):
+        self.asked += 1
+        if self.away:
+            raise OSError("no route")
+        return [SimpleNamespace(name=name, generation=1) for name in self.files if name.startswith(prefix)]
+
+    def blob(self, name, generation):
+        return SimpleNamespace(delete=lambda timeout, retry: self.files.remove(name))
+
+
 class _OnTheirWebsite(_Startup):
     """A founder with two of our articles on their website, and the articles page that came with the first."""
 
     def begin(self, *, page=True, articles=2, **values):
         super().begin(**values)
+        self.storage = Storage()
+        patcher = patch("core.firebase_utils.get_storage_bucket", return_value=self.storage)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.page = change("setup", state="live", landed={"at": "2026-12-23T04:00:00+00:00"}, made={"addresses": ["/blog"], "files": change()["made"]["files"] if page else []})
         there = [self.live(article) for article in (self.one, self.two)[:articles]]
         self.record(self.page, *there)
@@ -554,6 +574,74 @@ class Disconnecting(_OnTheirWebsite, TestCase):
         there = connect(site_url="https://new.example.test")
         self.assertEqual((ending.follow(there), ending.follow(there)), (3, 0))
         self.assertEqual([row.number for row in there.website_changes.order_by("number")], numbers)
+
+    # --- the pictures that were kept of their website
+
+    def look(self):
+        """A connect and a check that went well, each with its pictures, and one that nobody could finish."""
+        def kept(job, *names):
+            there = [f"{files.folder_of(job)}{name}.jpg" for name in names]
+            self.storage.files += there
+            return [{"page": "/blog", "width": "computer", "address": address} for address in there]
+
+        connect = queue.ask(self.website, "connect")
+        self.turn("done", result={"articles_at": "/blog", "pictures": kept(connect, "home", "blog")})
+        check = queue.ask(self.website, "check", about=["another:v1"])
+        row = change("article_edit", article_id=str(self.one.pk), article_version="v2",
+                     check={"passed": True, "remarks": ["A long line"], "pictures": kept(check, "article"), "pages": kept(check, "article-page")})
+        self.turn("done", changes=[row], result={"pictures": row["check"]["pictures"]})
+        kept(queue.ask(self.website, "check", about=["another:v2"]), "half-done")
+        self.turn("cancelled")
+        return WebsiteJob.objects.filter(pk=connect.pk), WebsiteChange.objects.filter(pk=row["id"])
+
+    def disconnected(self):
+        self.app.leave("disconnect_keep")
+        self.turn("done", result={"kept": 2})
+
+    def test_the_pictures_of_their_website_go_when_they_leave(self):
+        self.storage.files = [another := "website-adapter/another/website/home.jpg"]
+        connect, row = self.look()
+        leaving.sweep()
+        self.assertEqual((len(self.storage.files), self.storage.asked), (6, 0), "while they are connected they look at them")
+        self.disconnected()
+        self.assertEqual(tell.sweep()["ended"], 0)
+        self.assertEqual((self.storage.files, connect.get().result), ([another], {"articles_at": "/blog"}))
+        self.assertEqual(row.get().checked, {"passed": True, "remarks": ["A long line"]}, "the list of changes itself stays")
+        asked = self.storage.asked
+        leaving.sweep()
+        self.assertEqual((self.storage.asked, WebsiteJob.objects.get(kind=DISCONNECT).result), (asked, {"kept": 2}))
+
+    def test_the_pictures_wait_for_our_storage_and_not_the_founder(self):
+        connect, row = self.look()
+        self.disconnected()
+        self.storage.away = True
+        with self.assertLogs(leaving.logger, "ERROR") as logs:
+            self.assertEqual(leaving.sweep(), {"status": "completed", "ended": 0})
+        self.assertEqual((len(logs.records), len(self.storage.files), len(row.get().checked["pictures"])), (1, 5, 1), "said once, and nothing is half gone")
+        self.storage.away = False
+        with patch.object(ending.tidy_up, "__defaults__", (1,)):
+            leaving.sweep()
+        self.assertEqual((len(self.storage.files), "pictures" in connect.get().result, len(row.get().checked["pictures"])), (3, False, 1), "a few at a time")
+        WebsiteConnection.objects.update(state="connected")
+        leaving.sweep()
+        self.assertEqual(len(self.storage.files), 3, "they are back, and keep what is still there")
+
+    def test_the_pictures_go_from_a_list_that_moved_on(self):
+        _, row = self.look()
+        self.disconnected()
+        there = WebsiteConnection.objects.create(organization=self.website.organization, repository_id=42, github_repo="ada/site", branch="main")
+        ending.follow(there)
+        leaving.sweep()
+        self.assertEqual((row.get().connection_id, row.get().checked, self.storage.files), (there.pk, {"passed": True, "remarks": ["A long line"]}, []))
+
+    def test_losing_access_on_github_keeps_the_pictures(self):
+        self.look()
+        transition_connection(OrganizationContentConfig.objects.get(), action="revoke", expected=contract_for(self.connection()))
+        leaving.sweep()
+        self.assertEqual(len(self.storage.files), 5)
+        offboard_website_connections(self.website.organization, purge=True)
+        leaving.sweep()
+        self.assertEqual(self.storage.files, [], "the startup is gone")
 
     def test_staying_after_all_while_no_worker_is_there(self):
         self.app.leave("disconnect_keep")

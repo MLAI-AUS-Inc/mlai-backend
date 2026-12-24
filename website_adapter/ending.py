@@ -1,7 +1,8 @@
 """The end of a connection: nothing of ours opens a founder's code any more.
 
 The list of what we changed there stays. It is what takes our work out if they come back, and it is all that tells our
-articles from theirs. What we knew about their website is forgotten, so connecting again starts clean.
+articles from theirs. What we knew about their website is forgotten, so connecting again starts clean, and the pictures of
+their pages are deleted.
 """
 from __future__ import annotations
 
@@ -53,6 +54,27 @@ def let_go(connection: WebsiteConnection) -> None:
     for job in queue.unfinished(connection, locked=True):
         queue.stop(job)
     WebsiteChange.objects.filter(connection=connection, state=WebsiteChange.WAITING).update(state=WebsiteChange.DROPPED, updated_at=timezone.now())
+
+
+def tidy_up(most: int = 5) -> int:
+    """What was kept to look at, of websites that nobody is connected to any more, goes a little later: that is our storage's
+    part, and it may be away. A few jobs a minute. Whoever connects again before that keeps the rest."""
+    from . import files, queue
+
+    left = list(queue.left_behind()[:most])
+    for job in left:
+        folder = files.folder_of(job)
+        files.forget(job)
+        with transaction.atomic():
+            queue.lock(job.connection_id)
+            queue.emptied(job, files.without(job.result, folder))
+            # Our changes may belong to a newer connection by now, see ``follow``.
+            rows = WebsiteChange.objects.filter(connection__organization=job.connection.organization_id, checked__has_any_keys=files.KEPT)
+            for row in rows.select_for_update(of=("self",)).defer("contents"):
+                kept = files.without(row.checked, folder)
+                if kept != row.checked:
+                    WebsiteChange.objects.filter(pk=row.pk).update(checked=kept)
+    return len(left)
 
 
 @transaction.atomic

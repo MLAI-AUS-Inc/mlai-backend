@@ -1,10 +1,11 @@
-"""Pictures a founder looks at: their pages before and after a change. They are private, and kept beside the job."""
+"""Pictures a founder looks at: their pages before and after a change. They are private, and kept beside the job. They go
+when the founder leaves (``ending.tidy_up``)."""
 from __future__ import annotations
 
 from datetime import timedelta
 import logging
 import re
-from typing import Dict, Iterable, List, Mapping
+from typing import Any, Dict, Iterable, List, Mapping
 
 from django.core.cache import cache
 
@@ -14,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 MOST_BYTES = 5 * 1024 * 1024
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,80}")
+KEPT = ("pictures", "pages")            # What a check or a connect says was kept, each with its ``address``.
 _OPEN = timedelta(hours=3)
 
 
@@ -22,11 +24,35 @@ def keep(job, name: str, jpeg: str) -> Dict[str, str]:
     data = read_bytes(jpeg, most=MOST_BYTES)
     if not _NAME.fullmatch(str(name)) or not data.startswith(b"\xff\xd8"):
         raise NotAllowed("A picture is a JPEG with a plain name")
-    address = f"website-adapter/{job.connection_id}/{job.pk}/{name}.jpg"
+    address = f"{folder_of(job)}{name}.jpg"
     from core.firebase_utils import get_storage_bucket
 
     get_storage_bucket().blob(address).upload_from_string(data, content_type="image/jpeg")
     return {"name": name, "address": address}
+
+
+def folder_of(job) -> str:
+    return f"website-adapter/{job.connection_id}/{job.pk}/"
+
+
+def forget(job) -> None:
+    """Delete everything that was kept beside a job, for good."""
+    from core.firebase_utils import delete_storage_folder
+
+    delete_storage_folder(folder_of(job))
+
+
+def without(found: Mapping[str, Any], folder: str) -> Dict[str, Any]:
+    """What a check or a connect said, less what was kept in this folder."""
+    left = dict(found)
+    for name in KEPT:
+        there = found.get(name) or ()
+        rest = [each for each in there if not str(each.get("address")).startswith(folder)]
+        if rest:
+            left[name] = rest
+        elif there:
+            del left[name]
+    return left
 
 
 def to_open(address: str) -> str:
