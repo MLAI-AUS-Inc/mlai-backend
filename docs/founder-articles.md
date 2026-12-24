@@ -41,17 +41,28 @@ except the ones that were denied or cancelled.
 
 ### Drafts from before
 
-A startup whose website moves to the new path may have drafts of the older way, which can put nothing on such a website.
-`older.py` gives each a page of its own, in the minute sweep: at once when one of the startup's runs has ended, and otherwise
-within the hour.
+The pages for drafts of the older way go away with it. So `older.py` gives each draft a page of its own here, in the minute
+sweep: at once when one of the startup's runs has ended, and otherwise within the hour. It needs no website for that, and only
+waits while the older code takes articles off one.
 
-- What moves is what the older lists show as a draft, each article once: the newest version whose words are there. A change
-  that was asked for the older way is a run of its own, so an article is known by its first run, not by its topic.
-- A draft waits while a change to it is being written, for a day at most. What is live, in an open pull request, deleted, or
-  put online by the founder stays as it is.
+- What moves is what the older lists show as a draft, each article once, in its newest finished version. A change that was
+  asked for the older way is a run of its own, so an article is known by its first run, not by its topic. A try that stopped
+  halfway moves only when there is nothing better, and when Content Factory has its words.
+- A draft that waits for its founder's approval is finished. It moves and waits no more, because here an article is published
+  from its own page. Until then it outlives whatever happens to the website (`waits_for_its_founder`, asked by
+  `transition_connection`). Only a purge takes it.
+- How it was meant to reach the website doesn't matter. What is live, or in a pull request that is open or was merged, stays
+  as it is, so that nothing turns up twice. GitHub is asked about each pull request that a run or the older table names, twice
+  an hour at most. When it doesn't answer, the draft stays as long as the website is connected.
+- A finished draft moves at any age, and a try that stopped when it is younger than 90 days.
+- A draft waits while a change to it is being written, for a day at most. What was deleted, or put online by its founder,
+  stays as it is.
 - The run gets the mark of this path, so everything that leads to an article finds it: lists, letters, links and older apps.
-  Its row in the older table (`WrittenArticle`) names the same run. Nobody is told again that the draft is ready.
-- A draft that Content Factory has thrown away stays on the older page, where its words can still be copied.
+  Its row in the older table (`WrittenArticle`) names the same run. Nobody is told again that the draft is ready, and the
+  article keeps the day of its last change.
+- The older way also asked how to deliver an article, before it wrote anything. That question ends with the older setup of the
+  website, and the article is then written here, for the points that were paid (`system_stopped_runs`).
+- A draft whose words Content Factory has thrown away can't move. A copy of them is in the `result` of its run.
 
 ## The page
 

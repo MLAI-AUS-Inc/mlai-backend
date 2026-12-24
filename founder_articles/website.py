@@ -58,17 +58,6 @@ def connected(organization) -> bool:
         return False
 
 
-def startups():
-    """The startups whose website is on the new path, ready or not."""
-    from content_factory.models import OrganizationContentConfig
-    from content_factory.website_models import WebsiteConnection
-
-    if _adapter() is None:
-        return OrganizationContentConfig.objects.none().values("organization")
-    return OrganizationContentConfig.objects.filter(website_connection__website_setup__isnull=False).exclude(
-        website_connection__state=WebsiteConnection.State.DISCONNECTED).values("organization")
-
-
 def look_of(organization) -> look.Look:
     """How articles look on this startup's website, or the plain page."""
     try:

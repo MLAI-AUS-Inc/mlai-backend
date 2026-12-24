@@ -3663,15 +3663,16 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "7523c2e290bd029ac4bd03baf89962fb78a8ecda1cb8fc971a660d45e9840b77",
+      "function_sha256": "94b81725a161d8ff21aba1f31601cb8d933aee24d969b59afc64bc209fc7496f",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_owned_cancellation.py",
         "content_factory/tests_website_removal.py",
         "website_adapter/tests/test_leaving.py",
-        "website_adapter/tests/test_from_before.py"
+        "website_adapter/tests/test_from_before.py",
+        "founder_articles/tests/test_older.py"
       ],
-      "reason": "Durable consent revocation and cancellation command capture remain; Run bulkcancel excludes current event owners. The existing organization and site locks now hold competing transitions while approved removal is active. They still exclude each other, and since 23 December they let a report add rows that belong to the startup (FOR NO KEY UPDATE), so the two can't deadlock. Disconnect and revocation retain their separate handling. Revocation stops the pending removal. A disconnect or a purge of a saved connection also tells the website adapter, which forgets what it knew about that website and stops its own jobs. That writes the adapter's own tables only. A website from before the adapter comes over to it as a verified reconnect. That caller alone gives keep_drafts: the Run of an article that waits for the founder then stays as it is, and no cancellation and no stop of its preview is written for it. Nobody works on such a Run, so nothing of it has to end. A revocation no longer keeps a proof for a later reconnect. Both only take writes away.",
+      "reason": "Durable consent revocation and cancellation command capture remain; Run bulkcancel excludes current event owners. The existing organization and site locks now hold competing transitions while approved removal is active. They still exclude each other, and since 23 December they let a report add rows that belong to the startup (FOR NO KEY UPDATE), so the two can't deadlock. Disconnect and revocation retain their separate handling. Revocation stops the pending removal. A disconnect or a purge of a saved connection also tells the website adapter, which forgets what it knew about that website and stops its own jobs. That writes the adapter's own tables only. A website from before the adapter comes over to it as a verified reconnect. The Run of an article that is written and waits for its founder's approval (founder_articles.older.waits_for_its_founder) stays as it is in every transition but a purge: nobody works on it, so nothing of it has to end, and no points go back for words that its founder keeps. Its preview is stopped, because that was a build of the website. A Run that takes an article to the website is no such Run and is cancelled as before. A revocation no longer keeps a proof for a later reconnect. Both only take writes away.",
       "guard": "authoritative_run candidate filtering, current execution scope and captured command/ticket hashes.",
       "pending_owner": null
     },
@@ -7933,8 +7934,8 @@
     {
       "path": "founder_articles/older.py",
       "function": "_keep",
-      "function_sha256": "a0d6b07ecac7043028278ece395c60c3eac447a3f9bce105b0c2f22ce9dc00c6",
-      "reason": "Marks an ended, unmarked draft of a startup that is on the new website path as one of the saved-article path, after its article was saved. Under the organization and run locks it checks again that the run ended, still has its draft, was not deleted and was not put online. It writes only the run_request mark, never the status, and points the row of the older article table to the same run.",
+      "function_sha256": "df8c70607c554eeade04471ea45f7ac5740f3d93a87a40bb5d809faee2dabe6e",
+      "reason": "Marks an ended, unmarked draft as one of the saved-article path, after its article was saved. Under the organization and run locks it checks again that the run ended or waits for its founder's approval, was not deleted and was not put online by its founder. It writes the run_request mark, and points the row of the older article table to the same run. Only a run that waited for that approval also gets a status: completed, and no approval required, because an article of this path is published from its own page and nothing would ever answer the question.",
       "test_refs": [
         "founder_articles/tests/test_older.py"
       ]
@@ -8453,6 +8454,22 @@
         "content_factory/tests_website_removal.py"
       ],
       "review": "The older setup of a website ends when its owner gets it ready in the adapter: one verified reconnect, which cancels its unfinished work and refunds held points as before. The Run of an article that waits for the founder is left out of that. Reconnecting the same repository no longer resumes, restores a revoked proof or keeps running older work, so those functions are gone. Locks and their order, fences, refunds and clocks are unchanged."
+    },
+    {
+      "scope": "A draft that waits for its founder outlives its website",
+      "source_commit": "155c55dcf4cead1ec6612957f5ce4a49218d4f63",
+      "writer_contexts": [
+        "content_factory/website_connections.py:transition_connection:85aa82ff6cfa862782d00e212631b6c8cdf066891f47a27eac4b501d6bb20ca6:1"
+      ],
+      "control_contexts": [
+        "founder_articles/older.py:_keep"
+      ],
+      "test_refs": [
+        "founder_articles/tests/test_older.py",
+        "website_adapter/tests/test_from_before.py",
+        "content_factory/tests_website_connection_lifecycle.py"
+      ],
+      "review": "Reconnecting, resetting, disconnecting or revoking a website no longer cancels an article that is written and only waits for its founder. The minute sweep of founder_articles then gives it a page of its own, like every other draft from before, and closes the question it waited with. The keep_drafts argument, which did the same for one caller, is gone. Locks and their order, fences, refunds and clocks are unchanged."
     }
   ]
 }
