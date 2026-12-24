@@ -1,4 +1,7 @@
 """Synthetic Play purchases only. No Google credentials or outbound network."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Barrier
@@ -16,7 +19,7 @@ from community_chat.tests.test_account_profiles import credentials_for
 from roo.models import GooglePlayPurchase, Ledger, PointsAccount
 from roo.play_purchases import catalogue, grant, reverse
 from roo.play_verification import (
-    InvalidPurchase, Receipt, Unavailable, binding, consume, digest, verify, voided_tokens,
+    InvalidPurchase, Receipt, Unavailable, binding, configured, consume, digest, verify, voided_tokens,
 )
 
 PRODUCT = "au.mlai.chat.roo.digital.10"
@@ -53,6 +56,42 @@ class VerificationTests(SimpleTestCase):
             with self.assertRaises(InvalidPurchase):
                 verify(product, token)
         call.assert_not_called()
+
+    @patch("roo.play_verification.is_isolated_staging", return_value=False)
+    def test_keyless_mount_and_trusted_token_destinations(self, staging):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "identity.json"
+            cert = path.with_name("certificate.json")
+            key = path.with_name("host.key")
+            pem = path.with_name("host.pem")
+            cert.write_text(json.dumps({"cert_configs": {"workload": {
+                "key_path": str(key), "cert_path": str(pem),
+            }}}))
+            source = {
+                "type": "external_account",
+                "audience": "//iam.googleapis.com/projects/123456/locations/global/"
+                            "workloadIdentityPools/play-test/providers/x509",
+                "subject_token_type": "urn:ietf:params:oauth:token-type:mtls",
+                "token_url": "https://sts.mtls.googleapis.com/v1/token",
+                "credential_source": {"certificate": {"certificate_config_location": str(cert)}},
+                "service_account_impersonation_url":
+                    "https://iamcredentials.mtls.googleapis.com/v1/projects/-/serviceAccounts/"
+                    "example@example-project.iam.gserviceaccount.com:generateAccessToken",
+            }
+            with override_settings(MLAI_PLAY_CREDENTIALS_FILE=str(path)):
+                self.assertFalse(configured())
+                path.write_text(json.dumps(source))
+                self.assertFalse(configured())
+                key.touch()
+                pem.touch()
+                self.assertTrue(configured())
+                staging.return_value = True
+                self.assertFalse(configured())
+                staging.return_value = False
+                for field in ("audience", "token_url", "service_account_impersonation_url",
+                              "credential_source", "subject_token_type", "type"):
+                    path.write_text(json.dumps({**source, field: "https://example.invalid"}))
+                    self.assertFalse(configured(), field)
 
     @override_settings(MLAI_PLAY_CREDENTIALS_FILE="")
     def test_disabled_verification_fails_closed(self):
@@ -138,7 +177,8 @@ class PlayTests(TestCase):
                 grant(self.user, replace(self.receipt, **fields))
         self.assertFalse(GooglePlayPurchase.objects.exists())
 
-    def test_test_limit_does_not_reset_after_refund(self):
+    @patch("roo.play_purchases.configured", return_value=True)
+    def test_test_limit_does_not_reset_after_refund(self, _configured):
         with override_settings(MLAI_PLAY_TEST_ACCOUNT_TOKENS=(str(self.user.community_chat_profile_id),),
                                MLAI_PLAY_TEST_SALES_ENABLED=True, MLAI_PLAY_CREDENTIALS_FILE="synthetic"):
             for i in range(2):

@@ -10,7 +10,7 @@ Django==5.2.20
 django-cors-headers==4.6.0
 djangorestframework==3.18.2
 djangorestframework_simplejwt==5.5.1
-google-auth==2.38.0
+google-auth==2.63.7
 google-auth-httplib2
 gunicorn==23.0.0
 idna==3.15

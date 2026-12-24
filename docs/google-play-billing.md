@@ -13,10 +13,10 @@ Keep the buy options in draft during configuration.
 
 `roo.0053_google_play_purchase` follows `roo.0052_boost_moderation_work`.
 It creates one table for receipt fingerprints, buyer bindings, grants,
-consumption and reversals, with no raw token field. The only authorised run
+consumption and reversals, with no raw token field. The first run
 was on disposable local PostgreSQL. Forward migration, reversal on an empty
 table, reapplication and both mobile purchase suites passed there.
-Obtain separate approval before running this migration elsewhere, including CI.
+Verify explicit approval for the target and exact migration plan before deployment.
 Reversing it after use would discard purchase and refund history.
 Keep test and commercial sales disabled until the destination schema is
 approved and verified, refund polling works and Play licences are in place.
@@ -25,7 +25,13 @@ approved and verified, refund polling works and Play licences are in place.
 
 Enable the Google Play Android Developer API for the backend service account.
 Scope access to MLAI Chat and the order, purchase consumption and voided-purchase
-operations. Mount its private credential read-only using `MLAI_PLAY_CREDENTIALS_FILE`.
+operations. Use an X.509 workload identity pool restricted to the billing host.
+Point `MLAI_PLAY_CREDENTIALS_FILE` at `/run/mlai/google-play/identity.json`, an
+external account configuration with service account impersonation and Google
+mTLS endpoints. The sibling `certificate.json` references `host.pem` and
+`host.key` in the same directory. Keep the certificate issuer off the host,
+monitor expiry and rotate the client certificate before it expires. A long-lived
+Google service account key is neither required nor accepted.
 Keep it separate from the Android upload key and the Play publishing identity.
 Exclude purchase request bodies, Publisher URLs and auth headers from all logs,
 metrics and error reports. Isolated staging rejects live traffic.

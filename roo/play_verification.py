@@ -1,12 +1,14 @@
 """Server-only Play Publisher requests. Never persist/log raw purchase tokens."""
 import hashlib
+import json
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import quote
 
 from django.conf import settings
 from google.auth.transport.requests import AuthorizedSession
-from google.oauth2.service_account import Credentials
+from google.auth.identity_pool import Credentials
 
 from mlai.staging_integrations import is_isolated_staging
 
@@ -31,18 +33,59 @@ def binding(user):
     return digest(f"au.mlai.chat:play:v1:{user.community_chat_profile_id}")
 
 
+def _credentials():
+    """Only accept an X.509 workload, with fixed Google token endpoints."""
+    if not settings.MLAI_PLAY_CREDENTIALS_FILE or is_isolated_staging():
+        raise Unavailable
+    try:
+        path = Path(settings.MLAI_PLAY_CREDENTIALS_FILE)
+        source = json.loads(path.read_text())
+        audience = source["audience"]
+        if not re.fullmatch(
+            r"//iam\.googleapis\.com/projects/[0-9]+/locations/global/"
+            r"workloadIdentityPools/[a-z0-9-]+/providers/[a-z0-9-]+", audience,
+        ):
+            raise Unavailable
+        service = source["service_account_impersonation_url"]
+        if not re.fullmatch(
+            r"https://iamcredentials\.mtls\.googleapis\.com/v1/projects/-/serviceAccounts/"
+            r"[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com:generateAccessToken", service,
+        ):
+            raise Unavailable
+        certificate = path.with_name("certificate.json")
+        if (source.get("type") != "external_account"
+                or source.get("subject_token_type") != "urn:ietf:params:oauth:token-type:mtls"
+                or source.get("token_url") != "https://sts.mtls.googleapis.com/v1/token"
+                or source.get("credential_source") != {
+                    "certificate": {"certificate_config_location": str(certificate)}
+                }):
+            raise Unavailable
+        config = json.loads(certificate.read_text())["cert_configs"]["workload"]
+        for name, filename in (("cert_path", "host.pem"), ("key_path", "host.key")):
+            expected = path.with_name(filename)
+            if config[name] != str(expected) or not expected.is_file():
+                raise Unavailable
+        return Credentials(
+            audience=audience, subject_token_type=source["subject_token_type"],
+            token_url=source["token_url"], credential_source=source["credential_source"],
+            service_account_impersonation_url=service,
+            scopes=["https://www.googleapis.com/auth/androidpublisher"],
+        )
+    except Exception:
+        raise Unavailable from None
+
+
 def configured():
-    return bool(settings.MLAI_PLAY_CREDENTIALS_FILE) and not is_isolated_staging()
+    try:
+        _credentials()
+    except Unavailable:
+        return False
+    return True
 
 
 def _call(path, *, post=False, params=None):
-    if not configured():
-        raise Unavailable
     try:
-        creds = Credentials.from_service_account_file(
-            settings.MLAI_PLAY_CREDENTIALS_FILE,
-            scopes=["https://www.googleapis.com/auth/androidpublisher"],
-        )
+        creds = _credentials()
         with AuthorizedSession(creds) as session:
             response = session.request(
                 "POST" if post else "GET", BASE + path, params=params,
