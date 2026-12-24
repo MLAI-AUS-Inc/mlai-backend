@@ -24,6 +24,7 @@ case "$key" in
   LINEAR_API_KEY|\
   CRM_RESEND_WEBHOOK_SECRET|\
   POSTMASTER_OAUTH_CLIENT_ID|POSTMASTER_OAUTH_CLIENT_SECRET|POSTMASTER_OAUTH_REFRESH_TOKEN|SPAMHAUS_DQS_KEY|SAFE_BROWSING_API_KEY|WEB_RISK_API_KEY|RESEND_READ_API_KEY|CRM_NOTIFY_API_KEY|\
+  CRM_SEED_GMAIL_PASSWORD|CRM_SEED_YAHOO_PASSWORD|CRM_SEED_ICLOUD_PASSWORD|\
   SYSTEM_EMAIL_RESEND_API_KEY|\
   SYSTEM_EMAIL_RESEND_WEBHOOK_SECRET|\
   KINDNESS_CREDITS_ENCODED|\
@@ -51,6 +52,14 @@ if [[ "$key" == "SPAMHAUS_DQS_KEY" ]]; then
   minimum_length=26
   if ! [[ "$secret" =~ ^[a-zA-Z0-9]{26}$ ]]; then
     echo "Invalid secret payload for ${key}" >&2
+    exit 1
+  fi
+fi
+if [[ "$key" == CRM_SEED_*_PASSWORD ]]; then
+  # Mail providers issue 16-character app passwords, shorter than our own secrets.
+  minimum_length=16
+  if ! [[ "$secret" =~ ^[A-Za-z0-9-]{16,64}$ ]]; then
+    echo "Invalid secret payload for ${key}: expected only the app password" >&2
     exit 1
   fi
 fi

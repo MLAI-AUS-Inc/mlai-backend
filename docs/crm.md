@@ -621,7 +621,9 @@ With `CRM_WAVES_ENABLED`, email uses `crm/deliverability/waves.py`:
 - The planner preserves the existing consent/suppression resolver, excludes
   unverified/no-MX, disposable, likely-typo, prohibited role, repeatedly soft
   bounced and dormant marketing contacts, and snapshots stable ranks, activity
-  tiers and provider mix. Opens never count as activity. Unanswered MX checks
+  tiers and provider mix. Opens never count as activity. Neither does a consent
+  date recorded for a whole list at once (`BULK_CONSENT_SOURCES`): it is not shown
+  in the email footer, and people with no other activity are dormant. Unanswered MX checks
   remain unknown and never change an address or its consent.
 - The stream row lock reserves capacity before provider calls. The ramp starts
   at 150/day and uses Melbourne sending windows, hourly caps, provider caps,
@@ -918,8 +920,8 @@ automatically started by the backend release. Its runtime image/profile and
 real seed delivery remain staging gates, not results established by fixtures.
 The content scan does not pretend to authenticate an unsigned pre-send MIME.
 
-Dedicated seeds are enrolled explicitly with `crm_seed_mailboxes` from
-`CRM_SEED_MAILBOXES` JSON. That command neither reads secrets nor sends mail.
+Dedicated seeds are enrolled from `CRM_SEED_MAILBOXES` JSON, by the daily
+heartbeat or by `crm_seed_mailboxes`. Enrolment neither reads secrets nor sends mail.
 Rows store only `CRM_SEED_*` environment-variable references; `xoauth2` expects
 an access token maintained by the host secret manager. Enabled seed addresses
 are the only recipients of the separate listmonk test call. CRM contact status,

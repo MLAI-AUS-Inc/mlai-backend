@@ -13,7 +13,7 @@ from crm.deliverability import guardian, guard_scopes, observations, scopes, wav
 from crm.deliverability.monitors import dns, postmaster, resend
 from crm.deliverability.streams import sync_streams
 from crm.models import (Blast, BlastDelivery, BlastWave, Contact, DeliverabilityIncident, EmailEvent,
-    ReputationCheck, SendingStream)
+    ReputationCheck, SendingStream, StreamDay)
 
 from .api_fixtures import PREFIX, CrmApiMixin
 from .test_blasts_database import SENDING
@@ -158,6 +158,7 @@ class MonitorDatabaseTests(CrmApiMixin, TestCase):
     def test_postmaster_red_demotes_once_and_owner_recovery_does_not_demote_twice(self):
         self.news.ramp_stage = 5; self.news.save()
         day = (self.now - timedelta(days=1)).date().isoformat()
+        StreamDay.objects.create(stream=self.news, day=day, budget=2500, ramp_stage=5, by_provider={'google': {'sent': 2000}})
         with patch.object(postmaster, 'token', return_value='synthetic'), patch.object(postmaster, 'query',
                 return_value={day: {'spam_rate': 0.0018}}), patch.object(postmaster, 'json_request', return_value={}):
             postmaster.check(self.news, now=self.now)
@@ -167,6 +168,46 @@ class MonitorDatabaseTests(CrmApiMixin, TestCase):
         incident = DeliverabilityIncident.objects.get(signal='postmaster_spam_rate')
         guardian.acknowledge(incident.pk, actor=self.admin, resolution='resume_slow', now=self.now)
         self.news.refresh_from_db(); self.assertEqual(self.news.ramp_stage, 3)
+
+    def postmaster_days(self, *days):
+        """Newest first: (Google mail sent, rate Google published) for each finished day."""
+        today = self.now.astimezone(postmaster.volume.MELBOURNE).date()
+        StreamDay.objects.filter(stream=self.news).delete()
+        for offset, (sent, rate) in enumerate(days, 1):
+            StreamDay.objects.create(stream=self.news, day=today - timedelta(days=offset), budget=300, ramp_stage=1,
+                by_provider={'google': {'sent': sent}}, postmaster={'spam_rate': rate} if offset > 1 else {})
+        reported = {(today - timedelta(days=1)).isoformat(): {'spam_rate': days[0][1]}}
+        with patch.object(postmaster, 'token', return_value='synthetic'), patch.object(postmaster, 'query',
+                return_value=reported), patch.object(postmaster, 'json_request', return_value={}):
+            postmaster.check(self.news, now=self.now)
+        self.news.refresh_from_db()
+        return self.news.state
+
+    def test_one_spam_report_on_a_small_day_does_not_stop_sending(self):
+        self.assertEqual(self.postmaster_days((123, 1 / 123)), 'warming')
+        self.assertEqual(self.postmaster_days((0, 0.5)), 'warming')
+        self.assertFalse(self.news.incidents.exists())
+        self.assertEqual(self.postmaster_days((123, 2 / 123)), 'slowed')
+
+    def test_spam_reports_spread_over_a_week_still_act_and_a_quiet_day_does_not_repeat_them(self):
+        self.assertEqual(self.postmaster_days((120, 0.0), (120, 1 / 120), (120, 1 / 120), (120, 1 / 120)), 'warming')
+        self.assertEqual(self.postmaster_days((120, 1 / 120), (120, 0.0), (120, 1 / 120), (120, 1 / 120)), 'stopped')
+
+    def test_a_handful_of_reports_at_high_volume_is_within_limits(self):
+        self.assertEqual(self.postmaster_days((3000, 1 / 3000), (3000, 2 / 3000), (3000, 1 / 3000)), 'warming')
+
+    def test_an_unreadable_inbox_result_is_reported_but_only_a_failed_one_stops_sending(self):
+        from crm.deliverability.monitors import heartbeat
+        from crm.models import SeedTest
+        row = {'provider': 'icloud', 'folder': 'inbox', 'spf': 'pass', 'dkim': 'pass', 'dmarc': 'unknown', 'arrived_at': self.now.isoformat()}
+        probe = SeedTest.objects.create(stream=self.news, content_hash='a' * 64, status='complete',
+            results={'heartbeat': True, 'mailboxes': {'1': row}})
+        heartbeat.assess(probe, now=self.now)
+        self.news.refresh_from_db(); self.assertEqual(self.news.state, 'warming')
+        self.assertEqual(observations.latest(self.news, 'heartbeat')['grade'], 'block')
+        probe.results['mailboxes']['1'] = {**row, 'dmarc': 'fail'}
+        heartbeat.assess(probe, now=self.now)
+        self.news.refresh_from_db(); self.assertEqual(self.news.state, 'stopped')
 
     def test_notify_incidents_never_stop_transactional_delivery_or_marketing(self):
         notify = SendingStream.objects.get(key='notify')
