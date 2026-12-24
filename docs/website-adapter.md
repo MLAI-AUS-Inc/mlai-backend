@@ -140,6 +140,11 @@ Reading needs the right to read the startup, and the press needs the right to pu
 - When the articles page had to change to fit the founder's newest code, nothing is published. The job ends as `cancelled`
   with `look_again`, the new page waits in the list of changes with its pictures, and the founder looks at it and presses
   once more.
+- A founder may take an article out of their code again: on GitHub, or by going back to an earlier version where they build
+  their website. A worker sees that before it does anything else, and what came with the article is `taken_back`. The app says
+  so beside it, the articles page waits as it was, and the next press puts both in again. When it happens before the article
+  shows, the publish ends as `cancelled` with `taken_out`, instead of asking them for days to publish at their host. When they
+  go forward again the article is `live` again, and nothing is put in twice.
 - `publishing.holds(organization, article_id)` says whether an article is on the website or on its way there or out of
   there. One that is can't be deleted here before it is taken off.
 
@@ -178,6 +183,16 @@ press is and how the one before ended. `?article=<id>` adds the way out for that
   (`result.articles_page`).
 - Whoever keeps their articles needs nobody for that. When no worker takes the job in ten minutes, `leaving.sweep`
   disconnects them. The minute sweep `tell.sweep` calls it first.
+- A founder may undo something of ours in their own code, and then nobody presses anything here. GitHub's events tell
+  (`put_back.py`). When one says that a removal was undone, the articles are live here at once, and there is a way to take
+  them off again: the button on our pull request, `git revert`, a branch that was set back, or a push that brings back every
+  file that the removal had deleted, as Lovable does when somebody goes back to an earlier version. What still waited for the
+  pages to go ends as `cancelled` with `undone_on_github`.
+- When somebody else touches a file of ours, or sets their branch to something else, a worker looks whether the list of changes
+  is still true: a `check` job about `look`, asked `{"look": true}`. It builds nothing and costs nothing. One that nobody has
+  begun with sees what comes meanwhile too, and one that failed gets another go then. An article that is gone from their code is
+  `taken_back` after it, and one that is there again is `live`. After a disconnect nobody opens their code any more, so only the
+  events count.
 - `/api/v1/my-startup/leaving/by-hand` is a text for the owner: how to take everything out without us (`by_yourself.py`).
   A founder who left and kept the articles gets it, and one whose GitHub access is gone.
 
@@ -201,10 +216,10 @@ code ends there.
 - The articles page stays when articles are taken off, because the older code needs it for the next one. It goes when the
   founder disconnects and takes everything out.
 - From the press on a disconnect the older code puts nothing new on the website (`is_leaving`, in `validate_authority`).
-- The older lists of articles go by the receipts of removals. `older.taken_off` leaves one, so that an article that is off
-  the website is shown among those that aren't on it any more. `websiteJourney.leavesHere` tells the apps to offer "Remove
-  from website" there and to open these ways out for it. `removalEnabled` stays the switch of the older removal, so an app
-  that doesn't know this page offers nothing it can't do.
+- The older lists of articles go by the receipts of removals. After each job `older.follow` leaves one for an article that
+  isn't on the website any more, so that it is shown among those, and makes the receipt of one that is there again void.
+  `websiteJourney.leavesHere` tells the apps to offer "Remove from website" there and to open these ways out for it.
+  `removalEnabled` stays the switch of the older removal, so an app that doesn't know this page offers nothing it can't do.
 - Articles that were published the older way may load their pictures from MLAI. Those keep working, and the founder reads
   that before they choose to keep the articles.
 
@@ -225,9 +240,11 @@ the machine that asks. An answer of 409 means: this job is not yours any more, l
 A claim adds `live` to the request when a job has a newer version of an article that is on the website: that article as it
 went there, by its id. With both, the page keeps its address and what the founder changed around it.
 
-It adds `look_back` for an older website, and for one that is connected again after it was: `website` (an id that stays the
-same), `articles_at`, our `articles` (each with `article_id`, `title`, `slug`, `address`, `date` and `pull_requests`) and the
-numbers of all our `pull_requests` in that repository. The worker puts what isn't on the list yet on it before anything else.
+It adds `look_back` for an older website, and to every `connect`, because a setup of the older app that never finished may have
+been merged and nobody wrote that down: `website` (an id that stays the same), `articles_at`, our `articles` (each with
+`article_id`, `title`, `slug`, `address`, `date` and `pull_requests`) and the numbers of all our `pull_requests` in that
+repository. The worker puts what isn't on the list yet on it before anything else. Once a website is ready, and when somebody
+disconnects, it also closes the pull requests of the older app that are still open, and only then asks to write at GitHub.
 
 `finish` takes the states `done`, `cancelled`, `needs_founder`, `needs_us`, `later` (look again in `again_in` seconds) and
 `again` (our side failed). Everything in one answer is saved, or nothing. A change whose `id` is known is updated field by
@@ -245,8 +262,7 @@ they pressed isn't done yet, and our staff when it is ours to do.
 
 The daily brief and its search numbers, two badges, what a startup has reached, the reports for our staff and the lists in
 older apps ask one older table which articles are live, `WrittenArticle`. The writer makes a row there for each article.
-After each turn of a job that may have changed what is on a website, `registry.follow` makes these rows say the same as the
-list of changes:
+After each turn of a job `registry.follow` makes these rows say the same as the list of changes:
 
 - An article is `live` there, with its address, once we opened its page. When we couldn't, it stays `written`.
 - One that came off says what it said before it was published.

@@ -234,6 +234,7 @@ class Press(_OnTheirWebsite, TestCase):
         for problem, state, merged, words, button, other in (
                 ("needs_review_on_github", "needs_founder", False, "wants a review", "Open on GitHub", "Keep it on your website"),
                 ("reconnect_github", "needs_founder", False, "so we can't take anything out of it", "Connect GitHub", "Keep it on your website"),
+                ("choose_website", "needs_founder", False, "can't find your website's code where it was on GitHub", "Choose your website", "Try again"),
                 ("press_publish_at_host", "needs_founder", True, "It is out of your code. Vercel shows your website without it once", "Open Vercel", None),
                 ("publish_it_yourself", "needs_founder", True, "visitors can still open it. If you usually publish your website yourself", "Open Vercel", None),
                 ("site_does_not_build", "needs_founder", True, "visitors still see your website as it was", "See what Vercel says", None),
@@ -251,7 +252,7 @@ class Press(_OnTheirWebsite, TestCase):
             self.assertEqual("Leave it there" in buttons, not merged, problem)
             with patch("website_adapter.publishing.may_publish", return_value=False):
                 pressable = [each["does"] for each in (self.app.see(self.one)["button"], self.app.see(self.one)["other"]) if each]
-            self.assertTrue(set(pressable) <= {"link", "reconnect_github"}, "who may not publish may not do this either")
+            self.assertTrue(set(pressable) <= {"link", "reconnect_github", "choose_website"}, "who may not publish may only open something")
 
     def test_another_go_and_the_next_article_joins_what_waits(self):
         self.app.leave("remove_article", self.one)
