@@ -15,6 +15,8 @@ this module turns its result into a profile that is never empty:
   against the free-setup daily cap.
 - :func:`topics_for_connected` starts the same free topic batch for a startup
   from before there was a first profile, when it connects its website.
+- :func:`topics_again` asks again for a first topic batch that something of
+  ours held up, such as a search service that refuses every question.
 
 Everything here is gated by ``MY_STARTUP_ONE_FIELD_START_ENABLED`` and
 ``founder_journey_cohort.is_new_journey(org)``.
@@ -27,7 +29,8 @@ State lives in ``OrganizationContentConfig.pillar_strategy["founder_first_profil
      "retryCount": 0 | 1, "topicBatchRunId": str | None,
      # bookkeeping, additive:
      "runId": str | None, "startedAt": ISO | None, "fallbackValues": {...},
-     "draftAudienceId": str | None, "topicBatchAttemptedAt": ISO | None}
+     "draftAudienceId": str | None, "topicBatchAttemptedAt": ISO | None,
+     "topicBatchTriedAt": ISO}  # the latest try after the first
 """
 from __future__ import annotations
 
@@ -61,6 +64,12 @@ SWEEP_LIMIT = 50
 # Configs read per tick, whatever their state, so the scan never grows with the cohort.
 SWEEP_SCAN_LIMIT = 500
 CONNECTED_WITHIN = timedelta(hours=1)
+# The start of the request id of a research for first topics. The server asks for them, no founder pressed.
+FIRST_TOPICS_REQUEST = "first-profile-topics:"
+TOPICS_AGAIN_AFTER = timedelta(hours=1)
+TOPICS_AGAIN_FOR = timedelta(days=7)
+# A start can wait half a minute for a worker that is down, and the other minute sweeps wait with it.
+TOPICS_AGAIN_LIMIT = 5
 STATE_VERSION = 1
 MAX_EXISTING_POSTS = 50
 SITE_PLATFORMS = frozenset({"wix", "squarespace", "webflow", "wordpress", "ghost", "framer", "shopify", "nextjs", "unknown"})
@@ -628,7 +637,13 @@ def seed_draft_audience(organization, audience) -> str | None:
 
 
 def _topics_request(company) -> str:
-    return f"first-profile-topics:{company.pk}"
+    return f"{FIRST_TOPICS_REQUEST}{company.pk}"
+
+
+def is_first_topics(run) -> bool:
+    """Whether the server asked for this topic research by itself, so that no founder waits for it."""
+    request = _mapping(getattr(run, "run_request", None))
+    return str(request.get("client_request_id") or "").startswith(FIRST_TOPICS_REQUEST)
 
 
 def start_topic_batch(company) -> str | None:
@@ -644,14 +659,40 @@ def start_topic_batch(company) -> str | None:
 
     user = company.profile.user
     context = get_founder_company_context(user, company_id=company.pk)
-    response = views.start_article_research(user=user, context=context, data={
+    response = views.start_article_research(user=user, context=context, request_prefix=FIRST_TOPICS_REQUEST, data={
         "requestedTopicCount": 4, "expectedCostPoints": 0, "clientRequestId": _topics_request(company)})
-    data = getattr(response, "data", None)
-    if getattr(response, "status_code", 500) >= 300 or not isinstance(data, dict):
+    # A start that the worker didn't take has a run too, so that topics_again finds it.
+    run_id = str(_mapping(getattr(response, "data", None)).get("runId") or "") or None
+    if run_id is None:
         logger.info("founder_first_profile_topics_skipped org=%s status=%s", company.organization_id,
                     getattr(response, "status_code", None))
+    return run_id
+
+
+def _repeat_topic_batch(company) -> str | None:
+    """Start the free first topic batch once more, on the grant of its first try. Returns the run id."""
+    from founder_tools.services import founder_actor_id_for_user, get_founder_company_context
+    from . import vibe_marketing_views as views
+    from .first_article_entitlement import topic_batch_stamp
+
+    stamp = topic_batch_stamp(company.organization)
+    if stamp is None:
         return None
-    return str(data.get("runId") or data.get("run_id") or "") or None
+    user = company.profile.user
+    context = get_founder_company_context(user, company_id=company.pk)
+    run = views._queue_content_factory_run(
+        endpoint="discovery", workflow="auto_discovery", context=context, config=views._get_config(context.organization),
+        payload={"domain": context.organization.domain, "slack_user_id": founder_actor_id_for_user(user),
+                 "request_source": views.CONTENT_FACTORY_REQUEST_SOURCE, "requested_topic_count": 4,
+                 "client_request_id": f"{_topics_request(company)}:{uuid.uuid4().hex}", **stamp})
+    return str(getattr(run, "run_id", "") or "") or None
+
+
+def _remember_topics(organization, run_id) -> None:
+    def record(state):
+        state["topicBatchRunId"] = run_id
+        return state
+    _update_state(organization, record)
 
 
 def _first_topics(company, organization, *, audience_id=None) -> str | None:
@@ -675,10 +716,7 @@ def _first_topics(company, organization, *, audience_id=None) -> str | None:
         logger.warning("founder_first_profile_topics_failed org=%s", organization.pk, exc_info=True)
         return None
     if run_id:
-        def record(state):
-            state["topicBatchRunId"] = run_id
-            return state
-        _update_state(organization, record)
+        _remember_topics(organization, run_id)
     return run_id
 
 
@@ -846,9 +884,9 @@ def _refresh_from_worker(run):
 
 
 def sweep(now=None) -> dict:
-    """Finish first profiles whose founder stopped polling, and look for :func:`topics_for_connected`.
+    """Finish first profiles whose founder stopped polling, and look after first topics.
 
-    Called once a minute by the scheduler.
+    Called once a minute by the scheduler. See :func:`topics_for_connected` and :func:`topics_again`.
     """
     from workflow_runs.models import ContentFactoryRun
     from .models import OrganizationContentConfig
@@ -884,7 +922,13 @@ def sweep(now=None) -> dict:
         applied += result.get("status") == "applied"
         retried += result.get("status") == "retried"
     return {"status": "completed", "checked": checked, "applied": applied, "retried": retried,
-            "topics": topics_for_connected(now)}
+            "topics": topics_for_connected(now), "topicsAgain": topics_again(now)}
+
+
+def _open_company(organization):
+    from founder_tools.models import VibeRaisingCompany
+    return (VibeRaisingCompany.objects.filter(organization=organization, closed_at=None, profile__user__isnull=False)
+            .select_related("organization", "profile__user").order_by("created_at").first())
 
 
 def topics_for_connected(now=None) -> int:
@@ -893,7 +937,6 @@ def topics_for_connected(now=None) -> int:
     A new startup gets it with its first profile. One from before that only saw titles made from its own words. The
     research begins together with the work on the website, so its topics are there when that is done.
     """
-    from founder_tools.models import VibeRaisingCompany
     from website_adapter.models import WebsiteJob
     from .content_first_article import research_topics
     from .first_article_entitlement import topic_batch_quote_free
@@ -912,8 +955,7 @@ def topics_for_connected(now=None) -> int:
         if (state.get("runId") or state.get("topicBatchAttemptedAt")          # Its first profile starts it, or it has been.
                 or not organization_has_website(organization)):
             continue
-        company = (VibeRaisingCompany.objects.filter(organization=organization, closed_at=None, profile__user__isnull=False)
-                   .select_related("organization", "profile__user").order_by("created_at").first())
+        company = _open_company(organization)
         if (company is None or not topic_batch_quote_free(organization, company.profile.user, _topics_request(company))
                 or research_topics(organization, config)):
             continue
@@ -925,4 +967,76 @@ def topics_for_connected(now=None) -> int:
             started += bool(_first_topics(company, organization))
         except Exception:  # noqa: BLE001 - one startup never holds up the next
             logger.warning("founder_topics_for_connected_failed org=%s", organization.pk, exc_info=True)
+    return started
+
+
+def _topics_due(state, now) -> bool:
+    """Whether first topics may be asked for again: after one hour, one more, two, four and so on, for a week.
+
+    Each wait is as long as all the tries before it took, so a short trouble ends soon and a long one costs little.
+    """
+    if not state.get("topicBatchAttemptedAt"):
+        return False
+    first = parse_datetime(state["topicBatchAttemptedAt"])
+    last = parse_datetime(state.get("topicBatchTriedAt") or state["topicBatchAttemptedAt"])
+    return now - first <= TOPICS_AGAIN_FOR and now - last >= max(TOPICS_AGAIN_AFTER, last - first)
+
+
+def _claim_topics_again(organization, seen, now) -> bool:
+    claimed = []
+
+    def claim(state):
+        if any(state.get(key) != seen.get(key) for key in ("topicBatchRunId", "topicBatchTriedAt")):
+            return None                                                       # Another sweep was faster.
+        state["topicBatchTriedAt"] = now.isoformat()
+        claimed.append(True)
+        return state
+    _update_state(organization, claim)
+    return bool(claimed)
+
+
+def topics_again(now=None) -> int:
+    """Ask again for first topics that something of ours held up, such as a search service that refuses every question.
+
+    No founder pressed for them, so none would press again. The free re-run of the batch stays with the founder.
+    """
+    from workflow_runs.models import ContentFactoryRun
+    from .content_first_article import research_topics
+    from .models import OrganizationContentConfig
+    from .no_generic_stop import run_failure_code
+    from .registry_policy import failure_class
+    from .research_workspace import research_paused
+
+    now, tried, started = now or timezone.now(), 0, 0
+    if not getattr(settings, "ARTICLES_FREE_SETUP_RESEARCH_ENABLED", False):
+        return 0
+    research = ContentFactoryRun.objects.filter(workflow="auto_discovery")
+    stopped = research.filter(status__in=("failed", "blocked"), created_at__gte=now - TOPICS_AGAIN_FOR)
+    configs = (OrganizationContentConfig.objects.filter(organization_id__in=stopped.values("organization_id"))
+               .select_related("organization").order_by("pk")[:SWEEP_SCAN_LIMIT])
+    for config in configs:
+        organization = config.organization
+        state = read_state(organization, config)
+        run = stopped.filter(run_id=state.get("topicBatchRunId") or "").first() if _topics_due(state, now) else None
+        if run is None or not (_transient_failure(run) or failure_class(run_failure_code(run)) == "transient"):
+            continue
+        if tried >= TOPICS_AGAIN_LIMIT:
+            break                                                             # The next minute goes on.
+        if not _claim_topics_again(organization, state, now):
+            continue
+        company = _open_company(organization)
+        if (company is None or not organization_has_website(organization) or research_paused(config)
+                or research.filter(organization=organization, status__in=_RUNNING).exists()
+                or research_topics(organization, config)):                    # The founder was faster.
+            continue
+        tried += 1
+        try:
+            run_id = _repeat_topic_batch(company)
+        except Exception:  # noqa: BLE001 - one startup never holds up the next
+            logger.warning("founder_topics_again_failed org=%s", organization.pk, exc_info=True)
+            continue
+        if run_id:
+            _remember_topics(organization, run_id)
+            started += 1
+            logger.info("founder_topics_again org=%s after=%s run=%s", organization.pk, run.run_id, run_id)
     return started

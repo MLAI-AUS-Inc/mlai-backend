@@ -832,6 +832,15 @@ def entitled_authorization(*, domain, action, ledger) -> dict:
         billing_status=BILLING_STATUS, ledger_id=getattr(ledger, "pk", ledger), entitlement=ENTITLEMENT)
 
 
+def topic_batch_stamp(organization) -> Optional[dict]:
+    """The billing stamp for another try of the free first batch that never ran, or None without a first try.
+
+    It stands on the grant of the first try. The free re-run stays with the founder.
+    """
+    grant = _rows(organization.pk).topics
+    return entitled_authorization(domain=organization.domain, action="topic_discovery", ledger=grant) if grant else None
+
+
 def lineage_entitlement(run):
     """The live (reserved or consumed) attempt that covers this run's article, else None.
 

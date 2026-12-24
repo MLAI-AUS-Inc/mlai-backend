@@ -6432,9 +6432,10 @@ class ContentFactoryCallbackView(APIView):
                 'scheduled_daily_suppressed': True,
             }, status=status.HTTP_200_OK)
 
+        from .startup_first_profile import is_first_topics
         if normalize_notification_context(data.get("notification_context")):
             send_error(data)
-        elif slack_user_id:
+        elif slack_user_id and not is_first_topics(synced_run):
             try:
                 if error_code == 'PREREQUISITE_MISSING':
                     missing_step = data.get('missing_step', 'unknown')

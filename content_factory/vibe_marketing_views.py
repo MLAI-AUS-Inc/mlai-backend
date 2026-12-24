@@ -1125,12 +1125,14 @@ def _charge_roo_points_for_article(request, *, context, payload: dict, goal_oper
 
 
 def _charge_roo_points_for_content_island_topic_generation(request, *, context, payload: dict, scope_request_id=True,
-        first_topic_batch=False):
+        first_topic_batch=False, request_prefix="vibe-research:"):
     """Charge (or grant) a topic research batch and stamp its billing authorization.
 
     ``first_topic_batch`` marks the article research start, whose first batch
     of up to four topics is free for a startup that still has its free first
-    article. Island research always keeps its price.
+    article. Island research always keeps its price. ``request_prefix`` says who
+    asked: the request id is the one thing of an order that every worker report
+    brings back.
     """
     from content_factory.service_capabilities import require_writable
     require_writable()
@@ -1152,7 +1154,7 @@ def _charge_roo_points_for_content_island_topic_generation(request, *, context, 
     # Scope caller retries to their account and company; remote dispatch and ledger
     # use the same durable id, including after a transport timeout.
     if scope_request_id:
-        client_request_id = "vibe-research:" + hashlib.sha256(
+        client_request_id = request_prefix + hashlib.sha256(
             f"{request.user.pk}:{context.company.pk}:{client_request_id}".encode()).hexdigest()
     try:
         within_free_batch = int(payload.get("requested_topic_count", 4)) <= first_article.FREE_TOPIC_BATCH_MAX
@@ -12182,9 +12184,10 @@ def _serialize_run(
     from content_factory.billing import public_run_billing_receipt
     from .first_article_entitlement import entitlement_payload
     from .island_research import topic_research_by_founder
+    from .startup_first_profile import is_first_topics
     billing_receipt = public_run_billing_receipt(saved_request, result)
-    if topic_research_by_founder(run):
-        # The apps tell a founder who comes back that their own research failed, never that an automation's did.
+    if topic_research_by_founder(run) and not is_first_topics(run):
+        # The apps say that a founder's own research failed, never that an automation's or our own first one did.
         billing_receipt["startedByFounder"] = True
     saved_brief = saved_request.get("editorial_brief") or saved_request.get("editorialBrief")
     editorial_snapshot = ({"schema_version": 1, "writing_run_id": run.run_id,
@@ -18417,8 +18420,8 @@ class VibeMarketingArticleSetupDisconnectView(APIView):
         return WebsiteConnectionActionView().post(request, "disconnect")
 
 
-def start_article_research(*, user, context, data, request_hash=None):
-    """Execute the canonical owned operation for HTTP and MCP transports."""
+def start_article_research(*, user, context, data, request_hash=None, request_prefix="vibe-research:"):
+    """Execute the canonical owned operation for HTTP and MCP transports, and for a startup's first topics."""
     command = ContentCommand(user=user, data=data)
     config = _get_config(context.organization)
     from .research_workspace import RESET_DETAIL, research_paused
@@ -18511,6 +18514,7 @@ def start_article_research(*, user, context, data, request_hash=None):
         context=context,
         payload=payload,
         first_topic_batch=True,
+        request_prefix=request_prefix,
     )
     if billing_error is not None:
         return billing_error
