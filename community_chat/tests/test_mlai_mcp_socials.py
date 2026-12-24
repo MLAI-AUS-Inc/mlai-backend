@@ -38,6 +38,7 @@ READ, WRITE = "get_social_calendar", "schedule_social_post"
                    SOCIALS_ZERNIO_KEYS='{"team":"fake-team","personal":"fake-personal"}')
 class SocialsMcpTests(SimpleTestCase):
     def setUp(self):
+        self.enterContext(patch("community_chat.socials_personal._check_reserved"))  # No persisted owners here.
         cache.clear()
         self.user, self.session = account()
         self.user.community_chat_profile_id = SAM
@@ -156,7 +157,7 @@ class SocialsMcpTests(SimpleTestCase):
                 self.assertFalse(screen["privateDraftsOnly"])
                 self.assertEqual(screen["companies"], [])
                 self.assertEqual([row["id"] for row in screen["capabilities"]], ["socials"])
-                self.assertEqual(len(screen["socialAccounts"]), 1)
+                self.assertEqual(len(screen["socialAccounts"]), 5)
                 # The submitted directory app and clients omitting the resource stay private.
                 for resource in (config.mlai_url(), None):
                     original = oauth.create_intent(dict(self.query, resource=resource, scope=""))
@@ -239,9 +240,7 @@ class SocialsMcpTests(SimpleTestCase):
 
     def test_openai_socials_unavailable_for_nonpublishers_and_unverified_devices(self):
         self.user.community_chat_profile_id = VIEWER
-        for reason in ("viewer", "nonadmin", "unverified"):
-            if reason != "viewer":
-                self.user.community_chat_profile_id = EDITOR
+        for reason in ("nonadmin", "unverified"):
             self.admin.return_value = reason != "nonadmin"
             self.verified.return_value = reason != "unverified"
             screen = self.open_socials()
@@ -253,7 +252,9 @@ class SocialsMcpTests(SimpleTestCase):
     def test_consent_requires_live_role_verified_device_and_publishable_choices(self):
         self.user.community_chat_profile_id = EDITOR
         screen = self.consent().data
-        self.assertEqual([a["name"] for a in screen["socialAccounts"]], ["MLAI · LinkedIn · MLAI Page"])
+        self.assertEqual(screen["socialAccounts"][0]["name"], "MLAI · LinkedIn · MLAI Page")
+        self.assertEqual(len(screen["socialAccounts"]), 5)
+        self.assertTrue(all(a["name"].startswith("MLAI · ") for a in screen["socialAccounts"]))
         self.verified.assert_called_with(self.user, "device", self.session.installation_id)
         choice = screen["socialAccounts"][0]["id"]
         for invalid in ([], choice, [choice, choice], ["li"], ["*"], [None]):
@@ -264,15 +265,15 @@ class SocialsMcpTests(SimpleTestCase):
             self.assertEqual(self.consent([choice]).status_code, 400)
             gate.return_value = True
         self.user.community_chat_profile_id = VIEWER
-        blocked = self.consent().data
-        self.assertEqual(blocked["scopes"], [])
-        self.assertEqual(blocked["eligibility"]["code"], "socials_unavailable")
+        # Another current member sees the same shared identities but cannot
+        # reuse a selection signed for the previous user.
+        self.assertEqual(len(self.consent().data["socialAccounts"]), 5)
         self.assertEqual(self.consent([choice]).status_code, 400)
         self.http.assert_not_called()
 
-    def test_active_linked_committee_role_still_needs_a_publisher_grant(self):
+    def test_new_committee_role_confers_shared_access_until_removed(self):
         self.admin.side_effect = permissions.is_mlai_admin_user
-        self.user.community_chat_profile_id = EDITOR
+        self.user.community_chat_profile_id = str(uuid4())
         with patch.object(permissions.PointsAdmin.objects, "filter") as appointments:
             role = appointments.return_value.order_by.return_value.values_list.return_value.first
             role.return_value = "committee"
@@ -282,6 +283,12 @@ class SocialsMcpTests(SimpleTestCase):
             role.return_value = None
             self.assertTrue(self.rpc(WRITE, self.body)["isError"])
             self.assertEqual(len(self.provider.writes), 1)
+
+    def test_consent_can_include_more_than_eight_destinations(self):
+        rows = ROWS + [dict(ACCOUNTS[1], id="yt", platform="youtube")]
+        with self.settings(SOCIALS_ACCOUNTS=json.dumps(rows)):
+            self.connect(*range(len(rows)))
+            self.assertEqual({tool["name"] for tool in self.rpc()["tools"]}, {READ, WRITE})
 
     def test_calendar_pages_and_source_account_restriction(self):
         self.connect(0)
@@ -336,7 +343,7 @@ class SocialsMcpTests(SimpleTestCase):
             self.assertEqual(self.rpc()["tools"], [])
             self.assertTrue(self.rpc(WRITE, self.body)["isError"])
             gate.return_value = True
-        for replacement in (dict(ROWS[0], platform_user_id="new"), dict(ROWS[0], publishers=[])):
+        for replacement in (dict(ROWS[0], platform_user_id="new"), dict(ROWS[0], label="Different Page")):
             with self.settings(SOCIALS_ACCOUNTS=json.dumps([replacement])):
                 self.assertEqual(self.rpc()["tools"], [])
                 self.assertTrue(self.rpc(READ, self.window)["isError"])

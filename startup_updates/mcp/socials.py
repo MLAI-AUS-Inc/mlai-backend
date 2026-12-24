@@ -81,9 +81,12 @@ _NETWORKS = {"twitter": "X", "linkedin": "LinkedIn", "instagram": "Instagram",
 def _publishers(user, session):
     if not session or session.user_id != user.pk:
         return {}
-    destinations = calendar.destinations_for(user)
-    if not destinations or not admin_access.is_mlai_admin_installation(
+    if not admin_access.is_mlai_admin_installation(
             user, session.public_key, session.installation_id):
+        return {}
+    try:
+        destinations = calendar.destinations_for(user)
+    except admin_access.AdminError:
         return {}
     return {g.selection_id(user): g for g in destinations.values() if g.can_publish}
 
@@ -96,7 +99,7 @@ def consent_accounts(user, session):
 
 def validate_selection(user, session, ids):
     """Recompute choices on approval. A changed account requires new consent."""
-    if (not isinstance(ids, list) or not 1 <= len(ids) <= 8
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= calendar.MAX_CONFIGURED + len(calendar.PLATFORMS)
             or not all(isinstance(i, str) for i in ids) or len(ids) != len(set(ids))
             or not set(ids) <= _publishers(user, session).keys()):
         raise ValidationError("Select at least one available Socials publisher account on your verified device.")

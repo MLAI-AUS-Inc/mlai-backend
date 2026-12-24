@@ -787,6 +787,7 @@ jobs:
           community_chat.tests.test_badge_daily \
           community_chat.tests.test_badge_delivery \
           community_chat.tests.test_admin_badges \
+          community_chat.tests.test_socials_personal_database \
           community_chat.tests.test_badge_rule_founder_startup_added \
           community_chat.tests.test_badge_rule_founder_first_live_article \
           community_chat.tests.test_badge_rule_founder_security_check_delivered \

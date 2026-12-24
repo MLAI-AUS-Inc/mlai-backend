@@ -25,6 +25,7 @@ from .socials_zernio import MEDIA_CDN, TEMP_MP4, ZernioClient, ZernioError, tikt
 logger = logging.getLogger(__name__)
 MELBOURNE = ZoneInfo("Australia/Melbourne")
 LEAD = timedelta(minutes=10)
+MAX_CONFIGURED = 32
 RESOURCE = re.compile(r"[A-Za-z0-9_-]{1,100}")
 PLATFORMS = {"linkedin": "linkedin.com", "instagram": "instagram.com",
              "facebook": "facebook.com", "tiktok": "tiktok.com", "twitter": "x.com", "youtube": "youtube.com"}
@@ -32,6 +33,7 @@ PUBLIC_URL = URLValidator(schemes=["https"])
 _MEDIA_SALT = "community_chat.socials.media.v1"
 
 ERRORS = {
+    "connection_conflict": (409, "Check your existing connection or contact MLAI to review the account."),
     "conflict": (409, "The schedule changed. Refresh and review this post before editing."),
     "invalid": (400, "Check the post, media, destination and time. Choose 10 minutes to 180 days ahead."),
     "unavailable": (503, "The scheduler is unavailable. Check the account connection."),
@@ -92,6 +94,7 @@ class Destination:
     can_publish: bool
     api_key: str = field(repr=False)
     readonly_post_ids: frozenset[str] = frozenset()
+    self_service: bool = False
 
     @property
     def facebook_page_id(self):
@@ -120,8 +123,13 @@ class Destination:
         return constant_time_compare(external, self.marker(external.split(".")[1]))
 
     def client(self):
+        """Resolve a fresh client only for the verified identity."""
         client = ZernioClient(self.api_key)
-        account = client.get_account(self.id)
+        self.check_identity(client, client.get_account(self.id))
+        return client
+
+    def check_identity(self, client, account):
+        """Verify the pinned account and active destination on connection and on every use."""
         if not (
             account.get("id") == self.id and account.get("platform") == self.platform
             and account.get("profileId") == self.profile and account.get("platformUserId") == self.actor
@@ -130,6 +138,13 @@ class Destination:
             and account.get("isEnabled") is True and account.get("needsReconnection") is False
         ):
             raise ZernioError("unavailable")
+        if self.self_service:
+            if account.get("requestedScopeAreas") != ["posting"]:
+                raise ZernioError("unavailable")
+            if self.platform == "twitter":
+                features = account.get("xCapabilities") or {}
+                if not isinstance(features, dict) or features.get("analytics") or features.get("inbox"):
+                    raise ZernioError("unavailable")
         if self.platform == "facebook":
             page = client.default_destination(self.id)
             if page.get("kind") != "page" or page.get("id") != self.facebook_page_id:
@@ -141,59 +156,73 @@ class Destination:
                     raise ZernioError("unavailable")
             elif default.get("kind") != "member" or default.get("id") != "personal":
                 raise ZernioError("unavailable")
-        return client
 
 
-def destinations_for(user):
-    """Deny malformed grants and never offer a personal destination to a colleague."""
+def _configured_destinations():
+    """Validate the entire server configuration before filtering it by owner."""
     if not settings.SOCIALS_ENABLED:
-        return {}
+        raise AdminError()
     try:
-        actor = _uuid(str(user.community_chat_profile_id))
         rows = json.loads(settings.SOCIALS_ACCOUNTS)
         keys = json.loads(settings.SOCIALS_ZERNIO_KEYS)
-        if not isinstance(rows, list) or len(rows) > 8 or not isinstance(keys, dict):
-            return {}
-        found, seen, owners = {}, set(), {}
+        if not isinstance(rows, list) or len(rows) > MAX_CONFIGURED or not isinstance(keys, dict):
+            raise AdminError()
+        found, identities, owners = {}, set(), {}
         for row in rows:
             if not isinstance(row, dict):
-                return {}
+                raise AdminError()
             account = _identifier(row["id"])
             platform = row["platform"]
-            if account in seen or platform not in PLATFORMS:
-                return {}
-            seen.add(account)
+            if account in found or platform not in PLATFORMS:
+                raise AdminError()
             profile = _identifier(row["profile_id"])
             key = _text(keys[profile], 512)
             personal = row["owner"] != "mlai"
             if personal and platform in ("facebook", "tiktok", "youtube"):
-                return {}
+                raise AdminError()
             owner = _uuid(row["owner"]) if personal else "mlai"
             # One private provider profile/key may never double as a shared grant.
             if owners.setdefault(key, owner) != owner:
-                return {}
+                raise AdminError()
+            # Legacy lists may never delegate a personal destination. Shared
+            # accounts always follow the live MLAI roster, including new members.
             publishers = _ids(row.get("publishers", []))
             viewers = _ids(row.get("viewers", []))
             if personal and (publishers | viewers) - {owner}:
-                return {}
+                raise AdminError()
             org = row.get("organization_urn")
             if platform == "linkedin" and not personal:
                 if not isinstance(org, str) or not re.fullmatch(r"urn:li:organization:[0-9]+", org):
-                    return {}
+                    raise AdminError()
             elif org is not None:
-                return {}
+                raise AdminError()
             imports = row.get("readonly_post_ids", [])
             if not isinstance(imports, list) or (imports and platform != "youtube"):
-                return {}
+                raise AdminError()
             grant = Destination(account, platform, _text(row["label"], 100), profile,
                                 _text(row["platform_user_id"], 255), _text(row["username"], 255),
-                                owner, org, actor in publishers, key,
+                                owner, org, True, key,
                                 frozenset(_identifier(value) for value in imports))
-            if actor in viewers | publishers:
-                found[account] = grant
+            identity = (platform, grant.actor, grant.organization_urn)
+            if identity in identities:
+                raise AdminError()
+            identities.add(identity)
+            found[account] = grant
         return found
     except (AttributeError, KeyError, TypeError, ValueError, CalendarError):
-        return {}
+        raise AdminError() from None
+
+
+def destinations_for(user):
+    """Recheck the appointment before resolving any credentials, even for non-HTTP callers."""
+    from .socials_personal import personal_destinations
+
+    require_mlai_admin(user)
+    configured = _configured_destinations()
+    actor = str(user.community_chat_profile_id)
+    grants = {k: g for k, g in configured.items() if g.owner in ("mlai", actor)}
+    grants.update(personal_destinations(user, configured))
+    return grants
 
 
 def _instant(value):
@@ -447,7 +476,6 @@ def _load(grant, start, end):
 
 def calendar(user, start, end, *, include_x=False, include_youtube=False, selection=None):
     """Read the effective times on every refresh, including changes made outside Chat."""
-    require_mlai_admin(user)
     grants = destinations_for(user)
     if selection is not None:
         grants = {k: g for k, g in grants.items() if g.can_publish and g.selection_id(user) in selection}
@@ -456,16 +484,17 @@ def calendar(user, start, end, *, include_x=False, include_youtube=False, select
         grants = {k: g for k, g in grants.items() if g.platform != "youtube"}
     if not include_x:
         grants = {k: g for k, g in grants.items() if g.platform != "twitter"}
-    if not grants:
+    if not grants and selection is not None:
         raise AdminError()
     start, end = _window(start, end)
     accounts, posts = [], []
-    with ThreadPoolExecutor(max_workers=len(grants)) as pool:
+    with ThreadPoolExecutor(max_workers=min(8, len(grants) or 1)) as pool:
         jobs = [pool.submit(_load, grant, start, end) for grant in grants.values()]
         for job in jobs:
             account, rows = job.result()
             accounts.append(account)
             posts.extend(rows)
+    require_mlai_admin(user)
     return {"accounts": accounts, "posts": sorted(posts, key=lambda row: row["scheduled_for"]),
             "checked_at": _iso(datetime.now(timezone.utc))}
 
@@ -504,7 +533,7 @@ def _verify(grant, client, post_id, target, marker, content, media, expected_opt
     raise CalendarError("unverified")
 
 
-def _create(grant, data):
+def _create(user, grant, data):
     target = _when(data.get("scheduled_for"))
     allowed = {"account_id", "scheduled_for", "request_id", "content", "image_url", "video_url"}
     if grant.platform == "youtube":
@@ -554,6 +583,8 @@ def _create(grant, data):
     client = grant.client()
     # Stable request IDs protect retries beyond the provider's short idempotency window.
     existing = client.find_posts(grant.id, marker)
+    # Provider preflight can span multiple pages. Check again before writing.
+    require_mlai_admin(user)
     if len(existing) > 1:
         raise CalendarError("conflict")
     if existing:
@@ -584,7 +615,7 @@ def _create(grant, data):
     return _verify(grant, client, result.get("id"), target, marker, content, media, expected_options)
 
 
-def _change(grant, post_id, data, cancel):
+def _change(user, grant, post_id, data, cancel):
     allowed = {"account_id", "revision"} if cancel else {"account_id", "revision", "scheduled_for"}
     if data.keys() - allowed:
         raise CalendarError()
@@ -595,6 +626,7 @@ def _change(grant, post_id, data, cancel):
             or not constant_time_compare(before["revision"], _text(data.get("revision"), 128))):
         raise CalendarError("conflict")
     target = None if cancel else _when(data.get("scheduled_for"))
+    require_mlai_admin(user)
     # Competing edits of the same revision cannot both pass the preflight.
     # Expire the claim rather than releasing another worker's claim on timeout.
     if not cache.add("socials:edit:" + before["revision"], True, timeout=60):
@@ -629,7 +661,6 @@ def _change(grant, post_id, data, cancel):
 
 def write(user, data, *, post_id=None, cancel=False, selection=None):
     """Authenticate the destination again on every write and verify provider state."""
-    require_mlai_admin(user)
     if not isinstance(data, dict):
         raise CalendarError()
     grant = destinations_for(user).get(_identifier(data.get("account_id")))
@@ -639,9 +670,9 @@ def write(user, data, *, post_id=None, cancel=False, selection=None):
     outcome = "unverified"
     try:
         if post_id is None:
-            result = _create(grant, data)
+            result = _create(user, grant, data)
         else:
-            result = _change(grant, _identifier(post_id), data, cancel)
+            result = _change(user, grant, _identifier(post_id), data, cancel)
         outcome = "confirmed"
         return result
     except ZernioError as exc:
@@ -649,7 +680,7 @@ def write(user, data, *, post_id=None, cancel=False, selection=None):
         code = {"not_found": "conflict", "conflict": "conflict", "invalid": "invalid",
                 "rate_limited": "rate_limited"}.get(exc.code, "unavailable")
         raise CalendarError(code) from None
-    except CalendarError as exc:
+    except (AdminError, CalendarError) as exc:
         outcome = exc.code
         raise
     finally:

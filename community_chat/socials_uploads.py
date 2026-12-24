@@ -4,7 +4,7 @@ import re
 
 from django.core import signing
 
-from .admin_access import AdminError, require_mlai_admin
+from .admin_access import AdminError
 from .socials import CalendarError, _identifier, _sign, _uuid, destinations_for
 from .socials_zernio import MEDIA_CDN, TEMP_MP4, ZernioError
 
@@ -14,7 +14,6 @@ _SALT = "community_chat.socials.upload.v1"
 
 
 def _publisher(user, data):
-    require_mlai_admin(user)
     if not isinstance(data, dict):
         raise CalendarError()
     grant = destinations_for(user).get(_identifier(data.get("account_id")))

@@ -30,6 +30,7 @@ START = socials._instant(WHEN)
                    SOCIALS_ZERNIO_KEYS='{"team":"fake-team","personal":"fake-personal"}')
 class LinkedInReshareTests(SimpleTestCase):
     def setUp(self):
+        self.enterContext(patch("community_chat.socials_personal._check_reserved"))  # No persisted owners here.
         self.user = User(pk=7, is_active=True, is_superuser=True, community_chat_profile_id=UUID(fixtures.SAM))
         self.lookup = self.enterContext(patch.object(User.objects, "filter"))
         self.lookup.return_value.first.return_value = self.user

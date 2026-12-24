@@ -130,8 +130,10 @@ bulk disconnect. Malformed grant identifiers fail without a bulk disconnect. Acc
 
 ## Committee scheduling
 
-An active MLAI admin or committee member needs a verified Chat installation
-and publishing access to at least one destination in the
+Every active MLAI admin or committee member can publish through the shared
+MLAI destinations on a verified Chat installation. Personal accounts are visible
+only to their owner. Use [Add a personal account](socials-calendar.md#connect-personal-accounts)
+in Chat to connect one. Once a destination is available, visit the
 [Socials calendar](https://chat.mlai.au/admin/socials). Open **Connect your AI
 to this calendar** and copy the server URL. No startup is required.
 
@@ -172,7 +174,7 @@ Approval requires `socials:schedule` and a nonempty `socialAccountIds` list
 of those exact opaque choice IDs. They bind the current user, owner, handle,
 platform and provider identity. They differ from the operational account IDs
 returned to the AI. A new destination or a changed identity requires new
-consent. Removing a publisher, withdrawing the role, disabling Socials or
+consent. Withdrawing the last qualifying role, disabling Socials or
 revoking device verification prevents further use. Disconnecting stops future
 requests. Cancel any previously scheduled jobs separately in Chat.
 
