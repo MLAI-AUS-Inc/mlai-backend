@@ -18739,7 +18739,12 @@ def _selection_text_key(value):
     return normalize_topic_feedback_keyword(value)
 
 
-def _article_selection_conflicts(*, submitted, resolved):
+def _article_selection_conflicts(*, submitted, resolved, stored=False):
+    """What the page sent that isn't what its topic says.
+
+    A stored topic is its search words: a research that ends while the page is open can write it a better title, and
+    the press is still for the same topic.
+    """
     conflicts = {}
     for field_name, expected in resolved.items():
         actual = str(submitted.get(field_name) or "").strip()
@@ -18747,6 +18752,9 @@ def _article_selection_conflicts(*, submitted, resolved):
             continue
         if _selection_text_key(actual) != _selection_text_key(expected):
             conflicts[field_name] = {"submitted": actual, "resolved": expected}
+    if stored and _selection_text_key(submitted.get("target_keyword")) == _selection_text_key(resolved["target_keyword"]):
+        for field_name in ("topic", "selected_title", "custom_title"):
+            conflicts.pop(field_name, None)
     return conflicts
 
 
@@ -18935,6 +18943,7 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
                 "target_keyword": resolved_keyword,
                 "source_run_id": resolved_source_run_id,
             },
+            stored=selected_candidate.get("source") == "researched_keyword",
         )
         if selection_conflicts:
             logger.warning(

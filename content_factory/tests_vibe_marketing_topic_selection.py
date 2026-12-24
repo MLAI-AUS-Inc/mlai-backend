@@ -159,6 +159,21 @@ class VibeMarketingTopicSelectionTest(TestCase):
         self.assertIn("target_keyword", conflicts)
         self.assertEqual(conflicts["target_keyword"]["resolved"], "how do ai detectors work")
 
+    def test_a_stored_topic_stays_the_same_topic_when_a_research_writes_its_title(self):
+        seen = {"topic": "Doctor jobs sydney", "selected_title": "Doctor jobs sydney", "custom_title": "",
+                "target_keyword": "doctor jobs sydney", "source_run_id": ""}
+        title = "How doctors find their next job in Sydney"
+        now = {"topic": title, "selected_title": title, "custom_title": title,
+               "target_keyword": "doctor jobs sydney", "source_run_id": ""}
+
+        self.assertEqual(_article_selection_conflicts(submitted=seen, resolved=now, stored=True), {})
+        # The topic of one research keeps the title it was offered with.
+        self.assertEqual(set(_article_selection_conflicts(submitted=seen, resolved=now)), {"topic", "selected_title"})
+        # Another topic under the id of this one is still refused.
+        other = {**seen, "target_keyword": "nurse jobs sydney"}
+        self.assertEqual(set(_article_selection_conflicts(submitted=other, resolved=now, stored=True)),
+                         {"topic", "selected_title", "target_keyword"})
+
 
 class CustomTopicResearchFallbackTest(TestCase):
     """When a user runs custom-idea research and every result falls below the
