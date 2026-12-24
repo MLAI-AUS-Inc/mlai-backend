@@ -132,12 +132,12 @@ def default_start_brief(strategy, *, country, startup_name, preferred_audience_i
 
 def startup_country_and_name(context) -> tuple[str, str]:
     """The startup's market and display name for a default brief, as the first article uses."""
-    from .editorial_first_audience import country_from_location
+    from .editorial_first_audience import market_of
     company = getattr(context, "company", None)
     organization = getattr(context, "organization", None)
     name = (str(getattr(company, "name", "") or "").strip() or str(getattr(organization, "name", "") or "").strip()
             or "this startup")
-    return country_from_location(getattr(company, "location", "")), name
+    return market_of(context), name
 
 
 def has_brief(data) -> bool:

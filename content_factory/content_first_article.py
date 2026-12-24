@@ -41,7 +41,6 @@ OWN_WORDS_MAX = 2000
 EXISTING_POSTS_IN_BRIEF = 5
 FREE_LABEL = "Write my first article · free"
 PAID_LABEL = "Write an article · {price} points"
-DEFAULT_COUNTRY = "AU"
 REQUEST_ID_PREFIX = "first-article:"
 PRESS_LOCK_PREFIX = "first-article-press:"
 PRESS_LOCK_SECONDS = 120
@@ -137,7 +136,6 @@ def profile_facts(company, organization, config) -> dict:
         "targetAudience": _clean(getattr(profile, "target_audience", ""), AUDIENCE_MAX) or None,
         "logoUrl": _https(getattr(company, "avatar_url", None)),
         "authorName": _author_name(config) if config is not None else None,
-        "location": _clean(getattr(company, "location", ""), 255),
     }
 
 
@@ -473,7 +471,7 @@ def card_payload(context, user, config=None, *, include_profile_intake=False) ->
     config = config if config is not None else (cohorts._config_for(organization) or cohorts._EmptyConfig)
     facts = profile_facts(company, organization, config)
     audience = audience_for(organization, config, facts)
-    from .editorial_first_audience import country_from_location
+    from .editorial_first_audience import market_of
     topics = topics_for(organization=organization, config=config, facts=facts, audience=audience)
     entitlement = entitlement_state(organization, user, config=config)
     first_article = first_article_capability(entitlement)
@@ -493,7 +491,7 @@ def card_payload(context, user, config=None, *, include_profile_intake=False) ->
         "topic": _public_topic(topics[0]) if topics else None,
         "alternatives": [_public_topic(topic) for topic in topics[1:TOPIC_COUNT]],
         "audience": audience,
-        "callToAction": approved_card_action(organization, config, audience, country_from_location(facts["location"])),
+        "callToAction": approved_card_action(organization, config, audience, market_of(context)),
         "label": FREE_LABEL if free else PAID_LABEL.format(price=price),
         "free": free,
         "pricePoints": 0 if free else price,
@@ -902,9 +900,8 @@ def _prepare(context, press, config, *, audience_override=None) -> dict:
     expected = press.get("expectedCostPoints")
     if isinstance(expected, bool) or not isinstance(expected, int):
         expected = None
-    from .editorial_first_audience import country_from_location
-    country = country_from_location(getattr(company, "location", "")) or DEFAULT_COUNTRY
-    return {"topic": topic, "audience": audience, "expected": expected, "country": country}
+    from .editorial_first_audience import market_of
+    return {"topic": topic, "audience": audience, "expected": expected, "country": market_of(context)}
 
 
 def _approve(context, user, config, prepared) -> dict:

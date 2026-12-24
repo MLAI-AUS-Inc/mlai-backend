@@ -72,6 +72,7 @@ _PLACE_TERMS = {
     "IN": ("bengaluru", "bangalore", "mumbai", "delhi"),
     "IE": ("dublin",),
 }
+_WEBSITE_ENDINGS = {"au": "AU", "nz": "NZ", "uk": "GB", "us": "US", "ca": "CA", "sg": "SG", "in": "IN", "ie": "IE"}
 _WHOLE_LOCATION = {
     "au": "AU", "sa": "AU", "wa": "AU", "nt": "AU", "act": "AU", "nz": "NZ", "uk": "GB", "gb": "GB",
     "us": "US", "ca": "CA", "sg": "SG", "in": "IN", "ie": "IE",
@@ -86,8 +87,8 @@ def _longest_first(table):
 _LOCATION_TIERS = tuple(_longest_first(table) for table in (_REGION_TERMS, _ABBREVIATION_TERMS, _PLACE_TERMS))
 
 
-def country_from_location(location) -> str:
-    """Two upper-case letters for the startup's market, defaulting to AU."""
+def country_from_location(location, default=DEFAULT_COUNTRY) -> str:
+    """Two upper-case letters for the startup's market, or the default when the words name no place we know."""
     words = re.sub(r"[^a-z]+", " ", str(location or "").casefold()).strip()
     if words in _WHOLE_LOCATION:
         return _WHOLE_LOCATION[words]
@@ -96,7 +97,15 @@ def country_from_location(location) -> str:
         for term, code in tier:
             if f" {term} " in text:
                 return code
-    return DEFAULT_COUNTRY
+    return default
+
+
+def market_of(context) -> str:
+    """Where a startup's readers are until its founder says otherwise: where the startup says it is, else the country in
+    the ending of its website's address, else Australia."""
+    ending = str(getattr(getattr(context, "organization", None), "domain", "") or "").casefold().rpartition(".")[2]
+    return country_from_location(getattr(getattr(context, "company", None), "location", ""),
+                                 default=_WEBSITE_ENDINGS.get(ending, DEFAULT_COUNTRY))
 
 
 def _reader_task(description: str) -> str:
@@ -222,7 +231,7 @@ def first_audience_response(context, owner_user_id, data, *, command_key=None, c
         return Response({"error": message}, status=400)
     description, name, expected_version = parsed
     organization = context.organization
-    country = country_from_location(getattr(context.company, "location", ""))
+    country = market_of(context)
     startup_name = _startup_name(context)
     strategy = _strategy(organization)
     try:
@@ -306,7 +315,7 @@ def _keyed_first_audience_response(context, owner_user_id, data, *, command_key=
                     raise CatalogCommandConflict("The audience from this request changed. Review the current catalogue.")
                 catalog = {**current, OFFER_PAGE_CHECKS_KEY: offer_page_check_payload(strategy)}
                 return Response(_payload(strategy, audience,
-                    country=country_from_location(getattr(context.company, "location", "")),
+                    country=market_of(context),
                     startup_name=_startup_name(context), catalog=catalog),
                     headers={"Idempotent-Replayed": "true",
                         "X-Catalog-Command-Revision": str(command.previous["catalog_version"])})
