@@ -57,10 +57,9 @@ def admin_sections(request) -> list[str]:
 
     sections = ["crm"] if crm_enabled() else []
     if settings.SOCIALS_ENABLED:
-        from .socials import destinations_for
-
-        if destinations_for(request.user):
-            sections.append("socials")
+        # The verified admin gate precedes section discovery. Empty calendars
+        # must still be reachable for first-time personal account setup.
+        sections.append("socials")
     if settings.SHOP_ADMIN_ENABLED:
         sections.append("shop")
     if actor_allowed(request.user):

@@ -697,10 +697,11 @@ COMMUNITY_CHAT_MEMBER_PROGRESS_LOCATION_ACCOUNT_IDS = {
     for value in os.getenv('COMMUNITY_CHAT_MEMBER_PROGRESS_LOCATION_ACCOUNT_IDS', '').split(',')
     if value.strip().isdecimal()
 }
-# Pilot is closed unless both the switch and explicit destination grants are set.
+# Current MLAI appointments govern shared publishing. Private enrolment uses a separate provider key.
 SOCIALS_ENABLED = _env_is_true("SOCIALS_ENABLED", False)
 SOCIALS_ACCOUNTS = os.getenv("SOCIALS_ACCOUNTS", "[]")
 SOCIALS_ZERNIO_KEYS = os.getenv("SOCIALS_ZERNIO_KEYS", "{}")
+SOCIALS_PERSONAL_ZERNIO_KEY = os.getenv("SOCIALS_PERSONAL_ZERNIO_KEY", "")
 
 # Badge engine (community_chat/volunteer/badges). Every switch is off by default.
 # DAILY runs the daily job and digest; AUTO_GRANT writes grants (off means the

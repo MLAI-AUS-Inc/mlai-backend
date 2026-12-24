@@ -1,6 +1,6 @@
 # Socials calendar
 
-**Admin → Socials calendar** shows new LinkedIn, Instagram, Facebook Page, TikTok and X jobs created in MLAI Chat or through the [committee MCP tools](mlai-mcp.md#committee-scheduling).
+**Admin → Socials calendar** shows new LinkedIn, Instagram, Facebook Page, TikTok, X and YouTube jobs created in MLAI Chat or through the [committee MCP tools](mlai-mcp.md#committee-scheduling).
 Publishers can expand **Connect your AI to this calendar** for the dedicated
 MLAI Socials OAuth URL. The calendar response includes `socials_mcp_url` only
 when MCP is available and at least one returned account allows scheduling.
@@ -10,7 +10,7 @@ the calendar if that connection is later revoked.
 Zernio holds the only delivery queue. A move in Chat updates the same Zernio job.
 Moving that job in Zernio changes the time shown on the next Chat refresh.
 Desktop refreshes on focus, once a minute while active and on manual refresh.
-Standard scheduling needs no worker or database migration. A LinkedIn Page
+Standard scheduling needs no new worker. A LinkedIn Page
 reshare of a future original requires a [one-shot follow-up](socials-reshare.md)
 after publication. A calendar entry alone does not arrange this follow-up.
 
@@ -18,9 +18,37 @@ The native schedulers are separate. Jobs created there or
 directly in Zernio are outside this calendar. A confirmed schedule means the job
 was read back from Zernio and was still editable. Delivery can still fail later.
 
+## Committee access
+
+Use **Admin → Users and teams** to grant or withdraw an MLAI admin or committee
+role. The calendar appears on the next admin access refresh when Socials is
+enabled, including before the first connection. The server rechecks the active
+appointment on each request and on each MCP tool call. A verified Chat
+installation is required. As elsewhere in MLAI Admin, an active superuser has
+independent access. Partner, portfolio lead, Slack-only and relay moderator roles
+do not qualify. Remove every qualifying appointment when someone leaves.
+
+| Person | MLAI accounts | Own personal accounts | Another member's personal accounts |
+| --- | --- | --- | --- |
+| Active MLAI admin or committee member | Read, schedule, move and cancel | Connect, read, schedule, move and cancel | Hidden and denied |
+| Former member without another qualifying role | Denied | Denied | Denied |
+
+Imported read-only posts and scheduler restrictions still apply. Ownership
+is checked for media uploads and reuse, editing and AI consent as well as
+creation. Personal schedules appear in the owner's **Personal** filter.
+An AI can only read and schedule for the exact destinations chosen at consent.
+No AI connection can enrol a new account.
+
+When a role ends, review the Zernio queue and dashboard independently.
+**Revocation blocks future access through Chat and MCP.** It leaves queued
+jobs, provider logins, an already opened OAuth flow and billing in place.
+Cancel unwanted jobs before disconnecting anything. A returning member again
+sees their own verified identities. They can revoke individual AI connections
+in [Connections](https://chat.mlai.au/connections/mcp).
+
 ## Configure the MLAI accounts
 
-1. Leave `SOCIALS_ENABLED` off while preparing the pilot. An authorised operator
+1. For a new installation leave `SOCIALS_ENABLED` off during setup. An authorised operator
    connects the [LinkedIn Page](https://docs.zernio.com/platforms/linkedin) and
    [professional Instagram account](https://docs.zernio.com/platforms/instagram)
    (Business or Creator) through Zernio's [posting-only flow](https://docs.zernio.com/guides/connecting-accounts#scopes).
@@ -36,7 +64,7 @@ was read back from Zernio and was still editable. Delivery can still fail later.
    has `kind: organization` and `isDefault: true`. Copy the full `urn` only for
    MLAI LinkedIn. Changing the default can change the account's platform ID.
 3. Set `SOCIALS_ZERNIO_KEYS` in the backend secret store. Both production web slots read
-   the owner-only `/etc/mlai/socials/runtime.env`. Store all three Socials settings
+   the owner-only `/etc/mlai/socials/runtime.env`. Store the Socials settings
    there so only the web slots receive the key. Its value is a JSON
    object mapping each Zernio profile ID to a key scoped to that profile.
    Use `scope: profiles`, `permission: read-write`, `canCreateProfiles: false`
@@ -45,7 +73,7 @@ was read back from Zernio and was still editable. Delivery can still fail later.
    that option disabled. Treat the key as capable of creating profiles.
    Never put keys,
    OAuth tokens or raw provider responses in Chat, client settings, logs or tickets.
-4. Set `SOCIALS_ACCOUNTS` to a JSON array of up to eight unique account grants.
+4. Set `SOCIALS_ACCOUNTS` to a JSON array of up to 32 unique destinations.
    The following two entries use fictional identifiers. Replace every identifier
    and verify the labels against the actual publishing identities.
 
@@ -59,9 +87,7 @@ was read back from Zernio and was still editable. Delivery can still fail later.
     "username": "mlai_demo",
     "organization_urn": "urn:li:organization:123456",
     "label": "MLAI LinkedIn Page",
-    "owner": "mlai",
-    "viewers": [],
-    "publishers": ["00000000-0000-4000-8000-000000000001"]
+    "owner": "mlai"
   },
   {
     "id": "ig_demo",
@@ -70,27 +96,64 @@ was read back from Zernio and was still editable. Delivery can still fail later.
     "platform_user_id": "ig_actor_demo",
     "username": "mlai_demo",
     "label": "MLAI Instagram",
-    "owner": "mlai",
-    "viewers": [],
-    "publishers": ["00000000-0000-4000-8000-000000000001"]
+    "owner": "mlai"
   }
 ]
 ```
 
-Use each person's `community_chat_profile_id` UUID in `viewers` (read only) or
-`publishers` (read, schedule, move and cancel). Each person also needs an active
-MLAI admin or committee appointment or superuser access and their own verified,
-unrevoked Chat installation. A Chat moderator role alone grants no access.
-For any later personal grant, use the owner's profile UUID as `owner`, grant
-access explicitly to that UUID alone and omit `organization_urn`. Isolate each
-owner in a private Zernio profile with a separate key and restrict dashboard
-membership independently of Chat. Verify personal LinkedIn defaults to the member.
+Every configured `owner: "mlai"` destination is shared with the live roster,
+including anyone previously listed only as a viewer. Legacy `viewers` and
+`publishers` no longer control access. Audit the configured owners before
+rollout. Keep existing personal grants with the owner's exact
+`community_chat_profile_id` UUID as `owner`, the dedicated profile and key,
+and no organisation URN. If legacy lists remain on a personal entry they may
+contain only its owner. Do not relabel personal accounts as MLAI. Keep existing
+provider IDs, relay URL and signing secret stable to preserve queued jobs.
 
-Enable `SOCIALS_ENABLED=true` only for the approved pilot environment. All workers
-serving this API need the same [settings](../mlai/settings.py) and shared cache for edit conflicts.
-Check that `GET /api/v1/community-chat/admin/access/` includes `socials` for the
-intended operator only. The flag defaults off, the account list defaults to `[]`
-and the key map to `{}`. Invalid grants or missing keys can hide the entire section.
+Apply the reviewed `community_chat.0030_personal_social_accounts` migration
+before serving this version. It creates two empty tables, with no backfill
+or scheduled post changes. The ownership check uses these tables even with
+personal sign-in disabled. Enable `SOCIALS_ENABLED=true` on both API slots.
+Malformed grants or conflicting identities fail closed. An empty, valid
+configuration returns a calendar with no posts.
+
+## Connect personal accounts
+
+1. Provision a separate restricted [Zernio key for profile creation](https://docs.zernio.com/v2/profiles/create-profile)
+   with Accounts and Publishing read/write permissions and `canCreateProfiles`
+   enabled. Isolate this credential from the existing team and personal profiles.
+   Use a dedicated workspace or private seed profile. Restrict provider dashboard
+   membership separately. A Zernio workspace administrator may have direct access.
+   Review [account and X costs](https://zernio.com/pricing/) with the committee.
+2. Store the key only as `SOCIALS_PERSONAL_ZERNIO_KEY` in the owner-only Socials
+   environment on both web slots. A missing key or one shared with a static
+   destination disables new sign-ins and hides self-service accounts. Keep
+   it stable or rotate to another key with access to the same private profiles.
+3. In **Admin → Socials calendar → Add a personal account**, choose a network
+   and confirm ownership and approval for charges. Follow the private Zernio
+   link. Use a LinkedIn member profile, a professional Instagram account, X,
+   TikTok or a YouTube channel. Facebook personal publishing is unavailable.
+   Add one personal account per network. Never forward the login link.
+4. Return and choose **Check connection**. The pending action survives a reload.
+   The [hosted connection](https://docs.zernio.com/v2/connections/create-connection)
+   requests posting access. Chat checks the connection, profile, account, granted
+   capability and platform identity before saving the verified destination.
+   A failed or expired sign-in can be restarted. If a profile contains an
+   unexpected account, contact the workspace operator to reconcile it in Zernio
+   before trying again. Do not start another paid login to fix an uncertain result.
+5. Check the private account label and **Personal** filter. Reconnect an AI and
+   select the new account explicitly to use it there. A changed identity or
+   LinkedIn default blocks publishing. Verify any change at the provider before
+   updating a binding. The app never accepts an owner, profile ID or OAuth token
+   from the client.
+
+Before rollout, test with two verified members and one unprivileged account.
+Check shared visibility, separate private accounts and the empty calendar.
+Withdraw one appointment with the editor open and verify denial on refresh,
+upload, scheduling and a previously authorised MCP connection. Grant a new
+member access and check that shared accounts appear without editing settings.
+Use only approved test identities for any live OAuth checks. A successful
+login may incur charges before the final Chat check.
 
 ## Limit access at connection time
 
@@ -117,12 +180,9 @@ Keep the account setup key out of Chat and revoke temporary keys after testing.
 
 ## AI clients
 
-Release the Chat account picker and backend capability together. Existing
-publisher entries in `SOCIALS_ACCOUNTS` work without a migration or a second
-queue. To enrol another committee publisher, add their Chat profile UUID only
-to the shared destinations they may use. They must then choose those accounts
-when connecting their AI. A viewer cannot approve publishing. Personal accounts
-remain owner-only. The MCP shares the verified admin gate, account throttle,
+Use the live roster for shared accounts and the signed-in owner for personal
+accounts. Members choose a subset when connecting their AI. New destinations
+do not extend an existing consent. The MCP shares the verified admin gate, account throttle,
 provider identity checks, write audit and readback. It exposes calendar reads
 and new scheduled posts only. See the [setup and example](mlai-mcp.md#committee-scheduling).
 
@@ -136,7 +196,9 @@ an older deployment cannot silently drop fields and create a text-only job.
 
 | Method and relative path | Request | Successful response |
 | --- | --- | --- |
-| `GET ?start=YYYY-MM-DD&end=YYYY-MM-DD&include_x=1&include_youtube=1` | 1–42 Melbourne calendar days, start inclusive and end exclusive | `accounts`, `posts`, `checked_at` |
+| `GET ?start=YYYY-MM-DD&end=YYYY-MM-DD&include_x=1&include_youtube=1` | 1–42 Melbourne calendar days, start inclusive and end exclusive | `accounts`, `posts`, `checked_at` and optional `personal_connections` with network and available or pending status |
+| `POST personal/connect/` | `platform`, `confirm_cost: true` | Private, short-lived `auth_url` for this member only |
+| `POST personal/complete/` | `platform` | `status` of `pending`, `expired` or `connected` |
 | `POST` at the base path | `account_id`, `request_id` (UUID), `content`, `scheduled_for`, optional `image_url` for X, LinkedIn and Facebook, required for Instagram and TikTok | `confirmed: true` and `post` |
 | `POST posts/` | Same identity, time and request fields. Add one of `video_url`, `image_url` or `reshare_url` and the applicable network fields below | `confirmed: true` and `post` |
 | `POST uploads/` | `account_id`, `request_id` (UUID) and `size_bytes` from 1 through 524288000 | `upload_url` and `upload_token` |
@@ -159,8 +221,7 @@ profiles and keys. Do not change the team's default to the member.
 
 YouTube is opt-in for clients that send `include_youtube=1`. Connect the
 MLAI channel with posting access on the shared profile. Pin its channel ID
-in `platform_user_id` and its exact provider username. Personal YouTube
-destinations are disabled. Send `video_url` with an MP4, a single-line
+in `platform_user_id` and its exact provider username. Use self-service for personal channels. Send `video_url` with an MP4, a single-line
 `youtube_title` (1–100 characters) and a description in `content`.
 Videos are public and marked as general audience. YouTube classifies
 square or vertical videos up to three minutes long as Shorts.
@@ -210,15 +271,16 @@ X uses the Zernio platform value `twitter`. Clients must request `include_x=1`
 to see X accounts and posts. Older clients retain their existing networks.
 Use a separate posting-only connection for each handle. Pin its exact username,
 profile and platform user ID. Use a dedicated restricted key and profile for a
-personal handle and verify who administers the Zernio workspace. Leave paid
+legacy personal handle and verify who administers the Zernio workspace. Leave paid
 analytics and inbox polling off. Check prepaid balance before real delivery.
 Chat accepts one post up to 280 characters and an optional JPEG or MP4.
 Use @username in the caption for a mention. Scheduled X posts do not trigger
 a top-up when the prepaid balance is zero. X also applies
 its own weighted character limit. Threads and articles are outside this pilot.
 
-Facebook and TikTok accept only `owner=mlai` in this pilot. Use the Instagram
-grant format with the correct platform, account identifiers and publisher list.
+Static Facebook and TikTok entries require `owner=mlai`. Use the Instagram
+grant format with the correct platform and account identifiers. Personal TikTok
+uses the hosted connection above.
 For Facebook store the full `platformUserId`, including any member prefix.
 The numeric suffix after `:page:` must match the default Page destination. The publisher pins `pageId` on every new job.
 Personal Facebook profiles cannot auto-publish. Facebook accepts the same

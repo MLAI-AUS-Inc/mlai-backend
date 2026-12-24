@@ -23,6 +23,7 @@ PUT = ("https://late-media.613d73a46130ed0083c059a837d6511b.r2.cloudflarestorage
                    SOCIALS_ZERNIO_KEYS='{"team":"fake-team","personal":"fake-personal"}')
 class UploadTests(SimpleTestCase):
     def setUp(self):
+        self.enterContext(patch("community_chat.socials_personal._check_reserved"))  # No persisted owners here.
         self.provider = MockProvider()
         self.receipt = {"id": "upload-id", "url": URL, "status": "completed"}
         self.presign = {"id": "upload-id", "url": URL, "uploadUrl": PUT, "expiresIn": 3600}
@@ -67,7 +68,8 @@ class UploadTests(SimpleTestCase):
         self.assertEqual(self.upload(body, complete=True), {"video_url": URL})
 
     def test_not_a_publisher_or_not_verified(self):
-        self.upload(self.start, user=VIEWER, status=403)
+        with patch("community_chat.admin_access.is_mlai_admin_user", return_value=False):
+            self.upload(self.start, user=VIEWER, status=403)
         self.upload(dict(self.start, account_id="private"), user=EDITOR, status=403)
         self.device.return_value = False
         self.upload(self.start, status=403)

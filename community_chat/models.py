@@ -21,6 +21,7 @@ from .onboarding_models import (  # noqa: F401 -- Django model discovery
     CommunityMemberReviewRule,
 )
 
+from .socials_models import PersonalSocialAccount, PersonalSocialProfile  # noqa: F401 -- model discovery
 from .wrapped_models import WrappedCleanup, WrappedEvent, WrappedRequest  # noqa: F401 -- Django model discovery
 
 from .volunteer.badges.public_room_scope import BadgePublicRoomScope  # noqa: F401 -- model discovery

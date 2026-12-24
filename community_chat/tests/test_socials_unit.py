@@ -137,6 +137,7 @@ class MockProvider:
                    SOCIALS_ZERNIO_KEYS='{"team":"fake-team","personal":"fake-personal"}')
 class SocialCalendarTests(SimpleTestCase):
     def setUp(self):
+        self.enterContext(patch("community_chat.socials_personal._check_reserved"))  # No persisted owners here.
         cache.clear()
         self.provider = MockProvider()
         self.enterContext(patch.object(requests.adapters.HTTPAdapter, "send", side_effect=self.provider.send))
@@ -180,7 +181,7 @@ class SocialCalendarTests(SimpleTestCase):
         with self.settings(MLAI_MCP_ENABLED=False):
             self.assertNotIn("socials_mcp_url", self.call())
         self.user = VIEWER
-        self.assertNotIn("socials_mcp_url", self.call())
+        self.assertIn("socials_mcp_url", self.call())
 
     def test_both_directions_move_then_cancel_preserves_ids_for_both_networks(self):
         for account in ("li", "ig"):
@@ -359,7 +360,8 @@ class SocialCalendarTests(SimpleTestCase):
             posts = self.call(window=window)["posts"]
             self.assertEqual(len(posts), 8)
             self.user = EDITOR
-            self.assertEqual([p["account_id"] for p in self.call(window=window)["posts"]], ["li"])
+            self.assertCountEqual([p["account_id"] for p in self.call(window=window)["posts"]],
+                                  ["li", "ig", "fb", "tt", "x"])
             self.cancel(posts[-1], expect=403)
             self.user = SAM
             for post in posts:
@@ -507,20 +509,23 @@ class SocialCalendarTests(SimpleTestCase):
         self.call(self.payload, expect=403)
         self.assertFalse(self.provider.writes)
 
-    def test_private_and_view_only_access_and_unrelated_jobs(self):
+    def test_all_current_members_share_jobs_but_never_private_or_unrelated_jobs(self):
         private = self.call({**self.payload, "account_id": "private", "image_url": JPEG})["post"]
         self.user = EDITOR
-        self.assertEqual([a["id"] for a in self.call()["accounts"]], ["li"])
+        self.assertEqual([a["id"] for a in self.call()["accounts"]], ["li", "ig"])
         self.move(private, expect=403)
         shared = self.call(self.payload)["post"]
         self.provider.posts["outside"] = dict(self.provider.posts[shared["id"]], id="outside", externalId=None)
         self.user = VIEWER
         rows = self.call()["posts"]
         self.assertEqual(len(rows), 1)
-        self.assertFalse(rows[0]["can_edit"])
-        self.cancel(shared, expect=403)
+        self.assertTrue(rows[0]["can_edit"])
         self.user = str(uuid4())
-        self.call(expect=403)
+        self.assertEqual(self.call()["posts"], rows)
+        self.cancel(shared)
+        self.call(dict(self.payload, account_id="private", image_url=JPEG), expect=403)
+        self.cancel(private, expect=403)
+        self.assertEqual(self.call()["posts"], [])
 
     def test_foreign_post_cannot_be_changed_even_with_valid_revision(self):
         post = self.call(self.payload)["post"]
