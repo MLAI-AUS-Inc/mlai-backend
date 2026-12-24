@@ -147,8 +147,7 @@ class OneFieldCreateTests(_Base, TestCase):
                          "Bookkeeping for tradies")
         self.assertEqual(response.data["founderJourney"]["cohort"], "new_journey")
         # It never gets an autofill run, so its keywords are seeded at create.
-        self.assertTrue(company.organization.seed_keywords)
-        self.assertIn("ledger mates", company.organization.seed_keywords)
+        self.assertIn("bookkeeping for tradies", company.organization.seed_keywords)
 
     def test_without_the_no_website_flag_a_name_only_create_is_todays(self):
         with override_settings(MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED=False):

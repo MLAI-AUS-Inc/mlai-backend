@@ -8,11 +8,12 @@ what somebody does ("book a physio"). "Helps tradies get paid" is about what
 tradies do, so its title is "How tradies can get paid".
 
 :func:`phrase` finds one of the first two, :func:`helped` finds who does what in
-the second, :func:`audience` finds whom the startup is for, and :func:`readers`
-finds that in a list of them with notes. They read
-only the words that are there. When a description fits neither,
-they say so, and the caller falls back to words that are always right: a title
-that is wrong English costs a founder's trust, a plain one doesn't.
+the second, :func:`searches` finds what people type who look for either,
+:func:`audience` finds whom the startup is for, and :func:`readers` finds that
+in a list of them with notes. They read only the words that are there. When a
+description fits neither, they say so, and the caller falls back to words that
+are always right: a title that is wrong English costs a founder's trust, a
+plain one doesn't.
 """
 from __future__ import annotations
 
@@ -91,6 +92,9 @@ _LONG_NAMED = "AEFHILMNORSX"                          # "an SEO tool": how the f
 _SHARED = _ONE | frozenset(
     "businesses classes companies courses equipment industries lessons organisations organizations owners products "
     "professionals sectors services software teams workers".split())
+_BROAD = frozenset(
+    "advice care coaching consulting content data events experiences goods hardware help information marketing "
+    "materials meals resources retail sales solutions support supplies things training treatment".split())
 # First words that keep their capital: "A beginner's guide to Sydney kayak tours", "… to Uber for dogs".
 _NAMES = frozenset(
     "aboriginal adelaide africa african airbnb amazon america american asian astro australia australian ballarat bendigo "
@@ -136,6 +140,9 @@ _PRAISE = (r"(?:(?:multi-)?award-winning|trusted|(?:australian|aussie|director|f
            r"privately|proudly|veteran)[- ](?:founded|led|managed|operated|owned|run)"
            rf"(?:\s+(?:and|&)\s+(?:managed|operated|run))?|(?:{'|'.join(sorted(_NAMES))})-based)")
 _PRAISES = re.compile(rf"^(?:(?P<article>an?|the)\s+)?{_PRAISE}(?:(?:,|,?\s+(?:and|&))?\s+{_PRAISE})*,?\s+(?P<rest>.+)$", re.IGNORECASE)
+_WITH_WHAT = re.compile(
+    rf"^(?:{'|'.join(sorted(_ENABLES))})\s+(?:\S+\s+){{1,4}}?with\s+(?P<what>(?:\S+\s+){{0,2}}\S+)$", re.IGNORECASE)      # "help teams with tax returns"
+_FOR_THEM = re.compile(rf"^(?:{'|'.join(sorted(_ENABLES))}|look after)\s+", re.IGNORECASE)
 _MADE = frozenset("backed based born built created designed developed founded inspired led loved made owned powered trusted used".split())
 _AND = re.compile(r"(,?\s+(?:and|or|&)\s+|[,;]\s+)", re.IGNORECASE)
 # The words of the form that overviews of startups are written on, and a name in a list there: "- **Locum doctors:** …".
@@ -151,7 +158,7 @@ _ANNOUNCES = re.compile(
     r"\b(?:such as|like|including|includes?|are|for|readers|customers|clients|users|audiences?|people|personas?|segments?|"
     r"groups?|markets?)\s*(?::\s*|\n\s*)$", re.IGNORECASE)
 _NAME_ENDS = re.compile(r"[:.;(]|\s[–—-]\s|,?\s(?:who|that|which|where|because)\s", re.IGNORECASE)
-_NAMES_MAX, _NAME_WORDS_MAX = 4, 8
+_NAMES_MAX, _NAME_WORDS_MAX, _SEARCH_WORDS_MAX = 4, 8, 6
 
 
 def _base(word) -> str:
@@ -422,6 +429,46 @@ def phrase(text, name=""):
             and words[0][-1:] != "," and after and after not in _LINKS and after not in _CLAUSES:
         return None                                    # Perhaps a verb we don't know: "Grooms dogs at your home".
     return _thing(words)
+
+
+def searches(text, name="") -> list[str]:
+    """What people type who look for this: ``["corporate tax", "accounting", "advisory"]``, ``["get paid faster"]``.
+
+    A research begins with these words, so they are the thing itself or what the readers do. What it is good for, whom
+    it is for and what the startup says about itself bring back other people's topics ("small Australian").
+    """
+    kind, says = phrase(text, name) or ("", "")
+    if kind == "action":
+        does, with_what = helped(says), _WITH_WHAT.match(says)
+        says = does[1] if does else with_what["what"] if with_what else _FOR_THEM.sub("", says)
+    words, points = says.split(), [[]]
+    for index, word in enumerate(words):
+        plain, after = _bare(word), _bare(words[index + 1]) if index + 1 < len(words) else ""
+        joins = kind == "noun" and plain in ("and", "or", "&", "")
+        goes_on = joins or kind == "action" and (points[-1] == ["care"] or plain == "to" and after in _THEY_DO_TOO | _DO)
+        if plain in _CLAUSES or plain in _LINKS | {"how", "if", "what", "whether"} and not goes_on:
+            break
+        if plain and not joins and plain not in _WHOSE:
+            points[-1].append(plain)
+        if joins or word[-1:] in ",;":
+            if kind == "action":
+                break
+            points.append([])
+    points = [point for point in points if point]
+    if len(points) > 1 and len(points[0]) == 1 < len(points[-1]):
+        points = [point for point in points if len(point) > 1]                 # "simple, friendly and affordable bookkeeping"
+    found = [" ".join(point) for point in points if len(point) > 1 or kind == "noun" and not _broad(point[0])]
+    if kind == "noun":
+        found += [" ".join(point[-2:]) for point in points if len(point) > 2]  # "comprehensive GP care": the thing is at the end
+        whole = re.sub(r"^(?:an?|the)\s+", "", says, flags=re.IGNORECASE).lower()
+        if len(points) == 1 and "," not in whole and not set(whole.split()) & set(_CLAUSES):
+            found.append(whole)                                                # "accounting for tradies"
+    return [each for each in dict.fromkeys(found) if len(each.split()) <= _SEARCH_WORDS_MAX]
+
+
+def _broad(word) -> bool:
+    """A word that everybody uses for something else: "tools", "software", "support"."""
+    return word in _SHARED | _MADE | _BROAD or _base(word) in _ONE
 
 
 def _served(text) -> str:

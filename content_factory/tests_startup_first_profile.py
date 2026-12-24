@@ -480,7 +480,7 @@ class ConnectedStartupTests(_Base, TestCase):
             "requestedTopicCount": 4, "expectedCostPoints": 0, "clientRequestId": f"first-profile-topics:{self.company.pk}"})
         self.assertEqual(self.state()["topicBatchRunId"], "topics-1")
         self.org.refresh_from_db()
-        self.assertIn("native garden", self.org.seed_keywords)               # Something to look for.
+        self.assertEqual(self.org.seed_keywords[0], "native garden design")  # Something to look for.
         self.assertEqual(self.tick()[1].call_count, 0)
 
     def test_a_refused_start_is_not_tried_every_minute(self):
@@ -569,10 +569,13 @@ class PureHelperTests(TestCase):
         self.assertIsNone(first_profile.site_profile_from_autofill({}))
 
     def test_fallback_seed_keywords(self):
-        seeds = first_profile.fallback_seed_keywords(name="Ledger Mates", description="Bookkeeping for tradies")
-        self.assertEqual(seeds[0], "ledger mates")
-        self.assertIn("bookkeeping tradies", seeds)
-        self.assertEqual(first_profile.fallback_seed_keywords(domain="banksia.studio"), ["banksia"])
+        seeds = first_profile.fallback_seed_keywords
+        self.assertEqual(seeds(name="Ledger Mates", description="Bookkeeping for tradies", audience="Tradies"),
+                         ["bookkeeping", "bookkeeping for tradies"])
+        self.assertEqual(seeds(name="Ledger Mates", description="We are passionate about books", audience="Tradies"),
+                         ["passionate about", "about books", "tradies"])                  # Two by two, as before.
+        self.assertEqual(seeds(name="Ledger Mates"), ["ledger mates"])
+        self.assertEqual(seeds(domain="banksia.studio"), ["banksia"])
 
     def test_homepage_meta_gives_up_after_the_budget(self):
         import time

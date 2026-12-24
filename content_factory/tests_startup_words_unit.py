@@ -178,6 +178,34 @@ class HelpedTests(SimpleTestCase):
                 self.assertIsNone(words.helped(text))
 
 
+class SearchesTests(SimpleTestCase):
+    def test_what_people_type_who_look_for_it(self):
+        for text, found in {
+            "Native garden design for Melbourne homes": ["native garden design", "garden design", "native garden design for melbourne homes"],
+            "Melbourne-based, principal-led corporate tax, accounting and advisory for owner-managed companies":
+                ["corporate tax", "accounting", "advisory"],
+            "Comprehensive GP care for Back, Neck and Joint Pain, sports injuries and chronic conditions": ["comprehensive gp care", "gp care"],
+            "An independent locum marketplace that connects doctors with hospitals": ["independent locum marketplace", "locum marketplace"],
+            "Simple, friendly and affordable bookkeeping for cafes": ["affordable bookkeeping"],
+            "Tax, bookkeeping and payroll": ["tax", "bookkeeping", "payroll"],
+            "We look after Gatsby websites for small Australian businesses": ["gatsby websites"],
+            "Helps tradies get paid faster": ["get paid faster"],
+            "Helps Australian students put their portfolio online with Jekyll": ["put portfolio online"],
+            "Helps students ace exams, get into medicine and stay calm": ["students ace exams"],
+            "Teaches adults to swim": ["learn to swim"],
+            "Helping small businesses with their tax returns": ["tax returns"],
+            "We care for older people in their own homes": ["care for older people"],
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(words.searches(text, "Acme"), found)
+
+    def test_nothing_where_it_would_bring_back_other_peoples_topics(self):
+        for text in ("", "Acme", "Helps startups grow", "We are passionate about coffee", "Tools and a marketplace for makers",
+                     "Software that helps tradies get paid", "Trusted by 500 clinics"):
+            with self.subTest(text=text):
+                self.assertEqual(words.searches(text, "Acme"), [])
+
+
 class AudienceTests(SimpleTestCase):
     def test_whom_the_description_names(self):
         for text, whom in {

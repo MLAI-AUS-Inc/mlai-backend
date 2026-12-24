@@ -428,15 +428,21 @@ def _seed_list(value) -> list[str]:
 
 
 def fallback_seed_keywords(*, name="", description="", audience="", domain="") -> list[str]:
-    """Deterministic seed keywords when research gave none, so every new org has some."""
+    """Deterministic seed keywords when research gave none, so every new org has some.
+
+    What people type who look for its offer. Where its description doesn't tell that, its words two by two. Its name
+    only where there is nothing else: nobody searches for a company they don't know yet.
+    """
+    from .startup_words import searches
     seeds = []
 
     def add(value):
         value = _clean(value, 80).lower()
         if value and value not in seeds:
             seeds.append(value)
-    add(name)
-    for text in (description, audience):
+    for each in searches(description, name):
+        add(each)
+    for text in () if seeds else (description, audience):
         words = [word for word in re.findall(r"[a-z0-9][a-z0-9'&-]*", str(text or "").lower())
                  if word not in _STOPWORDS and len(word) > 2]
         for first, second in zip(words, words[1:]):
@@ -446,7 +452,7 @@ def fallback_seed_keywords(*, name="", description="", audience="", domain="") -
         if len(words) == 1:
             add(words[0])
     if not seeds:
-        add(derive_company_name(domain))
+        add(name or derive_company_name(domain))
     return seeds[:8]
 
 
