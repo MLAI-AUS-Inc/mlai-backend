@@ -322,3 +322,7 @@ class Website:
         """Where a visitor finds it."""
         page = next(iter(row.made.get("addresses") or ()), "") or row.kind == WebsiteChange.SETUP and str(self.facts.get("articles_at") or "")
         return str(row.landed.get("address") or "") or (f"{self.site.rstrip('/')}/{page.lstrip('/')}" if self.site and page else "")
+
+    def to_open(self, row: WebsiteChange) -> str:
+        """The same for a button, so that nobody gets an older copy."""
+        return shown.to_open(self.address(row), row, self.rows)

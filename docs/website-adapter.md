@@ -140,6 +140,10 @@ Reading needs the right to read the startup, and the press needs the right to pu
   `choose_website`, `address`, or `articles_page`, to look at the page a first article brings along. It is empty when the
   button can't be pressed. `busy` means: show a spinner with this text. It is a word or two, so that a button never gets
   wider than it was, and `step` has all of it for a screen reader.
+- `button.link` is there to be opened. Hosts let a browser keep a page for a while, GitHub Pages for ten minutes, and whoever
+  looked at an article before their last change would see the older words again. So for an hour after a change the link of a page
+  that was there before ends in `updated=<when>`, in letters too (`shown.to_open`). After a first publish it is the plain address,
+  because founders copy that one and send it round.
 - `pollAfterMs` is how long a screen can wait before it asks again: seconds while something is on its way, a minute when
   nothing is. A screen also asks when the founder comes back to it, and then we look at once whether they did their part.
 - A new version replaces an older one that isn't in their code yet, and follows one that is. Presses that no worker began

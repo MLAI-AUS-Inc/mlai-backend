@@ -108,9 +108,9 @@ def everything(website: "Website", titles: Mapping[str, str]) -> List[Dict[str, 
 
 
 def _way(website: "Website", does: str, title: str, words: str, text: str, what: Going, titles: Mapping[str, str]) -> Dict[str, Any]:
-    rows = [{"title": titles.get(row.article_id) or _named_by(website.address(row)), "link": website.address(row)} for row in what.articles]
+    rows = [{"title": titles.get(row.article_id) or _named_by(website.address(row)), "link": website.to_open(row)} for row in what.articles]
     if what.page:
-        rows.append({"title": "Your articles page", "link": website.address(what.page)})
+        rows.append({"title": "Your articles page", "link": website.to_open(what.page)})
     return {"does": does, "title": title, "words": words, "pages": what.pages, "list": rows, "button": text}
 
 

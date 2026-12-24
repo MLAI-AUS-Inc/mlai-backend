@@ -15,7 +15,7 @@ from django.utils import timezone
 from . import leaving, older, queue, registry, ways_out
 from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
-from .shown import ENDED
+from .shown import ENDED, to_open
 from .words import BESIDE, WITH_THE_FIRST, not_seen, said
 
 logger = logging.getLogger(__name__)
@@ -122,7 +122,7 @@ def _only_changes(job: WebsiteJob) -> int:
 
 def _is_live(job: WebsiteJob, titles: Sequence[str]) -> Tuple[str, str, str, str]:
     where = (job.connection.site_url or job.connection.organization.domain or "your website").split("://")[-1].strip("/")
-    link = str(job.result.get("link") or "")
+    link = _to_open(job)
     if len(titles) > 1 and _only_changes(job):
         whose, what, button = "Your changes are", f"The new versions of {len(titles)} articles are", "View your articles"
     elif len(titles) > 1:
@@ -136,6 +136,14 @@ def _is_live(job: WebsiteJob, titles: Sequence[str]) -> Tuple[str, str, str, str
     if not job.result.get("opened", True):          # As far as their host or their code tells. We couldn't see it ourselves.
         return f"{whose} published", f"{what} in your website's code. {not_seen(_facts(job) or {}, where)}", button, link
     return f"{whose} live!", f"{what} now on {where}.", button, link
+
+
+def _to_open(job: WebsiteJob) -> str:
+    """The page that this job is about, and no older copy of it."""
+    link, links = str(job.result.get("link") or ""), job.result.get("links") or {}
+    rows = list(WebsiteChange.objects.filter(connection_id=job.connection_id).defer("contents", "checked"))
+    row = next((row for row in rows if link and links.get(str(row.pk)) == link), None)
+    return to_open(link, row, rows) if row else link
 
 
 def _facts(job: WebsiteJob) -> Optional[Dict[str, Any]]:
