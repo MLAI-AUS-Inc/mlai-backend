@@ -251,7 +251,7 @@ def queue_founder_journey_alert(*, organization, alert_reason: str, company_id=N
         logger.info("founder_journey_alert_background_suppressed alert_reason=%s org_id=%s run_pk=%s",
                     alert_reason, organization.pk, getattr(run, "pk", None))
         return alert_id
-    if alert_reason in {"run_terminal", "codeless_terminal"} and is_monthly_not_incident(run):
+    if alert_reason in {"run_terminal", "codeless_terminal"} and (is_monthly_not_incident(run) or gave_way_to_website_adapter(run)):
         return alert_id
     from .founder_test_orgs import is_test_org
     if is_test_org(organization):
@@ -306,7 +306,7 @@ def queue_founder_journey_alerts_batch(items, *, now=None) -> dict:
         if run is not None and is_scheduler_run(run):
             # Background work never reserves a founder-journey receipt (A2).
             continue
-        if reason in {"run_terminal", "codeless_terminal"} and is_monthly_not_incident(run):
+        if reason in {"run_terminal", "codeless_terminal"} and (is_monthly_not_incident(run) or gave_way_to_website_adapter(run)):
             continue
         if organization.pk in test_ids:
             # Nor does a marked test organisation (F1).
@@ -728,6 +728,21 @@ def is_monthly_owner_cancel(run) -> bool:
     actor = audit.get("cancelled_by_user_id")
     return (run.error == LEGACY_OWNER_CANCEL_MESSAGE and type(actor) is int and actor > 0
             and isinstance(audit.get("cancelled_at"), str) and bool(audit["cancelled_at"]))
+
+
+def gave_way_to_website_adapter(run) -> bool:
+    """Older work on a website that ended because its founder moved to the website adapter.
+
+    That begins its own work, and an article that was being written is started
+    again there (``system_stopped_runs``). Nothing stopped by itself.
+    """
+    result = getattr(run, "result", None)
+    if run is None or run.status != "cancelled" or not isinstance(result, dict) or result.get("cancellation_transition") != "reconnect":
+        return False
+    from website_adapter import on_new_path
+    from .models import OrganizationContentConfig
+    config = OrganizationContentConfig.objects.select_related("website_connection").filter(organization=run.organization_id).first()
+    return on_new_path(getattr(config, "website_connection", None))
 
 
 def is_monthly_not_incident(run) -> bool:

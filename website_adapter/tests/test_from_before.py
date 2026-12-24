@@ -4,7 +4,7 @@ from unittest.mock import patch
 from django.contrib.auth.models import Group
 from django.test import override_settings
 
-from content_factory import founder_setup_state
+from content_factory import founder_journey_alerts, founder_setup_state
 from content_factory.models import OrganizationContentConfig, WrittenArticle
 from content_factory.website_connections import contract_for, transition_connection
 from content_factory.website_models import WebsiteConnection, WebsiteConnectionOperation, WebsiteConnectionTarget
@@ -68,6 +68,23 @@ class FromBefore(_Founder):
         self.assertEqual((job["website"]["repository"], job["website"]["address"], job["author"]["login"]), ("ada/site", "https://banksia.example", "ada"))
         self.app.say()
         self.assertEqual(len(self.jobs()), 1, "a second press is no second job")
+
+    def test_our_staff_hears_of_no_incident_when_older_work_makes_way(self):
+        def run(name, status):
+            return ContentFactoryRun.objects.create(run_id=name, organization=self.company.organization, workflow="article_system_setup", status=status, github_repo="ada/site",
+                                                    run_request={"website_connection_id": str(self.site.pk), "connection_generation": 1})
+
+        def heard(each):
+            each.refresh_from_db()
+            for reason in ("run_terminal", "codeless_terminal"):
+                founder_journey_alerts.queue_founder_journey_alert(organization=self.company.organization, alert_reason=reason, run=each)
+            each.refresh_from_db()
+            return sorted((each.result or {}).get(founder_journey_alerts.RECEIPTS_KEY, {}))
+
+        failed, going = run("run-1", "failed"), run("run-2", "running")
+        self.assertEqual(self.app.say().status_code, 202)
+        self.begun()
+        self.assertEqual((heard(failed), heard(going)), (["codeless_terminal", "run_terminal"], []))
 
     def test_what_they_correct_with_the_first_press_counts(self):
         self.assertEqual(self.app.say(address="www.banksia.example/shop").status_code, 202)
