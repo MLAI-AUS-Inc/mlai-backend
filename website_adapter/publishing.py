@@ -280,6 +280,12 @@ class Website:
         """A first article comes with an articles page that visitors will see. A website that had one gets none."""
         return self.setup is not None and bool(self.setup.made.get("files"))
 
+    @cached_property
+    def lists_its_own(self) -> bool:
+        """They had articles before ours. So the page that lists them is theirs, and what we add to their code is no page of its own."""
+        connects = WebsiteJob.objects.filter(connection=self.connection, kind=WebsiteJob.CONNECT, state=WebsiteJob.DONE, result__has_key="had_articles")
+        return bool(connects.order_by("-created_at").values_list("result__had_articles", flat=True).first())
+
     @property
     def page_goes(self) -> Optional[WebsiteJob]:
         """What took the articles page out of their code, as long as nothing stops it and visitors may still find that page."""

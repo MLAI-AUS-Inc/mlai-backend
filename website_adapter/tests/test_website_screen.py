@@ -49,7 +49,7 @@ class WebsiteScreen(TestCase):
         for row in changes:
             sent = change(**row)
             WebsiteChange.objects.create(connection=self.website, number=WebsiteChange.objects.filter(connection=self.website).count() + 1,
-                                         **{name: sent[name] for name in ("id", "kind", "state", "article_id", "article_version", "made")})
+                                         **{name: sent[name] for name in ("id", "kind", "state", "article_id", "article_version", "made", "landed") if name in sent})
         self.company = VibeRaisingCompany.objects.get(organization=self.website.organization)
         self.app = App(self.user, self.company)
         return self.website
@@ -114,13 +114,23 @@ class WebsiteScreen(TestCase):
     def test_a_ready_website_says_where_articles_go(self):
         page = {"kind": "setup"}
         old_blog = {"kind": "setup", "state": "live", "made": {"files": [], "addresses": ["/blog"]}}
-        for changes, reads in (([page], "together with your first article"), ([{**page, "state": "live"}], "Your articles page is on your website"),
+        for changes, reads in (([page], "together with your first article"), ([{**page, "state": "live"}], "Your articles page is in your website's code"),
+                               ([{**page, "state": "live", "landed": {"seen_live_at": "2026-12-23T05:02:00+00:00"}}], "Your articles page is on your website"),
                                ([old_blog], "where your other articles are"), ([old_blog, {"state": "live"}], "where your other articles are")):
             self.site(changes=changes)
             now = self.app.website()
             self.assertEqual((now["state"], *self.pressed(now), now["found"]["articlesAt"]), ("ready", "articles", None, "banksia.example/blog"))
             self.assertIn(reads, now["words"])
             self.assertEqual(now["canStartOver"], changes in ([page], [old_blog]), "until something of ours is in their code")
+
+    def test_a_website_with_articles_of_its_own_keeps_its_page(self):
+        """We added something to its code all the same, so that it takes ours too."""
+        for state in ("waiting", "live"):
+            with self.subTest(state=state):
+                self.site(changes=[{"kind": "setup", "state": state}])
+                WebsiteJob.objects.create(connection=self.website, kind="connect", state="done", result={"had_articles": True, "changes_code": True})
+                WebsiteJob.objects.create(connection=self.website, kind="connect", state="done", request={"only": "address"}, result={"address": ADDRESS})
+                self.assertEqual(self.app.website()["words"], words.BESIDE)
 
     def test_a_ready_website_that_nobody_could_open(self):
         self.site(facts={"address": ""})
@@ -139,6 +149,7 @@ class WebsiteScreen(TestCase):
         pictures = [{"page": page, "width": "computer", "address": "website-adapter/a/b/c.jpg"} for page in ("/blog", "/", "/blog/one")]
         WebsiteJob.objects.create(connection=self.website, kind="connect", state="done", result={"pictures": pictures})
         WebsiteJob.objects.create(connection=self.website, kind="connect", state="cancelled")
+        WebsiteJob.objects.create(connection=self.website, kind="connect", state="done", request={"only": "address"}, result={"address": ADDRESS})
         found = self.app.website()["found"]["pictures"]
         self.assertEqual([each["text"] for each in found], ["Your articles page", "Your home page", "How an article looks"])
         words = self.app.website()["words"]
@@ -246,6 +257,7 @@ class WebsiteScreen(TestCase):
         ready = {"state": "done", "setup": {"method": {"files": {}}}}
         for turn, subject, body in (({**ready, "result": {"articles_at": "/blog", "changes_code": True}}, "Your website is ready for articles", words.WITH_THE_FIRST),
                                     ({**ready, "result": {"articles_at": "/blog", "changes_code": False}}, "Your website is ready for articles", words.BESIDE),
+                                    ({**ready, "result": {"articles_at": "/blog", "changes_code": True, "had_articles": True}}, "Your website is ready for articles", words.BESIDE),
                                     ({"state": "needs_founder", "problem": "no_public_site"}, "Your website isn't ready for articles yet", "Nothing answers"),
                                     ({"state": "needs_us", "problem": "our_machine"}, "Your website isn't ready for articles yet", "we are on it"),
                                     ({"state": "done", "problem": "outside_system", "result": {"detail": "They are in Webflow."}}, "We can't add articles to your website", "Webflow"),

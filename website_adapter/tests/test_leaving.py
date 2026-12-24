@@ -18,7 +18,7 @@ from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun
 
-from .. import connecting, ending, files, leaving, publishing, queue, tell
+from .. import connecting, ending, files, leaving, publishing, queue, tell, ways_out
 from ..models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .support import KEY, App, change, founder, later, packed, website
 from .test_publishing import _Startup
@@ -116,10 +116,25 @@ class Choices(_OnTheirWebsite, TestCase):
         self.assertIn("2 pages will stop working: the 2 articles from MLAI.", self.way("remove_all")["words"])
         self.assertNotIn("articles page", self.way("disconnect_take_out")["words"])
 
+    def test_a_page_that_lists_articles_of_their_own_stays(self):
+        """We added something to their code all the same, so that it takes ours too."""
+        self.begin()
+        WebsiteJob.objects.create(connection=self.website, kind="connect", state="done", result={"had_articles": True})
+        everything, keep, out = self.app.leaving()["ways"]
+        self.assertEqual([each["pages"] for each in (everything, keep, out)], [2, 0, 2])
+        self.assertEqual(everything["words"], "2 pages will stop working: the 2 articles from MLAI. Your website stays connected, and you still have your articles here.")
+        self.assertNotIn("Your articles page", [each["title"] for each in (*everything["list"], *out["list"])])
+        self.app.leave("remove_article", self.two)
+        self.assertEqual((self.way("remove_article", self.one)["pages"], self.way("remove_article", self.one)["words"]),
+                         (1, "1 page will stop working: this article. Everything else on your website stays as it is."), "also with the last of ours")
+
     def test_a_website_with_nothing_of_ours_is_simply_disconnected(self):
         self.begin(articles=0)
         self.assertEqual([(way["does"], way["pages"]) for way in self.app.leaving()["ways"]], [("remove_all", 1), ("disconnect_keep", 0), ("disconnect_take_out", 1)],
                          "the articles page can be there without an article")
+        alone = self.way("remove_all")
+        self.assertEqual((alone["title"], alone["button"], alone["words"].partition(" The articles page stays if")[0]), (
+            "Take your articles page off", "Take it off", "1 page will stop working: your articles page. Your website stays connected, and the page comes back with your next article."))
         WebsiteChange.objects.all().delete()
         [way] = self.app.leaving()["ways"]
         self.assertEqual((way["does"], way["title"], way["words"]), ("disconnect_keep", "Disconnect your website", "Nothing from MLAI is on your website, so nothing changes there."))
@@ -214,6 +229,28 @@ class Press(_OnTheirWebsite, TestCase):
         self.assertEqual(self.app.see(self.one)["words"], "This also puts your articles page on your website.")
         self.assertEqual(self.app.leaving()["last"]["words"], "2 articles are no longer on example.test.")
         self.assertEqual([way["title"] for way in self.app.leaving()["ways"]], ["Disconnect your website"])
+
+    def test_an_articles_page_without_an_article_comes_off_alone(self):
+        WebsiteChange.objects.exclude(kind="setup").delete()
+        WebsiteSetup.objects.update(facts={**WebsiteSetup.objects.get().facts, "address": "https://ada.github.io/site"})
+        last = lambda: [(self.app.leaving()["last"] or {}).get(each) for each in ("title", "words")]
+        went, waiting = self.gone(page=True), {**change("setup"), "state": "waiting"}
+        for ends, result, changes, title, words in (
+                ("cancelled", {"closed_on_github": "https://github.com/ada/site/pull/9"}, [], "Your articles page is still on your website", "This was closed on GitHub, so nothing changed on your website."),
+                ("done", self.told(articles_page="theirs"), [], "Your articles page stays on your website", "There is something of your own on it."),
+                ("done", self.told(articles_page="gone", opened=False), [went, waiting], "Your articles page is out of your website's code",
+                 "It is no longer in your website's code, and comes back with your next article. We couldn't check it on ada.github.io/site."),
+                ("done", self.told(articles_page="gone"), [], "Your articles page is off your website", "It is no longer on ada.github.io/site, and comes back with your next article.")):
+            with self.subTest(title=title):
+                WebsiteJob.objects.all().delete()
+                queue.ask(self.website, REMOVE, about=["setup"], user=self.founder, request={"all": True, "articles": []})
+                self.worker.beat(job := self.worker.claim(), step="Taking it off your website")
+                self.assertEqual(self.app.leaving()["now"]["title"], "Taking your articles page off your website")
+                self.worker.finish(job, ends, result=result, changes=changes)
+                self.assertEqual(last(), [title, words])
+        self.app.press(page=waiting["id"])
+        self.turn("done", changes=[{"id": waiting["id"], "state": "live", "landed": {"seen_live_at": timezone.now().isoformat()}}])
+        self.assertEqual((self.app.see()["articlesPage"]["state"], self.app.leaving()["last"]), ("live", None), "it is there again")
 
     def test_the_articles_page_is_being_taken_off_until_no_visitor_finds_it(self):
         page = lambda: [self.app.see()["articlesPage"][each] for each in ("state", "label", "button")]
@@ -814,6 +851,22 @@ class Afterwards(_OnTheirWebsite, TestCase):
         self.app.leave("disconnect_take_out")
         self.turn("cancelled", result={"stayed": True})
         self.assertEqual(len(self.letters()), 1)
+
+
+    def test_letters_about_all_of_them_and_about_the_page_alone(self):
+        for articles, waits, over in ((2, "Your articles are still on your website", ("Your articles are off your website", "2 articles are no longer on ada.github.io/site.")),
+                                      (0, "Your articles page is still on your website", (
+                                          "Your articles page is off your website", "It is no longer on ada.github.io/site, and comes back with your next article."))):
+            with self.subTest(articles=articles):
+                WebsiteChange.objects.exclude(kind="setup").delete() if not articles else None
+                WebsiteSetup.objects.update(facts={**WebsiteSetup.objects.get().facts, "address": "https://ada.github.io/site"})
+                before = len(self.letters())
+                queue.ask(self.website, REMOVE, about=["setup"], user=self.founder, request={"all": True, "articles": [{"article_id": str(each.pk)} for each in (self.one, self.two)[:articles]]})
+                self.turn("needs_founder", problem="needs_review_on_github", again_in=0)
+                self.turn("done", result=self.told(*(self.one, self.two)[:articles], articles_page="gone"))
+                self.assertEqual([subject for subject, _ in self.letters()[before:]], [over[0]], "one that is over needs no letter that it waits")
+                self.assertEqual(self.letters()[-1], over)
+                self.assertEqual(ways_out.still_there(WebsiteJob.objects.filter(kind=REMOVE).latest("created_at")), waits)
 
 
 @override_settings(ROO_API_KEY=KEY)

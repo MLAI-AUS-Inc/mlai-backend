@@ -206,6 +206,37 @@ class Press(_Startup, TestCase):
             self.turn("done", changes=[{"id": new["id"], "state": "live", "landed": {"seen_live_at": "2026-12-23T05:02:00+00:00"}}, *map(self.live, articles)])
             self.assertEqual({each["words"] for each in (self.app.see()["articlesPage"], *self.app.see()["articles"].values())}, {""})
 
+    def test_an_articles_page_that_was_mended_on_its_way_is_not_offered_once_more(self):
+        """It looks as before, so it goes live with this very press, under a name that the press didn't know."""
+        for articles in ((self.one,), ()):
+            WebsiteJob.objects.all().delete()
+            WebsiteChange.objects.all().delete()
+            self.record(page := change("setup"))
+            self.app.press(*articles, page=page["id"])
+            job, new = self.worker.claim(), change("setup")
+            self.worker.beat(job, step="Looking at every page", changes=[{"id": page["id"], "state": "dropped"}, new])
+            seen = self.app.see()["articlesPage"]
+            self.assertEqual((seen["id"], seen["state"], seen["button"]["text"], seen["button"]["busy"]), (new["id"], "publishing", "Checking…", True))
+            went_in = [{"id": new["id"], "state": "live"}, *(self.article_change(each, state="live") for each in articles)]
+            self.worker.finish(job, "later", again_in=15, changes=went_in)
+            self.assertEqual(self.app.see()["articlesPage"]["state"], "publishing", "it is in their code, and no visitor has it yet")
+            later(seconds=15)
+            self.turn("done", changes=[{"id": each["id"], "landed": {"seen_live_at": "2026-12-23T05:02:00+00:00"}} for each in went_in])
+            self.assertEqual(self.app.see()["articlesPage"]["state"], "live")
+
+    def test_a_website_with_articles_of_its_own_has_its_page_from_the_start(self):
+        """What we add to its code goes in with the first article, and is no page that anybody could publish or miss."""
+        self.record(page := change("setup"))
+        WebsiteJob.objects.create(connection=self.website, kind="connect", state="done", result={"had_articles": True})
+        theirs = {"id": page["id"], "state": "live", "label": "Live", "words": "", "other": None,
+                  "button": {"text": "View your articles page", "does": "link", "link": "https://example.test/blog/one", "busy": False, "step": ""}}
+        seen = self.app.see(self.one)
+        self.assertEqual((seen["state"], seen["words"], self.app.see()["articlesPage"]), ("ready", "", theirs))
+        self.assertEqual(self.app.press(self.one).status_code, 409, "whoever hasn't seen this change can't publish it")
+        self.assertEqual(self.app.press(self.one, page=page["id"]).status_code, 202)
+        self.assertIn(f"setup:{page['id']}", self.jobs()[0].about)
+        self.assertEqual(self.app.see()["articlesPage"], theirs, "nothing about it is on its way")
+
     def test_what_they_take_out_of_their_code_before_it_shows_can_be_published_again(self):
         """At Lovable they went back to an earlier version, while we waited for them to press Publish there."""
         self.record(page := change("setup"))

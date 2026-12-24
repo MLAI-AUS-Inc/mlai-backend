@@ -81,6 +81,8 @@ def articles_page(website: "Website", *, may: bool) -> Optional[Dict[str, Any]]:
     row = website.setup or next((row for row in reversed(website.on) if row.kind == WebsiteChange.SETUP), None)
     if row is None:
         return None
+    if website.brings_page and website.lists_its_own:           # Nothing to publish or to take off. What we add goes in with an article.
+        return {"id": str(row.pk), "state": LIVE, "label": _LABELS[LIVE], "words": "", "button": view("View your articles page", website.to_open(row)), "other": None}
     live = None if website.brings_page else row
     thing = _Thing(queue.of_setup(row.pk), live, live is not None, live and view("View your articles page", website.to_open(live)))
     goes = website.page_goes if live is None else None
@@ -110,7 +112,8 @@ def _of(website: "Website", thing: _Thing) -> _Shown:
     if removal := next((job for job in same_article if job.kind == WebsiteJob.REMOVE and not queue.is_ending(job)), None):
         return on_its_way(website, removal, name=thing.name, view=thing.view)
     publishing = [job for job in website.publishing() if job in same_article]
-    if job := next((job for job in publishing if thing.name in job.about), None):
+    page = queue.id_in(thing.name) == "setup"           # There is only one. When a worker has to mend it on its way, it gets another name.
+    if job := next((job for job in publishing if thing.name in job.about or page and not job.problem), None):
         return on_its_way(website, job, name=thing.name, view=thing.view)
     if thing.is_live:
         opened = thing.live.landed.get("seen_live_at") or thing.live.imported or not thing.live.made.get("files")
@@ -123,7 +126,7 @@ def _of(website: "Website", thing: _Thing) -> _Shown:
         words = _EARLIER
     else:
         ended = {} if publishing else website.not_there.get(queue.id_in(thing.name), {})
-        words = next((words for how, words in ENDED.items() if how in ended), _OLDER_LIVE if thing.live else _WITH_PAGE if thing.page else "")
+        words = next((words for how, words in ENDED.items() if how in ended), _OLDER_LIVE if thing.live else _WITH_PAGE if thing.page and not website.lists_its_own else "")
     other = thing.view or (thing.page if words in (_WITH_PAGE, ENDED["look_again"]) else None)
     return CHANGED if thing.live else READY, words, button("Publish changes" if thing.live else "Publish", "publish"), other
 
