@@ -1,5 +1,4 @@
 {
-  "dynamic_adapters": [],
   "nonfailure_sites": [
     {
       "adapter": "nonfailure_category",

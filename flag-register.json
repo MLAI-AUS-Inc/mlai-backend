@@ -26,52 +26,8 @@
   },
   "not_flags": [
     {
-      "name": "CONTENT_FACTORY_ARTICLES_COST_ACCOUNTING_ENABLED",
-      "reason": "Content Factory setting named in the BE rollout inspection matrix; registered in content-factory's flag-register.json, not read here."
-    },
-    {
-      "name": "CONTENT_FACTORY_ARTICLES_DEPENDENCY_CACHE_ENABLED",
-      "reason": "Content Factory setting named in the BE rollout inspection matrix; registered in content-factory's flag-register.json, not read here."
-    },
-    {
-      "name": "CONTENT_FACTORY_ARTICLES_EXISTING_INVENTORY_ENABLED",
-      "reason": "Content Factory setting named in the BE rollout inspection matrix; registered in content-factory's flag-register.json, not read here."
-    },
-    {
-      "name": "CONTENT_FACTORY_ARTICLES_FAILURE_TAXONOMY_EMIT_ENABLED",
-      "reason": "Content Factory setting named in the BE rollout inspection matrix; registered in content-factory's flag-register.json, not read here."
-    },
-    {
-      "name": "CONTENT_FACTORY_ARTICLES_GOAL_USAGE_ENABLED",
-      "reason": "Content Factory setting named in the BE rollout inspection matrix; registered in content-factory's flag-register.json, not read here."
-    },
-    {
-      "name": "CONTENT_FACTORY_ARTICLES_HOSTED_VERIFICATION_ENABLED",
-      "reason": "Content Factory setting named in the BE rollout inspection matrix; registered in content-factory's flag-register.json, not read here."
-    },
-    {
-      "name": "CONTENT_FACTORY_ARTICLES_REPRODUCIBLE_BUILDS_ENABLED",
-      "reason": "Content Factory setting named in the BE rollout inspection matrix; registered in content-factory's flag-register.json, not read here."
-    },
-    {
-      "name": "CONTENT_FACTORY_ARTICLES_SITE_FINGERPRINT_ENABLED",
-      "reason": "Content Factory setting named in the BE rollout inspection matrix; registered in content-factory's flag-register.json, not read here."
-    },
-    {
-      "name": "CONTENT_FACTORY_ARTICLE_DELIVERY_V1_ENABLED",
-      "reason": "Content Factory setting named in the BE rollout inspection matrix; registered in content-factory's flag-register.json, not read here."
-    },
-    {
       "name": "CONTENT_FACTORY_IMAGE",
       "reason": "Ledger reference type for article image charges, not a setting."
-    },
-    {
-      "name": "CONTENT_FACTORY_SETUP_DELIVERY_V1_ENABLED",
-      "reason": "Content Factory setting named in the BE rollout inspection matrix; registered in content-factory's flag-register.json, not read here."
-    },
-    {
-      "name": "CONTENT_FACTORY_SETUP_DELIVERY_V1_SEND_ENABLED",
-      "reason": "Content Factory setting named in the BE rollout inspection matrix; registered in content-factory's flag-register.json, not read here."
     },
     {
       "name": "CONTENT_FACTORY_UNAVAILABLE",
@@ -84,10 +40,6 @@
     {
       "name": "PYTHON_DOTENV_DISABLED",
       "reason": "Written into a child process environment, not a setting."
-    },
-    {
-      "name": "WEBSITE_SOURCE_CHANGED",
-      "reason": "Failure code, not a setting."
     }
   ],
   "flags": [
@@ -194,24 +146,6 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS",
-      "default": "mlai.au",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_ARTICLE_RECOVERY_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_AUTO_PAGE_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "ARTICLES_BOOTSTRAP_MEMORY_CI",
       "default": "(unset)",
       "owner": "platform",
@@ -219,79 +153,7 @@
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
     },
     {
-      "name": "ARTICLES_CALLBACK_CONTRACT_FROM_RUN_ENABLED",
-      "default": "true",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_CHANNEL_SWITCH_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_CLOSE_SUPERSEDED_SETUP_PRS_ENABLED",
-      "default": "true",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_CONNECTION_REFUSAL_CODES_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_COPY_WITHOUT_PREVIEW_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_COST_ACCOUNTING_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_DEPLOYMENT_DETECTION_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_DEPLOYMENT_WATCH_SWEEP_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "ARTICLES_DISPATCH_RELIABILITY_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_DRAFT_TOOLS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_EXISTING_INVENTORY_DISPLAY_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -303,31 +165,7 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "ARTICLES_FAILURE_TAXONOMY_ENROLLED_ORGANIZATIONS",
-      "default": "",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_FAILURE_TAXONOMY_OBSERVE_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_FAILURE_TAXONOMY_POLICY_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "ARTICLES_FIRST_ARTICLE_CARD_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_FIRST_ARTICLE_GOAL_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -423,34 +261,8 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "ARTICLES_GITHUB_INSTALLATION_WAKES_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "ARTICLES_GITHUB_OWNER_APPROVAL_PICKUP_ENABLED",
       "default": "true",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_GOAL_ACTIVE_SECONDS",
-      "default": "7200",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
-    },
-    {
-      "name": "ARTICLES_GOAL_MODEL_USD",
-      "default": "25",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Spend or volume ceiling; a guard the plan keeps, not a rollout switch."
-    },
-    {
-      "name": "ARTICLES_GOAL_NOTIFICATIONS_ENABLED",
-      "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
     },
@@ -462,267 +274,13 @@
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
     },
     {
-      "name": "ARTICLES_GOAL_REPAIRABLE_ATTEMPTS",
-      "default": "6",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
-    },
-    {
-      "name": "ARTICLES_GOAL_TRANSIENT_ATTEMPTS",
-      "default": "20",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
-    },
-    {
-      "name": "ARTICLES_GOAL_WALL_SECONDS",
-      "default": "172800",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
-    },
-    {
-      "name": "ARTICLES_HOSTED_ATTESTATION_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_HOSTED_ENVIRONMENT_RECOVERY_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_HOSTED_VERIFICATION_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-03-31"
-    },
-    {
-      "name": "ARTICLES_LIVE_URL_VERIFICATION_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_MODEL_LED_READY_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-03-31"
-    },
-    {
-      "name": "ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-03-31"
-    },
-    {
-      "name": "ARTICLES_MERGE_WORKER_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_MERGE_WORKER_LIMIT",
-      "default": "20",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
-    },
-    {
-      "name": "ARTICLES_NO_CODELESS_TERMINAL_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "ARTICLES_NO_GENERIC_STOP_ENABLED",
       "default": "true",
       "owner": "platform",
       "expiry": "2027-02-28"
     },
     {
-      "name": "ARTICLES_NO_WORKFLOW_ALL_COHORTS_ENABLED",
-      "default": "true",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_OPERATIONAL_ALERTS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_PAGE_CONFIDENCE_MARGIN",
-      "default": "0.15",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
-    },
-    {
-      "name": "ARTICLES_PORTABLE_START_ALL_COHORTS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_PREPARE_SETUP_DISPATCH_LIMIT",
-      "default": "(unset)",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
-    },
-    {
-      "name": "ARTICLES_PREPARE_STICKY_STOP_ENABLED",
-      "default": "true",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_PROOF_CARRY_FORWARD_ENABLED",
-      "default": "true",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_READINESS_DOMAINS",
-      "default": "talathrive.com,la-vie.com.au,mlai.au",
-      "owner": "platform",
-      "expiry": "2027-04-30"
-    },
-    {
-      "name": "ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED",
-      "default": "true",
-      "owner": "platform",
-      "expiry": "2027-04-30"
-    },
-    {
-      "name": "ARTICLES_READINESS_PIN_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-04-30"
-    },
-    {
-      "name": "ARTICLES_READINESS_READS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-04-30"
-    },
-    {
-      "name": "ARTICLES_READINESS_RECHECK_RULES_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-04-30"
-    },
-    {
-      "name": "ARTICLES_READINESS_SHADOW_ENABLED",
-      "default": "true",
-      "owner": "platform",
-      "expiry": "2027-04-30"
-    },
-    {
-      "name": "ARTICLES_PUBLISHING_INPUTS_V3_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_PUBLISH_REVIEWED_DRAFT_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_READY_ON_MERGE_ENABLED",
-      "default": "true",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_REGISTRY_REFUNDS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_REPOSITORY_IDENTITY_REFRESH_ENABLED",
-      "default": "true",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_ROO_ESCALATION_SHADOW_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_RUN_CONTROL_MODEL_TOKENS",
-      "default": "0",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Spend or volume ceiling; a guard the plan keeps, not a rollout switch."
-    },
-    {
-      "name": "ARTICLES_RUN_CONTROL_MODEL_USD",
-      "default": "0",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Spend or volume ceiling; a guard the plan keeps, not a rollout switch."
-    },
-    {
-      "name": "ARTICLES_RUN_EVENT_AUTHORITY_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_RUN_FACT_AUTHORITY_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "ARTICLES_RUN_JOB_DUAL_WRITE_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_RUN_JOB_READ_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_RUN_JOB_SHADOW_READ_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_RUN_OWNERSHIP_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_RUN_SDK_CONTROL_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -753,79 +311,6 @@
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
     },
     {
-      "name": "ARTICLES_SETUP_CONSENT_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-03-31"
-    },
-    {
-      "name": "ARTICLES_SETUP_EXAMPLE_AUTO_REMOVE_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS",
-      "default": "",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_SINGLE_SOURCE_RESOLVER_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_SITE_FINGERPRINT_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_SOURCE_CHECK_OWNS_PUSH_ENABLED",
-      "default": "true",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_SOURCE_FOLLOW_ENABLED",
-      "default": "true",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_SOURCE_REPIN_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_SOURCE_SYNC_DAILY_SCAN_CAP",
-      "default": "(unset)",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Spend or volume ceiling; a guard the plan keeps, not a rollout switch."
-    },
-    {
-      "name": "ARTICLES_SOURCE_SYNC_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "ARTICLES_STAFF_ALERT_RULES_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -833,94 +318,6 @@
     },
     {
       "name": "ARTICLES_STAFF_ESCALATION_LADDER_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "owner": "platform",
-      "expiry": "2027-02-28",
-      "name": "ARTICLES_STAFF_HOLD_ALERTS_ENABLED",
-      "default": "false"
-    },
-    {
-      "name": "ARTICLES_STAND_IN_PREVIEW_APPROVAL_ENABLED",
-      "default": "true",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_WEBSITE_CONSISTENCY_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_WEBSITE_DOCTOR_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_WEBSITE_EVENT_WAKES_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_WEBSITE_GOAL_BUDGETS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_WEBSITE_GOAL_ENROLLED_ORGANIZATIONS",
-      "default": "",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_WEBSITE_GOAL_RUNNER_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_WEBSITE_LIFECYCLE_ENABLED",
-      "default": "true",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Independent operational switch for the founder site lifecycle."
-    },
-    {
-      "name": "ARTICLES_WEBSITE_REMOVAL_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Controls new single-removal admissions without disrupting existing receipts."
-    },
-    {
-      "name": "ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Controls new bulk-removal admissions without disrupting existing receipts."
-    },
-    {
-      "name": "ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION",
-      "default": "",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Identifies one exact disposable website connection for the removal canary."
-    },
-    {
-      "name": "ARTICLES_WEBSITE_STATUS_V1_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_WEBSITE_STRATEGY_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -1215,12 +612,6 @@
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
     },
     {
-      "name": "CONTENT_FACTORY_ARTICLE_DELIVERY_V1_APPLY_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "CONTENT_FACTORY_CALLBACK_CLAIM_TTL_SECONDS",
       "default": "(unset)",
       "owner": "platform",
@@ -1233,12 +624,6 @@
       "owner": "platform",
       "expiry": "permanent",
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
-    },
-    {
-      "name": "CONTENT_FACTORY_DEFAULT_ARTICLE_DELIVERY_MODE",
-      "default": "review_draft",
-      "owner": "platform",
-      "expiry": "2027-02-28"
     },
     {
       "name": "CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE",
@@ -1275,13 +660,6 @@
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
     },
     {
-      "name": "CONTENT_FACTORY_LIVE_PREVIEW_START_READ_TIMEOUT_SECONDS",
-      "default": "20",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
-    },
-    {
       "name": "CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_SINCE",
       "default": "",
       "owner": "platform",
@@ -1301,20 +679,6 @@
       "owner": "platform",
       "expiry": "permanent",
       "reason": "Selects saved-content access for a backend connected to a read-only Content Factory instance."
-    },
-    {
-      "name": "CONTENT_FACTORY_PREVIEW_BASE_URL",
-      "default": "",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
-    },
-    {
-      "name": "CONTENT_FACTORY_PREVIEW_LINK_TTL_SECONDS",
-      "default": "(unset)",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
     },
     {
       "name": "CONTENT_FACTORY_RECONCILIATION_BATCH_LIMIT",
@@ -1338,56 +702,11 @@
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
     },
     {
-      "name": "CONTENT_FACTORY_REDRIVE_AFTER",
-      "default": "(unset)",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
-    },
-    {
-      "name": "CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID",
-      "default": "",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Identifies the one designated staff account for private Roo repair alerts."
-    },
-    {
-      "name": "CONTENT_FACTORY_ROO_ESCALATION_SINCE",
-      "default": "",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Bounds private repair alerts to runs created on or after the authorized activation time."
-    },
-    {
-      "name": "CONTENT_FACTORY_SETUP_DELIVERY_ENROLLED_ORGANIZATIONS",
-      "default": "",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "CONTENT_FACTORY_SETUP_DELIVERY_RECONCILIATION_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "CONTENT_FACTORY_SETUP_DELIVERY_V1_APPLY_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "CONTENT_FACTORY_URL",
       "default": "(unset)",
       "owner": "platform",
       "expiry": "permanent",
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
-    },
-    {
-      "name": "CONTENT_FACTORY_WORKFLOW_ORDER_FORMATTING_ADMISSION_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
     },
     {
       "name": "CONTENT_ISLANDS_ENABLED",
@@ -1579,12 +898,6 @@
     },
     {
       "name": "DAILY_RESEARCH_EMAIL_TOPICS_ENABLED",
-      "default": "true",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "DAILY_RESEARCH_GENERATION_READY_GATE_ENABLED",
       "default": "true",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -1819,12 +1132,6 @@
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
     },
     {
-      "name": "MY_STARTUP_CANONICAL_ACTION_IDS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "MY_STARTUP_DELIVERY_LINKS_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -1833,30 +1140,6 @@
     {
       "name": "MY_STARTUP_EMAIL_INVITES_ENABLED",
       "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED",
-      "default": "true",
       "owner": "platform",
       "expiry": "2027-02-28"
     },
@@ -1943,12 +1226,6 @@
     },
     {
       "name": "MY_STARTUP_TURN_REMINDERS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "MY_STARTUP_WEBSITE_CHECKS_BACKGROUND_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -2138,25 +1415,6 @@
     {
       "name": "VALLEY_MCP_ENABLED",
       "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "WEBSITE_CONNECTION_CANARY_DOMAINS",
-      "default": "(unset)",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
-    },
-    {
-      "name": "WEBSITE_CONNECTION_WRITE_MODE",
-      "default": "(unset)",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "WEBSITE_VERIFICATION_PAGE_REFRESH_ENABLED",
-      "default": "true",
       "owner": "platform",
       "expiry": "2027-02-28"
     },

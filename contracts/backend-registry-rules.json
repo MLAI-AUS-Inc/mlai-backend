@@ -1,24 +1,18 @@
 {
-  "about": "F4 (plan 7.5) baseline for this repo's scripts/check_failure_contract.py: rule 3 (one founder state per code; every ask rendered in both journeys; render_gaps lists the reviewed exceptions), rule 5 (operator_only_codes are never a founder ask in either view), rule 6 (stop codes) and rule 7 (sweeps: every scheduled sweep and global alert rule; a new one names a shadow_flag and a history_horizon the deploy config validator installs). Ratchets may only fall (CI passes --ratchet-base). Content Factory's checker owns rules 1, 2 and 4.",
+  "about": "F4 (plan 7.5) baseline for this repo's scripts/check_failure_contract.py: rule 3 (one founder state per code; every ask is one that the founder's home page can make; render_gaps lists the reviewed exceptions), rule 5 (operator_only_codes are never a founder ask in either view), rule 6 (stop codes) and rule 7 (sweeps: every scheduled sweep and global alert rule; a new one names a shadow_flag and a history_horizon the deploy config validator installs). Ratchets may only fall (CI passes --ratchet-base). Content Factory's checker owns rules 1, 2 and 4.",
   "operator_only_codes": [
     "CORPUS_CAPABILITY_UNSUPPORTED",
     "CORPUS_INCOMPLETE"
   ],
   "ratchets": {
-    "grandfathered_sweeps": 19,
-    "render_gaps": 2,
+    "grandfathered_sweeps": 14,
+    "render_gaps": 1,
     "stop_codes": 312
   },
   "render_gaps": [
     {
-      "action": "buy_points",
-      "journey": "legacy_journey",
-      "reason": "Legacy Articles status (website_status OWNER_ACTIONS) has no buy_points action, so a legacy founder short of points sees View details; the points card elsewhere is the only prompt. Plan D15 moves legacy orgs onto the server-owned journey."
-    },
-    {
       "action": "add_seed_topics",
-      "journey": "new_journey",
-      "reason": "B23: the ask travels without an action id for old desktop builds and founder_journey FOUNDER_ASKS has no add_seed_topics; only the P2 card (ask_add_seed_topics) renders it, so the P1 path shows the fallback card."
+      "reason": "Research that found nothing to write about says so on its own page, in the app's words for ask_add_seed_topics. The founder's home page only tells about articles and the website."
     }
   ],
   "schema_version": 1,
@@ -45,11 +39,11 @@
     },
     "founder_journey:content_factory.founder_notification_outbox:drain": {
       "grandfathered": true,
-      "reason": "Shipped before F4 rule 7 with an on/off switch but no shadow mode; gated by ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED."
+      "reason": "Shipped before F4 rule 7 with an on/off switch but no shadow mode; the switch only held back letters about runs from before December 2026 and went with them."
     },
     "founder_journey:content_factory.founder_notification_outbox:enqueue_ready_drafts": {
       "grandfathered": true,
-      "reason": "Shipped before F4 rule 7 with an on/off switch but no shadow mode; gated by ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED."
+      "reason": "Shipped before F4 rule 7 with an on/off switch but no shadow mode; the switch only held back letters about runs from before December 2026 and went with them."
     },
     "founder_journey:content_factory.startup_first_profile:sweep": {
       "grandfathered": true,
@@ -60,22 +54,9 @@
       "history_horizon": "ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE",
       "reason": "Letters about work on a website on the new path (website_adapter). While the switch is off founders get no letters and the news counts as told, so switching it on later sends nothing old. Work from before the alert horizon is never told, and nothing at all happens while no website is on the new path."
     },
-    "self_heal:article_roo": {
-      "shadow_flag": "ARTICLES_ROO_ESCALATION_SHADOW_ENABLED",
-      "history_horizon": "ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE",
-      "reason": "Shadow counts a bounded sample of current exhausted website repairs without reserving notices or contacting Slack. Both modes respect the global alert horizon and any later private activation time."
-    },
     "self_heal:background_job_digest": {
       "grandfathered": true,
       "reason": "Shipped before F4 rule 7 with an on/off switch but no shadow mode; gated by ARTICLES_STAFF_ALERT_RULES_ENABLED."
-    },
-    "self_heal:capability_record": {
-      "grandfathered": true,
-      "reason": "Shipped before F4 rule 7 with an on/off switch but no shadow mode; gated by its own C10 flag."
-    },
-    "self_heal:deployment_watch": {
-      "grandfathered": true,
-      "reason": "Shipped before F4 rule 7 with an on/off switch but no shadow mode; gated by ARTICLES_DEPLOYMENT_WATCH_SWEEP_ENABLED."
     },
     "self_heal:failure_policy": {
       "grandfathered": true,
@@ -90,31 +71,9 @@
       "grandfathered": true,
       "reason": "Shipped before F4 rule 7 with an on/off switch but no shadow mode; gated by MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED and MY_STARTUP_TURN_REMINDERS_ENABLED."
     },
-    "self_heal:merge_worker": {
-      "grandfathered": true,
-      "reason": "Shipped before F4 rule 7 with an on/off switch but no shadow mode; gated by ARTICLES_MERGE_WORKER_ENABLED."
-    },
-    "self_heal:no_delivery_refunds": {
-      "grandfathered": true,
-      "reason": "Shipped before F4 rule 7 with an on/off switch but no shadow mode; gated by ARTICLES_REGISTRY_REFUNDS_ENABLED."
-    },
-    "self_heal:readiness_nightly_compare": {
-      "digest": true,
-      "shadow_flag": "ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED",
-      "reason": "Website readiness nightly compare: report-only, once a day. It re-derives each stored record, logs one summary line and one check event per flip it finds today, and changes nothing. Operational alerts (ARTICLES_OPERATIONAL_ALERTS_ENABLED) cover only today's flips, capped per day, never historical rows."
-    },
-    "self_heal:readiness_weekly_look": {
-      "digest": true,
-      "shadow_flag": "ARTICLES_READINESS_RECHECK_RULES_ENABLED",
-      "reason": "Website readiness weekly look: off unless the recheck rules are on for a listed domain. One branch-head read and one live page fetch per ready website a week; it records a check event and, after two failed looks, queues one verify-only check. It never alerts, so it has no history to hold back."
-    },
     "self_heal:staff_alert_rules": {
       "grandfathered": true,
       "reason": "Shipped before F4 rule 7 with an on/off switch but no shadow mode; gated by ARTICLES_STAFF_ALERT_RULES_ENABLED, with the ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE horizon."
-    },
-    "self_heal:staff_fixing": {
-      "grandfathered": true,
-      "reason": "Shipped before F4 rule 7 with an on/off switch but no shadow mode; gated by its own B25 flag."
     },
     "self_heal:team_requests": {
       "grandfathered": true,
