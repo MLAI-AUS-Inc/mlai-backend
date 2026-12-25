@@ -22,7 +22,7 @@ from community_chat import arcade_passes
 from .models import MentorBookingAttempt, MentorProfile, MentorSession, MentorTimeReservation
 from . import booking_timing, scheduling
 from .service import (
-    MentoringError, MentoringService, _away_ranges, _charge_founder, _lock_keys,
+    MentoringError, MentoringService, _away_ranges, _charge_founder, _due_filter, _lock_keys,
     _lock_users, _refund_charge, _uses_arcade_pass, parse_aware_datetime, parse_mentor_id,
     parse_request_id, serialize_session, validate_brief,
 )
@@ -561,8 +561,7 @@ def process_due_bookings(limit=5, time_budget_seconds=30):
     # after the mentor converts and no legacy read triggers the old lazy sweep.
     now = timezone.now()
     due = MentorSession.objects.filter(
-        Q(status=MentorSession.STATUS_REQUESTED, expires_at__lte=now)
-        | Q(status=MentorSession.STATUS_ACCEPTED, ends_at__lte=now-timedelta(hours=int(getattr(settings, 'MENTOR_AUTO_COMPLETE_HOURS', 24)))),
+        _due_filter(now),
     ).order_by('expires_at', 'pk').values_list('pk', flat=True)[:max(1,min(limit,100))]
     for pk in due:
         MentoringService.settle(pk)

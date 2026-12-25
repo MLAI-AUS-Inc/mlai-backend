@@ -329,6 +329,27 @@ class TransitionTests(Base):
         self.assertEqual(kw['reference_type'], 'MENTOR_SESSION')
         self.assertEqual(s.status, 'completed')
 
+    def test_mark_done_at_auto_completion_commits_once_and_replays(self):
+        s = make_session('accepted')
+        self.load(s)
+        self.clock = s.ends_at + timedelta(hours=24)
+        for _ in range(2):
+            result = MentoringService.complete(s.pk, self.actor_mentor)
+            self.assertEqual(result.status, 'completed')
+            self.assertIsNone(self.txn.atomic.return_value.exit_exc)
+        self.points.award.assert_called_once()
+        self.assertEqual(result.payout_ledger_entry, 'payout-ledger')
+
+    def test_unready_linked_calendar_stays_pending_on_sweep(self):
+        s = make_session('accepted', calendar_event_id='event', calendar_snapshot={'revision': 1})
+        self.clock = s.ends_at + timedelta(days=2)
+        for state in ({}, {'status': 'attention'}, {'status': 'synced', 'claim': 'pending'},
+                      {'status': 'synced', 'checked_at': (self.clock - timedelta(minutes=6)).isoformat()}):
+            s.meeting_provisioning = {'calendar_sync': {'checked_at': self.clock.isoformat(), **state}}
+            MentoringService._apply_settlement(s)
+            self.assertEqual(s.status, 'accepted')
+            self.points.award.assert_not_called()
+
     def test_free_session_completes_without_a_payout(self):
         # PointsService.award refuses a zero delta; a free session must still settle.
         s = make_session('accepted', price_roo=0)
@@ -763,6 +784,33 @@ class ProfileValidationTests(unittest.TestCase):
 
 
 class SerializationTests(unittest.TestCase):
+    def test_payout_receipt_is_mentor_only_and_requires_matching_earned_entry(self):
+        s = make_session('accepted', location_detail='', brief_stage='', brief_struggle='',
+                         brief_outcome='', brief_link='', requested_at=NOW)
+        mentor = s.mentor.user
+        self.assertEqual(service.serialize_session(s, mentor)['payout_status'], 'pending')
+        self.assertNotIn('payout_status', service.serialize_session(s, s.founder))
+        s.status = 'completed'
+        self.assertEqual(service.serialize_session(s, mentor)['payout_status'], 'unverified')
+        s.payout_ledger_entry = SimpleNamespace(
+            user_id=mentor.pk, idempotency_key=f'mentor_payout:{s.pk}', kind='EARN',
+            source='MANUAL', reference_type='MENTOR_SESSION', reference_id=str(s.pk),
+            delta_microroo=40_000_000,
+        )
+        data = service.serialize_session(s, mentor)
+        self.assertEqual(data['payout_status'], 'credited')
+        self.assertNotIn('mentor_payout', str(data))
+        self.assertNotIn('payout_status', service.serialize_session(s, s.founder))
+        for field, value in [('user_id', 1), ('kind', 'REFUND'), ('reference_id', 'other'),
+                             ('delta_microroo', 1), ('idempotency_key', 'unrelated')]:
+            with patch.object(s.payout_ledger_entry, field, value):
+                self.assertEqual(service.serialize_session(s, mentor)['payout_status'], 'unverified')
+        for state in ('requested', 'cancelled', 'declined', 'expired'):
+            s.status = state
+            self.assertNotIn('payout_status', service.serialize_session(s, mentor))
+        s.status, s.price_roo = 'completed', 0
+        self.assertNotIn('payout_status', service.serialize_session(s, mentor))
+
     def test_meet_link_hidden_from_founder_until_accepted(self):
         s = make_session('requested', location_detail='', location_type='video',
                          meet_link='https://meet.google.com/abc-defg-hij', meeting_status='created',
