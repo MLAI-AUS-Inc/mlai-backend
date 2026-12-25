@@ -184,8 +184,9 @@ def _stopped(website: "Website", job: WebsiteJob, view: Button) -> _Shown:
 
 def looks_different(facts: Mapping[str, Any], rows: Sequence[WebsiteChange], *, inside: bool = False) -> str:
     """What else to say when visitors saw another website than this code makes. It stands beside "ready" while the code is still as we
-    found it, and ``inside`` where something of ours is in it and doesn't show. Once visitors saw something of ours, it is the right code."""
-    if not facts.get("live_differs") or any(row.landed.get("seen_live_at") for row in rows) or is_in_their_code(rows) and not inside:
+    found it, and ``inside`` where something of ours is in it and doesn't show. Once visitors saw something of ours, it is the right code.
+    A removal tells nothing: they don't find the article on any other website either."""
+    if not facts.get("live_differs") or any(row.landed.get("seen_live_at") for row in rows if row.kind != WebsiteChange.REMOVAL) or is_in_their_code(rows) and not inside:
         return ""
     return different(facts, inside=inside)
 
