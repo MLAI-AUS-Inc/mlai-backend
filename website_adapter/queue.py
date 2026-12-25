@@ -301,8 +301,7 @@ def _to_be_done(may: Q):
     # Their host is at work on an older change of ours. A second one now would make it hard to say which of them it can't build.
     going_live = there.filter(state=WebsiteJob.QUEUED, not_before__isnull=False, attempts=0, problem="", created_at__lt=OuterRef("created_at"))
     only_looks = Q(about__contains=[THERE_AGAIN])
-    no_change = only_looks | Q(about__contains=[PREVIEW])           # One that made room for somebody's press looks again in a minute.
-    return WebsiteJob.objects.filter(_due(timezone.now()), may, ~Exists(busy), only_looks | ~Exists(going_live.exclude(no_change)))
+    return WebsiteJob.objects.filter(_due(timezone.now()), may, ~Exists(busy), only_looks | ~Exists(going_live.exclude(only_looks)))
 
 
 def _is_over(job: WebsiteJob) -> bool:

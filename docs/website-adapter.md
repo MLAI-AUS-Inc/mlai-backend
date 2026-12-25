@@ -157,6 +157,9 @@ Reading needs the right to read the startup, and the press needs the right to pu
 - `state` is one of `not_connected`, `getting_ready`, `needs_you`, `on_us`, `cannot`, `leaving`, `not_ready`, `ready`,
   `publishing`, `removing`, `live`, `changed`. A screen needs it for its colours only: `words`, `button`, `other` and
   `label` (for a list) say everything.
+- An article that was edited after its last publish is `changed`. Its `label` says "Live, without your last changes" once a
+  visitor found any version of it. Until then it says "Not live yet", and no button leads to the page. That is so while it is
+  going live, and for as long as a founder who puts their website online themselves hasn't done that (`shown.waits`).
 - `button.does` is `publish`, `link` (open `link`), or what the website screen opens with: `connect`, `reconnect_github`,
   `choose_website`, `address`, or `articles_page`, to look at the page a first article brings along. It is empty when the
   button can't be pressed. `busy` means: show a spinner with this text. It is a word or two, so that a button never gets

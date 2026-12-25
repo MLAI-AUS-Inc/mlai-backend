@@ -361,7 +361,7 @@ class Press(_Startup, TestCase):
         self.turn("later", again_in=15, changes=[self.article_change(self.one, state="live")])
         self.edit(self.one)
         now = self.app.see(self.one)
-        self.assertEqual((now["state"], now["button"]["text"]), ("changed", "Publish changes"))
+        self.assertEqual((now["state"], now["label"], now["button"]["text"], now["other"]), ("changed", "Not live yet", "Publish changes", None))
         self.assertIn("is going live now", now["words"])
         self.app.press(self.one)
         self.assertEqual((self.app.see(self.one)["button"]["text"], [job.state for job in self.jobs()]), ("Waiting…", ["queued", "queued"]))
@@ -389,6 +389,43 @@ class Press(_Startup, TestCase):
         self.assertEqual((now["state"], now["version"], now["liveVersion"], now["label"], now["button"]["text"], now["other"]["link"]),
                          ("changed", "v2", "v1", "Live, without your last changes", "Publish changes", "https://example.test/blog/how-to-pitch"))
         self.assertEqual(now["words"], "Your website still shows it without your last changes.")
+
+    def test_an_edit_of_what_no_visitor_has_found_yet(self):
+        """At a host where the founder publishes, the version before the edit is in their code and nowhere else."""
+        def shows(*expected):
+            now = self.app.see(self.one)
+            self.assertEqual((now["state"], now["liveVersion"], now["label"], now["words"], now["button"]["text"], now["other"] and now["other"]["text"]), expected)
+
+        def hears():
+            return publishing.progress(self.website.organization, self.one)
+
+        def by_hand(at, **values):
+            self.turn("needs_founder", problem="publish_it_yourself", again_in=60, changes=[
+                self.article_change(self.one, state="live", landed={"commit": "c1", "at": f"2026-12-23T{at}:00+00:00", "by_hand": True}, **values)])
+
+        waiting, live = "It is in your website's code without your last changes, and visitors don't see it yet.", "Your website still shows it without your last changes."
+        self.app.press(self.one)
+        by_hand("04:00")
+        told = hears()
+        self.assertEqual((told["state"], told["words"]), ("needs_you", self.app.see(self.one)["words"]))
+        self.edit(self.one)
+        shows("changed", "v1", "Not live yet", waiting, "Publish changes", None)
+        self.assertEqual(hears(), told, "nobody hears that it is live")
+        self.one.not_ready = "Give it a headline first."
+        shows("not_ready", "v1", "Not live yet", self.one.not_ready, "Publish", None)
+        self.one.not_ready = ""
+
+        WebsiteJob.objects.all().delete()               # Whoever keeps us out is not asked for ever.
+        shows("changed", "v1", "Live, without your last changes",
+              "It is in your website's code without your last changes. We couldn't check it on your website.", "Publish changes", "View article")
+        self.app.press(self.one)
+        self.turn("done", changes=[self.live(self.one, kind="article_edit")])
+        self.edit(self.one)
+        self.app.press(self.one)
+        by_hand("06:00", kind="article_edit")
+        self.edit(self.one)
+        shows("changed", "v3", "Live, without your last changes", live, "Publish changes", "View article")
+        self.assertEqual((hears()["state"], hears()["words"]), ("live", live), "visitors have the one before that")
 
     def test_a_new_version_comes_with_the_one_that_is_live(self):
         self.app.press(self.one)
