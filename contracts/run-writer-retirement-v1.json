@@ -6872,18 +6872,19 @@
     {
       "path": "content_factory/editorial_first_audience.py",
       "function": "first_audience_response",
-      "function_sha256": "0b21e697f26c56558d17c43c0659eec8293c10c77e423474b68cfbd2a2650c45",
-      "reason": "Current active owner, exact raw body/key/company and locked catalogue revision bind durable local catalogue changes or a committed at-most-once suggestion claim. Retained namespaces reject unseen keys after admission is disabled; response validation and fresh authority/catalogue rechecks hold unknown external outcomes. No Run, Job or billing authority is granted.",
+      "function_sha256": "5d29115c0a5be0c0af99012dfc16f24326c8825c8411d4b17e62ac1dd8ec94f4",
+      "reason": "Current active owner, exact raw body/key/company and locked catalogue revision bind durable local catalogue changes or a committed at-most-once suggestion claim. Retained namespaces reject unseen keys after admission is disabled; response validation and fresh authority/catalogue rechecks hold unknown external outcomes. No Run, Job or billing authority is granted. The catalogue in the answer, also for a customer who was saved before and for a replay, names a whole name for each customer whose saved one breaks off (audience_names). It is stored nowhere.",
       "test_refs": [
         "content_factory/tests_catalog_commands.py",
-        "content_factory/tests_catalog_brief_commands.py"
+        "content_factory/tests_catalog_brief_commands.py",
+        "content_factory/tests_editorial_first_audience.py"
       ]
     },
     {
       "path": "content_factory/editorial_first_audience.py",
       "function": "_keyed_first_audience_response",
-      "function_sha256": "e23cdb02b793c7a9143b847a0c260a7bd9ba67fb6d33736f5d4a8ada1de6be45",
-      "reason": "Recheck active shared membership or legacy founder ownership under the organisation lock and lock the catalogue configuration. Commit the local approval and exact actor-bound command receipt together. Replay validates the saved audience version and content hash. This path grants no Run, Job or billing authority.",
+      "function_sha256": "bd8ed676a67791fb82bbe6d78e7c792a2cb29b042e40c4f5f9eae7bf7c57eb01",
+      "reason": "Recheck active shared membership or legacy founder ownership under the organisation lock and lock the catalogue configuration. Commit the local approval and exact actor-bound command receipt together. Replay validates the saved audience version and content hash. This path grants no Run, Job or billing authority. The catalogue in the answer, also for a customer who was saved before and for a replay, names a whole name for each customer whose saved one breaks off (audience_names). It is stored nowhere.",
       "test_refs": [
         "content_factory/tests_catalog_commands.py",
         "content_factory/tests_catalog_brief_commands.py",
@@ -8573,6 +8574,20 @@
         "content_factory/tests_editorial_catalog_api_unit.py"
       ],
       "review": "Only the answer changes: one function puts the advice about the offers' pages and the whole names beside the saved catalogue, for a read, a save and a replay alike. The lock, the check of who may save, the revision, the receipt and what is written are unchanged, and no run is read or written for it."
+    },
+    {
+      "scope": "Whole names of customers in every answer about a first one",
+      "source_commit": "30e73e3fc1034d25ef9f9ece871f09bb7b2e7632",
+      "writer_contexts": [],
+      "control_contexts": [
+        "content_factory/editorial_first_audience.py:first_audience_response",
+        "content_factory/editorial_first_audience.py:_keyed_first_audience_response"
+      ],
+      "test_refs": [
+        "content_factory/tests_editorial_first_audience.py",
+        "content_factory/tests_catalog_commands.py"
+      ],
+      "review": "Only the answer changes: a customer who was approved before, and a replay, answer with the same catalogue as the first approval does. Who may ask, the lock, the revision, the receipt and what is written are unchanged, and no run is read or written for it."
     }
   ]
 }
