@@ -8,6 +8,7 @@ from django.test import TestCase, TransactionTestCase, override_settings
 
 from .. import queue, views
 from ..models import WebsiteChange, WebsiteJob, WebsiteSetup
+from ..state import standing
 from .support import KEY, Worker, change, founder, later, packed, seconds_until, unpacked, website
 
 CHECK, CONNECT, DISCONNECT, PUBLISH = WebsiteJob.CHECK, WebsiteJob.CONNECT, WebsiteJob.DISCONNECT, WebsiteJob.PUBLISH
@@ -167,6 +168,25 @@ class Queue(TestCase):
                          "the screen must not flicker while a job only looks again")
         self.worker.finish(job, "done")
         self.assertEqual((self.job().state, self.job().problem, self.job().link), ("done", "", ""))
+
+    def test_a_website_that_waits_for_us_looks_whether_we_released_something(self):
+        """The worker answers the same at once while nothing is new, and the founder sees nothing of that."""
+        WebsiteSetup.objects.update(method_version=0)
+        self.ask(CONNECT, about=())
+        first = self.worker.claim()
+        self.assertEqual(first["problem"], "")
+        for _ in range(3):
+            self.worker.finish(self.job_as_sent(), "needs_us", problem="needs_a_person", words="Our own mistake", saved={"waits_for_us": 1}, again_in=1800)
+            shown = standing(self.website)[0]
+            self.assertEqual((self.job().state, shown["state"]), ("needs_us", "we_are_on_it"))
+            self.assertIsNone(self.worker.claim())
+            later(minutes=31)
+            again = self.worker.claim()
+            self.assertEqual((again["problem"], again["saved"], again["attempts"]), ("needs_a_person", {"waits_for_us": 1}, 1))
+            self.assertEqual(standing(self.website)[0], shown)
+        self.worker.finish(again, "needs_us", problem="needs_a_person", again_in=1800)
+        queue.again(self.job(), user=self.founder)
+        self.assertEqual(self.worker.claim()["problem"], "", "somebody asked for another go, so it is one")
 
     def test_an_event_makes_a_waiting_job_look_now(self):
         self.ask()

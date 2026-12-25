@@ -115,6 +115,8 @@ while the website is only being prepared: then the design comes with the rest of
 - A job that waits for a review, a host or the founder looks again by itself when `not_before` comes.
   `queue.look_now(jobs)` makes it look at once.
 - When our side fails, a job is tried again after 1, 5, 15 and 60 minutes, or later when GitHub asks for a longer pause. After the fifth time it is `needs_us`.
+- A claim says in `problem` what the job waits for, when it only looks whether that is gone. A website that waits for us while it is
+  being connected looks every 30 minutes whether Content Factory has a newer release, and then goes on by itself.
 
 - A press that arrives while a job only looks whether its problem is gone still counts: the job starts again right after.
 - `queue.founder_is_back` and `queue.heard_from_github` make a job look again when a founder has the screen open or GitHub

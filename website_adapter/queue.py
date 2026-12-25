@@ -501,8 +501,9 @@ def _with_its_website(job: WebsiteJob) -> Dict[str, Any]:
     connection = WebsiteConnection.objects.select_related("organization").get(pk=job.connection_id)
     setup = WebsiteSetup.objects.filter(pk=connection.pk).defer("look").first()
     rows = list(WebsiteChange.objects.filter(connection=connection).order_by("number"))
+    # ``problem`` is what it waits for, when it only looks whether that is gone. Empty when somebody asked for another go.
     request = {**job.request, **_as_live(job, rows), **older.look_back(job, connection, setup, rows)}
-    return {"id": str(job.pk), "kind": job.kind, "request": request, "saved": job.saved, "attempts": job.attempts,
+    return {"id": str(job.pk), "kind": job.kind, "request": request, "saved": job.saved, "attempts": job.attempts, "problem": job.problem,
             "website": about(connection, setup), "setup": _setup(setup), "author": author(job, connection),
             "changes": [list_of_changes.sent(row, contents=row.state in (WebsiteChange.WAITING, WebsiteChange.PUBLISHING)) for row in rows],
             "others": [{"id": str(other.pk), "kind": other.kind, "state": other.state} for other in unfinished(connection) if other.pk != job.pk]}
