@@ -179,6 +179,22 @@ class EditorialFirstAudienceTests(TestCase):
         self.assertEqual(self.strategy(), strategy)
         self.assert_brief_admissible(response.data["editorial_brief"])
 
+    def test_the_answer_for_a_saved_customer_names_them_whole(self):
+        strategy = update_catalog({}, {"expected_editorial_catalog_version": 0, "audience_options": [
+            {"catalog_schema_version": 2, "id": "founders", "name": "First-time founders in Australia who are",
+             "description": "First-time founders in Australia who are building their first product",
+             "reader_task": "Understand their first product", "allow_no_offer": True}]})
+        strategy = approve_catalog(strategy, {"expected_editorial_catalog_version": 1,
+                                              "entries": review_payload(strategy)["review_entries"]},
+                                   actor_id="user:earlier-owner", approved_at=NOW)
+        self.store(strategy)
+
+        response = self.post({"description": SENTENCE, "expected_editorial_catalog_version": 2})
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["catalog"]["audience_names"], {"founders": "First-time founders in Australia"})
+        self.assertEqual(self.strategy(), strategy)
+
     def test_existing_offer_only_audience_uses_its_single_offer_or_no_brief(self):
         strategy = update_catalog({}, {
             "expected_editorial_catalog_version": 0,

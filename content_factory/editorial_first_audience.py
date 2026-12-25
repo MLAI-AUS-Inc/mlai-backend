@@ -20,9 +20,8 @@ import re
 
 from rest_framework.response import Response
 
-from .editorial_catalog import OFFER_PAGE_CHECKS_KEY, article_brief_for_catalog, catalog_payload, review_payload
+from .editorial_catalog import article_brief_for_catalog, catalog_payload, review_payload
 from .models import OrganizationContentConfig
-from .offer_page_checks import offer_page_check_payload
 from .startup_words import lower_first, people, who
 
 logger = logging.getLogger(__name__)
@@ -226,7 +225,7 @@ def first_audience_response(context, owner_user_id, data, *, command_key=None, c
     if command_key is not None:
         return _keyed_first_audience_response(context, owner_user_id, data,
             command_key=command_key, command_body=command_body)
-    from .editorial_views import mutate_catalog_response
+    from .editorial_views import _shown, mutate_catalog_response
 
     if not isinstance(data, dict):
         return Response({"error": "Expected a JSON object"}, status=400)
@@ -245,9 +244,8 @@ def first_audience_response(context, owner_user_id, data, *, command_key=None, c
 
     existing = _existing_approved(current)
     if existing is not None:
-        catalog = {**current, OFFER_PAGE_CHECKS_KEY: offer_page_check_payload(strategy)}
         return Response(_payload(strategy, existing, country=country, startup_name=startup_name,
-                                 catalog=catalog), status=200)
+                                 catalog=_shown(current, strategy)), status=200)
 
     audience_id = _audience_id(name, {item["id"] for item in current["audience_options"]})
     option = {
@@ -290,7 +288,7 @@ def _keyed_first_audience_response(context, owner_user_id, data, *, command_key=
     from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
     from .catalog_commands import KEY, CatalogCommandConflict, prepare_command, record_command
     from .editorial_catalog import content_hash
-    from .editorial_views import _lock_catalog_actor
+    from .editorial_views import _lock_catalog_actor, _shown
     from .p2_foundation import p2_applies
     original_body = data if command_body is None else command_body
     stored = OrganizationContentConfig.objects.filter(organization=context.organization).first()
@@ -317,10 +315,9 @@ def _keyed_first_audience_response(context, owner_user_id, data, *, command_key=
                     and item["status"] == "approved" and content_hash(item) == selected["content_sha256"]), None)
                 if audience is None:
                     raise CatalogCommandConflict("The audience from this request changed. Review the current catalogue.")
-                catalog = {**current, OFFER_PAGE_CHECKS_KEY: offer_page_check_payload(strategy)}
                 return Response(_payload(strategy, audience,
                     country=market_of(context),
-                    startup_name=_startup_name(context), catalog=catalog),
+                    startup_name=_startup_name(context), catalog=_shown(current, strategy)),
                     headers={"Idempotent-Replayed": "true",
                         "X-Catalog-Command-Revision": str(command.previous["catalog_version"])})
             parsed, message = _parse(data)
