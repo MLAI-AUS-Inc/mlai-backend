@@ -41,9 +41,14 @@ def portable_dispatch_snapshot_allowed(run, remote_run_id, payload):
             or (payload.get("client_request_id") and payload["client_request_id"] != key)
             or not remote_run_id or remote_run_id == key):
         return False
-    for field in ("topic", "target_keyword", "source_run_id", "author_id"):
+    for field in ("topic", "source_run_id", "author_id"):
         if field in incoming and incoming[field] != saved.get(field):
             return False
+    # The worker shortens a title that was ordered as its own search words before its first report ("Registering a
+    # company: a guide for first-time founders" becomes "registering a company"). It then still names the title.
+    if ("target_keyword" in incoming and incoming["target_keyword"] != saved.get("target_keyword")
+            and (not saved.get("topic") or incoming.get("requested_editorial_title") != saved["topic"])):
+        return False
     from .editorial_run_state import EditorialRunConflict, merge_editorial_run_snapshot
     try:
         merge_editorial_run_snapshot(
