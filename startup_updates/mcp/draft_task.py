@@ -6,7 +6,7 @@ The server now writes it once, next to the tools it describes.
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -47,8 +47,28 @@ def month_window(month, zone, now):
     return start, min(end, current), end > current
 
 
+def short_prompt(*, company, start, end, partial, update=None):
+    """The request a link can carry into the founder's AI app, in the founder's voice.
+
+    Short enough for a phone link and plain enough to read before pressing Send.
+    The founder, not a tool, asks their AI to look in its other apps. Drafting
+    rules, dates and revision IDs come from get_monthly_update_brief.
+    """
+    brand = service_name()
+    name = " ".join(company.name.split())[:120]
+    last = end if partial else end - timedelta(days=1)
+    days = f"{start.day} {start:%B}" + ("" if last.date() == start.date() else f" to {last.day} {last:%B}")
+    saving = (f"save it to {brand} as a private draft" if update is None else
+        f"save it to {brand} over the private draft I already have for this month (update {update.pk}, from its latest revision)")
+    return f"""Use {brand} to draft the {start:%B %Y} Pulse update for my startup, {name}.
+
+First, look through the work apps I have connected to you, such as email, chat, calendar, documents, tasks and accounting, for what happened from {days}. Only read: don't change or send anything. Leave out personal matters.
+
+Then {saving}, without publishing it, and give me the review link. Tell me which apps you couldn't check."""
+
+
 def build_task(*, company, month, zone, now, reporting_zone=None, update=None, expected_revision=None, request_id=None):
-    """Return the contract payload: prompt, month, window, requestId and serviceName."""
+    """Return the contract payload: prompt, shortPrompt, month, window, requestId and serviceName."""
     month = month_date(month)
     # The tools judge "future month" in the startup's reporting timezone.
     if month > now.astimezone(reporting_zone or zone).date().replace(day=1):
@@ -84,7 +104,7 @@ Context: {json.dumps(context)}
 5. {target} Retry an uncertain save with the same requestId and identical content. Stop on a revision conflict rather than overwriting my work.
 6. {brand} attaches the financial charts and figures itself, from my Xero and Stripe connected to {brand}. Do not send revenue, costs, cash or other financial figures as metrics; {brand} does not accept them. You may mention a financial result in words only if my own tools show it. Do not publish, send messages or change source apps.
 7. After saving, call get_draft_status with the returned updateId and companyId. Return its private reviewUrl and a brief account of source coverage so I can review the draft in MLAI. If {brand} or source tools are unavailable, explain what is missing; do not claim the draft was saved."""
-    return {"prompt": prompt, "month": month.isoformat()[:7], "windowStart": start.isoformat(), "windowEnd": end.isoformat(),
+    return {"prompt": prompt, "shortPrompt": short_prompt(company=company, start=start, end=end, partial=partial, update=update), "month": month.isoformat()[:7], "windowStart": start.isoformat(), "windowEnd": end.isoformat(),
         "requestId": request_id, "serviceName": brand}
 
 

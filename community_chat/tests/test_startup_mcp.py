@@ -750,18 +750,11 @@ class ConnectionConfigurationTests(SimpleTestCase):
                 steps = " ".join(row["instructions"])
                 self.assertIn(row["name"], steps)
                 self.assertIn("sign in to MLAI", steps.replace("Sign in", "sign in"))
-                # Keep ChatGPT's exact button and authentication option labels
-                # visible. Explanatory copy should still use plain language.
-                if row["id"] == "chatgpt" and not row["installUrl"]:
-                    for label in ("Add custom MCP server", "choose OAuth"):
-                        self.assertIn(label, steps)
-                        steps = steps.replace(label, "")
-                    self.assertIn("owning founder", steps)
                 for jargon in ("MCP", "server URL", "remote", "OAuth", "→"):
                     self.assertNotIn(jargon, steps, (row["id"], jargon))
                 self.assertTrue(row["config"]["url"])
-            self.assertIn("connection link", " ".join(
-                next(item for item in rows if item["id"] == "codex")["instructions"]))
+            codex = " ".join(next(item for item in rows if item["id"] == "codex")["instructions"])
+            self.assertIn("listing" if unified else "connection link", codex)
 
     def test_codex_reuses_legacy_chatgpt_listing_without_duplicate_option(self):
         listing = "https://chatgpt.com/plugins/approved-openai-plugin?open_in_app"

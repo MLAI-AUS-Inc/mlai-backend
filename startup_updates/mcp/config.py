@@ -96,6 +96,14 @@ def availability(resource=None):
     return True, None
 
 
+# MLAI's published listing in Claude's connector directory (published 12 Dec 2026).
+# The MLAI connector sends founders to these listings instead of a custom
+# connector form; MLAI_MCP_CLIENT_INSTALL_URLS still overrides each one.
+CLAUDE_DIRECTORY_URL = "https://claude.ai/plugins/id/plugin_01V3Yq6wyS4vXA1DCFauHV4J"
+# The listing OpenAI approved on 25 Dec 2026, shared by ChatGPT and Codex.
+OPENAI_DIRECTORY_URL = "https://chatgpt.com/plugins/plugin_asdk_app_6b1e6c3723a48191b8ac8ae13d330acd"
+
+
 def client_catalog():
     unified = bool(getattr(settings, "MLAI_MCP_ENABLED", False))
     server_url = mlai_url() if unified else mcp_url()
@@ -103,7 +111,7 @@ def client_catalog():
     overrides = getattr(settings, "MLAI_MCP_CLIENT_INSTALL_URLS", {}) if unified else getattr(settings, "VALLEY_MCP_CLIENT_INSTALL_URLS", {})
     rows = []
     clients = (
-        ("claude", "Claude", "https://claude.ai/settings/connectors"),
+        ("claude", "Claude", "https://claude.ai/customize/connectors"),
         ("codex", "Codex", "https://learn.chatgpt.com/docs/extend/mcp?surface=cli"),
         ("cursor", "Cursor", "https://cursor.com/docs/context/mcp"),
     )
@@ -115,6 +123,10 @@ def client_catalog():
             # Existing deployments may have configured the shared OpenAI listing
             # under ChatGPT before the picker consolidated it into Codex.
             override = overrides.get("chatgpt")
+        if unified and not override:
+            override = {"claude": CLAUDE_DIRECTORY_URL, "chatgpt": OPENAI_DIRECTORY_URL,
+                # One listing serves both OpenAI apps, so an override does too.
+                "codex": (overrides.get("chatgpt") if isinstance(overrides, dict) else None) or OPENAI_DIRECTORY_URL}.get(key)
         raw = str(override or "")
         try:
             parsed = urlsplit(raw)
@@ -157,9 +169,17 @@ def client_catalog():
         }[key]
         if key == "chatgpt" and install:
             instructions = ["Open MLAI’s listing in ChatGPT and choose Connect.",
-                "Sign in to MLAI as an approved member and choose one startup. Select read access and any draft edits you need. Only the owning founder can access articles."]
+                "Sign in to MLAI, choose one startup and allow monthly updates, so it can read the brief and save private drafts."]
         if key == "codex" and install:
-            instructions = ["Open Valley's listing in Codex and choose Install.", "Sign in to MLAI and choose your startup."]
+            instructions = (["Open MLAI's listing and choose Connect. ChatGPT and Codex share it, so it then shows in Codex too.",
+                "Sign in to MLAI, choose one startup and allow monthly updates, so it can read the brief and save private drafts."] if unified else
+                ["Open Valley's listing in Codex and choose Install.", "Sign in to MLAI and choose your startup."])
+        if key == "claude" and method == "directory":
+            instructions = [
+                "Open MLAI in Claude's connector directory and choose Connect.",
+                "Sign in to MLAI, choose your startup, then choose what Claude can do.",
+                "Added MLAI to Claude by hand before? Choose Connect on that one instead of adding it again.",
+            ]
         instructions = [item.replace("Valley", brand) for item in instructions]
         rows.append({"id": key, "name": name, "installUrl": install, "setupUrl": setup,
             "method": method,
