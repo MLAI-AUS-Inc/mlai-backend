@@ -24,9 +24,9 @@ from content_factory.billing import (
     build_roo_points_authorization_payload,
     get_content_factory_research_cost_points,
 )
+from content_factory.contract import CONTENT_FACTORY_REQUEST_SOURCE
 from integrations.services.article_generation import (
     CONTENT_FACTORY_BILLING_STATUS_CHARGED,
-    CONTENT_FACTORY_REQUEST_SOURCE,
     InsufficientRooPointsError,
     charge_content_factory_topic_generation_for_user,
     refund_content_factory_topic_generation_for_user,
@@ -128,16 +128,6 @@ def automation_run_idempotency_key(
     return f"research-automation:{automation_id}:{local_date.isoformat()}:{slot_index}"
 
 
-
-def _scheduled_website_binding(organization):
-    """Capture website consent when the scheduled job is created, never on retry."""
-    from content_factory.website_connections import contract_for
-    config = getattr(organization, "content_config", None)
-    if config and config.website_connection_id and config.website_connection.state in {"connected", "paused"}:
-        return contract_for(config.website_connection)
-    return {}
-
-
 def ensure_due_automation_runs(*, now: Optional[datetime] = None, limit: int = SCHEDULE_LOOKAHEAD_LIMIT) -> list[AutomationRun]:
     current = now or timezone.now()
     created_or_existing: list[AutomationRun] = []
@@ -181,7 +171,6 @@ def ensure_due_automation_runs(*, now: Optional[datetime] = None, limit: int = S
                             "status": AutomationRunStatus.SCHEDULED,
                             "idempotency_key": key,
                             "request_payload": {
-                                **_scheduled_website_binding(automation.organization),
                                 "timezone": slot["timezone"],
                                 "local_time": slot["local_time"],
                             },
@@ -210,10 +199,6 @@ def _discovery_payload_for_run(run: AutomationRun) -> dict[str, Any]:
         # when unset. Must match the WhatsApp topic template's title slots.
         "requested_topic_count": 3,
     }
-    from content_factory.website_contract import connection_contract
-    original = run.request_payload or {}
-    if connection_contract(original):
-        payload.update({key: original[key] for key in ("website_connection_id", "connection_generation", "repository_id", "connection_target_id", "github_repo", "app_root", "branch", "expected_source_sha") if key in original})
     from .daily_research_policy import daily_topic_policy
     payload["daily_topic_policy"] = daily_topic_policy(run)
     payload["client_request_id"] = run.idempotency_key
@@ -472,140 +457,6 @@ def dispatch_due_automation_runs(*, now: Optional[datetime] = None, limit: int =
         .values_list("id", flat=True)[: max(1, limit)]
     )
     return [dispatch_automation_run(str(run_id)) for run_id in due_ids]
-
-
-def start_manual_automation_run(
-    organization,
-    *,
-    requested_by_user_id: Optional[int] = None,
-    request_id: Optional[str] = None,
-    now: Optional[datetime] = None,
-) -> dict[str, Any]:
-    """Start an on-demand ("Run today now") research run for an org's automation.
-
-    Creates a manual AutomationRun in the MANUAL_SLOT_BASE namespace (so it never
-    collides with the scheduled 0..n-1 slots or the already-consumed 8am slot) and
-    dispatches it through the exact same path as the daily send — same discovery,
-    billing, top-3 topics, fan-out to enabled channels, buttons, and watchdog.
-
-    Reuses an in-flight manual run (discovery still running, topics not yet sent) so
-    an impatient double-click doesn't spend a second content-factory discovery.
-    Returns the dispatch_automation_run result dict, or a sentinel status:
-    "no_automation" / "no_delivery_channels" / "reused".
-    """
-    current = now or timezone.now()
-    automation = (
-        ResearchAutomation.objects.filter(
-            organization=organization, status=ResearchAutomationStatus.ACTIVE
-        )
-        .order_by("created_at")
-        .first()
-    )
-    if automation is None:
-        return {"status": "no_automation"}
-
-    has_target = NotificationChannel.objects.filter(
-        organization=organization,
-        consent_state=NotificationConsentState.ACTIVE,
-        delivery_enabled=True,
-    ).exists()
-    if not has_target:
-        return {"status": "no_delivery_channels"}
-
-    explicit_key = None
-    if request_id:
-        explicit_key = "manual-research:" + hashlib.sha256(
-            f"{organization.pk}:{requested_by_user_id}:{str(request_id)[:200]}".encode()).hexdigest()
-        existing = AutomationRun.objects.filter(automation=automation, idempotency_key=explicit_key).first()
-        if existing is not None:
-            return {"status": "reused", "automation_run_id": str(existing.id), "run_status": existing.status}
-
-    timezone_name = _coerce_timezone(automation.timezone)
-    local_date = current.astimezone(ZoneInfo(timezone_name)).date()
-
-    in_flight = (
-        AutomationRun.objects.filter(
-            automation=automation,
-            local_date=local_date,
-            slot_index__gte=MANUAL_SLOT_BASE,
-            status__in=[AutomationRunStatus.SCHEDULED, AutomationRunStatus.QUEUED],
-        )
-        .order_by("-slot_index")
-        .first()
-    )
-    if in_flight is not None:
-        return {
-            "status": "reused",
-            "automation_run_id": str(in_flight.id),
-            "run_status": in_flight.status,
-        }
-
-    last_manual_slot = (
-        AutomationRun.objects.filter(
-            automation=automation,
-            local_date=local_date,
-            slot_index__gte=MANUAL_SLOT_BASE,
-        )
-        .order_by("-slot_index")
-        .values_list("slot_index", flat=True)
-        .first()
-    )
-    slot_index = (last_manual_slot + 1) if last_manual_slot is not None else MANUAL_SLOT_BASE
-    key = automation_run_idempotency_key(
-        automation_id=str(automation.id),
-        local_date=local_date,
-        slot_index=slot_index,
-    )
-    try:
-        run = AutomationRun.objects.create(
-            automation=automation,
-            local_date=local_date,
-            slot_index=slot_index,
-            scheduled_for_at=current,
-            status=AutomationRunStatus.SCHEDULED,
-            idempotency_key=key,
-            request_payload={
-                **_scheduled_website_binding(automation.organization),
-                "trigger_source": "founder_tools_run_now",
-                "requested_by_user_id": requested_by_user_id,
-                "timezone": timezone_name,
-            },
-        )
-    except IntegrityError:
-        existing = AutomationRun.objects.filter(idempotency_key=key).first()
-        if existing is not None:
-            return {
-                "status": "reused",
-                "automation_run_id": str(existing.id),
-                "run_status": existing.status,
-            }
-        raise
-
-    result = dispatch_automation_run(str(run.id))
-    result.setdefault("automation_run_id", str(run.id))
-    return result
-
-
-def reconcile_automation_research_dispatch(run):
-    """Resolve a lost queue response with the same canonical dispatch key."""
-    from workflow_runs.models import ContentFactoryRun
-    from content_factory.vibe_marketing_views import _resolve_dispatch_token_run, _run_pending_remote_dispatch
-    if run.status != AutomationRunStatus.QUEUED or not run.content_factory_run_id:
-        return run
-    domain = normalize_domain(run.automation.organization.domain)
-    local = ContentFactoryRun.objects.filter(run_id=run.content_factory_run_id,
-        domain=domain, workflow="auto_discovery").first()
-    if local is None or not _run_pending_remote_dispatch(local):
-        return run
-    resolved = _resolve_dispatch_token_run(local)
-    if resolved is None:
-        return run
-    run.content_factory_run_id = resolved.run_id
-    if resolved.status in {"failed", "cancelled"}:
-        run.status = AutomationRunStatus.FAILED
-        run.last_error = resolved.error or "Research could not start. Your points were refunded."
-    run.save(update_fields=["content_factory_run_id", "status", "last_error", "updated_at"])
-    return run
 
 
 def fail_stuck_automation_runs(

@@ -1,12 +1,25 @@
 """Website authorization status, separate from sources included in Pulse."""
 from django.conf import settings
 
-from content_factory.activation import github_account_state
 from content_factory.google_baseline import google_connection_has_baseline_scope
 from content_factory.models import OrganizationContentConfig
-from founder_tools.services import actor_ids_for_user
 from integrations.services.external_connectors import google_connection_for_org, is_provider_configured
 from integrations.services.github_installations import user_github_installations
+
+
+def _github(user, organization, configured):
+    """Whether GitHub lets us in, as (status, whose GitHub it is, what is left to do)."""
+    config = OrganizationContentConfig.objects.filter(organization=organization).first() if organization else None
+    website = config.website_connection if config else None
+    if website and website.state == website.State.REVOKED:
+        return "needs_action", website.github_repo.split("/")[0], "Your GitHub connection doesn't work any more. Connect GitHub again."
+    if website and website.state != website.State.DISCONNECTED:
+        return "connected", website.github_repo.split("/")[0], None
+    if organization and (installations := user_github_installations(user)):
+        return "connected", installations[0].github_user_name or installations[0].account_login, "Choose your website's code on the website page."
+    if not organization:
+        return "unavailable", None, "Add your startup website in Startup details first."
+    return ("not_connected", None, None) if configured else ("unavailable", None, "GitHub is not available yet.")
 
 
 def website_connection_sources(user, company):
@@ -17,12 +30,7 @@ def website_connection_sources(user, company):
     google_configured = is_provider_configured("gmail")
     github_configured = bool(getattr(settings, "GITHUB_OAUTH_CLIENT_ID", "")
         and getattr(settings, "GITHUB_OAUTH_CLIENT_SECRET", ""))
-    config = OrganizationContentConfig.objects.filter(organization=organization).first() if organization else None
-    account = github_account_state(config, actor_ids=actor_ids_for_user(user), installations=user_github_installations(user))
-    github_status = account["status"]
-    # Saved access remains visible even if the server's OAuth initiation is disabled.
-    if not account["saved"] and (not github_configured or not organization):
-        github_status = "unavailable"
+    github_status, github_account, github_warning = _github(user, organization, github_configured)
     common = {"connectMode": "oauth", "canDisconnect": False, "usableForUpdates": False,
         "enabled": False, "selected": False, "capabilities": ["website"],
         "activityWindowDays": 30, "selectionMode": "recent_activity"}
@@ -35,12 +43,5 @@ def website_connection_sources(user, company):
             "warning": None if google_configured else "Google Search Console is not available yet."},
         {**common, "key": "github", "provider": "github", "label": "GitHub",
             "configured": github_configured, "canConnect": bool(github_configured and organization),
-            "status": github_status, "accountLabel": account["accountLabel"],
-            "repositorySelected": bool(config and config.github_repo), "repositoryAccessVerified": False,
-            "warning": ("Checking your saved GitHub access. Open website setup to verify it."
-                if github_status == "checking" else "Review your GitHub access."
-                if github_status == "needs_action" else "GitHub is not available yet."
-                if github_status == "unavailable" and organization else
-                "Add your startup website in Startup details first." if not organization else
-                "Choose a repository in website setup." if account["saved"] and not (config and config.github_repo) else None)},
+            "status": github_status, "accountLabel": github_account or None, "warning": github_warning},
     ]

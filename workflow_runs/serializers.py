@@ -51,7 +51,3 @@ class ContentFactoryRunValleyJobSerializer(serializers.Serializer):
         ("finished", "Finished"),
     ])
     reason = serializers.CharField(required=False, allow_blank=True, default="")
-
-
-class ContentFactoryRunControlSerializer(serializers.Serializer):
-    actor = serializers.CharField(required=False, allow_blank=True, default="content-factory")

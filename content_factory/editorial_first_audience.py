@@ -286,17 +286,14 @@ def _keyed_first_audience_response(context, owner_user_id, data, *, command_key=
     from django.db import transaction
     from organizations.models import Organization
     from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
-    from .catalog_commands import KEY, CatalogCommandConflict, prepare_command, record_command
+    from .catalog_commands import CatalogCommandConflict, prepare_command, record_command
     from .editorial_catalog import content_hash
     from .editorial_views import _lock_catalog_actor, _shown
-    from .p2_foundation import p2_applies
     original_body = data if command_body is None else command_body
     stored = OrganizationContentConfig.objects.filter(organization=context.organization).first()
     initial = stored.pillar_strategy if stored else {}
     if not isinstance(initial, dict):
         return Response({"error": "Stored catalogue requests cannot be verified."}, status=409)
-    if not p2_applies(context.organization) and KEY not in initial:
-        return first_audience_response(context, owner_user_id, data)
     try:
         with transaction.atomic():
             organization = Organization.objects.select_for_update().get(pk=context.organization.pk)

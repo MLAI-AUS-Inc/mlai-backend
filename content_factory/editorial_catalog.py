@@ -131,10 +131,11 @@ def article_brief_for_catalog(strategy, request_payload):
 def upgrade_superseded_brief(strategy, request_payload):
     """Move a stored brief to the newer approved version of the same customer profile.
 
-    Used only by the owner-authenticated Restart, and only after the stored
-    brief failed ``article_brief_for_catalog``. It reads nothing but the live
-    catalog: the same audience id must exist once with a higher version, a
-    valid approval receipt and, for a no-offer brief, its no-offer permission.
+    Used only after the brief failed ``article_brief_for_catalog``: by a founder's
+    press on an older page, and by a start that waited (``superseded_brief``). It
+    reads nothing but the live catalog: the same audience id must exist once with
+    a higher version, a valid approval receipt and, for a no-offer brief, its
+    no-offer permission.
     An offer brief keeps its offer id and version, so a retired, re-versioned
     or unlinked offer still refuses. Returns the upgraded brief, or None when
     no newer approved version applies; raises ValueError when the newer version
@@ -167,7 +168,7 @@ def superseded_brief(strategy, request_payload, mode):
     Call only after ``article_brief_for_catalog`` refused the request's brief.
     ``SUPERSEDED_KEEP`` returns the stored brief unchanged: the worker checks the
     run's own admission snapshot, which A8 lets continue past a newer approved
-    version (revisions). ``SUPERSEDED_UPGRADE`` returns the brief carried to the
+    version. ``SUPERSEDED_UPGRADE`` returns the brief carried to the
     current approved version (a delayed start the worker admits afresh). Both
     use ``upgrade_superseded_brief``, so a retired, draft or unreceipted entry,
     a withdrawn no-offer permission or a changed offer is never crossed.
@@ -185,18 +186,6 @@ def superseded_brief(strategy, request_payload, mode):
         return upgraded
     keys = [key for key in ("editorial_brief", "editorialBrief") if key in request_payload]
     return ArticleEditorialBrief.model_validate(request_payload[keys[0]]).model_dump(mode="json")
-
-
-def merge_strategy(existing, incoming):
-    """Generated scans cannot erase or replace policy or approval history."""
-    result = deepcopy(incoming or {})
-    for key in (CATALOG_KEY, OFFER_PAGE_CHECKS_KEY, "chat_source_preferences", "startup_profile_details", "startup_branding", "article_voice",
-                "ops_alerts", "previous_owner", "founder_journey", "founder_first_profile", "founder_posted_articles",
-                *P2_PRIVATE_STRATEGY_KEYS):
-        result.pop(key, None)
-        if key in (existing or {}):
-            result[key] = deepcopy(existing[key])
-    return result
 
 
 def _expected(current, payload):

@@ -1,4 +1,3 @@
-import secrets
 import urllib.parse
 import logging
 from datetime import timedelta
@@ -8,16 +7,7 @@ from django.shortcuts import redirect
 from django.http import HttpResponseBadRequest, HttpResponse
 from django.contrib.auth import login as auth_login
 from django.utils import timezone
-from django.utils.html import escape
 from core.authentication import CustomJWTAuthentication
-from .models import GoogleConnection, UserIntegration
-from integrations.services.github_connections import (
-    build_github_installation_url,
-    build_github_oauth_state,
-    build_post_install_redirect_url,
-    store_github_oauth_state,
-    validate_github_oauth_state,
-)
 from integrations.services.external_connectors import (
     ConnectorConfigurationError,
     ConnectorOAuthError,
@@ -531,104 +521,22 @@ def connector_callback(request, provider):
         return HttpResponseBadRequest(str(exc))
 
 
-def github_connect(request):
-    """
-    Initiates GitHub App installation flow.
-    Expects 'slack_user_id' in query params to link the token.
-    Optional 'domain' param triggers org-level OAuth (preserves domain through callback).
-
-    This uses the GitHub App installation flow which shows the native
-    repository selection UI on GitHub's side.
-    """
-    slack_user_id = request.GET.get('slack_user_id')
-    domain = request.GET.get('domain')
-    return_url = request.GET.get('return_url')
-    if not slack_user_id:
-        return HttpResponseBadRequest("Missing slack_user_id")
-
-    if domain:
-        oauth_state = build_github_oauth_state(
-            domain=domain, slack_user_id=slack_user_id, return_url=return_url
-        )
-    else:
-        job_id = request.GET.get('job_id', '')
-        oauth_state = build_github_oauth_state(
-            slack_user_id=slack_user_id, job_id=job_id, return_url=return_url
-        )
-
-    store_github_oauth_state(oauth_state, request=request)
-    return redirect(build_github_installation_url(oauth_state.raw))
-
 def github_callback(request):
-    """
-    Handles GitHub App installation callback.
+    """A founder comes back from GitHub, where they let our app in or only signed in. They started in MLAI Chat, and go
+    back there with what came of it (``github_callback_reasons``), whatever happened.
 
-    When a user installs the GitHub App, GitHub redirects here with:
-    - installation_id: The ID of the GitHub App installation
-    - setup_action: "install" or "update"
-    - code: Authorization code to exchange for user access token
-    - state: Our state parameter with slack_user_id OR domain (for org-level OAuth)
-
-    State formats:
-    - User-level: slack_user_id::random_token::job_id (legacy)
-    - Org-level: domain::random_token::slack_user_id::org
-    """
-    code = request.GET.get("code")
-    raw_state = request.GET.get("state")
-    installation_id = request.GET.get("installation_id")
-    setup_action = request.GET.get("setup_action") or "install"
-
-    # A Chat-started connection never ends on a text error page: every failure
-    # returns to Chat with a typed reason. `flow` is None for Slack,
-    # user-level OAuth and a missing or non-chat state (and for every flow with
-    # both callback flags off), which keep today's responses byte for byte.
-    from integrations.services import github_callback_reasons
+    GitHub sends ``code`` (for the founder's own access), our ``state``, and mostly the ``installation_id``."""
+    from content_factory.models import OrganizationContentConfig
     from content_factory.staff_alert_rules import begin_github_callback
-    flow = begin_github_callback(github_callback_reasons, request)
-    if flow is not None and flow.response is not None:
+    from integrations.services import github_callback_reasons as reasons
+    from integrations.services.github_installations import upsert_github_installation
+    from website_adapter.back_from_github import came_back, which_account
+
+    flow = begin_github_callback(reasons, request)
+    if flow is None:
+        return HttpResponseBadRequest("This link to GitHub is no longer valid. Go back to MLAI Chat and start again.")
+    if flow.response is not None:
         return flow.response
-
-    def refuse(reason, response):
-        return response if flow is None else flow.refuse(reason, response)
-
-    if not code:
-        return HttpResponseBadRequest("Missing code")
-
-    if not raw_state:
-        return HttpResponseBadRequest("Missing state")
-
-    if not installation_id and flow is None:
-        return HttpResponseBadRequest("Missing installation_id - this endpoint requires GitHub App installation")
-
-    if flow is not None:
-        oauth_state = flow.oauth_state
-    else:
-        try:
-            oauth_state = validate_github_oauth_state(raw_state, request=request)
-        except ValueError as exc:
-            logger.warning("Rejected GitHub callback state: %s", exc)
-            return HttpResponseBadRequest("Invalid or expired state")
-
-    is_org_oauth = oauth_state.is_org_oauth
-    slack_user_id = oauth_state.slack_user_id
-    job_id = oauth_state.job_id
-    normalized_domain = oauth_state.domain
-    from django.contrib.auth import get_user_model
-    from founder_tools.membership import companies_for_user
-
-    chat_company = None
-    chat_user = None
-    if oauth_state.chat_context:
-        chat_user = get_user_model().objects.filter(pk=oauth_state.chat_context["user_id"], is_active=True).first()
-    if flow is not None:
-        chat_company = flow.company
-    elif oauth_state.chat_context:
-        chat_company = companies_for_user(chat_user).filter(
-            pk=oauth_state.chat_context["chat_company_id"],
-            organization__domain=normalized_domain,
-        ).first()
-        if chat_company is None:
-            return HttpResponseBadRequest("The startup selected for this connection changed. Start again in MLAI Chat.")
 
     # Exchange code for user access token
     try:
@@ -636,33 +544,21 @@ def github_callback(request):
             "https://github.com/login/oauth/access_token",
             headers={"Accept": "application/json"},
             data={"client_id": settings.GITHUB_OAUTH_CLIENT_ID,
-                "client_secret": settings.GITHUB_OAUTH_CLIENT_SECRET, "code": code},
+                "client_secret": settings.GITHUB_OAUTH_CLIENT_SECRET, "code": request.GET["code"]},
             timeout=(3, 20),
         )
         token_resp.raise_for_status()
         token_data = token_resp.json()
     except requests.RequestException as exc:
-        return refuse(github_callback_reasons.transport_reason(exc),
-                      HttpResponseBadRequest("GitHub could not complete authorization. Please connect again."))
-
-    if "error" in token_data:
-        if flow is not None:
-            # Never echo GitHub's error_description back to the founder.
-            return flow.redirect(github_callback_reasons.AUTHORIZATION_FAILED)
-        return HttpResponseBadRequest(f"GitHub Error: {token_data.get('error_description')}")
-
+        return flow.redirect(reasons.transport_reason(exc))
     access_token = token_data.get("access_token")
-    if not access_token:
-        return refuse(github_callback_reasons.AUTHORIZATION_FAILED,
-                      HttpResponseBadRequest("GitHub did not return an access token. Please connect again."))
+    if "error" in token_data or not access_token:
+        # Never echo GitHub's error_description back to the founder.
+        return flow.redirect(reasons.AUTHORIZATION_FAILED)
     refresh_token = token_data.get("refresh_token")
     expires_in = token_data.get("expires_in")  # seconds until expiry (8 hours = 28800)
+    token_expires_at = timezone.now() + timedelta(seconds=expires_in) if expires_in else None
 
-    # Calculate token expiry time
-    token_expires_at = None
-    if expires_in:
-        token_expires_at = timezone.now() + timedelta(seconds=expires_in)
-    
     # Fetch GitHub user info
     try:
         user_resp = requests.get(
@@ -671,23 +567,21 @@ def github_callback(request):
             timeout=(3, 20),
         )
         user_resp.raise_for_status()
-        github_user = user_resp.json()
+        github_login = user_resp.json().get("login") or ""
     except requests.RequestException as exc:
-        return refuse(github_callback_reasons.transport_reason(exc),
-                      HttpResponseBadRequest("GitHub account details could not be verified. Please connect again."))
-    github_login = github_user.get("login")
+        return flow.redirect(reasons.transport_reason(exc))
 
-    infer_installation = flow is not None and not installation_id
+    installation_id = request.GET.get("installation_id")
+    infer_installation = not installation_id
     if infer_installation:
         # GitHub sometimes returns without the installation (an update, or an
         # install that finished elsewhere). Find it from the founder's own
         # installations; GitHub confirms access through the listing below.
-        installation_id, reason = github_callback_reasons.installation_choice(access_token, normalized_domain)
-        if not installation_id and chat_company is not None and not flow.grant_only:
-            from website_adapter.back_from_github import which_account
+        installation_id, reason = reasons.installation_choice(access_token, flow.oauth_state.domain)
+        if not installation_id:
             installation_id = which_account(
-                chat_company.organization, chat_user, user_token=access_token, refresh_token=refresh_token,
-                token_expires_at=token_expires_at, github_user_name=github_login or "")
+                flow.organization, flow.user, user_token=access_token, refresh_token=refresh_token,
+                token_expires_at=token_expires_at, github_user_name=github_login)
         if not installation_id:
             return flow.redirect(flow.installation_failure(reason))
 
@@ -696,7 +590,7 @@ def github_callback(request):
     try:
         if infer_installation:
             # A second page can contain another matching repository.
-            repos_data = {"repositories": github_callback_reasons.installation_inventory(access_token, installation_id)}
+            repos_data = {"repositories": reasons.installation_inventory(access_token, installation_id)}
         else:
             repos_resp = requests.get(
                 f"https://api.github.com/user/installations/{installation_id}/repositories",
@@ -710,48 +604,23 @@ def github_callback(request):
             repos_data = repos_resp.json()
         repos = repos_data.get("repositories", [])
         if not isinstance(repos, list):
-            return refuse(github_callback_reasons.REPOSITORY_ACCESS,
-                          HttpResponseBadRequest("GitHub repository access could not be verified. Please connect again."))
+            return flow.redirect(reasons.REPOSITORY_ACCESS)
     except Exception:
         # The installation ID comes from the callback URL, not signed state.
         # Never persist it unless GitHub confirms this user's access.
-        return refuse(github_callback_reasons.REPOSITORY_ACCESS,
-                      HttpResponseBadRequest("GitHub repository access could not be verified. Please connect again."))
-
-    if flow is not None and flow.grant_only:
-        from integrations.services.github_website_access import finish
-        try:
-            reason = finish(flow, chat_user, installation_id, repos, github_login)
-        except Exception:
-            logger.exception("github_review_access_failed")
-            reason = github_callback_reasons.UNAVAILABLE
-        return flow.redirect(reason)
-
-    repo_names = [str(repo.get("full_name") or "").strip() for repo in repos if repo.get("full_name")]
-    selected_repo = repo_names[0] if len(repo_names) == 1 else None
+        return flow.redirect(reasons.REPOSITORY_ACCESS)
 
     # Record this installation in the founder-scoped registry so every company of
     # the same founder can list + publish to it (GitHub access is per-founder, not
-    # per-startup). Best-effort — never block the OAuth callback on registry writes.
+    # per-startup). Best-effort: never block the callback on registry writes.
     try:
-        from integrations.services.github_installations import (
-            resolve_user_for_actor_id,
-            upsert_github_installation,
-        )
-
-        registry_user = resolve_user_for_actor_id(slack_user_id)
-        registry_account_login = ""
-        registry_account_type = ""
-        if repos:
-            first_owner = repos[0].get("owner") if isinstance(repos[0].get("owner"), dict) else {}
-            registry_account_login = str(first_owner.get("login") or "").strip()
-            registry_account_type = str(first_owner.get("type") or "").strip()
+        owner = repos[0].get("owner") if repos and isinstance(repos[0].get("owner"), dict) else {}
         upsert_github_installation(
-            user=registry_user,
+            user=flow.user,
             installation_id=installation_id,
-            account_login=registry_account_login or github_login or "",
-            account_type=registry_account_type,
-            github_user_name=github_login or "",
+            account_login=str(owner.get("login") or "").strip() or github_login,
+            account_type=str(owner.get("type") or "").strip(),
+            github_user_name=github_login,
             user_token=access_token,
             refresh_token=refresh_token,
             token_expires_at=token_expires_at,
@@ -762,256 +631,24 @@ def github_callback(request):
             "github_installation_registry_upsert_failed installation_id=%s", installation_id
         )
 
-    retried = False
-    if is_org_oauth:
-        # ====== ORG-LEVEL OAUTH ======
-        # Store credentials in OrganizationContentConfig for the domain
-        from organizations.models import Organization
-        from content_factory.models import OrganizationContentConfig
+    # A startup's website belongs to the founder who connected it first. Never
+    # reveal the other owner to the founder.
+    config, _ = OrganizationContentConfig.objects.get_or_create(organization=flow.organization)
+    existing_owner, actor = (str(each or "").strip() for each in (config.connected_slack_user_id, flow.oauth_state.slack_user_id))
+    if existing_owner and existing_owner != actor:
+        logger.warning("github_callback_ownership_denied organization=%s", flow.organization.pk)
+        return flow.redirect(reasons.OWNED_ELSEWHERE)
+    if actor and not existing_owner:
+        config.connected_slack_user_id = actor
+        config.save(update_fields=["connected_slack_user_id", "updated_at"])
 
-        if not normalized_domain:
-            return refuse(github_callback_reasons.NO_WEBSITE, HttpResponseBadRequest("Missing domain in state"))
-
-        # Get or create organization
-        if chat_company:
-            org = chat_company.organization
-        else:
-            org, _ = Organization.objects.get_or_create(
-                domain=normalized_domain, defaults={'name': normalized_domain}
-            )
-
-        # Get or create config and update GitHub credentials
-        config, _ = OrganizationContentConfig.objects.get_or_create(organization=org)
-
-        # Authorization gate: the OAuth-initiation endpoint (github_connect) is
-        # unauthenticated and trusts the caller-supplied `domain`/`slack_user_id`.
-        # The signed state only guarantees integrity through the redirect, not
-        # that this actor is entitled to bind credentials for this org. Refuse to
-        # overwrite an org already owned by a *different* founder -- otherwise
-        # anyone can rebind a victim org's GitHub token/repo to their own
-        # installation. First-connect (unowned org) is still permitted, matching
-        # the authenticated connect path (allow_unowned=True).
-        existing_owner = str(config.connected_slack_user_id or "").strip()
-        incoming_actor = str(slack_user_id or "").strip()
-        if existing_owner and existing_owner != incoming_actor:
-            logger.warning(
-                "github_callback_ownership_denied domain=%s existing_owner=%s incoming_actor=%s",
-                normalized_domain, existing_owner, incoming_actor,
-            )
-            # Never reveal the other owner to the founder.
-            return refuse(github_callback_reasons.OWNED_ELSEWHERE, HttpResponse(
-                "This organization's GitHub connection is owned by another account.",
-                status=403,
-            ))
-
-        previous_repo = str(config.github_repo or "").strip()
-        if not selected_repo and len(repo_names) > 1 and previous_repo:
-            selected_repo = next(
-                (repo_name for repo_name in repo_names if repo_name.casefold() == previous_repo.casefold()),
-                None,
-            )
-        # Only bind a repository GitHub confirmed belongs to this installation.
-        # Preserving an unmatched preselection creates an invalid
-        # repo/installation tuple that later fails token minting with HTTP 422.
-        repo_to_store = selected_repo
-
-        config.github_token_encrypted = access_token
-        config.github_refresh_token_encrypted = refresh_token
-        config.github_token_expires_at = token_expires_at
-        config.github_user_name = github_login
-        config.connected_slack_user_id = slack_user_id or config.connected_slack_user_id
-        # OAuth refresh cannot select a repository or revive website consent.
-        if not config.website_connection_id and flow and flow.inventory_only:
-            if not previous_repo:
-                config.github_installation_id = installation_id
-        elif not config.website_connection_id:
-            # A Chat flow saves a repository only through its bind below
-            # (push access, which one is theirs, the ownership check).
-            config.github_repo = repo_to_store if flow is None else None
-            config.github_installation_id = installation_id
-        config.github_scopes = []
-        if flow and flow.inventory_only:
-            # Do not write an old snapshot of website consent over simultaneous
-            # user actions while exchanging OAuth credentials.
-            credentials = ["github_token_encrypted", "github_refresh_token_encrypted",
-                           "github_token_expires_at", "github_user_name", "github_scopes",
-                           "connected_slack_user_id", "updated_at"]
-            if not config.website_connection_id and not previous_repo:
-                credentials.append("github_installation_id")
-            config.save(update_fields=credentials)
-            config.refresh_from_db()
-        else:
-            config.save()
-
-        logger.info(
-            "Org-level GitHub %s for %s: repo=%s, user=%s",
-            setup_action,
-            normalized_domain,
-            repo_to_store,
-            github_login,
-        )
-
-        # Also update UserIntegration if slack_user_id provided.
-        # IMPORTANT: For org-level OAuth, tokens belong on OrganizationContentConfig (per-domain).
-        # We must NOT overwrite UserIntegration's token/repo — that would break multi-domain
-        # support by clobbering the user's existing credentials with a different domain's token.
-        if slack_user_id:
-            existing_integration = UserIntegration.objects.filter(slack_user_id=slack_user_id).first()
-            if not existing_integration:
-                # No existing integration — create one with this repo+token as the default.
-                # This is the user's first GitHub connection, so it becomes their default.
-                UserIntegration.objects.create(
-                    slack_user_id=slack_user_id,
-                    github_access_token=access_token,
-                    github_refresh_token=refresh_token,
-                    github_token_expires_at=token_expires_at,
-                    github_user_name=github_login,
-                    github_repo=None if flow and flow.inventory_only else selected_repo,
-                    github_installation_id=installation_id,
-                    github_scopes=[],
-                )
-            # Existing legacy defaults are intentionally left untouched. The new
-            # installation is already stored in the founder-scoped registry above;
-            # mixing its id/user with an older token and repo would make that row
-            # unusable for both installations.
-
-        # Notify via Slack and auto-trigger scan only when the installation is bound to one repo.
-        if slack_user_id and selected_repo and not chat_company:
-            try:
-                from integrations.services.slack import SlackService
-                SlackService.send_dm(
-                    slack_user_id,
-                    f"✅ GitHub connected for *{normalized_domain}*! Repository `{selected_repo}` is now linked.\n\n🔍 Starting automatic scan..."
-                )
-            except Exception as e:
-                logger.warning(f"Failed to send Slack notification: {e}")
-
-            # Auto-trigger scan with domain context
-            try:
-                from integrations.services.github import trigger_scan_async
-                trigger_scan_async(slack_user_id, domain=normalized_domain)
-            except Exception as e:
-                logger.warning(f"Failed to auto-trigger scan for {normalized_domain}: {e}")
-        elif slack_user_id and not chat_company:
-            try:
-                from integrations.services.slack import SlackService
-                SlackService.send_dm(
-                    slack_user_id,
-                    (
-                        f"⚠️ GitHub connected for *{normalized_domain}*, but Roo needs exactly one repository selected "
-                        "for this domain. Update the installation and select a single repo, then reconnect."
-                    ),
-                )
-            except Exception as e:
-                logger.warning(f"Failed to send GitHub repo-selection warning: {e}")
-
-    else:
-        # ====== USER-LEVEL OAUTH (Legacy) ======
-        # Store in UserIntegration
-        UserIntegration.objects.update_or_create(
-            slack_user_id=slack_user_id,
-            defaults={
-                "github_access_token": access_token,
-                "github_refresh_token": refresh_token,
-                "github_token_expires_at": token_expires_at,
-                "github_user_name": github_login,
-                "github_repo": selected_repo,
-                "github_installation_id": installation_id,
-                "github_scopes": [],  # GitHub Apps use permissions, not scopes
-            }
-        )
-
-        # Trigger background scan if repo is selected
-        if selected_repo:
-            from integrations.services.github import trigger_scan_async
-            trigger_scan_async(slack_user_id)
-
-        # Trigger RETRY if job_id was present
-        if job_id and selected_repo:
-            try:
-                from content_factory.models import ContentFactoryJob
-                from integrations.services.article_generation import trigger_article_generation
-
-                job = ContentFactoryJob.objects.get(job_id=job_id)
-                if job.request_meta:
-                    # Re-trigger the generation with original request
-                    trigger_article_generation(slack_user_id, job.request_meta)
-                    retried = True
-                else:
-                    logger.warning(f"Could not retry job {job_id}: No request_meta found")
-            except Exception as e:
-                logger.error(f"Failed to auto-retry job {job_id}: {e}")
-
-    if flow is not None:
-        # Always for a startup (begin_callback). Which repository is theirs, and the work on it.
-        from website_adapter.back_from_github import came_back
-        try:
-            if repos_data.get("total_count", len(repos)) != len(repos):
-                # Another website of theirs may be on a page we haven't read.
-                repos = github_callback_reasons.installation_inventory(access_token, installation_id)
-            reason = came_back(config, chat_user, repos, installation_id)
-        except Exception:
-            logger.exception("website_not_connected organization=%s", org.pk)
-            reason = github_callback_reasons.UNAVAILABLE
-        return flow.redirect(reason)
-
-    # Send the user back to the mlai.au page they started from. The origin URL
-    # rides along in the signed `state` (GitHub returns it untouched) and is
-    # re-validated against our trusted origins inside build_post_install_redirect_url;
-    # when absent or untrusted we fall back to the configured app home. The
-    # `github` status param lets the frontend surface the right toast/next step.
-    if selected_repo:
-        connection_status = "connected"
-    elif len(repos) > 1:
-        connection_status = "multiple_repos"
-    else:
-        connection_status = "no_repo"
-
-    return oauth_return_redirect(
-        build_post_install_redirect_url(
-            oauth_state.return_url,
-            github=connection_status,
-            domain=normalized_domain,
-            repo=selected_repo,
-            retried="1" if retried else None,
-        )
-    )
-
-
-def github_select_repo(request):
-    """
-    Handle repository selection from the list.
-    """
-    if request.method != 'POST':
-        return HttpResponseBadRequest("Method not allowed")
-        
-    slack_user_id = request.POST.get('slack_user_id')
-    github_repo = request.POST.get('github_repo')
-    
-    if not slack_user_id or not github_repo:
-        return HttpResponseBadRequest("Missing slack_user_id or selection")
-
+    # Which repository is theirs, and the work on it.
     try:
-        integration = UserIntegration.objects.get(slack_user_id=slack_user_id)
-        integration.github_repo = github_repo
-        integration.save()
-        
-        # Trigger background scan
-        from integrations.services.github import trigger_scan_async
-        trigger_scan_async(slack_user_id)
-        
-        # Escape user-controlled repo name before reflecting it into HTML.
-        # github_repo arrives from the POST body and is echoed straight back,
-        # so an unescaped value is a reflected-XSS sink.
-        safe_github_repo = escape(github_repo)
-        return HttpResponse(f"""
-        <html>
-        <body style="font-family: sans-serif; text-align: center; padding-top: 50px;">
-            <h1 style="color: green;">✅ Success!</h1>
-            <p>Repository <strong>{safe_github_repo}</strong> has been linked.</p>
-            <p>You can now close this window and return to Slack.</p>
-        </body>
-        </html>
-        """)
-    except UserIntegration.DoesNotExist:
-        return HttpResponseBadRequest("Integration not found. Please try connecting again.")
+        if repos_data.get("total_count", len(repos)) != len(repos):
+            # Another website of theirs may be on a page we haven't read.
+            repos = reasons.installation_inventory(access_token, installation_id)
+        reason = came_back(config, flow.user, repos, installation_id)
+    except Exception:
+        logger.exception("website_not_connected organization=%s", flow.organization.pk)
+        reason = reasons.UNAVAILABLE
+    return flow.redirect(reason)

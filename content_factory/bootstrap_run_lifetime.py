@@ -6,8 +6,7 @@ def release_projection_runs(runs):
 
     Even an empty reverse prefetch has a QuerySet -> known-parent -> QuerySet
     cycle. Large result JSON then survives until cyclic collection rather than
-    being released at the end of this request. Feedback's to_attr list can form
-    the same cycle through each comment's cached run foreign key.
+    being released at the end of this request.
     """
     for run in runs:
         attributes = getattr(run, "__dict__", {})
@@ -16,4 +15,3 @@ def release_projection_runs(runs):
         prefetched = attributes.get("_prefetched_objects_cache")
         if isinstance(prefetched, dict):
             prefetched.pop("steps", None)
-        attributes.pop("_bootstrap_component_comments", None)

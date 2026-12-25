@@ -20,34 +20,23 @@ founder saw a code string, not a question.
 
 It only ever *selects* an entry that is already approved; it never approves a
 draft. That keeps the owner-only activation guard (``editorial_views``) intact
-on paths with no owner present (delayed dispatch, staff console, scheduler and
-service starts).
+on paths with no owner present (delayed dispatch, scheduler and service starts).
 
 Call sites of ``vibe_marketing_views._refresh_article_editorial_payload``
-(classified for B19; the brief either comes from the founder's request or from
-a stored run, never invented there):
+(classified for B19; the brief comes from the founder's request, never invented
+there):
 
-1. ``_revision_editorial_payload_from_run`` - owner present; the source run's
-   brief; accepted unchanged when only superseded (B9).
-2. ``_charge_roo_points_for_article`` - owner present; the request's brief, which
+1. ``_charge_roo_points_for_article`` - owner present; the request's brief, which
    ``start_article_generation`` defaults through this module first.
-3. ``_restart_article_run`` (owner Restart) - owner present; the stored brief,
-   upgraded to the newer approved version by A8.
-4. ``_queue_content_factory_run_authorized`` - owner present or not; the payload
-   is already resolved by the caller, so the exact rule applies.
-5. ``_call_content_factory_component_revision`` - owner present; the source
-   run's brief; accepted unchanged when only superseded (B9).
-6. ``VibeMarketingRunCommentsSubmitView.post`` (revision billing) - owner
-   present; the source run's brief; accepted unchanged when only superseded.
-7. ``dispatch_outbox._deliver`` (delayed dispatch) - no owner; the escrowed
-   request; upgraded to the newer approved version only when the request is
-   not bound to a backend admission (approved entries only, never a draft).
-8. ``staff_console._start_copy_ready`` (two calls) - no owner; the stored brief
-   through the Restart rules; staff never approve an entry.
+2. ``_queue_content_factory_run`` - owner present or not; the payload is already
+   resolved by the caller, so the exact rule applies.
+3. ``dispatch_outbox._deliver`` (delayed dispatch) - no owner; the escrowed
+   request; upgraded to the newer approved version only while no provisional run
+   holds its brief (approved entries only, never a draft).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 from .editorial_catalog import CATALOG_KEY, article_brief_for_catalog, catalog_payload
 
@@ -83,27 +72,6 @@ def _candidates(approved, preferred_audience_id):
     rest = [item for item in approved if item["id"] != preferred_audience_id]
     # Prefer a profile that can already write without an offer (as the first article does).
     return preferred + sorted(rest, key=lambda item: not item.get("allow_no_offer"))
-
-
-def sparse_proposal(start, *, config, context):
-    """Offer a draft audience for a configured, pristine catalogue without admitting it."""
-    from .content_first_article import infer_audience, profile_facts
-    from .editorial_first_audience import _reader_task
-    strategy = getattr(config, "pillar_strategy", None)
-    if start.state != "ask" or start.detail != NO_APPROVED_PROFILE or not isinstance(strategy, dict):
-        return start
-    catalog = strategy.get(CATALOG_KEY)
-    if (not isinstance(catalog, dict) or catalog.get("approval_history")
-            or any((catalog.get("approval_receipts") or {}).values())
-            or catalog.get("audience_options") or catalog.get("cta_options")):
-        return start
-    facts = profile_facts(context.company, context.organization, config)
-    audience = facts["targetAudience"] or infer_audience(facts["oneLiner"], facts["name"])
-    if not audience:
-        return start
-    return replace(start, extra={"suggestedAudience": audience,
-        "proposedDraft": {"readerTask": _reader_task(audience), "conversionIntent": "none",
-                          "requiresAudienceApproval": True}})
 
 
 def default_start_brief(strategy, *, country, startup_name, preferred_audience_id=None) -> StartBrief:

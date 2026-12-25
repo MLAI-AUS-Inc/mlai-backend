@@ -1,5 +1,4 @@
 from django.urls import path, re_path
-from . import api_views
 from . import api_views_bridge
 from .api_views_bridge_actor import CommunityBridgeRooActorView, PrivateBridgeRooActorView
 from . import api_views_connectors
@@ -19,15 +18,6 @@ urlpatterns = [
     path('studio-reports/prepare', StudioReportPrepareView.as_view(), name='studio_reports_prepare'),
     path('studio-treasury/action', StudioTreasuryView.as_view(), name='studio_treasury_action'),
     path('linear/meeting-actions/calendar', StudioMeetingCalendarView.as_view(), name='studio_meeting_calendar'),
-    # GitHub Integration
-    path('github/', api_views.GithubTokenIdentityView.as_view(), name='github_integration_list'),  # POST create/update
-    path('github/<str:slack_user_id>/', api_views.GithubTokenIdentityView.as_view(), name='github_integration_detail'), # GET, PATCH
-    path('github/auth-url', api_views.GithubAuthUrlView.as_view(), name='github_auth_url'),
-    path('github/refresh', api_views.GithubTokenRefreshView.as_view(), name='github_token_refresh'),  # POST refresh token
-    path('github/reauth-url', api_views.GithubReauthUrlView.as_view(), name='github_reauth_url'),  # GET quick re-auth URL
-    path('github/scan', api_views.GithubScanView.as_view(), name='github_scan'),
-    path('github/scaffold', api_views.GithubScaffoldView.as_view(), name='github_scaffold'),
-    path('github/scaffold/decision', api_views.GithubScaffoldDecisionView.as_view(), name='github_scaffold_decision'),
     path('luma/attendee-report', api_views_luma.LumaAttendeeReportView.as_view(), name='luma_attendee_report'),
     path('reconciliation/report', api_views_reconciliation.ReconciliationReportView.as_view(), name='reconciliation_report'),
     path('reconciliation/profile', api_views_reconciliation.ReconciliationProfileView.as_view(), name='reconciliation_profile'),
@@ -116,15 +106,6 @@ urlpatterns = [
         api_views_reconciliation.HumanitixPayoutPostView.as_view(),
         name='reconciliation_humanitix_payout_post',
     ),
-
-    # Pending Intents
-    path('pending-intent/', api_views.IntentView.as_view(), name='pending_intent_list'), # POST save
-    path('pending-intent/<str:slack_user_id>/', api_views.IntentView.as_view(), name='pending_intent_detail'), # DELETE clear
-
-    # Legacy / Aliases (keeping them for now as they were in recent plans/usage)
-    path('github/token', api_views.GithubTokenIdentityView.as_view(), name='github_token_legacy'),
-    path('intent', api_views.IntentView.as_view(), name='integration_intent_legacy'),
-    path('status', api_views.StatusView.as_view(), name='integration_status_legacy'),
 
     # Founder data-source connectors
     path('sources/status', api_views_connectors.ConnectorSourcesStatusView.as_view(), name='connector_sources_status'),

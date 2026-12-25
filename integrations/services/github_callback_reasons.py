@@ -1,8 +1,7 @@
-"""P1.14: GitHub callbacks that never strand a founder.
+"""A founder comes back from GitHub, and never strands there.
 
-With ``MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED`` on, a GitHub
-connection started from MLAI Chat never ends on a text error page.
-Every failure branch of the GitHub callback and of the Chat browser handoff
+A connection to GitHub starts in MLAI Chat and ends there, whatever happened
+on the way: every branch of the GitHub callback and of the Chat browser handoff
 returns a 302 back into the app with one typed reason from :data:`REASONS`
 (sent as the ``github`` query value on the web, or stored in the journey
 marker on the desktop, whose native link carries no extra keys).
@@ -12,21 +11,14 @@ What this module owns:
 - :data:`REASONS`, the closed enum (never a ``code`` key);
 - the chat-state shape check (:func:`is_chat_shaped_state`), which decodes a
   state without trusting it, only to decide whether a bad state goes to the
-  fixed route (:func:`state_expired_redirect`) or keeps today's 400;
+  fixed route (:func:`state_expired_redirect`), where Chat can restart the
+  connection in one click;
 - the redirect builder (:func:`redirect_with_reason`);
-- :func:`begin_callback`, the gate that decides whether a callback takes this
-  path at all.
+- :func:`begin_callback`, which checks a callback before anything is asked of
+  GitHub.
 
 Which repository holds the website, and the work on it, is
 ``website_adapter.back_from_github``.
-
-With ``MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED`` (a kill switch,
-default on) the same typed redirects hold while the new My startup is
-switched off too, and a bad Chat state or ticket goes to the fixed route so
-Chat can restart the connection in one click.
-
-Slack and user-level OAuth, missing or non-chat state, and other flows
-with both flags off still use the existing callback.
 
 Nothing from a state that failed validation is ever used: a bad chat-shaped
 state goes to :func:`state_expired_redirect`, which carries no company, no
@@ -42,21 +34,13 @@ import zlib
 from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-from uuid import UUID
 
 from django.conf import settings
 from django.core import signing
 from django.core.cache import cache
 from django.utils import timezone
 
-from . import github_website_access
-
 logger = logging.getLogger(__name__)
-
-FLAG = "MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED"
-#: Kill switch (default on): every Chat-started connection returns to Chat
-#: with a typed reason instead of a text page.
-ALL_CHAT_FLAG = "MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED"
 
 CONNECTED = "connected"
 MULTIPLE_REPOS = "multiple_repos"
@@ -85,42 +69,6 @@ _NATIVE_RETURNS = frozenset({"mobile", "desktop-dev"})
 # Bounds for decoding a state we do not trust yet.
 _MAX_STATE_LENGTH = 8192
 _MAX_DECODED_BYTES = 65536
-# Bind-time failures worth one fresh installation token before asking again.
-REMINT_FAILURES = frozenset({"github_repository_unavailable", "github_access_unverified"})
-_TRANSIENT_FAILURES = frozenset({"github_repository_transient", "github_source_transient"})
-
-
-def redirects_enabled() -> bool:
-    """True when ``MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED`` is on (code default off)."""
-    return bool(getattr(settings, FLAG, False))
-
-
-def all_chat_returns_enabled() -> bool:
-    """True when every Chat-started GitHub connection returns with a typed reason (default on)."""
-    return bool(getattr(settings, ALL_CHAT_FLAG, True))
-
-
-def is_new_journey_organization(organization) -> bool:
-    """The startup exists and the new My startup is on (V2)."""
-    if organization is None or not getattr(organization, "pk", None):
-        return False
-    from content_factory.founder_journey_cohort import is_new_journey
-    return bool(is_new_journey(organization))
-
-
-def gate_open(organization) -> bool:
-    """The flag and the new My startup are on."""
-    return redirects_enabled() and is_new_journey_organization(organization)
-
-
-def chat_return_open(organization) -> bool:
-    """A Chat-started callback for ``organization`` returns to Chat on every failure.
-
-    Under :data:`ALL_CHAT_FLAG`, or under the older flag with V2 on.
-    """
-    if organization is None or not getattr(organization, "pk", None):
-        return False
-    return all_chat_returns_enabled() or gate_open(organization)
 
 
 def log_return(organization, reason) -> None:
@@ -163,8 +111,8 @@ def is_chat_shaped_state(raw_state) -> bool:
     The Chat flow (``connect_browser``) signs an org-level state that carries a
     ``chat_context`` with the Chat session and company. This check does not
     verify the signature or the age: it only tells a Chat state (which, when
-    bad, goes to the fixed route) from every other state (which keeps today's
-    400). Nothing decoded here is used.
+    bad, goes to the fixed route) from everything else. Nothing decoded here is
+    used.
     """
     payload = _decode_untrusted(raw_state)
     if payload is None:
@@ -173,15 +121,6 @@ def is_chat_shaped_state(raw_state) -> bool:
     return (payload.get("type") == "org" and isinstance(payload.get("nonce"), str)
             and isinstance(context, dict) and bool(context.get("chat_company_id"))
             and bool(context.get("chat_session_id")))
-
-
-def is_github_chat_ticket(raw_ticket) -> bool:
-    """True when a Chat connect ticket decodes (unverified) to a GitHub handoff.
-
-    Like :func:`is_chat_shaped_state`, only a classification: nothing decoded is used.
-    """
-    payload = _decode_untrusted(raw_ticket)
-    return bool(payload and payload.get("provider") == "github" and payload.get("company") and payload.get("session"))
 
 
 # ---------------------------------------------------------------------------
@@ -256,50 +195,16 @@ def redirect_with_reason(reason, *, organization, company_id, return_url):
     return oauth_return_redirect(_with_reason(base, reason))
 
 
-def chat_return_url(*, company_id, return_to, editor_return) -> str:
+def chat_return_url(*, company_id, return_to) -> str:
     """The return URL a Chat GitHub connection signs into its state.
 
-    The native link for the desktop, the owned GitHub editor when the client
-    asked for it, and otherwise the website page.
+    The native link for an installed app that asked for it, otherwise the
+    website page.
     """
     if return_to in _NATIVE_RETURNS:
         scheme = "mlaichat-dev" if return_to == "desktop-dev" else "mlaichat"
         return f"{scheme}://connections?" + urlencode({"company_id": str(company_id), "provider": "github"})
-    if editor_return:
-        return _frontend() + editor_return
     return _frontend() + website_return_path(company_id)
-
-
-def inventory_return(value, company_id):
-    """Reconstruct the signed, company-scoped Articles check. Never retain caller URLs."""
-    if not value or not company_id or not isinstance(value, str):
-        return None
-    try:
-        UUID(str(company_id))
-    except ValueError:
-        return None
-    path = "/my-startup/onboarding?" + urlencode({"step": "repository", "company_id": str(company_id)})
-    return path if value in {path, _frontend() + path} else None
-
-
-def website_settings_return(value, company_id):
-    """``/my-startup/website?company_id=<uuid>`` when ``value`` is exactly that, else None.
-
-    Accepted by ``github_settings_return`` only while the flag is on.
-    """
-    if not redirects_enabled() or not isinstance(value, str) or len(value) > 2000:
-        return None
-    try:
-        parsed = urlsplit(value)
-        pairs = parse_qsl(parsed.query, keep_blank_values=True)
-        UUID(str(company_id))
-    except (ValueError, TypeError):
-        return None
-    if parsed.scheme or parsed.netloc or parsed.fragment or parsed.path != WEBSITE_PATH:
-        return None
-    if pairs != [("company_id", str(company_id))]:
-        return None
-    return website_return_path(company_id)
 
 
 # ---------------------------------------------------------------------------
@@ -308,17 +213,12 @@ def website_settings_return(value, company_id):
 
 @dataclass
 class ChatCallback:
-    """A GitHub callback of a Chat flow. ``response`` set means: return it now."""
+    """A founder's way back from GitHub. ``response`` set means: return it now."""
     oauth_state: object = None
+    user: object = None
     company: object = None
     organization: object = None
     response: object = None
-
-    @property
-    def grant_only(self):
-        """A signed removal or move return only verifies provider access."""
-        context = getattr(self.oauth_state, "chat_context", None) or {}
-        return isinstance(context, dict) and "website_grant" in context
 
     def installation_failure(self, reason):
         """Keep the missing-installation result for earlier signed callbacks."""
@@ -326,11 +226,6 @@ class ChatCallback:
         if reason == UNAVAILABLE and context.get("existing_installation") is not True:
             return NO_REPO
         return reason
-
-    @property
-    def inventory_only(self):
-        """Only the signed Articles connect opts into checking before preparation."""
-        return bool(inventory_return(getattr(self.oauth_state, "return_url", None), self._state_company_id()))
 
     def redirect(self, reason):
         """A 302 with ``reason`` to this flow's validated return."""
@@ -342,48 +237,25 @@ class ChatCallback:
         context = getattr(self.oauth_state, "chat_context", None) or {}
         return context.get("chat_company_id") if isinstance(context, dict) else None
 
-    def refuse(self, reason, legacy_response):
-        """``legacy_response`` is ignored on this path: every failure is a redirect."""
-        return self.redirect(reason)
-
 
 def _used(raw_state) -> bool:
     return bool(cache.get("github-oauth-used:" + hashlib.sha256(raw_state.encode()).hexdigest()))
 
 
-def bad_state_redirect_applies() -> bool:
-    """Whether a bad Chat-shaped state goes to the fixed route rather than today's 400 (contract IF-P1-17).
-
-    The fixed route lets Chat restart the connection in one click and carries
-    nothing from the state. With both switches off it stays today's 400.
-    """
-    from content_factory.founder_journey_cohort import v2_enabled
-    return all_chat_returns_enabled() or v2_enabled()
-
-
 def _bad_state():
-    if not bad_state_redirect_applies():
-        return None
     response = state_expired_redirect()
     return ChatCallback(response=response) if response is not None else None
 
 
 def begin_callback(request) -> Optional[ChatCallback]:
-    """Decide whether a GitHub callback takes the path of a Chat flow.
+    """Check a callback of GitHub before anything is asked of GitHub.
 
-    Apart from signed Articles inventory returns, returns None for today's
-    path (flag off, no state, or a non-chat state): the caller then runs its
-    unchanged code, so those responses stay byte for byte. Otherwise returns
-    a :class:`ChatCallback`; when its ``response`` is set the caller returns
-    it at once (a bad state, a changed startup, an owner approval request, a
-    cancelled or failed authorization).
-
-    The decision is a pure read: the state is only consumed once this path is
-    taken. A bad Chat state takes the fixed route only as
-    :func:`bad_state_redirect_applies` decides; otherwise it also returns
-    None, and today's code answers its 400.
+    Returns None when it can't have started in Chat: there is no state, or it
+    has another shape. Otherwise returns a :class:`ChatCallback`; when its
+    ``response`` is set the caller returns it at once (a bad state, a changed
+    startup, an owner approval request, a cancelled or failed authorization).
+    The state is only consumed once the startup in it was found.
     """
-    redirects = redirects_enabled() or all_chat_returns_enabled()
     raw_state = request.GET.get("state")
     if not raw_state or not is_chat_shaped_state(raw_state):
         return None
@@ -393,16 +265,8 @@ def begin_callback(request) -> Optional[ChatCallback]:
     try:
         payload = signing.loads(raw_state, salt=GITHUB_OAUTH_STATE_SALT, max_age=GITHUB_OAUTH_STATE_TIMEOUT_SECONDS)
     except (signing.BadSignature, ValueError, TypeError):
-        return _bad_state() if redirects else None
+        return _bad_state()
     context = payload.get("chat_context") if isinstance(payload, dict) else None
-    # A signed inventory handoff never falls through to legacy repository
-    # assignment, including when the optional founder redirects are disabled.
-    inventory = isinstance(context, dict) and inventory_return(
-        payload.get("return_url"), context.get("chat_company_id"))
-    grant = isinstance(context, dict) and ("website_grant" in context
-        or github_website_access.requested(payload.get("return_url")))
-    if not redirects and not inventory and not grant:
-        return None
     if not isinstance(context, dict) or payload.get("type") != "org" or _used(raw_state):
         return _bad_state()
     from community_chat.startups.oauth_context import valid_chat_oauth_context
@@ -414,10 +278,8 @@ def begin_callback(request) -> Optional[ChatCallback]:
             if context.get("organization_id") is not None else None
     except (ValueError, TypeError):
         organization = None
-    if not inventory and not grant and not chat_return_open(organization):
-        return None
     try:
-        oauth_state = validate_github_oauth_state(raw_state, request=request)
+        oauth_state = validate_github_oauth_state(raw_state)
     except ValueError:
         return _bad_state()
     from django.contrib.auth import get_user_model
@@ -428,22 +290,15 @@ def begin_callback(request) -> Optional[ChatCallback]:
         pk=context["chat_company_id"],
         organization__domain=oauth_state.domain,
     ).first()
-    flow = ChatCallback(oauth_state=oauth_state, company=company, organization=organization)
+    flow = ChatCallback(oauth_state=oauth_state, user=actor, company=company, organization=organization)
     if company is None:
         flow.response = flow.redirect(STARTUP_CHANGED)
         return flow
     flow.organization = company.organization
-    if grant:
-        expected = github_website_access.scope(oauth_state.return_url, company, actor)
-        if not expected or expected != context.get("website_grant"):
-            flow.response = flow.redirect(STARTUP_CHANGED)
-            return flow
     if (request.GET.get("setup_action") or "") == "request":
         # Remember who asked, so the owner's approval can connect this founder.
         from integrations.services import github_owner_requests as owner_requests
-        # Delayed approvals must never trigger a binding or setup. The
-        # founder can return and explicitly check their access after approval.
-        if not grant and owner_requests.enabled():
+        if owner_requests.enabled():
             try:
                 # The founder's GitHub login lets the owner's approval be matched
                 # to this founder (GitHub names them as the requester), and to no one else.
@@ -581,38 +436,3 @@ def same_repository(connection, repo) -> bool:
     if type(repository_id) is int and connection.repository_id:
         return repository_id == connection.repository_id
     return connection.github_repo.casefold() == str((repo or {}).get("full_name") or "").strip().casefold()
-
-
-def bind_installation_id(user, repo, fallback) -> str:
-    """The installation the bind mints its token for: the founder registry's, as
-    ``verify_repository_access`` resolves it, else the callback's ``fallback``."""
-    from integrations.services.github_installations import installation_for_repo
-    try:
-        installation = installation_for_repo(user, repo)
-    except Exception:
-        logger.warning("founder_github_installation_resolve_failed")
-        installation = None
-    resolved = getattr(installation, "installation_id", None) if installation is not None else None
-    return str(resolved or fallback or "")
-
-
-def remint_installation_token(installation_id, repo) -> bool:
-    """Drop the cached read token for ``repo`` and mint a fresh one, once. True when it minted."""
-    from integrations.services import github_app
-    if not installation_id:
-        return False
-    try:
-        cache.delete(github_app._cache_key(installation_id=str(installation_id), repository=str(repo), permission_mode="read"))
-        github_app.create_installation_access_token(installation_id=str(installation_id), repository=str(repo),
-                                                    permission_mode="read")
-    except Exception:
-        logger.warning("founder_github_token_remint_failed installation_id=%s", installation_id)
-        return False
-    return True
-
-
-def failure_reason(exc) -> str:
-    failure = getattr(exc, "code", "")
-    if failure in _TRANSIENT_FAILURES or getattr(exc, "status", None) == 503:
-        return UNAVAILABLE
-    return REPOSITORY_ACCESS

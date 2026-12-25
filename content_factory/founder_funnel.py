@@ -13,7 +13,6 @@ import math
 from collections import defaultdict
 from datetime import datetime
 
-from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import DEFAULT_DB_ALIAS
 from django.utils import timezone
@@ -29,10 +28,12 @@ from .website_models import WebsiteConnection
 logger = logging.getLogger(__name__)
 STAGES = ('signed_up', 'joined', 'intent', 'not_on_github', 'startup_created', 'research_done',
           'first_article_started', 'queued', 'draft_ready', 'copied', 'published', 'github_upgraded')
-RESEARCH_WORKFLOWS = ('startup_autofill', 'website_scan', 'repo_scan')
+RESEARCH_WORKFLOWS = ('startup_autofill',)
 # E10: the approved onboarding order (plan section 6.8), GitHub first. The
 # per-organisation funnel locates every startup at the first stage it has not
 # reached. ``exited_not_on_github`` is a side exit, counted where it happened.
+# One piece of work reads a website and gets it ready, so its end is both
+# ``scan_complete`` and ``articles_page_verified``. The staff page asks for both.
 APPROVED_STAGES = ('signed_up', 'website_entered', 'exited_not_on_github', 'startup_created', 'github_authorised',
                    'repo_selected', 'scan_complete', 'readers_approved', 'author_saved', 'articles_page_verified',
                    'first_article_started', 'draft_ready', 'published', 'article_live')
@@ -42,7 +43,6 @@ APPROVED_STAGES = ('signed_up', 'website_entered', 'exited_not_on_github', 'star
 PRE_CONNECTION_EVENTS = ('website_check_started', 'content_only_article_started')
 LEAD_EVENTS = ('cms_content_lead',)
 EVENT_KINDS = tuple(dict.fromkeys(STAGES + APPROVED_STAGES + PRE_CONNECTION_EVENTS + LEAD_EVENTS))
-SCAN_WORKFLOWS = ('repo_scan', 'content_factory_scan')
 BASELINE_WORKFLOWS = ('website_baseline',)
 MAX_COHORT = 20_000
 
@@ -74,8 +74,7 @@ def has_first_draft(organization):
     if organization_has_delivered_draft(organization.pk):
         return True
     runs = ContentFactoryRun.objects.filter(organization=organization, workflow__in=ARTICLE_WORKFLOWS).exclude(status__in=['cancelled', 'denied'])
-    from .run_reconciliation import legacy_event_rows
-    if runs.filter(legacy_event_rows(), steps__step_key='package_content_delivery', steps__status='completed', steps__completed_at__isnull=False).exists():
+    if runs.filter(steps__step_key='package_content_delivery', steps__status='completed', steps__completed_at__isnull=False).exists():
         return True
     return any(draft_time(run) for run in runs.only('status', 'result'))
 
@@ -142,15 +141,11 @@ def _organization_draft_proofs(organization_id, *, using):
     proofs = {}
     for run in runs:
         at = draft_time(run)
-        from .run_reconciliation import authoritative_run
-        if at or not authoritative_run(run) and run.status in {'completed', 'awaiting_approval'}:
+        if at or run.status in {'completed', 'awaiting_approval'}:
             _add_draft_proof(proofs, run.run_id, at=at, created_at=run.created_at)
     for step in ContentFactoryRunStep.objects.using(using).filter(run_id__in=by_id, step_key='package_content_delivery',
             status='completed', completed_at__isnull=False).values('run_id', 'completed_at'):
         run = by_id[step['run_id']]
-        from .run_reconciliation import authoritative_run
-        if authoritative_run(run):
-            continue
         _add_draft_proof(proofs, run.run_id, at=step['completed_at'], created_at=run.created_at)
     return proofs
 
@@ -164,9 +159,6 @@ def remember_first_draft(organization_id, *, run_id, at=None, using=DEFAULT_DB_A
         if organization is None:
             return
         config = OrganizationContentConfig.objects.using(using).select_for_update().filter(organization_id=organization_id).first()
-        from .founder_journey_cohort import is_new_journey
-        if not is_new_journey(organization, config):
-            return
         if config is None:
             config = OrganizationContentConfig.objects.using(using).create(organization_id=organization_id)
         strategy = dict(mapping(config.pillar_strategy))
@@ -187,11 +179,6 @@ def remember_first_draft(organization_id, *, run_id, at=None, using=DEFAULT_DB_A
 
 def draft_time(run):
     """The writer's immutable readiness receipt, with a known revision."""
-    from .run_reconciliation import authoritative_run
-    if authoritative_run(run):
-        from .run_verified_delivery import verified_draft_ready
-        if not verified_draft_ready(run):
-            return None
     receipt = mapping(mapping(run.result).get('draft_ready_v1'))
     if (run.status not in {'cancelled', 'denied'} and type(receipt.get('version')) is int
             and receipt['version'] == 1 and isinstance(receipt.get('revision'), str)
@@ -208,8 +195,6 @@ def emit_event(kind, *, user_id=None, organization_id=None, run_id=None, at=None
     """
     if kind not in EVENT_KINDS:
         raise ValueError('Unknown founder journey stage.')
-    if not getattr(settings, 'MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED', False):
-        return
     moment = timestamp(at) or timezone.now()
     signup = timestamp(signed_up_at)
     identity = json.dumps([kind, user_id, organization_id, run_id], separators=(',', ':'))
@@ -291,17 +276,13 @@ def journey_funnel(*, since, until, using=DEFAULT_DB_ALIAS):
             org_mark(run.organization_id, 'first_article_started', run.created_at)
             org_mark(run.organization_id, 'queued', run.created_at)
             ready = draft_time(run)
-            from .run_reconciliation import authoritative_run
-            if ready or not authoritative_run(run) and run.status in {'completed', 'awaiting_approval'}:
+            if ready or run.status in {'completed', 'awaiting_approval'}:
                 _add_draft_proof(draft_proofs[run.organization_id], run.run_id, at=ready, created_at=run.created_at)
         elif run.status == 'completed':
             org_mark(run.organization_id, 'research_done', timestamp(mapping(run.result).get('completed_at')))
     for step in ContentFactoryRunStep.objects.using(using).filter(run_id__in=by_id,
             status='completed', completed_at__isnull=False).values('run_id', 'step_key', 'completed_at'):
         run = by_id[step['run_id']]
-        from .run_reconciliation import authoritative_run
-        if authoritative_run(run):
-            continue
         if run.workflow in ARTICLE_WORKFLOWS and run.status not in {'cancelled', 'denied'}:
             if step['step_key'] == 'package_content_delivery':
                 _add_draft_proof(draft_proofs[run.organization_id], run.run_id, at=step['completed_at'], created_at=run.created_at)
@@ -338,10 +319,10 @@ def journey_funnel(*, since, until, using=DEFAULT_DB_ALIAS):
     for row in WrittenArticle.objects.using(using).filter(organization_id__in=owners, publish_status='live').values(
             'organization_id', 'live_verified_at'):
         org_mark(row['organization_id'], 'published', row['live_verified_at'])
-    for row in WebsiteConnection.objects.using(using).filter(organization_id__in=owners,
-            state='connected', last_verified_at__isnull=False).exclude(github_repo='').values(
-            'organization_id', 'last_verified_at'):
-        org_mark(row['organization_id'], 'github_upgraded', row['last_verified_at'])
+    from website_adapter.models import WebsiteJob
+    for org_id, at in WebsiteJob.objects.using(using).filter(connection__organization_id__in=owners,
+            kind=WebsiteJob.CONNECT, state=WebsiteJob.DONE).values_list('connection__organization_id', 'ended_at'):
+        org_mark(org_id, 'github_upgraded', at)
     durations = sorted((stages['draft_ready']-signups[user_id]).total_seconds()
         for user_id, stages in facts.items() if stages.get('draft_ready') is not None
         and stages['draft_ready'] >= signups[user_id])
@@ -390,7 +371,7 @@ def organization_facts(organization_ids=None, *, using=DEFAULT_DB_ALIAS):
     from .founder_journey_cohort import organization_has_website
     from .founder_setup_state import authors_saved, readers_approved
     from .models import ArticlePublishStatus
-    from .website_models import WebsiteConnectionTarget, WebsiteScanSnapshot
+    from website_adapter.models import WebsiteJob
     from .founder_test_orgs import exclude_test_orgs
     # Plan F1: a marked test organisation is never a founder's startup.
     companies = exclude_test_orgs(VibeRaisingCompany.objects.using(using).filter(organization__isnull=False), using=using)
@@ -410,14 +391,12 @@ def organization_facts(organization_ids=None, *, using=DEFAULT_DB_ALIAS):
             'organization_id', 'github_repo', 'created_at'):
         connections[row['organization_id']].append(row)
     first_connection = {org_id: min(row['created_at'] for row in rows) for org_id, rows in connections.items()}
-    scanned = set(WebsiteScanSnapshot.objects.using(using).filter(connection__organization_id__in=list(orgs))
-                  .values_list('connection__organization_id', flat=True))
-    verified = set(WebsiteConnectionTarget.objects.using(using).filter(
-        connection__organization_id__in=list(orgs), verified_at__isnull=False).values_list(
+    website_ready = set(WebsiteJob.objects.using(using).filter(
+        connection__organization_id__in=list(orgs), kind=WebsiteJob.CONNECT, state=WebsiteJob.DONE).values_list(
         'connection__organization_id', flat=True))
     runs = defaultdict(list)
     for run in ContentFactoryRun.objects.using(using).filter(organization_id__in=list(orgs), workflow__in=(
-            tuple(ARTICLE_WORKFLOWS) + SCAN_WORKFLOWS + BASELINE_WORKFLOWS)).only(
+            tuple(ARTICLE_WORKFLOWS) + BASELINE_WORKFLOWS)).only(
             'organization_id', 'workflow', 'status', 'created_at', 'run_request', 'result'):
         runs[run.organization_id].append(run)
     published = set(WrittenArticle.objects.using(using).filter(organization_id__in=list(orgs)).filter(
@@ -444,11 +423,10 @@ def organization_facts(organization_ids=None, *, using=DEFAULT_DB_ALIAS):
             'startup_created': True,
             'github_authorised': bool(connections.get(org_id)),
             'repo_selected': any(str(row['github_repo'] or '').strip() for row in connections.get(org_id, ())),
-            'scan_complete': org_id in scanned or any(
-                run.workflow in SCAN_WORKFLOWS and run.status == 'completed' for run in org_runs),
+            'scan_complete': org_id in website_ready,
             'readers_approved': readers_approved(config),
             'author_saved': authors_saved(org, config),
-            'articles_page_verified': org_id in verified,
+            'articles_page_verified': org_id in website_ready,
             'first_article_started': bool(article_runs),
             'draft_ready': has_first_draft(org),
             'published': org_id in published or org_id in live,

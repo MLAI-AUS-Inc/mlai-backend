@@ -36,8 +36,6 @@ class FounderJourneyView(_JourneyAccess):
     startup_read_bucket = "poll"
 
     def get(self, request):
-        if not journeys.api_enabled():
-            return _not_found()
         company = self.company
         from content_factory.founder_setup_state import requested
         payload = journeys.project_founder_journey(company.organization, user=request.user, company=company,

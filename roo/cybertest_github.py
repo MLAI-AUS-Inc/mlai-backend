@@ -83,7 +83,7 @@ def _github_user_id(installation):
 
 def _repository(repo):
     repository_id = repo.get("id")
-    full_name = str(repo.get("fullName") or repo.get("full_name") or "").strip()
+    full_name = str(repo.get("fullName") or "").strip()
     if isinstance(repository_id, bool) or not isinstance(repository_id, int) or repository_id < 1:
         return None
     if not FULL_NAME.match(full_name):
@@ -92,7 +92,7 @@ def _repository(repo):
         "repository_id": str(repository_id),
         "full_name": full_name,
         "private": bool(repo.get("private")),
-        "installation_id": str(repo.get("installationId") or repo.get("installation_id") or ""),
+        "installation_id": str(repo.get("installationId") or ""),
     }
 
 

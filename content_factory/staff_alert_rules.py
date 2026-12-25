@@ -1,7 +1,7 @@
 """Bounded, idempotent staff incident rules and privacy-safe alert enrichment."""
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta
+from datetime import timedelta
 import logging
 from zoneinfo import ZoneInfo
 
@@ -16,17 +16,17 @@ from . import staff_signals
 from .founder_journey_alerts import (
     _safe_details,
     ack_due_at,
-    alert_stop_code,
     is_monthly_owner_cancel,
     is_scheduler_run,
-    queue_founder_journey_alert,
     queue_founder_journey_alerts_batch,
     run_alert_id,
+    run_stop_code,
 )
 from .models import OrganizationContentConfig
 from .no_generic_stop import GENERIC_CODES
 from .registry_policy import is_registered
 from .run_read_projection import iter_staff_alert_runs
+from .vibe_marketing_workflows import living_runs
 from startup_updates.failure_kinds import STARTUP_UPDATE_WORKFLOW, failure_kind
 
 logger = logging.getLogger(__name__)
@@ -46,7 +46,7 @@ def mapping(value):
 
 def failure_code(run):
     """Read the authoritative worker failure without persisting its free text."""
-    return alert_stop_code(run.result)
+    return run_stop_code(run.result)
 
 
 def open_alert(receipt):
@@ -69,18 +69,15 @@ def enrich_alert_details(receipt, *, organization, run):
     result = mapping(getattr(run, "result", None))
     request = mapping(getattr(run, "run_request", None))
     heal = mapping(result.get("self_heal_v1"))
-    quality = mapping(result.get("article_preview_quality"))
     outside = mapping(result.get("diagnostics"))
-    transitions = result.get("last_transitions", heal.get("history", []))
-    transitions = transitions if isinstance(transitions, list) else []
-    workflow = getattr(run, "workflow", "")
-    item = {"article_system_setup": "website", "startup_monthly_update": "monthly_update"}.get(workflow, "article")
+    transitions = heal.get("history") if isinstance(heal.get("history"), list) else []
+    item = "monthly_update" if getattr(run, "workflow", "") == STARTUP_UPDATE_WORKFLOW else "article"
     details = {"founder_user_id": request.get("roo_points_requested_by_user_id") or organization.billing_user_id,
                "item": item,
                "code": failure_code(run) if run else None, "run_id": getattr(run, "run_id", None),
                # Of a service that we pay for, with its own number: 40210 is DataForSEO's for an account without money.
                "provider": outside.get("provider"), "provider_code": outside.get("status_code"),
-               "self_heal_attempts": quality.get("self_heal_attempt", heal.get("attempts")),
+               "self_heal_attempts": heal.get("attempts"),
                "last_transitions": transitions[-3:]}
     return _safe_details(details)
 
@@ -133,10 +130,6 @@ def _run_reasons(run, now):
     result = mapping(run.result)
     code = failure_code(run)
     reasons = []
-    quality = mapping(result.get("article_preview_quality"))
-    if quality.get("status") == "blocking_findings" and quality.get("self_heal_exhausted"):
-        reasons.append("article_safety_review_required" if quality.get("escalation") == "safety_review"
-                       else "article_quality_review_required")
     monthly = getattr(run, "workflow", None) == STARTUP_UPDATE_WORKFLOW
     # Monthly updates report a kind, not an article registry code, so the
     # registry rule does not apply to them. Every stopped monthly run has a
@@ -155,18 +148,11 @@ def _run_reasons(run, now):
         reasons.append("codeless_terminal")
     if run.status in {"queued", "pending", "starting"} and run.created_at < now - timedelta(minutes=10):
         reasons.append("queue_age")
-    causes = []
-    if mapping(result.get("strict_pass_v1")).get("claims", 0) and (result.get("draft_ready_v1") or run.status in {"completed", "awaiting_approval", "approval_required"}):
-        causes.append("claim_findings_delivered")
     request = mapping(run.run_request)
     if code == "RUN_BUDGET_EXHAUSTED" and (request.get("roo_points_billing_status") in {None, "entitled", "free"}
             or request.get("roo_points_entitled")):
-        causes.append("free_budget_exhausted")
-    if mapping(result.get("preview_repair_v1")).get("outcome") == "exhausted":
-        causes.append("repair_loop_exhausted")
-    if causes or mapping(result.get("ladder")).get("exhausted_at") or mapping(result.get("self_heal_v1")).get("ladder_exhausted"):
-        reasons.append("our_team_item")
-    return reasons + causes
+        reasons += ["our_team_item", "free_budget_exhausted"]
+    return reasons
 
 
 def run_alert_rule_sweep(now=None, limit=None):
@@ -188,7 +174,6 @@ def run_alert_rule_sweep(now=None, limit=None):
         configs = list(qs[:limit])
     cache.set(cursor_key, configs[-1].organization_id if len(configs) == limit else 0, 86400)
     by_org = {row.organization_id: row for row in configs}
-    day_start = timezone.make_aware(datetime.combine(now.astimezone(LOCAL).date(), time.min), LOCAL)
     # One tick used to load every terminal run of 500 startups whole: 2,047 rows
     # holding 179 MB of result JSON in production, which grew the scheduler to
     # 1.2-1.8 GB and had it OOM-killed on every tick for 20 hours (10 Nov 2026).
@@ -199,17 +184,12 @@ def run_alert_rule_sweep(now=None, limit=None):
     # Even small batches of Pulse checkpoints can expand substantially during
     # JSON decoding. Keep draft and evidence payloads on the database side.
     runs = iter_staff_alert_runs(
-        ContentFactoryRun.objects.filter(founder_run_q(), organization_id__in=by_org, created_at__gte=alerts_since())
-        .filter(
-            Q(status__in=TERMINAL | {"queued", "pending", "starting"}) | Q(created_at__gte=day_start)
-            | Q(result__article_preview_quality__self_heal_exhausted=True)
-        )
+        ContentFactoryRun.objects.filter(founder_run_q(), living_runs(), organization_id__in=by_org, created_at__gte=alerts_since(),
+                                         status__in=TERMINAL | {"queued", "pending", "starting"})
         .order_by("organization_id", "pk")
     )
     queued = 0
     incidents = []
-    setup = {}
-    current_day = now.astimezone(LOCAL).date()
     for run in runs:
         if is_scheduler_run(run):
             continue
@@ -221,19 +201,6 @@ def run_alert_rule_sweep(now=None, limit=None):
                 incidents.append({"organization": row.organization, "alert_reason": reason, "run": run,
                                   "details": {"staff_rule": reason} if reason == "our_team_item" else {}})
                 receipts[key] = {"run_id": run.run_id}
-                queued += 1
-        if run.workflow == "article_system_setup" and run.created_at.astimezone(LOCAL).date() == current_day:
-            setup[run.organization_id] = setup.get(run.organization_id, 0) + 1
-    for row in configs:
-        strategy = mapping(row.pillar_strategy)
-        exhausted = mapping(mapping(strategy.get("self_heal")).get("ladder")).get("exhausted_at")
-        receipts = mapping(strategy.get("ops_alerts"))
-        for reason, fires, slot in (("setup_attempts_spike", setup.get(row.organization_id, 0) > 6, "day-"+str(current_day)),
-                                    ("our_team_item", bool(exhausted), None)):
-            from .founder_journey_alerts import founder_journey_alert_id
-            key = founder_journey_alert_id(organization_id=row.organization_id, alert_reason=reason, slot=slot)
-            if fires and key not in receipts:
-                incidents.append({"organization": row.organization, "alert_reason": reason, "slot": slot})
                 queued += 1
     if incidents:
         queue_founder_journey_alerts_batch(incidents, now=now)
@@ -257,7 +224,7 @@ def run_alert_rule_sweep(now=None, limit=None):
     all_strategies = OrganizationContentConfig.objects.values_list("pillar_strategy", flat=True)
     overdue_count = sum(overdue(r, now) for strategy in all_strategies for r in mapping(mapping(strategy).get("ops_alerts")).values())
     overdue_count += sum(overdue(r, now) for r in global_alerts(now=now))
-    if cache.add("staff_alert_overdue:"+str(current_day), True, 2*86400):
+    if cache.add("staff_alert_overdue:"+str(now.astimezone(LOCAL).date()), True, 2*86400):
         logger.warning("staff_alert_overdue count=%s", overdue_count)
     return {"status": "completed", "organizations": len(configs), "queued": queued, "overdue": overdue_count}
 

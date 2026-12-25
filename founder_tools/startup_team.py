@@ -19,7 +19,7 @@ from django.utils import timezone
 
 from core.models import User
 from content_factory.models import OrganizationContentConfig
-from content_factory.website_goal import mapping, stamp
+from content_factory.saved_values import mapping, stamp
 from organizations.models import Organization
 from . import membership
 from .models import StartupMembership, VibeRaisingCompany
@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 KEY = 'startup_team'
 NEEDS = ('read', 'write_articles', 'publish', 'spend_startup_points')
 _member_context = ContextVar('startup_team_member_context', default=None)
-ARTICLE_WORKFLOWS = frozenset({'article_generation', 'direct_generate', 'confirmed_topic', 'article_revision', 'component_revision'})
+ARTICLE_WORKFLOWS = frozenset({'article_generation', 'direct_generate', 'confirmed_topic'})
 
 
 class TeamError(ValueError):
@@ -252,21 +252,10 @@ def notification_recipients(organization, *, item, ask=None):
         return User.objects.filter(pk__in=membership.active_memberships(workspace).values('user_id')).order_by('pk')
     owner = _owner(organization)
     ids = {owner} if owner else set()
-    if ask == 'approve_on_github' and isinstance(item, str) and item.startswith('article:'):
-        from workflow_runs.models import ContentFactoryRun
-        run = ContentFactoryRun.objects.filter(run_id=item.split(':', 1)[1], organization=organization).first()
-        if (run is None or run.workflow not in ARTICLE_WORKFLOWS
-                or mapping(mapping(run.result).get('publish_pr_v1')).get('kind') in {'setup', 'scaffold', 'proxy'}):
-            return list(User.objects.filter(pk__in=ids, is_active=True))
     if enabled() and isinstance(item, str) and item.startswith('article') and ask not in {
-            'approve_setup', 'authorize_github', 'approve_join_request', 'agree_terms', 'describe_customer'}:
+            'authorize_github', 'approve_join_request', 'agree_terms', 'describe_customer'}:
         with _locked(organization) as (_, roster):
-            for row in (roster or {}).get('members', []):
-                if row.get('state') not in {'active', 'unconfirmed'}:
-                    continue
-                if ask == 'approve_on_github' and (row['state'] != 'active' or mapping(row.get('rights')).get('publish') is not True):
-                    continue
-                ids.add(row.get('user_id'))
+            ids.update(row.get('user_id') for row in (roster or {}).get('members', []) if row.get('state') in {'active', 'unconfirmed'})
     return list(User.objects.filter(pk__in=ids, is_active=True).order_by('pk'))
 
 
@@ -359,9 +348,9 @@ def _auto_join(user, organization):
         return False
     # A typed company domain proves nothing. Require the current owner's
     # consumed email-code proof on the same verified apex, using existing rules.
-    from content_factory.preview_domain_claim import _mailbox_proven, _code_received_at
+    from .mailbox_proof import code_received_at, mailbox_proven
     owner = User.objects.filter(pk=_owner(organization), is_active=True).first()
-    return bool(owner and _code_received_at(user, user.email) and _mailbox_proven(owner, organization, host))
+    return bool(owner and code_received_at(user, user.email) and mailbox_proven(owner, organization, host))
 
 
 def request_join(*, user, join_reference, now=None):

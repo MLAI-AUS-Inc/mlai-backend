@@ -20,45 +20,6 @@ class GitHubAppTokenError(Exception):
         self.status_code = status_code
 
 
-class GitHubWorkflowPermissionRequired(GitHubAppTokenError):
-    """The App or installation has not approved editing workflow files."""
-
-
-class GitHubCIEvidencePermissionRequired(GitHubAppTokenError):
-    """Existing App or installation grants cannot read private CI evidence."""
-
-
-class GitHubPermissionLookupUnavailable(GitHubAppTokenError):
-    """Provider permission evidence is temporarily unavailable."""
-
-
-class GitHubPermissionPayloadInvalid(GitHubPermissionLookupUnavailable):
-    """Malformed grant data; the superclass retains the Phase A compatibility view."""
-
-
-class GitHubPermissionIdentityMismatch(GitHubPermissionLookupUnavailable):
-    """Grant evidence describes a different installation, not a transient outage."""
-
-
-class GitHubInstallationAccessRequired(GitHubAppTokenError):
-    """A provider-proved suspended installation or missing repository grant."""
-
-
-class GitHubPlatformConfigurationInvalid(GitHubAppTokenError):
-    """The service's App credential or configured provider contract is invalid."""
-
-
-WORKFLOW_PERMISSION_DETAIL = (
-    "The GitHub App owner must review and enable Workflows: Read and write, "
-    "then the repository owner must approve the installation permission update. "
-    "No permissions have been changed automatically."
-)
-CI_EVIDENCE_PERMISSION_DETAIL = (
-    "The GitHub App and repository installation must permit Checks and Commit statuses read access "
-    "to verify private repository CI evidence. Review the selected GitHub connection."
-)
-
-
 @dataclass(frozen=True)
 class GitHubInstallationToken:
     token: str
@@ -66,27 +27,6 @@ class GitHubInstallationToken:
     installation_id: str
     repository: str
     permissions: dict[str, str] = field(default_factory=dict)
-    token_source: str = "github_app_installation"
-    permission_profile: str = "repository"
-
-    def as_content_factory_payload(self, *, domain: str = "") -> dict:
-        payload = {
-            "github_token": self.token,
-            "github_repo": self.repository,
-            "github_installation_id": self.installation_id,
-            "installation_id": self.installation_id,
-            "token_source": self.token_source,
-            "source": self.token_source,
-            "permission_profile": self.permission_profile,
-        }
-        if self.permissions:
-            payload["github_permissions"] = dict(self.permissions)
-            payload["permissions"] = dict(self.permissions)
-        if domain:
-            payload["domain"] = domain
-        if self.expires_at:
-            payload["expires_at"] = self.expires_at.isoformat()
-        return payload
 
 
 def _github_app_private_key() -> str:
@@ -104,7 +44,7 @@ def _github_app_jwt() -> str:
     app_id = str(getattr(settings, "GITHUB_APP_ID", "") or "").strip()
     private_key = _github_app_private_key()
     if not app_id or not private_key:
-        raise GitHubPlatformConfigurationInvalid("GitHub App credentials are not configured.")
+        raise GitHubAppTokenError("GitHub App credentials are not configured.")
 
     now = int(time.time())
     payload = {
@@ -122,10 +62,8 @@ def github_app_jwt_headers() -> dict[str, str]:
             "X-GitHub-Api-Version": "2022-11-28"}
 
 
-def _cache_key(*, installation_id: str, repository: str, permission_mode: str,
-               permission_profile: str = "repository") -> str:
-    key = f"github_app_installation_token:{installation_id}:{repository.lower()}:{permission_mode}"
-    return f"{key}:{permission_profile}" if permission_profile != "repository" else key
+def _cache_key(*, installation_id: str, repository: str, permission_mode: str) -> str:
+    return f"github_app_installation_token:{installation_id}:{repository.lower()}:{permission_mode}"
 
 
 def _parse_expires_at(value) -> Optional[datetime]:
@@ -156,103 +94,11 @@ def _normalize_permissions(value) -> dict[str, str]:
     return permissions
 
 
-def _temporary_permission_failure(response) -> bool:
-    headers = getattr(response, "headers", {}) or {}
-    return (response.status_code == 429 or response.status_code >= 500
-            or (response.status_code == 403 and
-                (headers.get("Retry-After") or headers.get("X-RateLimit-Remaining") == "0")))
-
-
-def _failure_taxonomy_active():
-    """Use only a trusted backend resource scope, never a token request field."""
-    from content_factory.website_failure_scope import taxonomy_enabled
-    return taxonomy_enabled() or taxonomy_enabled(observe=True)
-
-
-def _profile_grant_permissions(payload, *, profile) -> dict[str, str]:
-    if not isinstance(payload, dict) or not isinstance(payload.get("permissions"), dict):
-        raise GitHubPermissionPayloadInvalid("GitHub permission evidence is invalid.")
-    if _failure_taxonomy_active() and any(not isinstance(key, str) or not key or not isinstance(value, str) or value not in {"read", "write", "admin", "none"}
-                                        for key, value in payload["permissions"].items()):
-        raise GitHubPermissionPayloadInvalid("GitHub permission evidence is invalid.")
-    permissions = _normalize_permissions(payload["permissions"])
-    if payload.get("suspended_at"):
-        raise GitHubInstallationAccessRequired("The selected GitHub installation is suspended.")
-    repository_modes = {"write"} if profile == "workflow_files" else {"read", "write"}
-    missing = tuple(key for key in ("contents", "pull_requests") if permissions.get(key) not in repository_modes)
-    if missing:
-        error = GitHubInstallationAccessRequired("The selected GitHub installation lacks the required repository permissions.")
-        # Plan E8: repository selection names the missing grant to the founder.
-        error.missing_permissions = missing
-        raise error
-    if profile == "workflow_files" and permissions.get("workflows") != "write":
-        raise GitHubWorkflowPermissionRequired(WORKFLOW_PERMISSION_DETAIL)
-    if profile == "deployment_evidence" and permissions.get("deployments") not in {"read", "write"}:
-        raise GitHubInstallationAccessRequired("Deployment verification requires read access to deployments.")
-    if profile == "ci_evidence" and any(permissions.get(key) not in {"read", "write"} for key in ("checks", "statuses")):
-        raise GitHubCIEvidencePermissionRequired(CI_EVIDENCE_PERMISSION_DETAIL)
-    return permissions
-
-
-def _credential_permissions_match(permissions, *, mode, profile) -> bool:
+def _credential_permissions_match(permissions, *, mode) -> bool:
     required = {"contents": mode, "pull_requests": mode}
-    if profile == "workflow_files":
-        required["workflows"] = "write"
-    elif profile == "deployment_evidence":
-        required["deployments"] = "read"
-    elif profile == "ci_evidence":
-        required.update(checks="read", statuses="read")
     return (all(permissions.get(key) == value for key, value in required.items())
             and all(key in required or (key == "metadata" and value == "read")
                     for key, value in permissions.items()))
-
-
-def require_installation_workflow_permissions(installation_id: str) -> dict[str, str]:
-    """Read approved App and installation grants without minting credentials."""
-    return _require_installation_profile_permissions(installation_id, profile="workflow_files")
-
-
-def require_installation_repository_permissions(installation_id: str) -> dict[str, str]:
-    """Read existing App and installation repository grants without minting writes."""
-    return _require_installation_profile_permissions(installation_id, profile="repository")
-
-
-def require_installation_ci_evidence_permissions(installation_id: str) -> dict[str, str]:
-    """Read existing CI grants without changing permissions or minting tokens."""
-    return _require_installation_profile_permissions(installation_id, profile="ci_evidence")
-
-
-def _require_installation_profile_permissions(installation_id, *, profile):
-    identifier = str(installation_id or "")
-    if not identifier.isdigit():
-        raise GitHubAppTokenError("The selected GitHub installation identity is invalid.")
-    headers = {"Authorization": f"Bearer {_github_app_jwt()}",
-               "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
-    installation_permissions = {}
-    for kind, url in (("app", "https://api.github.com/app"),
-                      ("installation", f"https://api.github.com/app/installations/{identifier}")):
-        response = http_requests.get(url, headers=headers, timeout=(3, 20))
-        if _temporary_permission_failure(response):
-            raise GitHubPermissionLookupUnavailable("GitHub permission evidence is temporarily unavailable.")
-        if response.status_code != 200:
-            raise GitHubPlatformConfigurationInvalid("The selected GitHub installation could not be verified.")
-        try:
-            payload = response.json()
-        except (TypeError, ValueError) as exc:
-            raise GitHubPermissionPayloadInvalid("GitHub permission evidence is invalid.") from exc
-        # A returned identity is never ignored; older provider fixtures omitted it.
-        if kind == "installation" and _failure_taxonomy_active() and isinstance(payload, dict) and (type(payload.get("id")) is not int or payload["id"] != int(identifier)):
-            raise GitHubPermissionIdentityMismatch("GitHub installation identity does not match.")
-        try:
-            permissions = _profile_grant_permissions(payload, profile=profile)
-        except GitHubInstallationAccessRequired as exc:
-            # Plan E8: which grant fell short. The App's own grant is ours to
-            # fix; only the installation's grant is the founder's.
-            exc.grant = kind
-            raise
-        if kind == "installation":
-            installation_permissions = permissions
-    return installation_permissions
 
 
 def create_installation_access_token(
@@ -262,7 +108,6 @@ def create_installation_access_token(
     permission_mode: str = "write",
     use_cache: bool = True,
     repository_id: Optional[int] = None,
-    permission_profile: str = "repository",
 ) -> GitHubInstallationToken:
     """Mint a repository token, preferring immutable identity when supplied."""
     normalized_installation_id = str(installation_id or "").strip()
@@ -272,86 +117,38 @@ def create_installation_access_token(
     if not normalized_repository or "/" not in normalized_repository:
         raise GitHubAppTokenError("GitHub repository must be owner/repo.")
 
-    if not isinstance(permission_profile, str) or permission_profile not in {"repository", "workflow_files", "ci_evidence", "deployment_evidence"}:
-        raise GitHubAppTokenError("Unknown repository permission profile.")
-    if permission_profile == "workflow_files" and (permission_mode != "write" or repository_id is None):
-        raise GitHubAppTokenError("Workflow credentials require an immutable repository and explicit write mode.")
-    if permission_profile in {"ci_evidence", "deployment_evidence"} and (permission_mode != "read" or repository_id is None):
-        raise GitHubAppTokenError("CI evidence credentials require an immutable repository and explicit read mode.")
     mode = "read" if str(permission_mode or "").strip().lower() == "read" else "write"
-    key = _cache_key(installation_id=normalized_installation_id, repository=normalized_repository,
-                     permission_mode=mode, permission_profile=permission_profile)
+    key = _cache_key(installation_id=normalized_installation_id, repository=normalized_repository, permission_mode=mode)
     if repository_id is not None:
         if isinstance(repository_id, bool) or not isinstance(repository_id, int) or repository_id < 1:
             raise GitHubAppTokenError("GitHub repository identity must be a positive integer.")
         key = f"{key}:repository-id:{repository_id}"
-    if permission_profile == "workflow_files":
-        require_installation_workflow_permissions(normalized_installation_id)
-    elif permission_profile == "ci_evidence":
-        require_installation_ci_evidence_permissions(normalized_installation_id)
-    elif permission_profile == "deployment_evidence":
-        _require_installation_profile_permissions(normalized_installation_id, profile=permission_profile)
     if use_cache:
         cached = cache.get(key)
-        if isinstance(cached, dict) and cached.get("github_token"):
-            permissions = _normalize_permissions(cached.get("github_permissions") or cached.get("permissions"))
-            if not permissions:
-                permissions = _normalize_permissions(cached.get("granted_permissions"))
-            if (cached.get("permission_profile", "repository") != permission_profile
-                    or not _credential_permissions_match(permissions, mode=mode, profile=permission_profile)
-                    or cached.get("installation_id", normalized_installation_id) != normalized_installation_id
-                    or str(cached.get("github_repo", normalized_repository)).casefold() != normalized_repository.casefold()
-                    or cached.get("token_source", "github_app_installation") != "github_app_installation"):
-                cached = None
-        if isinstance(cached, dict) and cached.get("github_token"):
-            expires_at = _parse_expires_at(cached.get("expires_at"))
+        permissions = _normalize_permissions(cached.get("permissions")) if isinstance(cached, dict) else {}
+        if (isinstance(cached, dict) and cached.get("github_token")
+                and _credential_permissions_match(permissions, mode=mode)):
             return GitHubInstallationToken(
                 token=str(cached["github_token"]),
-                expires_at=expires_at,
+                expires_at=_parse_expires_at(cached.get("expires_at")),
                 installation_id=normalized_installation_id,
                 repository=normalized_repository,
                 permissions=permissions,
-                permission_profile=permission_profile,
             )
 
     _owner, repo_name = normalized_repository.split("/", 1)
-    body = {
-        "repositories": [repo_name],
-        "permissions": {
-            "contents": "read" if mode == "read" else "write",
-            "pull_requests": "read" if mode == "read" else "write",
-        },
-    }
+    body = {"permissions": {"contents": mode, "pull_requests": mode}}
     if repository_id is not None:
-        body.pop("repositories")
         body["repository_ids"] = [repository_id]
-    if permission_profile == "workflow_files":
-        body["permissions"]["workflows"] = "write"
-    elif permission_profile == "ci_evidence":
-        body["permissions"].update(checks="read", statuses="read")
-    elif permission_profile == "deployment_evidence":
-        body["permissions"]["deployments"] = "read"
+    else:
+        body["repositories"] = [repo_name]
     response = http_requests.post(
         f"https://api.github.com/app/installations/{normalized_installation_id}/access_tokens",
-        headers={
-            "Authorization": f"Bearer {_github_app_jwt()}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
+        headers=github_app_jwt_headers(),
         json=body,
         timeout=(3, 20),
     )
     if response.status_code not in {200, 201}:
-        if (permission_profile in {"workflow_files", "ci_evidence", "deployment_evidence"} or _failure_taxonomy_active()) and _temporary_permission_failure(response):
-            raise GitHubPermissionLookupUnavailable("GitHub credential service is temporarily unavailable.")
-        if permission_profile in {"workflow_files", "ci_evidence", "deployment_evidence"}:
-            if _temporary_permission_failure(response):
-                raise GitHubPermissionLookupUnavailable("GitHub permission evidence is temporarily unavailable.")
-            # A 403 alone cannot prove a missing workflow grant. Re-read the
-            # grants to distinguish a raced approval from repository access.
-            if response.status_code == 403:
-                _require_installation_profile_permissions(normalized_installation_id, profile=permission_profile)
-            raise GitHubPlatformConfigurationInvalid("The selected GitHub repository credential could not be issued.")
         try:
             error_payload = response.json()
         except (TypeError, ValueError):
@@ -380,30 +177,17 @@ def create_installation_access_token(
         raise GitHubAppTokenError("GitHub App installation token response did not include a token.")
     expires_at = _parse_expires_at(payload.get("expires_at"))
     permissions = _normalize_permissions(payload.get("permissions"))
-    if permission_profile in {"workflow_files", "ci_evidence", "deployment_evidence"} and not _credential_permissions_match(permissions, mode=mode, profile=permission_profile):
-        # A narrowed or raced provider grant must never escape as a usable token.
-        try:
-            http_requests.delete("https://api.github.com/installation/token",
-                                 headers={"Authorization": f"Bearer {token}"}, timeout=(3, 10))
-        except Exception:
-            pass
-        if permission_profile == "workflow_files" and permissions.get("workflows") != "write" and all(permissions.get(key) == "write" for key in ("contents", "pull_requests")):
-            raise GitHubWorkflowPermissionRequired(WORKFLOW_PERMISSION_DETAIL)
-        if (permission_profile == "ci_evidence" and all(permissions.get(key) == "read" for key in ("contents", "pull_requests"))
-                and any(permissions.get(key) not in {"read", "write"} for key in ("checks", "statuses"))):
-            raise GitHubCIEvidencePermissionRequired(CI_EVIDENCE_PERMISSION_DETAIL)
-        raise GitHubAppTokenError("GitHub returned a credential outside the approved repository permission profile.")
-    result = GitHubInstallationToken(
+    if use_cache:
+        cache.set(key, {"github_token": token, "permissions": permissions,
+                        "expires_at": expires_at.isoformat() if expires_at else None},
+                  timeout=_token_ttl_seconds(expires_at))
+    return GitHubInstallationToken(
         token=token,
         expires_at=expires_at,
         installation_id=normalized_installation_id,
         repository=normalized_repository,
         permissions=permissions,
-        permission_profile=permission_profile,
     )
-    if use_cache:
-        cache.set(key, result.as_content_factory_payload(), timeout=_token_ttl_seconds(expires_at))
-    return result
 
 
 def _request_installation_access_token(

@@ -20,9 +20,7 @@ PORTABLE_CALLBACK_EVENTS = frozenset({
     "content_ready", "generation_failed", "generation_blocked", "article_progress",
     "article_admission_attention", "error",
 })
-PORTABLE_WORKFLOWS = frozenset({"article_generation", "direct_generate", "confirmed_topic", "article_revision", "component_revision"})
-PORTABLE_RUN_CONTROLS = frozenset({"resume", "cancel", "deny", "revise", "regenerate-image", "regenerate-images", "preview"})
-
+PORTABLE_WORKFLOWS = frozenset({"article_generation", "direct_generate", "confirmed_topic"})
 PORTABLE_DISPATCH_RESERVATION = "portable_dispatch_intent_reserved"
 
 
@@ -63,11 +61,6 @@ def portable_dispatch_snapshot_allowed(run, remote_run_id, payload):
     return portable_run_update_allowed(target, payload, event_type=str(payload.get("event_type") or payload.get("event") or ""))
 
 
-def portable_run_control_allowed(run, action, payload):
-    """Permit editorial controls from original intent without website authority."""
-    return action in PORTABLE_RUN_CONTROLS and portable_run_update_allowed(run, payload)
-
-
 def portable_run_update_allowed(run, payload, *, event_type=""):
     """Allow draft-only updates from original durable intent, never sender claims.
 
@@ -80,9 +73,7 @@ def portable_run_update_allowed(run, payload, *, event_type=""):
         return False
     if payload.get("domain") and str(payload["domain"]).lower().strip() != str(run.domain).lower().strip():
         return False
-    workflow_groups = ({"article_generation", "direct_generate", "confirmed_topic"}, {"article_revision", "component_revision"})
-    allowed_workflows = next((group for group in workflow_groups if run.workflow in group), {run.workflow})
-    if payload.get("workflow") and payload["workflow"] not in allowed_workflows:
+    if payload.get("workflow") and payload["workflow"] not in PORTABLE_WORKFLOWS:
         return False
     if any(payload.get(key) and str(payload[key]) != str(run.run_id) for key in ("run_id", "job_id")):
         return False
@@ -142,7 +133,6 @@ def portable_run_update_allowed(run, payload, *, event_type=""):
     return safe(payload)
 
 
-
 # How a run keeps that its founder chose a draft without a website. A change to such a draft keeps it too: the worker makes
 # it from its saved source, and its reports are let in by what our own row says, never by what they claim.
 PORTABLE_CONSENT = {"delivery_mode": "content_only", "delivery_mode_confirmed": True, "delivery_mode_explicit": True}
@@ -168,109 +158,12 @@ def original_portable_run(run):
         return False
 
 
-# Owner decision (17 Oct 2026): "Article delivery should always be website
-# preview so I can always view the article." A company with a connected website
-# never stores, reports or starts a ``content_only`` (portable) article. Paused
-# publishing still previews; a disconnected or revoked website has nothing to
-# preview on, so portable drafts remain its only (and permitted) delivery.
-WEBSITE_PREVIEW_CONNECTION_STATES = frozenset({"connected", "paused"})
-_REQUEST_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
-
-
 def has_connected_website(config):
-    """True when the company's selected website can host an article preview.
-
-    A company whose articles MLAI hosts publishes repo-free drafts instead, even
-    while its repository connection stays in place.
-    """
+    """True while the startup's own website is connected, or its publishing is paused."""
     if config is None or not getattr(config, "website_connection_id", None):
         return False
     connection = getattr(config, "website_connection", None)
-    return getattr(connection, "state", None) in WEBSITE_PREVIEW_CONNECTION_STATES
-
-
-def website_preview_delivery_mode(config, mode):
-    """Return the storable delivery mode: ``content_only`` becomes ``review_draft``
-    for a company with a connected website; every other value is unchanged."""
-    if str(mode or "").strip() == "content_only" and has_connected_website(config):
-        return "review_draft"
-    return mode
-
-
-def requests_content_only(payload):
-    """True for an explicit or confirmed ``content_only`` article start request.
-
-    Mirrors the start path's first-present alias reads, so no spelling of the
-    flags (older desktops send ``deliveryModeExplicit``) slips past the rule.
-    """
-    payload = payload if isinstance(payload, dict) else dict(payload or {})
-
-    def first(*keys):
-        for key in keys:
-            if key in payload:
-                return payload.get(key)
-        return None
-
-    def flag(value):
-        return value.strip().lower() in _REQUEST_TRUE_VALUES if isinstance(value, str) else bool(value)
-
-    if str(first("delivery_mode", "deliveryMode") or "").strip() != "content_only":
-        return False
-    return (flag(first("delivery_mode_explicit", "deliveryModeExplicit"))
-            or flag(first("delivery_mode_confirmed", "deliveryModeConfirmed")))
-
-
-# P1.8 (IF-P1-10): any article started before the website verifies is
-# copy-ready, and a verified website upgrades an article to a repository
-# review draft only once the owner chose "Publish automatically".
-COPY_READY_FLAG = "ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED"
-
-
-def portable_starts_for_all():
-    """Allow private, explicitly selected drafts independently of website setup."""
-    from django.conf import settings
-    return bool(getattr(settings, "ARTICLES_PORTABLE_START_ALL_COHORTS_ENABLED", False))
-
-
-def copy_ready_before_verification(organization, config=None):
-    """True when ``ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED`` and the founder journey are on."""
-    from django.conf import settings
-    if organization is None or not getattr(settings, COPY_READY_FLAG, False):
-        return False
-    from .founder_journey_cohort import is_new_journey
-    return is_new_journey(organization, config)
-
-
-def publishes_automatically(organization, config=None):
-    """True when the marker records the owner's "Publish automatically" choice."""
-    from .founder_journey_cohort import read_marker
-    marker = read_marker(organization, config) or {}
-    return isinstance(marker.get("publishAutomatically"), dict)
-
-
-def keeps_copy_ready_start(organization, config, payload, *, can_generate_article):
-    """True when an explicit content_only start for a connected website stays copy-ready.
-
-    ``can_generate_article`` is a zero-argument callable returning today's
-    ``canGenerateArticle``; it is called only when the owner chose "Publish
-    automatically", the one case where a ready website still upgrades the
-    article to a review draft. False (today's preview rule) for every
-    organisation outside the gate and for any request that is not an explicit,
-    confirmed portable choice.
-
-    When this is True the caller must continue with :func:`copy_ready_request`,
-    so the start leaves as a portable run however the client spelled its
-    confirmation. A start that names no delivery mode is outside this gate and
-    keeps today's repository path: enforcing "Publish automatically" beyond the
-    content_only upgrade is P2.13.
-    """
-    if portable_starts_for_all() and requests_content_only(payload):
-        return True
-    if not copy_ready_before_verification(organization, config) or not explicit_portable_request(payload):
-        return False
-    if not publishes_automatically(organization, config):
-        return True
-    return not can_generate_article()
+    return getattr(connection, "state", None) in {"connected", "paused"}
 
 
 def copy_ready_request(data):
@@ -284,21 +177,3 @@ def copy_ready_request(data):
     items = data.items() if hasattr(data, "items") else ()
     return {**dict(items), "delivery_mode": "content_only", "delivery_mode_explicit": True,
             "delivery_mode_confirmed": True}
-
-
-def copy_ready_reported_mode(config):
-    """``"content_only"`` while a new-journey website would not upgrade articles, else None.
-
-    That is the case until the website has a verified connection and the owner
-    chose "Publish automatically". None (today's report) outside the gate.
-    """
-    from django.conf import settings
-    if config is None or not getattr(settings, COPY_READY_FLAG, False):
-        return None
-    organization = getattr(config, "organization", None)
-    if not copy_ready_before_verification(organization, config):
-        return None
-    from .founder_journey_cohort import has_connected_website as has_verified_website
-    if has_verified_website(organization) and publishes_automatically(organization, config):
-        return None
-    return "content_only"

@@ -276,9 +276,7 @@ def liveness_payload(run, *, now=None) -> dict:
 
 def needs_redispatch(run, *, now=None) -> bool:
     """A stalled run, or a waiting run whose dispatch failed or was never picked up."""
-    from content_factory.run_ownership import OWNER_RESULT_KEY
-
-    if run is None or is_held(run) or OWNER_RESULT_KEY in (run.result or {}):
+    if run is None or is_held(run):
         return False
     now = now or timezone.now()
     if is_stalled(run, now=now):

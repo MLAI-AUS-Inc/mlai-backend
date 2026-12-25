@@ -5,34 +5,14 @@ Pure functions over ``website_failure_contract.load_registry()``. The registry's
 the one place backend code reads the P2 view (``by_code_v2``), and only for a
 startup P2 applies to (``p2_foundation``) while
 ``ARTICLES_FAILURE_POLICY_V2_ENABLED`` is on. It never asks the database.
-
-Action ids: the registry's ``actions`` hold the 9 canonical asks. Old desktop
-builds know only the legacy ids, so a payload builder that takes an id from the
-P2 view sends it through :func:`wire_action_id`, which keeps the legacy id
-until ``MY_STARTUP_CANONICAL_ACTION_IDS_ENABLED`` is on.
 """
 from __future__ import annotations
 
 from copy import deepcopy
 
-from django.conf import settings
-
 from . import p2_foundation
 from .website_failure_contract import canonical_action, load_registry
 
-# IF-P2-05: the legacy id each canonical ask travels as while canonical ids are off.
-LEGACY_WIRE_ACTION_IDS: dict[str, str | None] = {
-    "approve_setup": "review_setup",
-    "describe_customer": "review_setup",
-    "agree_terms": "review_setup",
-    "approve_on_github": "merge_pr",
-    "authorize_github": "authorize_github",
-    "review_draft": "review_draft",
-    "buy_points": "buy_points",
-    "approve_join_request": None,
-    # B23: old desktop builds have no seed-topics screen, so the ask travels without an id.
-    "add_seed_topics": None,
-}
 WORKING = "working"
 STOPPED = "stopped"
 
@@ -56,23 +36,15 @@ def effective_entry(code: str | None, organization=None) -> dict | None:
     return deepcopy(entry) if entry is not None else None
 
 
-def is_registered(code: str | None) -> bool:
-    """Whether ``code`` (or an alias of it) is a registered causal code."""
-    return isinstance(code, str) and code in load_registry()["by_code_v2"]
-
-
 def failure_class(code: str | None, organization=None) -> str | None:
     """The effective class of ``code`` for ``organization``, or None when unregistered."""
     entry = effective_entry(code, organization)
     return entry["failure_class"] if entry else None
 
 
-def policy(code: str | None, organization=None) -> dict | None:
-    """``{"name": <policy id>, **registry policy}`` for the effective entry, or None."""
-    entry = effective_entry(code, organization)
-    if entry is None:
-        return None
-    return {"name": entry["retry_policy"], **deepcopy(load_registry()["policies"][entry["retry_policy"]])}
+def is_registered(code: str | None) -> bool:
+    """Whether ``code`` (or an alias of it) is a registered causal code."""
+    return isinstance(code, str) and code in load_registry()["by_code_v2"]
 
 
 def founder_copy_id(code: str | None) -> str:
@@ -84,45 +56,9 @@ def founder_copy_id(code: str | None) -> str:
     return entry["founder_copy_id"] if entry and entry.get("founder_copy_id") else WORKING
 
 
-def refund_on_no_delivery(code: str | None) -> bool:
-    """The registry refund flag; True for None or an unregistered code."""
-    entry = load_registry()["by_code_v2"].get(code) if isinstance(code, str) else None
-    return entry["refund"] if entry and type(entry.get("refund")) is bool else True
-
-
 def canonical_action_id(action_id: str | None) -> str | None:
     """An alias resolves to its canonical ask; a canonical ask is itself; retired or unknown is None."""
     return canonical_action(load_registry(), action_id)
-
-
-def canonical_ids_enabled() -> bool:
-    """``MY_STARTUP_CANONICAL_ACTION_IDS_ENABLED``; off by default."""
-    return bool(getattr(settings, "MY_STARTUP_CANONICAL_ACTION_IDS_ENABLED", False))
-
-
-def wire_action_id(action_id: str | None) -> str | None:
-    """The id to send for ``action_id`` on a wire shape old desktop builds read (IF-P2-05).
-
-    With ``MY_STARTUP_CANONICAL_ACTION_IDS_ENABLED`` on, the canonical id.
-    Otherwise the legacy id of its canonical ask (``approve_join_request`` has
-    none and gives None). A retired or unknown id passes through unchanged.
-    """
-    if not isinstance(action_id, str) or not action_id:
-        return None
-    canonical = canonical_action_id(action_id)
-    if canonical is None:
-        return action_id
-    if canonical_ids_enabled():
-        return canonical
-    return LEGACY_WIRE_ACTION_IDS.get(canonical, canonical)
-
-
-def founder_ask_for_code(code: str | None, organization=None) -> str | None:
-    """The canonical ask id for a needs_user code in ``organization``'s view, else None."""
-    entry = effective_entry(code, organization)
-    if not entry or entry["failure_class"] != "needs_user":
-        return None
-    return canonical_action_id(entry.get("action_id"))
 
 
 def _engine_will_act(self_heal) -> bool:
@@ -147,7 +83,7 @@ def copy_id_for(code: str | None, *, organization, terminal: bool, self_heal: di
     if (terminal and not _engine_will_act(self_heal) and no_generic_stop.enabled()
             and no_generic_stop.generic_stop_reason(code, organization)):
         # B10: a missing, generic or unregistered code, or an ask with no
-        # action, is ours to fix (the P1 path applies the same rule).
+        # action, is ours to fix.
         return no_generic_stop.FIXING
     entry = effective_entry(code, organization)
     if entry is not None and entry["failure_class"] == "needs_user":
@@ -167,8 +103,3 @@ def limits() -> dict:
     retry = registry["policies"]["retry_same_step"]
     return {**deepcopy(registry.get("limits", {})), "backoff_minutes": list(retry["backoff_minutes"]),
             "max_elapsed_hours": retry["max_elapsed_hours"]}
-
-
-def policy_details(name):
-    """Return shared executor metadata for a registered policy name."""
-    return deepcopy(load_registry()['policies'].get(name, {}))

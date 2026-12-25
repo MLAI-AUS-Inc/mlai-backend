@@ -1,8 +1,8 @@
 """From a run of the writer to a saved article: how an article is asked for, and when its draft is fetched.
 
-A marked run belongs to this path. It is written without any website, so the state of a website can neither hold it
-up nor stop it, and its draft is kept here as soon as there is one. Runs without the mark belong to the older path,
-and nothing here touches them.
+A run is marked. It is written without any website, so the state of a website can neither hold it up nor stop it, and
+its draft is kept here as soon as there is one. Runs without the mark are history: they wrote for the older website
+setup, and nothing here touches them.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from django.core.cache import cache
 from django.db.models import Q
 from django.utils import timezone
 
-from . import MARK, asked, older, progress, store, unwritten, website, writer
+from . import MARK, asked, progress, store, unwritten, website, writer
 from .document import NotAnArticle
 from .models import Article
 from .publishing import package_of
@@ -31,9 +31,6 @@ FORGOTTEN = timedelta(days=7)
 OVERDUE = timedelta(hours=1)
 SECONDS = 20
 READY = "Read it and change anything you like. Nothing is on your website until you publish it."
-# What the older screens do to a draft. An article is changed, tried again and published from its own page.
-OLDER_STEPS = frozenset({"restart", "resume", "revise", "regenerate-image", "regenerate-images", "retry-preview-quality",
-                         "promote-bundle", "publish-pr", "approve", "merge-publish-pr"})
 
 
 def marked(run) -> bool:
@@ -51,13 +48,6 @@ def article_of(run) -> Optional[Article]:
     from content_factory.founder_journey import is_hidden_run
 
     return None if not marked(run) or is_hidden_run(run) else Article.objects.filter(run_id=run.pk).first()
-
-
-def moved(run) -> Optional[Dict[str, str]]:
-    """What an app that is too old for an article's page is told. None for every draft that has no such page."""
-    article = article_of(run)
-    return {"detail": "This article opens in the newest version of MLAI Chat. Update the app to read and change it.",
-            "code": "article_moved", "articleId": str(article.pk)} if article else None
 
 
 def shown(run, *, someone_waits: bool = False):
@@ -92,8 +82,8 @@ def being_written(organization) -> list:
     from workflow_runs.models import ContentFactoryRun
 
     runs = ContentFactoryRun.objects.filter(
-        Q(status__in=ACTIVE_STATUSES) | Q(status__in=ENDED, **{f"run_request__{MARK}": True}), organization=organization,
-        workflow__in=ARTICLE_WORKFLOWS, founder_article__isnull=True, created_at__gte=timezone.now() - FINDABLE)
+        organization=organization, status__in=(*ACTIVE_STATUSES, *ENDED), workflow__in=ARTICLE_WORKFLOWS,
+        founder_article__isnull=True, created_at__gte=timezone.now() - FINDABLE, **{f"run_request__{MARK}": True})
     return [run for run in runs.order_by("-created_at")
             if (run.status in ACTIVE_STATUSES or _on_its_way(run)) and not unwritten.paid_back(run)]
 
@@ -111,26 +101,29 @@ def request_of(data: Mapping) -> Dict[str, Any]:
     return {key: value for key, value in copy_ready_request(data).items() if key not in ("resolved_delivery_mode", "resolvedDeliveryMode")}
 
 
-def again(run, data: Mapping, *, organization) -> Dict[str, Any]:
-    """The request for another try at a draft that could not be written. It is written where this startup writes now."""
-    if not marked(run) and not website.writes_on_new_path(organization):
-        return dict(data)
-    return {**request_of(data), "github_repo": "", MARK: True}
-
-
 def start(request):
-    """Start an article on this path. None for a startup that still writes on the older one."""
+    """Start an article for the startup that the request is about."""
+    from content_factory.vibe_marketing_views import startup_of_request
+
+    context, error = startup_of_request(request, without_website=True)
+    if error is not None:
+        return error
+    return start_for(context, request.user, request.data, header=request.headers.get("Idempotency-Key"))
+
+
+def start_for(context, user, data: Mapping, *, header=None, notification_context=None):
+    """Start an article for a startup.
+
+    ``notification_context`` names the daily research letter that the article was asked for in, which also says when
+    it is ready. Only our own code names one, never a request.
+    """
     from content_factory.paid_article_commands import execute
     from content_factory.vibe_marketing_views import start_article_generation
-    from content_factory.website_views import _context
 
-    context, _config, error = _context(request, portable=True)
-    if error is not None or not website.writes_on_new_path(context.organization):
-        return None
-    data = request_of(request.data)
+    data = request_of(data)
     website.renew_look(context.organization)  # It takes less time than an article.
-    return execute(context=context, user=request.user, data=data, header=request.headers.get("Idempotency-Key"),
-                   start=lambda: start_article_generation(user=request.user, context=context, data=data))
+    return execute(context=context, user=user, data=data, header=header, start=lambda: start_article_generation(
+        user=user, context=context, data=data, notification_context=notification_context))
 
 
 def _wait(name: str, seconds: float) -> bool:
@@ -185,8 +178,8 @@ def _started_by(run):
 
 
 def collect(now=None, *, clock=time.monotonic) -> Dict[str, Any]:
-    """Every minute: keep each draft that is finished, close the runs that will not bring one, bring in what founders asked
-    for before they left, and give the drafts from before a page once their startup's website is looked after here."""
+    """Every minute: keep each draft that is finished, close the runs that will not bring one, and bring in what founders
+    asked for before they left."""
     from content_factory.founder_journey_alerts import queue_founder_journey_alert
     from workflow_runs.models import ContentFactoryRun
 
@@ -221,13 +214,7 @@ def collect(now=None, *, clock=time.monotonic) -> Dict[str, Any]:
         except Exception:
             logger.exception("What was asked of article %s could not be settled.", article.pk)
             broken += 1
-    try:
-        from_before = older.move(now, time_is_up=lambda: clock() >= deadline)
-    except Exception:
-        logger.exception("The drafts from before could not be looked at.")
-        from_before = {"moved": 0, "broken": 1}
-    return {"status": "completed", "saved": saved, "closed": closed, "settled": settled, "moved": from_before["moved"],
-            "broken": broken + from_before["broken"]}
+    return {"status": "completed", "saved": saved, "closed": closed, "settled": settled, "broken": broken}
 
 
 def about(article: Optional[Article]) -> Optional[Dict[str, str]]:

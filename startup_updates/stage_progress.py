@@ -1,12 +1,10 @@
 """Checkpoint numeric stage progress independently of the Pulse run snapshot."""
 
-from django.db.models import Case, Value, When
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from content_factory.run_ownership import OWNER_RESULT_KEY
 from startup_updates.revisions import RevisionConflict
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStatus, ContentFactoryRunStep, ContentFactoryStepStatus
 
@@ -60,14 +58,11 @@ def save_stage_progress(run_id, data, token):
             "status", "current_step", "step_order", "updated_at",
         ).annotate(
             progress_execution=KeyTextTransform("token", KeyTransform("_pulse_execution", "result")),
-            admitted_owner=Case(When(result__has_key=OWNER_RESULT_KEY, then=Value(True)), default=Value(False)),
             held=KeyTransform("held", KeyTransform("pulse_queue", "run_request")),
         ),
         run_id=run_id,
         workflow="startup_monthly_update",
     )
-    if run.admitted_owner:
-        raise RevisionConflict("The backend owns progress for this run.")
     if run.held is True:
         raise RevisionConflict("This draft is waiting for another month to finish.")
     if not token or run.progress_execution is None or token != str(run.progress_execution):

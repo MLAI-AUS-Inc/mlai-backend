@@ -90,7 +90,6 @@ def _capture_identity(run):
 
 
 def _authorized_job_run(job):
-    from content_factory.run_ownership import OWNER_RESULT_KEY
     from startup_updates.api_views import _locked_pipeline_run_context
     from startup_updates.run_queue import is_held
     from startup_updates import receipt_rows
@@ -104,7 +103,6 @@ def _authorized_job_run(job):
         run.pk != job.run_id
         or organization.pk != job.organization_id
         or run.organization_id != organization.pk
-        or OWNER_RESULT_KEY in (run.result or {})
         or is_held(run)
         or run.status not in {"running", "queued"}
         or run.run_request.get("data_deleted")

@@ -2,8 +2,7 @@
 
 ``POST /api/v1/founder-tools/companies/`` with ``createNew`` and
 ``firstProfile`` takes this path only while ``MY_STARTUP_ONE_FIELD_START_ENABLED``
-and the founder journey (``founder_journey_cohort.v2_enabled()``) are on.
-Otherwise every new key is ignored and the plain create runs.
+is on. Otherwise every new key is ignored and the plain create runs.
 
 On this path:
 
@@ -64,7 +63,6 @@ def _truthy(value) -> bool:
 
 def one_field_create_requested(data) -> bool:
     """True when this company POST takes the one-field path (both switches on, a new company)."""
-    from content_factory.founder_journey_cohort import v2_enabled
 
     if not getattr(settings, "MY_STARTUP_ONE_FIELD_START_ENABLED", False):
         return False
@@ -72,8 +70,7 @@ def one_field_create_requested(data) -> bool:
         return False
     return bool(_truthy(data.get("firstProfile", data.get("first_profile")))
                 and _truthy(data.get("createNew", data.get("create_new")))
-                and not (data.get("companyId") or data.get("company_id"))
-                and v2_enabled())
+                and not (data.get("companyId") or data.get("company_id")))
 
 
 def normalize_website(value) -> str:

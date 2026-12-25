@@ -10,11 +10,22 @@ from django.db import transaction
 from rest_framework.response import Response
 
 from .first_article_commands import identity
-from .founder_run_commands import CommandRefused, _authorized, _response
 
 KEY = "founder_library_commands_v1"
 _active = ContextVar("founder_library_command", default=None)
 AUTHOR_FIELDS = {"companyId", "authors", "authorsData", "defaultAuthorId", "default_author_id", "operationId"}
+
+
+class CommandRefused(ValueError):
+    def __init__(self, code="operation_conflict", status=409):
+        self.code, self.status = code, status
+        super().__init__(code)
+
+
+def _response(exc):
+    detail = ("Your original command is still being confirmed. Refresh this article."
+        if exc.code == "command_pending" else "Review the current article and startup permission before continuing.")
+    return Response({"detail": detail, "code": exc.code}, status=exc.status)
 
 
 def settings_candidate(request):
@@ -50,8 +61,7 @@ def settings_candidate(request):
 
 
 def applies(request, context, *, authors=False):
-    """Only explicit keyed new-journey calls enter the durable boundary."""
-    from .founder_journey_cohort import is_new_journey
+    """Only a press that carries a key enters the durable boundary."""
     from .models import OrganizationContentConfig
     header = getattr(request, "headers", {}).get("Idempotency-Key")
     if _active.get() is not None or header is None:
@@ -64,20 +74,33 @@ def applies(request, context, *, authors=False):
     strategy = OrganizationContentConfig.objects.filter(organization=context.organization).values_list("pillar_strategy", flat=True).first() or {}
     saved = strategy.get(KEY, {})
     retained = not isinstance(saved, dict) or digest is not None and digest in saved
-    return retained or ((KEY in strategy or is_new_journey(context.organization))
-        and (not authors or bool({"authors", "authorsData"} & request.data.keys())
+    return retained or ((not authors or bool({"authors", "authorsData"} & request.data.keys())
             and set(request.data) <= AUTHOR_FIELDS))
 
 
 def _principal(context, user, action, roster):
-    principal = _authorized(context, user, "cancel", roster)
+    """Who presses, in the form a receipt keeps it. Their right to do this is looked up at every step."""
+    from core.actor_ids import preferred_actor_id_for_user
+    from founder_tools import startup_team
+    from integrations.services.article_generation import ArticleGenerationError, _validate_authenticated_content_factory_actor
+    current = get_user_model().objects.filter(pk=user.pk, is_active=True).first()
+    if current is None:
+        raise CommandRefused("permission_changed", 403)
+    actor = preferred_actor_id_for_user(current)
+    try:
+        _validate_authenticated_content_factory_actor(user=current, actor_id=actor)
+    except (ArticleGenerationError, ValueError) as exc:
+        raise CommandRefused("permission_changed", 403) from exc
+    if (roster and roster.get("frozen") or startup_team._owner(context.organization) != current.pk
+            and not (startup_team.enabled() and "write_articles" in startup_team._rights(current, context.organization, roster))):
+        raise CommandRefused("permission_changed", 403)
     if action == "authors":
         from .content_first_article import require_owner, FirstArticleRefusal
         try:
-            require_owner(get_user_model().objects.get(pk=user.pk), context.organization)
+            require_owner(current, context.organization)
         except FirstArticleRefusal as exc:
             raise CommandRefused("permission_changed", 403) from exc
-    return principal
+    return {"kind": "user", "user_id": str(current.pk), "actor_id": actor}
 
 
 def _save(config, digest, receipt):
@@ -138,9 +161,6 @@ def local(*, request, context, action, resource, invoke):
             if receipt is not None and receipt.get("state") != "accepted":
                 raise CommandRefused("command_pending", 503)
             if receipt is None:
-                from .founder_journey_cohort import is_new_journey
-                if not is_new_journey(context.organization):
-                    raise CommandRefused("journey_changed")
                 token = _active.set({"local": True})
                 try:
                     result = invoke()
@@ -173,21 +193,18 @@ def _discard_subject(claim, receipt):
 def _claim(request, context, action, resource):
     from founder_tools import startup_team
     from . import vibe_marketing_views as views
-    from .website_cancellation_retirement import run_binding
+    from .article_publication_evidence import run_binding
     with startup_team._locked(context.organization) as (config, roster):
         principal = _principal(context, request.user, action, roster)
         digest, expected = _expected(request, context, action, resource, principal)
         receipt = _existing(config, digest, expected)
         if receipt and receipt.get("state") == "accepted":
             return None, receipt
-        from .founder_journey_cohort import is_new_journey
-        if not is_new_journey(context.organization):
-            raise CommandRefused("journey_changed")
         if receipt and receipt.get("state") != "ready":
             raise CommandRefused("command_pending", 503)
         prepared = {}
         if action == "discard":
-            from .website_removal_manifest import current_articles
+            from .article_placements import current_articles
             article = current_articles(context.organization).select_for_update().filter(pk=resource).first()
             if article is None:
                 raise CommandRefused("article_not_found", 404)
@@ -221,11 +238,15 @@ def _locked(claim):
 
 
 def _target(claim, receipt, run_id):
-    from .founder_run_commands import _source
+    """The run of a discard, locked, and still the one that the founder saw."""
+    from workflow_runs.models import ContentFactoryRun
+    from .article_publication_evidence import run_binding
     target = next((row for row in receipt["targets"] if row["run_id"] == run_id), None)
-    if target is None:
+    run = ContentFactoryRun.objects.select_for_update().filter(pk=target["run_pk"],
+        organization=claim["context"].organization).first() if target else None
+    if run is None or run_binding(run) != target["binding"]:
         raise CommandRefused()
-    return _source(claim["context"], target["run_pk"], target["binding"])[0]
+    return run
 
 
 def discard_members():
@@ -237,24 +258,16 @@ def discard_members():
         return [_target(claim, receipt, r["run_id"]) for r in receipt["targets"]]
 
 
-def before_transport(*, run_id, action, payload):
+def before_transport(*, run_id, action):
     """Retain uncertainty before each bound discard cancellation."""
     claim = _active.get()
     if not claim or claim.get("local") or claim["receipt"]["action"] != "discard":
         return
-    from .run_reconciliation import authoritative_run
-    from .run_ownership import require_event_identity, require_event_execution
     with _locked(claim) as (config, receipt):
         _discard_subject(claim, receipt)
-        run = _target(claim, receipt, run_id)
+        _target(claim, receipt, run_id)
         if action != "cancel" or receipt["state"] not in {"claimed", "dispatching"} or run_id in claim["submitted"]:
             raise CommandRefused()
-        if authoritative_run(run):
-            try:
-                require_event_identity(run, payload)
-                require_event_execution(run, payload, current=True)
-            except ValueError as exc:
-                raise CommandRefused() from exc
         receipt["state"] = "dispatching"
         _save(config, claim["digest"], receipt)
         claim["submitted"].add(run_id)
@@ -265,17 +278,13 @@ def discard_cancel_response(run_id, data):
     if not claim or claim.get("local") or claim["receipt"]["action"] != "discard":
         return
     with _locked(claim) as (_config, receipt):
-        run = _target(claim, receipt, run_id)
-        from .run_ownership import WIRE_REQUEST_KEY, WIRE_EXECUTION_KEY, require_event_identity, require_event_execution
+        _target(claim, receipt, run_id)
         try:
             rejected = int(data.get("content_factory_status_code") or 0) == 409
             accepted = (data.get("run_id") == run_id and data.get("status") == "cancelled"
                 and not data.get("error") and data.get("accepted") is not False and data.get("allowed") is not False)
             if not (rejected or accepted) or run_id not in claim["submitted"]:
                 raise ValueError("Unknown cancellation")
-            if WIRE_REQUEST_KEY in data or WIRE_EXECUTION_KEY in data:
-                require_event_identity(run, data)
-                require_event_execution(run, data, current=True)
         except (ValueError, TypeError, OverflowError) as exc:
             raise CommandRefused("command_pending", 503) from exc
         claim["acknowledged"].add(run_id)

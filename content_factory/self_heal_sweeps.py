@@ -1,15 +1,13 @@
 """The P2 self-heal sweep runner (IF-P2-08).
 
 ``run_scheduled_discovery`` calls :func:`scheduled_self_heal_sweeps` once per
-tick, after the dispatch outbox step and whatever
-``MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED`` says. Each entry names a runner in a
-P2 package by module and function and is imported lazily, so a package that
-has not merged yet reports ``"missing"``. Every runner has the signature
+tick, after the dispatch outbox step. Each entry names a runner in a P2 package
+by module and function and is imported lazily, so a package that has not merged
+yet reports ``"missing"``. Every runner has the signature
 ``(now=None, limit=None) -> dict``, checks its own flag first and returns
 ``{"skipped": "flag_off"}`` while off. A runner that raises is logged
 ``self_heal_sweep_failed name=<name>``, reported as ``"error"`` and never stops
-the next one. The order matters: policy before refunds, everything before
-the alert rules.
+the next one. The order matters: everything before the alert rules.
 """
 from __future__ import annotations
 
@@ -25,14 +23,6 @@ logger = logging.getLogger(__name__)
 
 SWEEPS: tuple[tuple[str, str, str], ...] = (
     ("failure_policy", "content_factory.failure_policy_engine", "run_policy_sweep"),                # be-policy
-    ("no_delivery_refunds", "content_factory.no_delivery_refunds", "run_refund_sweep"),             # be-runs
-    ("merge_worker", "content_factory.publish_merge_worker", "run_merge_sweep"),                    # be-merge
-    ("deployment_watch", "content_factory.publish_merge_worker", "run_deployment_watch_sweep"),     # be-merge
-    ("staff_fixing", "content_factory.website_staff_fixing", "run_staff_fixing_sweep"),            # B25
-    ("article_roo", "content_factory.article_roo_alerts", "sweep"),
-    ("capability_record", "content_factory.website_capability_record", "run_capability_record_sweep"),  # C10
-    ("readiness_weekly_look", "content_factory.website_readiness_rules", "run_weekly_look_sweep"),       # readiness B
-    ("readiness_nightly_compare", "content_factory.website_readiness_rules", "run_nightly_compare_sweep"),  # readiness B
     ("founder_transitions", "content_factory.founder_transitions", "run_transition_sweep"),         # be-notify
     ("website_lead_reminders", "founder_tools.website_lead_reminders", "run_lead_reminder_sweep"),  # E3b
     ("team_requests", "founder_tools.startup_team", "run_team_request_sweep"),                      # be-team (held)

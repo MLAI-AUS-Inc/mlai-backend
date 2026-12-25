@@ -1,6 +1,6 @@
 """P1.5 and P1.6: the one-field start's first profile (IF-P1-06, IF-P1-07).
 
-A new-journey founder types one website. The company is created first, then a
+A founder types one website. The company is created first, then a
 free, budgeted ("first_profile") autofill runs on that real organisation, and
 this module turns its result into a profile that is never empty:
 
@@ -18,8 +18,7 @@ this module turns its result into a profile that is never empty:
 - :func:`topics_again` asks again for a first topic batch that something of
   ours held up, such as a search service that refuses every question.
 
-Everything here is gated by ``MY_STARTUP_ONE_FIELD_START_ENABLED`` and
-``founder_journey_cohort.is_new_journey(org)``.
+Everything here is gated by ``MY_STARTUP_ONE_FIELD_START_ENABLED``.
 
 State lives in ``OrganizationContentConfig.pillar_strategy["founder_first_profile"]``
 (no migration)::
@@ -49,7 +48,7 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from .founder_journey_cohort import FIRST_PROFILE_KEY, is_new_journey, organization_has_website
+from .founder_journey_cohort import FIRST_PROFILE_KEY, organization_has_website
 
 logger = logging.getLogger(__name__)
 
@@ -93,8 +92,8 @@ def no_website_articles_enabled() -> bool:
 
 
 def first_profile_applies(organization, config=None) -> bool:
-    """The one-field start applies: its flag is on and the organisation is new-journey."""
-    return organization is not None and one_field_start_enabled() and is_new_journey(organization, config)
+    """The one-field start applies: its flag is on."""
+    return organization is not None and one_field_start_enabled()
 
 
 # ---------------------------------------------------------------------------
@@ -304,14 +303,12 @@ def first_profile_gate(profile, data, company_id):
     """Decide how the autofill view treats this request.
 
     Returns ``(company, refuse_no_website)``. ``company`` is the founder's own
-    new-journey company when ``researchDepth: "first_profile"`` is honoured
-    (flag on, new-journey org), else None. ``refuse_no_website`` is True for a
-    new-journey company without a website whose request brings no usable
-    website of its own, while ``MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED`` is
-    also on (IF-P1-08): nothing is dispatched for it. A request that brings a
-    real domain for such a company runs today's attach-and-research path. A
-    legacy company always gets ``(None, False)``, so its request runs exactly
-    as today.
+    company when ``researchDepth: "first_profile"`` is honoured (flag on), else
+    None. ``refuse_no_website`` is True for a company without a website whose
+    request brings no usable website of its own, while
+    ``MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED`` is also on (IF-P1-08): nothing is
+    dispatched for it. A request that brings a real domain for such a company
+    attaches it and researches it.
     """
     if not one_field_start_enabled() or not company_id or profile is None:
         return None, False
@@ -320,7 +317,7 @@ def first_profile_gate(profile, data, company_id):
     except Exception:  # noqa: BLE001 - a malformed id is today's 404 later on
         return None, False
     organization = getattr(company, "organization", None) if company is not None else None
-    if organization is None or not is_new_journey(organization):
+    if organization is None:
         return None, False
     if not organization_has_website(organization):
         return None, no_website_articles_enabled() and not _request_has_website(data)
@@ -758,7 +755,7 @@ def apply_first_profile(run, *, now=None) -> dict:
         return {"status": "skipped"}
     company = _company_for_run(run)
     organization = getattr(company, "organization", None) if company is not None else None
-    if organization is None or not is_new_journey(organization):
+    if organization is None:
         return {"status": "skipped"}
     state = read_state(organization)
     if state.get("appliedRunId"):
@@ -909,8 +906,6 @@ def sweep(now=None) -> dict:
             continue
         started = parse_datetime(str(state.get("startedAt") or "")) if state.get("startedAt") else None
         if started is not None and started < now - SWEEP_WINDOW:
-            continue
-        if not is_new_journey(config.organization, config):
             continue
         run = ContentFactoryRun.objects.filter(run_id=run_id, workflow="startup_autofill").first()
         if run is None:

@@ -1,11 +1,10 @@
 """P1 founder-journey minute sweeps (IF-P1-21).
 
 The scheduler (``run_scheduled_discovery``) calls :func:`run_founder_journey_sweeps`
-once per tick while ``MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED`` is on. Each
-entry is ``"module:function"``, imported lazily: a module that is not there
-yet (a sibling package that has not merged) is skipped silently. Each sweep
-runs in its own try/except, also checks its own flag, and a failing sweep
-never stops the next one or the scheduler.
+once per tick. Each entry is ``"module:function"``, imported lazily: a module
+that is not there yet (a sibling package that has not merged) is skipped
+silently. Each sweep runs in its own try/except, also checks its own flag, and
+a failing sweep never stops the next one or the scheduler.
 """
 from __future__ import annotations
 
@@ -14,7 +13,6 @@ import importlib.util
 import logging
 import sys
 
-from django.conf import settings
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
@@ -66,7 +64,5 @@ def run_founder_journey_sweeps(now=None, sweeps=SWEEPS) -> dict:
 
 
 def scheduled_founder_journey_sweeps() -> dict:
-    """The scheduler entry: run the sweeps only while V2 is on."""
-    if not getattr(settings, "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED", False):
-        return {"status": "disabled"}
+    """The scheduler entry."""
     return run_founder_journey_sweeps()

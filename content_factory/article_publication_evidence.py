@@ -24,11 +24,6 @@ TERMINAL_REFUND_STATUSES = frozenset({"failed", "cancelled", "denied"})
 SETTLEMENT_RESULT_KEYS = frozenset({"article_terminal_refund", "reconciliation_refund_pending",
     "article_settlement_attempts", "article_settlement_status", "article_settlement_owner",
     "article_stop_attempts", "dispatch_rejection_v1"})
-# Content Factory's code for a run whose first snapshot the backend refused.
-DISPATCH_REJECTED = "dispatch_rejected"
-# Refund states that own the original payment. A quarantined obligation does not:
-# its stop may never seal, and a later credit rechecks restart reuse itself.
-REFUND_OWNED_STATUSES = frozenset({"pending", "stop_required", "refunded"})
 
 
 def mapping(value):
@@ -61,6 +56,23 @@ def original_goal(run):
     if any(not isinstance(value, str) or value != values[0] for value in values):
         raise ValueError("Conflicting original goal identities")
     return values[0] if values else None
+
+
+def run_binding(run):
+    """What makes a run the one that somebody pressed on. None when it says two things about itself."""
+    request = mapping(run.run_request)
+    try:
+        return sha256(canonical_bytes({"run_id": run.run_id, "workflow": run.workflow,
+            "organization_id": str(getattr(run, "organization_id", "")), "domain": getattr(run, "domain", ""),
+            "github_repo": getattr(run, "github_repo", ""), "scope": original_scope(run), "goal_id": original_goal(run),
+            "parent_operation_id": request.get("first_article_goal_operation_id")})).hexdigest()
+    except (ValueError, TypeError):
+        return None
+
+
+def expected_article_cancellation(run):
+    """The worker compares this captured intent while holding its lifecycle lock."""
+    return {"version": 1, "run_id": run.run_id, "goal_id": original_goal(run), "scope": original_scope(run)}
 
 
 def _bound(run, receipt):
@@ -118,12 +130,8 @@ def publication_state(run, *, result=None):
 def useful_delivery(run, *, result=None):
     """A kept article, a completed package or an article review is value; unreviewed source is not."""
     from founder_articles.runs import kept
-    from .run_reconciliation import authoritative_run
     if kept(run):
         return True
-    if authoritative_run(run):
-        from .run_verified_delivery import has_verified_delivery
-        return has_verified_delivery(run)
     result = mapping(run.result if result is None else result)
     acceptance = mapping(getattr(run, "acceptance_summary", None))
     request = mapping(run.run_request)
@@ -138,6 +146,14 @@ def useful_delivery(run, *, result=None):
         if surface.get("preview_content_verified") is True and (surface.get("preview_url") or surface.get("review_url")):
             return True
     return False
+
+
+def delivered_content(run):
+    """Whether a run saved anything of an article, finished or not. Broader than ``useful_delivery``."""
+    result, acceptance = mapping(getattr(run, "result", None)), mapping(getattr(run, "acceptance_summary", None))
+    package = mapping(result.get("content_package") or result.get("contentPackage"))
+    return bool(acceptance.get("content_packaged") or package.get("content_packaged") or package.get("contentPackaged")
+        or any(result.get(key) for key in ("article", "content", "markdown", "pr_url", "publish_url", "live_url")))
 
 
 def cancellation_receipt(run, payload):
@@ -182,7 +198,6 @@ def cancellation_receipt(run, payload):
     return dict(receipt)
 
 
-
 def _checked_publication(run, value):
     """Keep only bounded identifiers; a cancellation cannot smuggle provider data."""
     if isinstance(value, list):
@@ -216,6 +231,7 @@ def _checked_publication(run, value):
             raise ValueError("Invalid pull request URL")
     return dict(value)
 
+
 def cancellation_result(run, payload):
     """Merge a validated stop without erasing proof, delivery or an owed credit."""
     result = dict(mapping(run.result))
@@ -239,11 +255,6 @@ def cancellation_result(run, payload):
     result.update(article_cancellation_v1=receipt, generation=receipt["generation"], state_version=receipt["state_version"],
         reconciliation_required=receipt["outcome"] != "no_article_effect" or effects in {"article", "unknown"})
     previous = mapping(result.get("article_terminal_refund"))
-    if no_value and mapping(run.run_request).get("first_article_goal_operation_id"):
-        # The goal owns this shared spend across every repair child. A child
-        # cannot queue a credit that fires after its parent successfully finishes.
-        result["article_settlement_owner"] = "first_article_goal"
-        return result
     if no_value and previous.get("status") not in {"refunded", "not_required"}:
         from .billing_lineage import paid_article_request
         from .first_article_entitlement import entitled_request, release_entitlement
@@ -266,147 +277,11 @@ def cancellation_result(run, payload):
     return result
 
 
-def exhausted_article_candidate(run):
-    """Stop an exhausted blocked run or an existing terminal refund obligation."""
-    from founder_articles import unwritten
-    if (run.workflow not in ARTICLE_WORKFLOWS or run.status not in {"blocked", *TERMINAL_REFUND_STATUSES}
-            or unwritten.settles(run)):
-        return False
-    if mapping(run.run_request).get("first_article_goal_operation_id"):
-        return False  # Its goal's repair budget and terminal refund own the decision.
-    result = mapping(run.result)
-    if run.status in TERMINAL_REFUND_STATUSES:
-        return (result.get("reconciliation_refund_pending") is True
-            and mapping(result.get("article_terminal_refund")).get("status") == "stop_required")
-    failure = mapping(result.get("failure"))
-    if (result.get("requires_user_action") or failure.get("requires_user_action")
-            or (failure.get("failure_class") or result.get("failure_class")) in {"waiting", "needs_user"}
-            or getattr(run, "current_step", None) in {"await_review", "await_publish_approval", "await_merge", "await_deploy"}):
-        return False
-    code = failure.get("code") or result.get("error_code")
-    return (code in {"RUN_BUDGET_EXHAUSTED", "ONBOARDING_MODEL_BUDGET_EXHAUSTED"}
-        or mapping(result.get("budget")).get("exhausted") is True)
-
-
-def denied_refund_code(run):
-    """Name the no-value refusal that makes a paid denied article run owe its charge back.
-
-    An authority refusal can end a run as denied while the worker's terminal
-    callback is superseded, so no failure callback reserves the credit. Recorded
-    effects or delivery keep the charge; the credit itself still needs a stop.
-    """
-    from .billing_lineage import settlement_owed_request
-    from .incident_guards import NO_DELIVERY_REFUND_CODES, delivered_content
-    request = mapping(run.run_request)
-    if (run.workflow not in ARTICLE_WORKFLOWS or run.status != "denied" or not settlement_owed_request(request)
-            or request.get("first_article_goal_operation_id")):
-        return None
-    result = mapping(run.result)
-    code = str(mapping(result.get("failure")).get("code") or result.get("error_code")
-        or mapping(result.get("authority_denied")).get("code") or "").strip().upper()
-    if code not in NO_DELIVERY_REFUND_CODES or publication_state(run) in {"article", "unknown"}:
-        return None
-    return None if useful_delivery(run) or delivered_content(run) else code
-
-
-def dispatch_rejected_refund_candidate(run):
-    """A paid article run refused at its first snapshot, before any work was queued.
-
-    Content Factory fails such a run locally without a terminal callback, and
-    its stop endpoint cannot bind the backend's scope (the refused snapshot was
-    never merged), so neither the callback nor the stop path can settle it.
-    A restart that reused the charge, a goal-owned spend, or any recorded
-    effect or delivery keeps the charge.
-    """
-    from .billing_lineage import settlement_owed_request
-    from .incident_guards import delivered_content
-    request, result = mapping(run.run_request), mapping(run.result)
-    code = str(mapping(result.get("failure")).get("code") or result.get("error_code") or "").strip().lower()
-    restart = mapping(result.get("restart_receipt"))
-    if (run.workflow not in ARTICLE_WORKFLOWS or run.status != "failed" or code != DISPATCH_REJECTED
-            or not settlement_owed_request(request) or not str(request.get("client_request_id") or "").strip()
-            or str(request.get("client_request_id")).strip() == str(run.run_id or "").strip()
-            or request.get("first_article_goal_operation_id") or request.get("pending_billing_refund")
-            or result.get("dispatch_refund_processed") or request.get("roo_points_billing_status") == "refunded"
-            or result.get("restart_child_run_id") or restart.get("state") in {"pending", "running", "completed"}):
-        return False
-    return publication_state(run) == "none" and not useful_delivery(run) and not delivered_content(run)
-
-
-def dispatch_rejection_receipt(run):
-    """Content Factory's own key record that the backend refused this exact run."""
-    request, result = mapping(run.run_request), mapping(run.result)
-    receipt = mapping(result.get("dispatch_rejection_v1"))
-    if (set(receipt) != {"version", "run_id", "client_request_id", "key_status", "backend_code", "checked_at"}
-            or type(receipt.get("version")) is not int or receipt["version"] != 1
-            or receipt.get("run_id") != run.run_id or receipt.get("key_status") != "failed"
-            or receipt.get("client_request_id") != str(request.get("client_request_id") or "").strip()
-            or not isinstance(receipt.get("backend_code"), str) or not receipt["backend_code"]):
-        return None
-    return dict(receipt) if dispatch_rejected_refund_candidate(run) else None
-
-
 def restart_reused_charge(run):
     """A replacement draft reserved or took this run's payment; crediting it too would pay twice."""
     result = mapping(run.result)
     return bool(result.get("restart_child_run_id")) or mapping(result.get("restart_receipt")).get("state") in {
         "pending", "running", "completed"}
-
-
-def refund_owns_charge(run):
-    """A recorded refund obligation owns this payment until it settles; a restart cannot reuse it.
-
-    An article that will not be written is over, also when it was free.
-    """
-    from founder_articles import unwritten
-    return (mapping(mapping(run.result).get("article_terminal_refund")).get("status") in REFUND_OWNED_STATUSES
-        or unwritten.closed(run))
-
-
-# Content Factory's ``harness.failure_policy.OPERATOR_ONLY_ACTIONS`` (F4 rule 5):
-# remedies only MLAI staff can perform. Content Factory no longer marks these
-# ``requires_user_action``, but a run that stopped on one still has nothing that
-# continues it, so it owes its charge back exactly as before.
-OPERATOR_ONLY_NEXT_ACTIONS = frozenset({"repair_corpus_adapter", "restore_complete_production_corpus"})
-
-
-def unrecoverable_refund_code(run):
-    """Name the no-recovery failure that makes a paid failed article run owe its charge back.
-
-    Content Factory marks every non-retryable failure as needing user action,
-    except an operator-only remedy (``OPERATOR_ONLY_NEXT_ACTIONS``), which is ours.
-    When the code's registry contract is a stop with no recovery action, and
-    the run has no resume, retry or scheduled recovery, nothing continues this
-    run (PawShare run 9f479633, CORPUS_INCOMPLETE at plan_article, 29 Oct 2026).
-    No callback reserves that credit. Recorded effects, delivery or a restart
-    that reused the charge keep it; the credit itself still needs a stop.
-    """
-    from founder_articles import unwritten
-    from .billing_lineage import settlement_owed_request
-    from .incident_guards import delivered_content
-    from .website_failure_contract import load_registry
-    request, result = mapping(run.run_request), mapping(run.result)
-    failure = mapping(result.get("failure"))
-    if (run.workflow not in ARTICLE_WORKFLOWS or run.status != "failed" or run.resume_available or unwritten.settles(run)
-            or not settlement_owed_request(request) or request.get("first_article_goal_operation_id")
-            or request.get("pending_billing_refund") or request.get("roo_points_billing_status") == "refunded"
-            or restart_reused_charge(run)):
-        return None
-    next_action = failure.get("next_action", result.get("next_action"))
-    needs_action = (failure.get("requires_user_action", result.get("requires_user_action")) is True
-        or next_action in OPERATOR_ONLY_NEXT_ACTIONS)
-    if (not needs_action
-            or failure.get("retryable", result.get("retryable")) is not False or result.get("retry_available") is True
-            or mapping(result.get("recovery")).get("state") == "pending"
-            or any(mapping(intent).get("state") == "pending" for intent in mapping(result.get("recovery_intents")).values())):
-        return None
-    code = str(failure.get("code") or result.get("error_code") or "").strip()
-    entry = load_registry()["by_code"].get(code) or {}
-    if entry.get("retry_policy") != "stop_contract" or entry.get("action_id") is not None:
-        return None
-    if publication_state(run) in {"article", "unknown"} or useful_delivery(run) or delivered_content(run):
-        return None
-    return code
 
 
 def refund_reconciliation_reason(run):
@@ -426,15 +301,4 @@ def refund_reconciliation_reason(run):
         return "needs_reconciliation"
     if receipt:
         return None if receipt["outcome"] == "no_article_effect" and receipt.get("delivered_value") is False else "needs_reconciliation"
-    if dispatch_rejection_receipt(run):
-        # The worker's key record proves this run never reached its queue.
-        return None
     return "stop_required"
-
-
-def registry_refund_outcome(run):
-    """Settle through P2 while preserving the pre-P2 readers for flag-off callers."""
-    from .no_delivery_refunds import enabled, refund_decision, apply_refund_decision
-    if not enabled():
-        return None
-    return apply_refund_decision(run, refund_decision(run))

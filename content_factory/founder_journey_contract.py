@@ -32,15 +32,6 @@ def _mapping(value):
     return value if isinstance(value, dict) else {}
 
 
-def effective_approval_state(run):
-    """Read exact current parent consent without inventing lifecycle writes."""
-    from .website_run_authority import event_owned
-    if event_owned(run):
-        from .article_publish_approval import effective_approval_state as current_approval
-        return current_approval(run)
-    return getattr(run, "approval_state", "")
-
-
 def _copy(headline, body=None, button=None):
     return {"headline": headline, "body": body, "button": button}
 
@@ -144,16 +135,16 @@ def _rights(organization, company, config, user):
     return "read" in rights, "write_articles" in rights, "publish" in rights, False
 
 
-def enrich_journey(payload, *, organization, company, config, user, run, connection, setup_run):
-    """Add the closed v2 article object to an already scoped new journey.
+def enrich_journey(payload, *, organization, company, config, user, run, article):
+    """Add the closed v2 article object to an already scoped journey.
 
-    Historical cohorts return before this function. Repository verification
-    never gates a portable first draft. Capability booleans are conservative
-    presentation hints; an accepted command revalidates its current authority.
+    Repository verification never gates a portable first draft. Capability
+    booleans are conservative presentation hints; an accepted command
+    revalidates its current authority.
     """
     from . import founder_journey as journey
-    from .founder_draft_views import is_delivered_article
-    from .article_publish_approval import article_review_identity_is_complete
+    from .content_first_article import requires_connected_website, website_gate_open
+    from .founder_journey_cohort import has_connected_website
     from .website_failure_contract import load_registry
 
     payload = deepcopy(payload)
@@ -162,94 +153,55 @@ def enrich_journey(payload, *, organization, company, config, user, run, connect
     if returned:
         reason = "connected" if returned.get("reason") == "installed" else returned.get("reason")
         payload["githubReturn"] = {**returned, "reason": reason} if reason in REASONS else None
-    readable, writable, publishable, may_upgrade = _rights(organization, company, config, user)
+    readable, writable, _, may_connect = _rights(organization, company, config, user)
     result = _mapping(getattr(run, "result", None))
-    ready = bool(run is not None and is_delivered_article(run))
-    approved = bool(run is not None and effective_approval_state(run) == "approved")
-    copied = bool(run is not None and journey.copied_or_posted(config, run.run_id))
-    mode = journey.delivery_mode(run) if run is not None else "content_only"
-    delivery = "contentOnly" if mode in {"", "content_only", "hosted"} else "website"
+    ready = article is not None
     stage, state = payload["stage"], payload["state"]
     button = _mapping(payload.get("action") or payload.get("next")).get("label")
     current_copy = _copy(payload["headline"], payload.get("body"), button)
-    code = result.get("error_code") or _mapping(result.get("failure")).get("code")
     failed = bool(run is not None and run.status in {"failed", "blocked", "denied", "cancelled"}
-        and not journey.is_owner_initiated_stop(run)
-        and not journey.is_stale_setup_run(run, connection, config) and not ready)
+        and not journey.is_owner_initiated_stop(run) and not ready)
     failure = None
     if failed:
+        code = result.get("error_code") or _mapping(result.get("failure")).get("code")
         registry = load_registry()
         known = {**registry.get("by_code", {}), **registry.get("by_code_v2", {})}
         failure = {"code": code if isinstance(code, str) and code in known else "UNREGISTERED_FAILURE_CODE",
             "copy": deepcopy(current_copy)}
-    website = _mapping(payload.get("website"))
-    from .content_first_article import requires_connected_website, website_gate_open
+    has_website = bool(_mapping(payload.get("website")).get("hasWebsite"))
     gated = requires_connected_website()
-    website_connected = website_gate_open(organization)
+    connected = has_connected_website(organization)
     live = bool(stage == "done" and _mapping(payload.get("next")).get("kind") == "view_article")
-    setup_done = website.get("publishAutomatically") == "on"
     statuses = {
-        "website": "done" if website.get("hasWebsite") and website_connected else
-            "pending" if gated else "optional",
+        "website": "done" if has_website and website_gate_open(organization) else "pending" if gated else "optional",
         "first_article": "done" if run is not None else "pending",
         "writing": "done" if ready else "pending",
-        "review": "done" if copied or approved else "pending",
-        "setup": "done" if setup_done else "pending" if delivery == "website" else "optional",
-        "publishing": "done" if live else "pending" if delivery != "contentOnly" else "optional",
-        "done": "done" if live or copied else "pending",
+        "review": "done" if live else "pending",
+        "setup": "done" if connected else "optional",
+        "publishing": "done" if live else "optional",
+        "done": "done" if live else "pending",
     }
     if stage in statuses and statuses[stage] != "done":
         statuses[stage] = "blocked" if failed or state == "your_turn" else "working" if state == "working" else "pending"
     step_copy = {**STEP_COPY, **(GATED_STEP_COPY if gated else {})}
     steps = [{"id": key, "state": statuses[key],
         "copy": deepcopy(current_copy) if key == stage else _copy(*step_copy[key])} for key in STEPS]
-    offer = _mapping(payload.get("publishOffer"))
-    quality_ready = bool(run is not None and article_review_identity_is_complete(run))
-    from .website_run_authority import event_owned
-    if run is not None and event_owned(run):
-        from .run_review_quality import verified_review_quality
-        quality_ready = verified_review_quality(run)
     payload.update(contractVersion=2, capabilities={
         "canWriteArticle": bool(writable and _mapping(payload.get("next")).get("kind") in {"write_first_article", "write_article"}),
         "canCopyDraft": bool(readable and ready),
-        "canPublish": bool(publishable and ready and quality_ready and offer.get("runId") == getattr(run, "run_id", None)),
-        "canUpgradeWebsite": bool(may_upgrade and website.get("hasWebsite") and not setup_done),
-    }, deliveryMode=delivery, steps=steps, failure=failure)
+        # An article is published from its own page (my-startup/publishing says who may).
+        "canPublish": False,
+        "canUpgradeWebsite": bool(may_connect and has_website and not connected),
+    }, deliveryMode="contentOnly", steps=steps, failure=failure)
     payload["article"] = None
     # The apps refuse an answer that holds the article of a run it doesn't speak of, like one its founder stopped.
     if run is not None and (failure or payload.get("runId") == run.run_id):
+        from founder_articles import progress
         from .founder_article_controls import article_controls
-        from founder_articles import progress as saved_progress, runs as saved_articles
-        progress = saved_progress.lines(run) if saved_articles.marked(run) else _steps_of(run)
         payload["article"] = {"runId": run.run_id, "status": run.status,
-            "approvalState": effective_approval_state(run), "currentStep": run.current_step or None,
-            "deliveryMode": delivery, "resumeAvailable": _resume_available(run, user),
-            "pollAfterMs": payload["pollAfterMs"], "progress": progress,
+            "approvalState": run.approval_state, "currentStep": run.current_step or None,
+            "deliveryMode": "contentOnly", "resumeAvailable": False,
+            "pollAfterMs": payload["pollAfterMs"], "progress": progress.lines(run),
             "controls": article_controls(organization=organization, company=company, user=user, run=run),
             "failure": deepcopy(failure), "capabilities": deepcopy(payload["capabilities"])}
-    payload.setdefault("holdingReason", None)
     return payload
-
-
-def _steps_of(run):
-    """The progress of an article on the older path: a line for each step of the writer."""
-    progress = []
-    for index, step in enumerate(run.steps.all().order_by("display_order", "pk")[:100]):
-        identifier = step.step_key if re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", step.step_key) else f"step-{index + 1}"
-        progress.append({"id": identifier, "status": step.status,
-            "copy": _copy("Article step complete" if step.status == "completed" else
-                "Article step needs attention" if step.status == "failed" else "Preparing your article")})
-    return progress
-
-
-def _resume_available(run, user):
-    from founder_articles.runs import marked
-    from .founder_journey import FAILED_STATUSES
-    if marked(run) and run.status not in FAILED_STATUSES:
-        return False        # The writer says of every run at work that it could be taken up again. A founder has nothing to try again.
-    from .website_run_authority import event_owned
-    if event_owned(run):
-        from .run_user_resume import can_request_user_resume
-        return can_request_user_resume(run, user=user)
-    from .run_user_resume import original_draft_ready
-    return bool(run.resume_available) or original_draft_ready(run)

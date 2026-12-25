@@ -5,10 +5,9 @@ One read-only report for ops Slack and the staff console:
 - funnel conversion by stage, in the approved onboarding order (E10), from
   ``founder_funnel.journey_funnel``;
 - time to first article (signup to first draft, p50 and p90), from the same;
-- setup success and the one-click article outcomes, from
-  ``one_click_metrics.summarize_one_click``;
+- websites that were ready in time, and the article outcomes, from
+  ``one_click_metrics.summarize_articles``;
 - publish success, generic stops shown, top codes by founders affected;
-- the count and age of ``staff_fixing`` items by stack (B25);
 - the stuck-over-24-hours list by startup name;
 - duplicate organisations (E5), placeholder and hosting-builder domains;
 - the D12 SLOs as pass/fail lines.
@@ -17,7 +16,7 @@ Marked test organisations (plan F1, ``content_factory.founder_test_orgs``) are
 left out of every line.
 
 Scheduler safety (the 10 Nov 2026 OOM): every query has a row limit and reads
-scalar columns or single JSON keys, never a whole ``result``, ``receipt`` or
+scalar columns or single JSON keys, never a whole ``result`` or
 strategy document. The one exception is the funnel: ``journey_funnel`` reads
 the cohort's run documents, so it runs only after a scalar count shows at most
 ``FUNNEL_RUN_LIMIT`` such runs, and is skipped (with a line saying so) above
@@ -65,10 +64,8 @@ SETUP_READY_WITHIN = timedelta(hours=24)
 SETUP_READY_TARGET = 0.90
 FIRST_DRAFT_WITHIN = timedelta(hours=2)
 FIRST_DRAFT_TARGET = 0.95
-STOP_STATUSES = ("failed", "blocked", "stopped", "denied", "precondition_failed", "preview_failed")
-RUN_CODE_FIELDS = ("result__error_code", "result__failure_code", "result__failure__code",
-                   "result__authority_denied__code")
-OPERATION_CODE_FIELDS = ("receipt__reason_code", "receipt__error_code", "receipt__failure__code", "receipt__code")
+STOP_STATUSES = ("failed", "blocked", "stopped", "denied")
+RUN_CODE_FIELDS = ("result__error_code", "result__failure_code", "result__failure__code")
 SAFE_CODE = re.compile(r"[A-Za-z][A-Za-z0-9_.\-]{0,79}")
 SLACK_CHANNEL = re.compile(r"[CGD][A-Z0-9]{8,99}")
 DAILY_KEY = "founder_health_report:posted:{day}"
@@ -178,28 +175,25 @@ def _funnel(*, now, using, test_ids=frozenset(), run_limit=FUNNEL_RUN_LIMIT):
 
 
 def _article_rows(*, now, using, limit, test_ids):
-    """One-click article rows in summarize_one_click's shape, from scalar keys only."""
+    """Article rows in summarize_articles' shape, from scalar keys only."""
     from workflow_runs.models import ContentFactoryRun
     from .founder_journey_alerts import founder_run_q
-    fields = ("pk", "run_id", "organization_id", "workflow", "status", "created_at", "updated_at",
-              "run_request__roo_points_ledger_id", "run_request__original_billing_source_run_id",
-              "run_request__restart_source_run_id", "run_request__source_run_id",
-              "result__user_action_count", "result__content_acceptance_calls",
-              "result__reconciliation_recovery", "result__reconciliation__outcome",
+    fields = ("pk", "run_id", "organization_id", "status", "created_at", "updated_at",
+              "run_request__roo_points_ledger_id",
+              "result__content_acceptance_calls", "result__reconciliation_recovery", "result__reconciliation__outcome",
               "result__draft_ready_v1__version", "result__draft_ready_v1__at")
     query = (ContentFactoryRun.objects.using(using).filter(
         founder_run_q(), created_at__gte=now - ACTIVITY_WINDOW, organization__isnull=False,
-        workflow__in=["article_generation", "direct_generate", "confirmed_topic", "article_revision"])
+        workflow__in=["article_generation", "direct_generate", "confirmed_topic"])
         .exclude(organization_id__in=sorted(test_ids))
         .order_by("-created_at").values(*fields))
     rows, truncated = _bounded(query, limit)
     shaped = []
     for row in rows:
-        request = {key: row[f"run_request__{key}"] for key in (
-            "roo_points_ledger_id", "original_billing_source_run_id", "restart_source_run_id", "source_run_id")
-            if row.get(f"run_request__{key}") is not None}
-        result = {"user_action_count": row["result__user_action_count"],
-                  "reconciliation_recovery": row["result__reconciliation_recovery"],
+        request = {}
+        if row.get("run_request__roo_points_ledger_id") is not None:
+            request["roo_points_ledger_id"] = row["run_request__roo_points_ledger_id"]
+        result = {"reconciliation_recovery": row["result__reconciliation_recovery"],
                   "reconciliation": {"outcome": row["result__reconciliation__outcome"]}}
         if row.get("result__content_acceptance_calls") is not None:
             result["content_acceptance_calls"] = row["result__content_acceptance_calls"]
@@ -207,28 +201,17 @@ def _article_rows(*, now, using, limit, test_ids):
         if type(row.get("result__draft_ready_v1__version")) is int and row["result__draft_ready_v1__version"] == 1:
             from .founder_funnel import timestamp
             ready_at = timestamp(row.get("result__draft_ready_v1__at"))
-        shaped.append({"pk": row["pk"], "draft_ready_at": ready_at, "run_id": row["run_id"], "organization_id": row["organization_id"], "workflow": row["workflow"],
-                       "status": row["status"], "created_at": row["created_at"], "updated_at": row["updated_at"],
+        shaped.append({"pk": row["pk"], "draft_ready_at": ready_at, "run_id": row["run_id"],
+                       "organization_id": row["organization_id"], "status": row["status"],
+                       "created_at": row["created_at"], "updated_at": row["updated_at"],
                        "run_request": request, "result": result})
     return shaped, truncated
 
 
-def _prepare_rows(*, now, using, limit, test_ids):
-    from .website_models import WebsiteConnectionOperation
-    query = (WebsiteConnectionOperation.objects.using(using).filter(action="prepare", created_at__gte=now - ACTIVITY_WINDOW)
-             .exclude(connection__organization_id__in=sorted(test_ids))
-             .order_by("-created_at").values("state", "receipt__status", "payload__user_clicks", "created_at", "updated_at"))
-    rows, truncated = _bounded(query, limit)
-    return [{"state": row["state"], "receipt": {"status": row["receipt__status"]},
-             "payload": {"user_clicks": row["payload__user_clicks"]}} for row in rows], truncated
-
-
 def _one_click(*, now, using, limit, test_ids):
-    from .one_click_metrics import REVIEW_STATUSES, summarize_one_click
-    articles, articles_truncated = _article_rows(now=now, using=using, limit=limit, test_ids=test_ids)
-    prepares, prepares_truncated = _prepare_rows(now=now, using=using, limit=limit, test_ids=test_ids)
-    summary = summarize_one_click(article_rows=articles, prepare_rows=prepares)
-    stopped = sum(row["state"] in {"needs_attention", "failed"} for row in prepares)
+    from .one_click_metrics import REVIEW_STATUSES, summarize_articles
+    articles, truncated = _article_rows(now=now, using=using, limit=limit, test_ids=test_ids)
+    summary = summarize_articles(articles)
     # D12: first draft within 2 hours of the request, over requests that reached
     # review. The draft clock is the writer's draft_ready_v1 receipt, else the
     # completed packaging step; a run's mutable updated_at is never used, and a
@@ -244,9 +227,8 @@ def _one_click(*, now, using, limit, test_ids):
     timed = [(row["draft_ready_at"] or packaged.get(row["pk"])) - row["created_at"] for row in reviewed
              if (row["draft_ready_at"] or packaged.get(row["pk"])) is not None]
     within = sum(delta <= FIRST_DRAFT_WITHIN for delta in timed)
-    return {"summary": summary, "prepareStopped": stopped, "truncated": articles_truncated or prepares_truncated,
-            "draftDeliveryEvidence": _draft_delivery_evidence(
-                articles, packaged, now=now, truncated=articles_truncated),
+    return {"summary": summary, "truncated": truncated,
+            "draftDeliveryEvidence": _draft_delivery_evidence(articles, packaged, now=now, truncated=truncated),
             "firstDraftWithin2h": {"within": within, "reviewed": len(timed), "unknown": len(reviewed) - len(timed),
                                    "share": _share(within, len(timed))}}
 
@@ -257,8 +239,7 @@ def _draft_delivery_evidence(articles, packaged, *, now, truncated):
 
     counts = {"eligible": 0, "within": 0, "late": 0, "undelivered": 0, "unknown": 0}
     for group in article_request_groups(articles):
-        starts = [row["created_at"] for row in group
-                  if row["created_at"] and row["workflow"] != "article_revision"]
+        starts = [row["created_at"] for row in group if row["created_at"]]
         if not starts:
             continue
         started = min(starts)
@@ -279,100 +260,79 @@ def _draft_delivery_evidence(articles, packaged, *, now, truncated):
 
 
 def _setup_ready(*, now, using, limit, test_ids):
-    """D12: connected founders whose setup was Ready within 24 hours of connecting.
+    """D12: founders whose website was ready within 24 hours of connecting it.
 
     The cohort is connections made between 30 days and 24 hours ago, so each
-    has had its full 24 hours. Ready is the first verified articles target.
+    has had its full 24 hours. A website is ready when its first connect job is done.
     """
-    from django.db.models import Min
+    from django.db.models import Min, Q
+    from website_adapter.models import WebsiteJob
     from .website_models import WebsiteConnection
+    done = Q(website_jobs__kind=WebsiteJob.CONNECT, website_jobs__state=WebsiteJob.DONE)
     query = (WebsiteConnection.objects.using(using).exclude(github_repo="")
              .filter(created_at__gte=now - SETUP_COHORT_WINDOW, created_at__lte=now - SETUP_READY_WITHIN)
              .exclude(organization_id__in=sorted(test_ids))
-             .annotate(first_verified=Min("targets__verified_at"))
-             .order_by("-created_at").values_list("organization_id", "created_at", "first_verified"))
+             .annotate(first_ready=Min("website_jobs__ended_at", filter=done))
+             .order_by("-created_at").values_list("organization_id", "created_at", "first_ready"))
     rows, truncated = _bounded(query, limit)
     first = {}
-    for organization_id, created_at, verified in rows:
+    for organization_id, created_at, ready_at in rows:
         # One founder, one connection: the first one made in the window.
         if organization_id not in first or created_at < first[organization_id][0]:
-            first[organization_id] = (created_at, verified)
-    ready = sum(verified is not None and verified - created <= SETUP_READY_WITHIN for created, verified in first.values())
+            first[organization_id] = (created_at, ready_at)
+    ready = sum(at is not None and at - created <= SETUP_READY_WITHIN for created, at in first.values())
     return {"ready": ready, "connected": len(first), "share": _share(ready, len(first)), "truncated": truncated}
 
 
 def _publish(*, now, using, limit, test_ids):
-    from django.db.models import Q
-    from .models import ArticlePublishStatus, WrittenArticle
-    since = now - ACTIVITY_WINDOW
-    # Articles written, merged or seen live in the window (WrittenArticle has no update clock).
-    query = (WrittenArticle.objects.using(using).filter(
-        Q(created_at__gte=since) | Q(pr_merged_at__gte=since) | Q(live_verified_at__gte=since))
-             .exclude(publish_status=ArticlePublishStatus.WRITTEN)
-             .exclude(organization_id__in=sorted(test_ids))
-             .order_by("-created_at", "pk").values_list("publish_status", flat=True))
+    """Presses of Publish in the window, and how many of them put the article in the founder's code."""
+    from website_adapter.models import WebsiteJob
+    query = (WebsiteJob.objects.using(using).filter(kind=WebsiteJob.PUBLISH, created_at__gte=now - ACTIVITY_WINDOW)
+             .exclude(connection__organization_id__in=sorted(test_ids))
+             .order_by("-created_at", "pk").values_list("state", flat=True))
     rows, truncated = _bounded(query, limit)
-    published = sum(value in {ArticlePublishStatus.MERGED, ArticlePublishStatus.LIVE} for value in rows)
-    live = sum(value == ArticlePublishStatus.LIVE for value in rows)
-    return {"published": published, "live": live, "attempted": len(rows), "share": _share(published, len(rows)),
-            "truncated": truncated}
+    published = sum(state == WebsiteJob.DONE for state in rows)
+    return {"published": published, "attempted": len(rows), "share": _share(published, len(rows)), "truncated": truncated}
 
 
 def _stops(*, now, using, limit, test_ids):
-    """Founder-run and setup stops in the window: generic stops and the top codes by founders affected."""
+    """Founder-run stops in the window: generic stops and the top codes by founders affected."""
     from workflow_runs.models import ContentFactoryRun
     from .founder_journey_alerts import founder_run_q
     from .no_generic_stop import GENERIC_CODES
-    from .website_models import WebsiteConnectionOperation
-    runs, runs_truncated = _bounded(
+    runs, truncated = _bounded(
         ContentFactoryRun.objects.using(using).filter(founder_run_q(), status__in=STOP_STATUSES,
                                                       organization__isnull=False,
                                                       updated_at__gte=now - ACTIVITY_WINDOW)
         .exclude(organization_id__in=sorted(test_ids))
         .order_by("-updated_at").values("organization_id", "updated_at", *RUN_CODE_FIELDS), limit)
-    operations, operations_truncated = _bounded(
-        WebsiteConnectionOperation.objects.using(using).filter(action="prepare", state__in=("needs_attention", "failed"),
-                                                               updated_at__gte=now - ACTIVITY_WINDOW)
-        .exclude(connection__organization_id__in=sorted(test_ids))
-        .order_by("-updated_at").values("connection__organization_id", "updated_at", *OPERATION_CODE_FIELDS), limit)
     founders = defaultdict(set)
     generic_orgs, generic_count = set(), 0
-    rows = ([(row["organization_id"], row["updated_at"], _code(row, RUN_CODE_FIELDS)) for row in runs]
-            + [(row["connection__organization_id"], row["updated_at"], _code(row, OPERATION_CODE_FIELDS))
-               for row in operations])
-    for organization_id, updated_at, code in rows:
-        code = code or "TERMINAL_CODE_MISSING"
+    for row in runs:
+        organization_id, code = row["organization_id"], _code(row, RUN_CODE_FIELDS) or "TERMINAL_CODE_MISSING"
         founders[code].add(organization_id)
-        if code in GENERIC_CODES and updated_at >= now - GENERIC_WINDOW:
+        if code in GENERIC_CODES and row["updated_at"] >= now - GENERIC_WINDOW:
             generic_count += 1
             generic_orgs.add(organization_id)
     top = sorted(((code, len(orgs)) for code, orgs in founders.items()), key=lambda item: (-item[1], item[0]))
     return {"generic": {"stops": generic_count, "founders": len(generic_orgs)},
             "topCodes": [{"stopCode": code, "founders": count} for code, count in top[:TOP_CODES]],
-            "truncated": runs_truncated or operations_truncated}
-
-
-def _staff_fixing(*, now, limit, test_ids):
-    from .website_staff_fixing import report
-    return report(now=now, limit=limit, excluded_organization_ids=test_ids)
+            "truncated": truncated}
 
 
 def _stuck(*, now, using, limit, test_ids):
     """Founders stuck over 24 hours, by startup name, and whether staff own each one.
 
     Reads the stuck alert's newest page only (it never moves the alert sweep's
-    cursor). A stuck founder is owned when staff acknowledged its stuck alert or
-    named an owner for its staff fix.
+    cursor). A stuck founder is owned when staff acknowledged its stuck alert.
     """
     from organizations.models import Organization
     from . import founder_journey_alerts as alerts
-    from .founder_stuck_alerts import STUCK_REASON, Scope, _find, stuck_alert_id
-    from .website_models import WebsiteConnectionOperation
-    from .website_staff_fixing import KEY, STATUS
+    from .founder_stuck_alerts import STUCK_REASON, Scope, _stopped_runs, stuck_alert_id
     full = []
     scope = Scope(run_stuck_after=STUCK_AFTER, lookback=STUCK_LOOKBACK, limit=limit, cursor=False,
                   excluded_organization_ids=test_ids, full_pages=full)
-    conditions = [condition for condition in _find(now=now, scope=scope)
+    conditions = [condition for condition in _stopped_runs(now=now, scope=scope)
                   if condition.stuck_since <= now - STUCK_AFTER]
     # A full page means older stuck founders may be past it: the section says it
     # was truncated, so a zero count is never read as an all-clear.
@@ -381,16 +341,12 @@ def _stuck(*, now, using, limit, test_ids):
         return {"founders": [], "withoutOwner": 0, "total": 0, "truncated": page_full}
     organization_ids = sorted({condition.organization_id for condition in conditions})
     receipts = dict(alerts._receipt_index(organization_ids))
-    staff_owned = set(WebsiteConnectionOperation.objects.using(using).filter(
-        action="prepare", receipt__status=STATUS, connection__organization_id__in=organization_ids,
-        **{f"receipt__{KEY}__owner__user_id__isnull": False}).values_list("connection__organization_id", flat=True))
     names = dict(Organization.objects.using(using).filter(pk__in=organization_ids).values_list("pk", "name"))
     founders = {}
     for condition in sorted(conditions, key=lambda item: (item.stuck_since, item.organization_id)):
         receipt = receipts.get(condition.organization_id, {}).get(stuck_alert_id(condition))
-        acknowledged = isinstance(receipt, dict) and receipt.get("alert_reason") == STUCK_REASON and bool(
+        owned = isinstance(receipt, dict) and receipt.get("alert_reason") == STUCK_REASON and bool(
             receipt.get("acknowledged_at"))
-        owned = acknowledged or condition.organization_id in staff_owned
         entry = founders.get(condition.organization_id)
         if entry is None:
             founders[condition.organization_id] = {
@@ -479,7 +435,6 @@ def evaluate_slos(report) -> list[dict]:
     draft = report["oneClick"]["firstDraftWithin2h"]
     stuck = report["stuck"]
     generic = report["stops"]["generic"]
-    fixing = report["staffFixing"]
 
     def rate(share, target, sample):
         return share is None or share >= target, (f"{share:.0%} of {sample}" if share is not None else "no sample")
@@ -487,17 +442,13 @@ def evaluate_slos(report) -> list[dict]:
     setup_pass, setup_value = rate(setup["share"], SETUP_READY_TARGET, setup["connected"])
     draft_pass, draft_value = rate(draft["share"], FIRST_DRAFT_TARGET, draft["reviewed"])
     return [
-        _slo("setup_ready_24h", "90% of connected founders have setup Ready within 24 h",
+        _slo("setup_ready_24h", "90% of connected websites are ready within 24 h",
              passed=setup_pass, value=setup_value),
         _slo("first_draft_2h", "95% of first drafts within 2 h of the request", passed=draft_pass, value=draft_value),
         _slo("stuck_owned", "Zero founders stuck over 24 h without a named staff owner",
              passed=stuck["withoutOwner"] == 0, value=str(stuck["withoutOwner"])),
         _slo("no_generic_stops", "Zero generic stops shown (last 24 h)",
              passed=generic["stops"] == 0, value=str(generic["stops"])),
-        _slo("staff_fixing_owned", "Every staff fix has a named owner within one working day",
-             passed=fixing["ownerOverdue"] == 0, value=f"{fixing['ownerOverdue']} overdue"),
-        _slo("staff_fixing_day_7", "Every staff fix ends by day 7",
-             passed=fixing["overLifetime"] == 0, value=f"{fixing['overLifetime']} past day 7"),
     ]
 
 
@@ -522,7 +473,6 @@ def build_report(*, now=None, using=DEFAULT_DB_ALIAS, row_limit=ROW_LIMIT) -> di
         "setupReady": _setup_ready(**sections),
         "publish": _publish(**sections),
         "stops": _stops(**sections),
-        "staffFixing": _staff_fixing(now=now, limit=row_limit, test_ids=test_ids),
         "stuck": _stuck(**{**sections, "limit": min(row_limit, 200)}),
         "duplicates": _duplicates(startups),
         "domains": _domains(startups),
@@ -571,9 +521,7 @@ def render_lines(report) -> list[str]:
     one_click = report["oneClick"]
     summary = one_click["summary"]
     setup = report["setupReady"]
-    lines.append(f"Setup success (7 days): {summary['setupsReady']} of {summary['prepareOperations']} preparations "
-                 f"Ready, {one_click['prepareStopped']} stopped; Ready within 24 h: {setup['ready']} of "
-                 f"{setup['connected']} connected")
+    lines.append(f"Websites ready within 24 h (30 days): {setup['ready']} of {setup['connected']} connected")
     lines.append(f"Articles (7 days): {summary['articlesReachingReview']} of {summary['articleRuns']} requests reached "
                  f"review; first draft within 2 h: {one_click['firstDraftWithin2h']['within']} of "
                  f"{one_click['firstDraftWithin2h']['reviewed']} timed, {one_click['firstDraftWithin2h']['unknown']} unknown")
@@ -582,17 +530,11 @@ def render_lines(report) -> list[str]:
                      f"{evidence['within']} of {evidence['eligible']} within 2 h, {evidence['late']} late, "
                      f"{evidence['undelivered']} without a draft, {evidence['unknown']} with unknown timing.")
     publish = report["publish"]
-    lines.append(f"Publish success (7 days): {publish['published']} of {publish['attempted']} merged or live, "
-                 f"{publish['live']} live")
+    lines.append(f"Publish success (7 days): {publish['published']} of {publish['attempted']} presses of Publish")
     stops = report["stops"]
     lines.append(f"Generic stops shown (24 h): {stops['generic']['stops']} for {stops['generic']['founders']} founders")
     lines.append("Top codes by founders affected (7 days): " + (", ".join(
         f"{row['stopCode']} {row['founders']}" for row in stops["topCodes"]) or "none"))
-    fixing = report["staffFixing"]
-    lines.append(f"Staff fixing: {fixing['total']} open, {fixing['owned']} owned, {fixing['ownerOverdue']} owner overdue, "
-                 f"{fixing['overLifetime']} past day 7")
-    for stack, entry in fixing["stacks"].items():
-        lines.append(f"  {stack}: {entry['count']}, oldest {entry['oldest_hours']} h")
     stuck = report["stuck"]
     lines.append(f"Stuck over 24 h: {stuck['total']} founders, {stuck['withoutOwner']} without an owner")
     for row in stuck["founders"]:
@@ -610,8 +552,8 @@ def render_lines(report) -> list[str]:
         f"{row['name']} (org {row['organizationId']}, {row['platform']})" for row in domains["hosted"])
         if domains["hosted"] else ""))
     truncated = [name for name, value in (
-        ("articles or setups", one_click["truncated"]), ("setup cohort", setup["truncated"]),
-        ("publishing", publish["truncated"]), ("stops", stops["truncated"]), ("staff fixing", fixing["truncated"]),
+        ("articles", one_click["truncated"]), ("setup cohort", setup["truncated"]),
+        ("publishing", publish["truncated"]), ("stops", stops["truncated"]),
         ("stuck", stuck["truncated"]), ("startups", report["startupsTruncated"])) if value]
     if truncated:
         lines.append(f"Row limit {report['rowLimit']} reached for: {', '.join(truncated)} (first rows only)")

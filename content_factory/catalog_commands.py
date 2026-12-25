@@ -122,14 +122,10 @@ def prepare_command(*, strategy, organization, company, user_id, key, body, acti
     disabled. The namespace is organisation-local; independently authorised
     organisations may use the same raw caller UUID as different intents.
     """
-    from .p2_foundation import p2_applies
     if company is None or user_id is None or key is None:
         return None
-    admitted = p2_applies(organization)
     if not isinstance(strategy, dict):
         raise CatalogCommandConflict("The stored catalogue strategy cannot be verified.")
-    if not admitted and KEY not in strategy:
-        return None
     if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key):
         raise ValueError("A valid catalogue request key is required.")
     if action not in {"edit", "approve", "first_audience"} or not isinstance(body, dict):
@@ -152,8 +148,6 @@ def prepare_command(*, strategy, organization, company, user_id, key, body, acti
                 or version == previous["catalog_version"] and _digest(current) != previous["catalog_sha256"]):
             raise CatalogCommandConflict("The saved catalogue receipt does not match the current revision.")
         return CatalogCommand(key_sha, identity, deepcopy(previous))
-    if not admitted:
-        raise CatalogCommandConflict("New catalogue commands are currently unavailable.")
     if len(records) >= MAX_COMMANDS:
         raise CatalogCommandConflict("This catalogue has reached its saved request limit.")
     return CatalogCommand(key_sha, identity, None)

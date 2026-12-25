@@ -7,20 +7,16 @@ import sys
 from .service_capabilities import writable, refusal_payload
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-# These preserve ordinary founder metadata/storage and saved-copy receipts. They
-# do not dispatch model generation, preview, publication or remote draft edits.
-LOCAL_WRITES = frozenset({"VibeMarketingSettingsView", "VibeMarketingCompanyAvatarView", "FounderDraftCopiedView", "CompanyBillingView",
-                           "VibeMarketingRunCommentsView", "VibeMarketingRunCommentDetailView"})
-PREVIEW_VIEWS = frozenset({"ArticlePreviewLeaseView", "ArticlePreviewLeaseProxyView", "VibeMarketingRunLivePreviewView",
-                          "VibeMarketingRunLivePreviewProxyView", "VibeMarketingRunLivePreviewResourceView"})
-INTEGRATION_VIEWS = frozenset({"GithubScanView", "GithubScaffoldView", "GithubScaffoldDecisionView"})
+# These preserve ordinary founder metadata/storage. They do not dispatch model
+# generation or publication.
+LOCAL_WRITES = frozenset({"VibeMarketingSettingsView", "VibeMarketingCompanyAvatarView", "CompanyBillingView"})
 # Exact existing inbound observation receivers keep their own API-key/HMAC
 # authentication and lifecycle validation. This grants no command admission.
 LIFECYCLE_RECEIVERS = frozenset({
     ("content_factory.service_views", "ContentFactoryCallbackView"),
     ("content_factory.service_views", "ContentFactoryGitHubWebhookView"),
 })
-REMOTE_ADAPTERS = frozenset({"FirstArticleStartView", "FirstArticleSwitchTopicView", "WebsiteMutationView", "WebsiteConnectionActionView"})
+REMOTE_ADAPTERS = frozenset({"FirstArticleStartView", "FirstArticleSwitchTopicView"})
 
 
 def _external_author_photo(author):
@@ -44,19 +40,11 @@ def blocked_view(view_func, method, payload=None):
         entries.append(lazy)
     if method == "POST" and LIFECYCLE_RECEIVERS.intersection(entries):
         return False
-    if any(module.startswith("content_factory.") and name in PREVIEW_VIEWS for module, name in entries):
-        return True
     if method in SAFE_METHODS:
         return False
     names = {name for module, name in entries if module.startswith("content_factory.")}
     if method == "DELETE" and "VibeMarketingNotificationChannelDetailView" in names:
         return False
-    if isinstance(payload, dict):
-        disables = payload.get("enabled") is False
-        if disables and "VibeMarketingNotificationChannelDeliveryView" in names and set(payload) <= {"enabled", "company_id", "companyId", "channelType", "channel_type"}:
-            return False
-        if disables and "VibeMarketingResearchAutomationView" in names and set(payload) <= {"enabled", "company_id", "companyId", "timezone", "defaultTimezone"}:
-            return False
     if "VibeMarketingSettingsView" in names:
         if not isinstance(payload, dict):
             return True
@@ -80,7 +68,6 @@ def blocked_view(view_func, method, payload=None):
     if names.intersection(LOCAL_WRITES):
         return False
     return any(module.startswith("content_factory.")
-               or module == "integrations.api_views" and name in INTEGRATION_VIEWS
                or name in REMOTE_ADAPTERS
                and module.startswith(("community_chat.", "founder_tools.")) for module, name in entries)
 

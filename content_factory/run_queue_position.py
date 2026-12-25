@@ -74,9 +74,8 @@ def interactive_queue_class(payload) -> Optional[str]:
     """Return ``"interactive"`` for founder-facing starts that should not wait behind batch work.
 
     Interactive starts are startup autofill, and runs billed under the free
-    first-article entitlement (its first topic batch and the article, including
-    that article's own restarts and revisions). Returns ``None`` for everything
-    else, and always for island refresh payloads.
+    first-article entitlement (its first topic batch and the article). Returns
+    ``None`` for everything else, and always for island refresh payloads.
     """
     if not isinstance(payload, dict):
         return None

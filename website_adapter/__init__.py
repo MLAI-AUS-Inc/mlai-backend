@@ -11,7 +11,7 @@ from typing import Any, Dict, Mapping
 # --- which websites are ours ---------------------------------------------------------------------------------------
 
 def on_new_path(connection) -> bool:
-    """Whether this app looks after a website. Older code asks this first, and leaves the website alone when it does."""
+    """Whether a website began here. One from before this app begins with its owner's next press (``older.begins_here``)."""
     from content_factory.website_models import WebsiteConnection
 
     from .models import WebsiteSetup
@@ -21,22 +21,8 @@ def on_new_path(connection) -> bool:
     return WebsiteSetup.objects.filter(connection=connection).exists()
 
 
-def comes_here(connection) -> bool:
-    """Whether what a founder does about their website is for this app. ``connection`` is the one their startup has, or None.
-    It is, whoever they are, and a website from before this app begins here with their next press. Only while the older code
-    takes articles off it, that goes to its end there."""
-    from content_factory.website_lifecycle import removal_in_progress
-    from content_factory.website_models import WebsiteConnection
-
-    if connection is None:
-        return True
-    if not isinstance(connection, WebsiteConnection) or connection._state.adding:       # Not in the database yet.
-        return False
-    return on_new_path(connection) or not removal_in_progress(connection)
-
-
 def is_leaving(connection) -> bool:
-    """Whether the founder is disconnecting a website, whoever looks after it. Nothing new goes on it from the press on."""
+    """Whether the founder is disconnecting a website. Nothing new goes on it from the press on."""
     from content_factory.website_models import WebsiteConnection
 
     from .models import WebsiteJob
@@ -45,14 +31,6 @@ def is_leaving(connection) -> bool:
     if not isinstance(connection, WebsiteConnection) or connection._state.adding:
         return False
     return WebsiteJob.objects.filter(connection=connection, kind=WebsiteJob.DISCONNECT).exclude(state__in=ENDED).exists()
-
-
-def leave_alone(connection) -> None:
-    """Older code calls this before it changes anything. It ends there when this app looks after the website."""
-    if on_new_path(connection):
-        from .connecting import NEWER, CantConnect
-
-        raise CantConnect(NEWER)
 
 
 # --- what others ask and tell --------------------------------------------------------------------------------------
@@ -74,11 +52,25 @@ def is_ready(connection) -> bool:
 def heard_from_github(event_type: str, payload: Any) -> None:
     """GitHub says that something happened in a repository, or with our access to it. It may be what a founder had to do, or
     what they undid."""
-    from . import connecting, put_back, queue
+    from . import granted, put_back, queue
 
-    connecting.access_returned(event_type, payload)
+    granted.heard_from_github(event_type, payload)
     put_back.heard_from_github(event_type, payload)
     queue.heard_from_github(payload)
+
+
+def owner_left(organization, user) -> None:
+    """Somebody leaves a startup that goes on without them. We don't open what only they had let us open any more."""
+    from .granted import owner_left as leave
+
+    leave(organization, user)
+
+
+def startup_deleted(organization) -> None:
+    """The startup was deleted here. All that we know about its website goes with it. The website itself stays as it is."""
+    from .ending import erase
+
+    erase(organization)
 
 
 def start_check(connection, package: Mapping[str, Any], user=None):

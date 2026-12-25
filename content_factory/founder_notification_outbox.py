@@ -1,9 +1,7 @@
 """P1.9: "Your draft is ready", once per article run (IF-P1-11).
 
-The website goal outbox (``website_notification_outbox``) needs a website
-connection and goal enrolment. A founder often has neither, so
-this outbox is keyed on the run alone and stores its once-only rows as
-``ContentFactoryCallbackEvent`` leases (no migration):
+The outbox is keyed on the run alone and stores its once-only rows as
+``ContentFactoryCallbackEvent`` leases:
 
 - ``event_id`` ``draft-ready:{org_id}:{run_id}:email`` (and ``...:dm``),
 - ``event_type`` ``founder_draft_ready_branded`` for new email rows, or
@@ -12,12 +10,11 @@ this outbox is keyed on the run alone and stores its once-only rows as
 - ``claimed_at`` the drain lease, ``processed_at`` once the channel is done.
 
 :func:`enqueue_ready_drafts` and :func:`drain` are the two minute sweeps
-(``founder_journey_sweeps.SWEEPS``). Both do nothing unless V2 is on. A row is
-made for every run whose article is kept in ``founder_articles``, whoever wrote
-it: that founder was told to leave while it is written. Such a run is announced
-once its article can be opened, also when our own check stopped it, and never
-before. Other runs are announced only while
-``ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED`` is on.
+(``founder_journey_sweeps.SWEEPS``). A row is made for every run whose article
+is kept in ``founder_articles``, whoever wrote it: that founder was told to
+leave while it is written. It is announced once its article can be opened, and
+never before. Left out is an article that was asked for in a daily research
+letter: that letter's own channels tell about it.
 
 Email goes through Resend with ``Idempotency-Key: articles-draft-ready/{run_id}``
 to the founder who started the run (falling back to the startup owner). The
@@ -28,12 +25,11 @@ or a second sweep therefore sends nothing new.
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import time
 from datetime import timedelta
 from email.utils import formataddr, parseaddr
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 from uuid import UUID
 
 from django.conf import settings
@@ -43,11 +39,8 @@ from django.utils import timezone
 from integrations import system_mail
 from system_email.layouts import render_transactional_email
 
-from . import founder_journey_cohort as cohort
-
 logger = logging.getLogger(__name__)
 
-FLAG = "ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED"
 EVENT_TYPE = "founder_draft_ready"
 BRANDED_EMAIL_EVENT_TYPE = "founder_draft_ready_branded"
 CHANNELS = ("email", "dm")
@@ -66,37 +59,24 @@ DRAIN_LIMIT = 25
 # flight still finishes (each provider call has its own 10 second deadline).
 DRAIN_SECONDS = 20
 MAX_DM_RECIPIENTS = 8
-# Article runs that announce a draft. A revision child is a change the
-# founder asked for on the open page, so it is not announced again.
-ANNOUNCED_WORKFLOWS = ("article_generation", "confirmed_topic", "content_factory_article", "direct_generate")
-READY_STATUSES = ("completed", "awaiting_approval", "approval_required")
+ANNOUNCED_WORKFLOWS = ("article_generation", "confirmed_topic", "direct_generate")
 
 # Founder copy (contract section 11.1). No codes, no dashes.
 SUBJECT = "Your draft is ready"
-BODY = "Tap to review it and copy it to your website."
 SENDER_NAME = "MLAI"
 DEFAULT_SENDER_ADDRESS = "notifications@mlai.au"
-
-
-def enabled() -> bool:
-    """True when ``ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED`` and V2 are both on: also a run without a kept article is told."""
-    return bool(getattr(settings, FLAG, False)) and cohort.v2_enabled()
 
 
 def can_notify(organization, user) -> bool:
     """Whether a draft-ready email can reach ``user`` for this organisation.
 
-    Resend is configured, the user has an email, and either the flag is on or
-    the organisation's articles are kept in ``founder_articles``. be-journey
-    reports it as ``draftReadyNotifications``.
+    Resend is configured and the user has an email. The journey reports it as
+    ``draftReadyNotifications``.
     """
-    from founder_articles.website import writes_on_new_path
     from .founder_journey_p2 import recipient_checks_enabled, verified_email
-    if organization is None or not cohort.v2_enabled() or not system_mail.resend_key():
+    if organization is None or not system_mail.resend_key() or not str(getattr(user, "email", "") or "").strip():
         return False
-    if not str(getattr(user, "email", "") or "").strip() or recipient_checks_enabled(organization) and not verified_email(user):
-        return False
-    return enabled() or writes_on_new_path(organization)
+    return verified_email(user) or not recipient_checks_enabled(organization)
 
 
 def event_id(organization_id, run_id, channel) -> str:
@@ -116,68 +96,31 @@ def _mapping(value):
     return value if isinstance(value, dict) else {}
 
 
-def handled_by_founder(config, run_id) -> bool:
-    """True once the founder copied the draft or posted its link (IF-P1-13)."""
-    strategy = getattr(config, "pillar_strategy", None)
-    posted = _mapping(_mapping(strategy).get(cohort.POSTED_ARTICLES_KEY))
-    record = _mapping(posted.get(str(run_id)))
-    return bool(record.get("copiedAt") or record.get("url"))
-
-
-def _draft_deleted(run) -> bool:
-    from .run_cancellation import DRAFT_DELETED_AT_KEY
-    return bool(_mapping(run.result).get(DRAFT_DELETED_AT_KEY))
-
-
-def _article_of(run):
-    """The article kept from this run, or None."""
-    return getattr(run, "founder_article", None)
-
-
 def _announceable(run, now) -> bool:
-    from founder_articles.runs import marked
-    from .founder_journey_p2 import ready_before_preview
-    ready = _article_of(run) is not None if marked(run) else run.status in READY_STATUSES or ready_before_preview(run)
-    return (run.workflow in ANNOUNCED_WORKFLOWS and ready
-            and run.created_at is not None and run.created_at >= now - READY_WINDOW and not _draft_deleted(run))
-
-
-def _config_of(organization, cache):
-    """The organisation's config, memoised per sweep."""
-    from .models import OrganizationContentConfig
-    if organization.pk not in cache:
-        cache[organization.pk] = OrganizationContentConfig.objects.filter(organization_id=organization.pk).first()
-    return cache[organization.pk]
+    from .run_cancellation import DRAFT_DELETED_AT_KEY
+    if _mapping(run.run_request).get("notification_context"):
+        return False  # The daily research letter it was asked for in says when it is ready.
+    return (run.workflow in ANNOUNCED_WORKFLOWS and getattr(run, "founder_article", None) is not None
+            and run.created_at is not None and run.created_at >= now - READY_WINDOW
+            and not _mapping(run.result).get(DRAFT_DELETED_AT_KEY))
 
 
 def enqueue_ready_drafts(now=None) -> dict:
-    """Create one row per channel for every ready draft created in the last 48 hours.
+    """Create one row per channel for every article kept from a run of the last 48 hours.
 
-    The run has no completion timestamp, and ``updated_at`` moves on any save
-    (reconciles, edits), so the window uses ``created_at``.
-
-    Uses ``get_or_create`` on the unique ``event_id``, so a second sweep adds
-    nothing. Drafts the founder already copied or posted, discarded drafts and
-    revision children are skipped. A draft that is not kept in
-    ``founder_articles`` is also skipped while the flag is off.
+    The run has no completion timestamp, and ``updated_at`` moves on any save,
+    so the window uses ``created_at``. Uses ``get_or_create`` on the unique
+    ``event_id``, so a second sweep adds nothing.
     """
     from workflow_runs.models import ContentFactoryRun
     from .models import ContentFactoryCallbackEvent
-    if not cohort.v2_enabled():
-        return {"status": "disabled"}
     now = now or timezone.now()
-    ready = Q(founder_article__isnull=False)
-    if enabled():
-        ready |= Q(status__in=READY_STATUSES) | Q(result__draft_ready_v1__version=1)
     runs = list(ContentFactoryRun.objects.select_related("organization", "founder_article")
-                .filter(ready, workflow__in=ANNOUNCED_WORKFLOWS,
+                .filter(founder_article__isnull=False, workflow__in=ANNOUNCED_WORKFLOWS,
                         created_at__gte=now - READY_WINDOW, organization__isnull=False)
                 .order_by("-created_at")[:ENQUEUE_LIMIT])
-    configs, wanted = {}, []
-    for run in runs:
-        if not _announceable(run, now) or handled_by_founder(_config_of(run.organization, configs), run.run_id):
-            continue
-        wanted.extend((event_id(run.organization_id, run.run_id, channel), run) for channel in CHANNELS)
+    wanted = [(event_id(run.organization_id, run.run_id, channel), run)
+              for run in runs if _announceable(run, now) for channel in CHANNELS]
     existing = set(ContentFactoryCallbackEvent.objects.filter(
         event_id__in=[identifier for identifier, _ in wanted]).values_list("event_id", flat=True))
     created = 0
@@ -232,11 +175,10 @@ def recipient(run, organization):
     return None, None
 
 
-def draft_link(run_id, company_id, *, article=None) -> str:
-    """``{COMMUNITY_CHAT_FRONTEND_URL}/my-startup/runs/<run_id>/draft?company_id=<uuid>``, or ``articles/<id>``: ids only."""
+def draft_link(article, company_id) -> str:
+    """``{COMMUNITY_CHAT_FRONTEND_URL}/my-startup/articles/<id>?company_id=<uuid>``: ids only."""
     origin = str(getattr(settings, "COMMUNITY_CHAT_FRONTEND_URL", "") or "https://chat.mlai.au").strip().rstrip("/")
-    place = f"articles/{article.pk}" if article is not None else f"runs/{quote(str(run_id), safe='')}/draft"
-    return f"{origin}/my-startup/{place}?" + urlencode({"company_id": str(UUID(str(company_id)))})
+    return f"{origin}/my-startup/articles/{article.pk}?" + urlencode({"company_id": str(UUID(str(company_id)))})
 
 
 def _sender() -> str:
@@ -244,50 +186,21 @@ def _sender() -> str:
     return formataddr((SENDER_NAME, address if "@" in address else DEFAULT_SENDER_ADDRESS))
 
 
-def email_payload(email, link, *, branded=True, body=BODY) -> dict:
+def email_payload(email, link, *, branded=True) -> dict:
     """Render the Resend request in the format selected when the row was enqueued."""
-    payload = {"from": _sender(), "to": [email], "subject": SUBJECT, "text": f"{body}\n\n{link}"}
+    from founder_articles.runs import READY
+    payload = {"from": _sender(), "to": [email], "subject": SUBJECT, "text": f"{READY}\n\n{link}"}
     if branded:
         payload["html"] = render_transactional_email(
-            title=SUBJECT, paragraphs=(body,), action_label="Review your draft", action_url=link,
+            title=SUBJECT, paragraphs=(READY,), action_label="Review your draft", action_url=link,
         )
     return payload
 
 
 def post_email(payload, run_id) -> str:
-    """Send through Resend with ``Idempotency-Key: articles-draft-ready/{run_id}`` and return the message id.
-
-    It mirrors ``website_notification_transport.post_email``, whose key prefix
-    is fixed to the goal notices, and raises its ``NotificationTransportError``.
-    """
+    """Send through Resend with ``Idempotency-Key: articles-draft-ready/{run_id}`` and return the message id."""
     from . import website_notification_transport as transport
-    from .website_connections import require_unlocked_remote_call
-    from agent_runtime import native_crypto
-    from agent_runtime.webhook_transport import CallbackEndpointError
-    api_key = system_mail.resend_key()
-    if not api_key:
-        raise transport.NotificationTransportError("email_unconfigured", retryable=False)
-    require_unlocked_remote_call()
-    with system_mail.observe("resend") as attempt:
-        try:
-            response = transport.post_webhook(
-                "https://api.resend.com/emails", native_crypto.canonical_json(payload).encode(),
-                {"Authorization": "Bearer " + api_key, "Idempotency-Key": f"articles-draft-ready/{run_id}"},
-                timeout=10, max_response_bytes=16384)
-            value = json.loads(response.body)
-        except (CallbackEndpointError, ValueError) as exc:
-            raise transport.NotificationTransportError("email_response_unavailable") from exc
-        if (response.status in {408, 429} or response.status >= 500
-                or response.status == 409 and isinstance(value, dict) and value.get("name") == "concurrent_idempotent_requests"):
-            raise transport.NotificationTransportError("email_temporarily_unavailable")
-        if response.status not in {200, 201} or not isinstance(value, dict):
-            raise transport.NotificationTransportError("email_rejected", retryable=False)
-        try:
-            identifier = str(UUID(value["id"]))
-            attempt.accepted({"id": identifier})
-            return identifier
-        except (ValueError, TypeError, KeyError) as exc:
-            raise transport.NotificationTransportError("email_response_unavailable") from exc
+    return transport.post_email(payload, f"articles-draft-ready/{run_id}")
 
 
 def _devices(user):
@@ -297,22 +210,21 @@ def _devices(user):
     ).order_by("public_key").values_list("public_key", flat=True).distinct()[:MAX_DM_RECIPIENTS + 1])
 
 
-def dm_event(channel_id, pubkeys, notice_id, link, created_at, *, body=BODY) -> dict:
+def dm_event(channel_id, pubkeys, notice_id, link, created_at) -> dict:
     """One signed Chat message; the same inputs always give the same event id."""
     from agent_runtime import native_crypto
+    from founder_articles.runs import READY
     from . import website_notification_transport as transport
     return native_crypto.sign_event(
         transport.notifier_key(), kind=9, created_at=created_at,
         tags=[["h", str(UUID(str(channel_id)))], ["mlai-draft-ready", notice_id]] + [["p", key] for key in sorted(pubkeys)],
-        content=f"{SUBJECT}\n\n{body}\n\n{link}")
+        content=f"{SUBJECT}\n\n{READY}\n\n{link}")
 
 
 def _send(row, run, organization, user, company):
     """Send one channel. Returns ``"sent"`` or ``"skipped"``; raises ``NotificationTransportError``."""
-    from founder_articles.runs import READY
     from . import website_notification_transport as transport
-    article = _article_of(run)
-    link, body = draft_link(run.run_id, company.pk, article=article), BODY if article is None else READY
+    link = draft_link(run.founder_article, company.pk)
     if _channel_of(row) == "email":
         from .founder_journey_p2 import recipient_checks_enabled, verified_email
         if recipient_checks_enabled(organization) and not verified_email(user):
@@ -321,7 +233,7 @@ def _send(row, run, organization, user, company):
         if not email:
             return "skipped"
         # An existing plain-text row may already have been accepted by Resend.
-        payload = email_payload(email, link, branded=row.event_type == BRANDED_EMAIL_EVENT_TYPE, body=body)
+        payload = email_payload(email, link, branded=row.event_type == BRANDED_EMAIL_EVENT_TYPE)
         if recipient_checks_enabled(organization):
             current, _company = recipient(run, organization)
             if current is None or current.pk != user.pk or not verified_email(current) or current.email != email:
@@ -338,7 +250,7 @@ def _send(row, run, organization, user, company):
         current, _company = recipient(run, organization)
         if current is None or current.pk != user.pk or _devices(current) != devices:
             return "skipped"
-    transport.post_event(dm_event(channel_id, devices, notice_id, link, int(row.created_at.timestamp()), body=body))
+    transport.post_event(dm_event(channel_id, devices, notice_id, link, int(row.created_at.timestamp())))
     return "sent"
 
 
@@ -370,18 +282,6 @@ def _defer(row, now):
         claimed_at=now + retry_delay(row, now) - CLAIM_LEASE)
 
 
-def _deliverable(run, now):
-    """``(organization, config)`` when this run should still be announced, else ``(None, None)``."""
-    from .models import OrganizationContentConfig
-    organization = getattr(run, "organization", None) if run is not None else None
-    if organization is None or not _announceable(run, now):
-        return None, None
-    config = OrganizationContentConfig.objects.filter(organization_id=organization.pk).first()
-    if _article_of(run) is None and not cohort.is_new_journey(organization, config) or handled_by_founder(config, run.run_id):
-        return None, None
-    return organization, config
-
-
 def drain(now=None, *, clock=time.monotonic) -> dict:
     """Claim unprocessed rows, send each channel once and mark it processed.
 
@@ -389,21 +289,16 @@ def drain(now=None, *, clock=time.monotonic) -> dict:
     backoff of half its age (2 minutes to an hour), until 23 hours after the
     row was created (the Resend idempotency window). No new row is claimed
     once ``DRAIN_SECONDS`` have passed; the rest wait for the next tick. A row
-    whose run is gone, no longer new-journey, already copied or posted, or
-    whose founder has no email or verified device is marked processed without
-    sending.
+    whose run or article is gone, or whose founder has no email or verified
+    device, is marked processed without sending.
     """
     from workflow_runs.models import ContentFactoryRun
     from . import website_notification_transport as transport
     from .models import ContentFactoryCallbackEvent
-    if not cohort.v2_enabled():
-        return {"status": "disabled"}
     now = now or timezone.now()
-    waiting = ContentFactoryCallbackEvent.objects.filter(
+    rows = list(ContentFactoryCallbackEvent.objects.filter(
         event_type__in=(EVENT_TYPE, BRANDED_EMAIL_EVENT_TYPE), processed_at__isnull=True)
-    if not enabled():
-        waiting = waiting.filter(job_id__in=ContentFactoryRun.objects.filter(founder_article__isnull=False).values("run_id"))
-    rows = list(waiting.filter(Q(claimed_at__isnull=True) | Q(claimed_at__lt=now - CLAIM_LEASE))
+                .filter(Q(claimed_at__isnull=True) | Q(claimed_at__lt=now - CLAIM_LEASE))
                 .order_by("created_at")[:DRAIN_LIMIT])
     counts = {"sent": 0, "skipped": 0, "retry": 0, "failed": 0, "deferred": 0}
     deadline = clock() + DRAIN_SECONDS
@@ -414,7 +309,7 @@ def drain(now=None, *, clock=time.monotonic) -> dict:
         if not _claim(row, now):
             continue
         run = ContentFactoryRun.objects.select_related("organization", "founder_article").filter(run_id=row.job_id).first()
-        organization, _config = _deliverable(run, now)
+        organization = run.organization if run is not None and _announceable(run, now) else None
         user, company = recipient(run, organization) if organization is not None else (None, None)
         channel = _channel_of(row)
         if user is None:

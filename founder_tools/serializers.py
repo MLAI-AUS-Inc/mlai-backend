@@ -238,9 +238,6 @@ class FounderCompanyUpsertSerializer(AliasInputSerializer):
     problemSolved = serializers.CharField(allow_blank=True, allow_null=True, required=False)
     targetAudience = serializers.CharField(allow_blank=True, allow_null=True, required=False)
     notes = serializers.CharField(allow_blank=True, allow_null=True, required=False)
-    githubRepo = serializers.CharField(allow_blank=True, allow_null=True, required=False)
-    articleDeliveryMode = serializers.CharField(allow_blank=True, allow_null=True, required=False)
-    dailyDiscoveryEnabled = serializers.BooleanField(required=False)
     defaultTimezone = serializers.CharField(allow_blank=True, allow_null=True, required=False)
     audienceVisibility = AudienceVisibilityField(required=False)
 
@@ -364,13 +361,8 @@ def _serialize_marketing_settings(organization):
         config = organization.content_config
     except Exception:
         return None
-    from content_factory.portable_drafts import website_preview_delivery_mode
     return {
         "brandName": config.brand_name,
         "companyContext": config.company_context,
-        "githubRepo": config.github_repo,
-        "articleDeliveryMode": website_preview_delivery_mode(config, config.article_delivery_mode),
-        "dailyDiscoveryEnabled": config.daily_discovery_enabled,
         "defaultTimezone": config.default_timezone,
-        "githubConnectionState": config.github_connection_state,
     }

@@ -26,15 +26,14 @@ from django.utils.dateparse import parse_datetime
 
 from system_email.layouts import render_transactional_email
 
-from . import founder_journey_p2 as projection, p2_foundation
+from . import founder_journey_p2 as projection
 from .models import ContentFactoryCallbackEvent, OrganizationContentConfig
 
 logger = logging.getLogger(__name__)
 EVENT_TYPE = "founder_transition"
 LEASE = timedelta(minutes=10)
 RETRY_WINDOW = timedelta(hours=23)
-OWNER_ASKS = {"approve_setup", "authorize_github", "approve_join_request", "agree_terms", "describe_customer",
-              "choose_articles_page", "send_pr_to_reviewer"}
+OWNER_ASKS = {"authorize_github", "approve_join_request"}
 REMINDER_HOURS = (24, 72)
 # First-run cap (D14). An ask that was already waiting before this module
 # first saw it, or a reminder rung that was due long before reminders were
@@ -44,11 +43,10 @@ FIRST_RUN_SEND_CAP = 10
 # Plan E13: a pending GitHub organisation-owner request is one item per startup.
 OWNER_REQUEST_ITEM = "github-owner:"
 OWNER_REQUEST_ASKS = {"waiting_github_owner_approval", "choose_repository"}
-# Plan E7: hours an ask may wait before staff get one alert. A slow merge,
-# setup review or GitHub permission is normal, so those wait longer.
+# Plan E7: hours an ask may wait before staff get one alert. A slow GitHub
+# permission is normal, so that waits longer.
 STAFF_THRESHOLD_HOURS = 72
-ASK_STAFF_THRESHOLDS = {"approve_on_github": 120, "approve_setup": 120, "authorize_github": 120,
-                        "waiting_github_owner_approval": 72, "choose_repository": 72}
+ASK_STAFF_THRESHOLDS = {"authorize_github": 120}
 STAFF_ALERT_REASON = "ask_waiting"
 # Plan F7: an optional choice is not a stuck founder. Picking a daily research
 # topic belongs in the weekly funnel report, not the staff alert stream.
@@ -69,11 +67,7 @@ def _assert_claim(row):
 
 
 def owns_notifications(organization):
-    """True while this module owns the startup's transition sends: every startup's (plan E7, D14, D15).
-
-    The goal notifier stands down for them, so the two never both send
-    (``website_notification_outbox.enabled``).
-    """
+    """True while this module owns the startup's transition sends: every startup's (plan E7, D14, D15)."""
     return bool(getattr(settings, "MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED", False)
                 and organization is not None and getattr(organization, "pk", None) is not None)
 
@@ -142,14 +136,7 @@ def _resolve_recipients(organization, *, item, ask=None):
     if candidates is None:
         candidates = get_user_model().objects.filter(pk=owner_id, is_active=True)
     ids = {getattr(user, "pk", None) for user in candidates}
-    owner_only = ask in OWNER_ASKS or (ask == "approve_on_github" and not item.startswith("article:"))
-    if ask == "approve_on_github" and item.startswith("article:"):
-        from workflow_runs.models import ContentFactoryRun
-        run = ContentFactoryRun.objects.filter(run_id=item.split(":", 1)[1], organization=organization).first()
-        if (run is None or run.workflow not in {"article_generation", "article_revision", "direct_generate", "confirmed_topic", "content_factory_article"}
-                or mapping(mapping(run.result).get("publish_pr_v1")).get("kind") in {"setup", "scaffold", "proxy"}):
-            owner_only = True
-    if owner_only:
+    if ask in OWNER_ASKS:
         ids &= {owner_id}
     users = get_user_model().objects.filter(pk__in=ids, is_active=True).order_by("pk")
     allowed = []
@@ -160,8 +147,6 @@ def _resolve_recipients(organization, *, item, ask=None):
         if not getattr(settings, "MY_STARTUP_TEAM_ENABLED", False):
             continue
         if projection.optional("founder_tools.startup_team", "viewer_role", user, organization) != "member":
-            continue
-        if ask == "approve_on_github" and not projection.optional("founder_tools.startup_team", "member_may_publish", user, organization, default=False):
             continue
         allowed.append(user)
     return allowed
@@ -191,57 +176,25 @@ def _company(organization):
 
 
 def _copy(event, state, organization):
-    ask = state.get("ask")
-    run = state.get("run")
-    result = mapping(getattr(run, "result", None))
-    title = str(result.get("article_title") or mapping(run.run_request if run else {}).get("title") or "Your article")[:180]
-    host = str(organization.domain or "your website")[:200]
     if event.startswith("your_turn"):
-        count = projection.claims_count(run) if run else None
-        rows = {
+        value = {
             "choose_research_topic": ("Your article topics are ready", "Choose one of your saved topics to start an article.", "Choose a topic"),
-            "approve_setup": ("Your blog page is ready", "Take a look, then add it to your website.", "Add to my website"),
-            "approve_on_github": ("GitHub needs your approval", "Approve one change on GitHub for your blog.", "Approve on GitHub"),
             "authorize_github": ("MLAI needs access to your website on GitHub", "Give MLAI access on GitHub so we can keep going.", "Give access on GitHub"),
-            "review_draft": ("Please check your draft", f"Your draft is ready. Please check the {count} highlighted sentences before you use it." if count else "Your draft is ready. Please check it before you use it.", "Check them" if count else "Read your article"),
-            "describe_customer": ("Tell us about your customer", "One short answer and we'll start your article.", "Describe your customer"),
-            "agree_terms": ("Please agree to our updated terms", "Our terms were just updated. Please tick to agree again.", "Agree to the terms"),
             "approve_join_request": ("Someone asked to join your team", "Review the request in MLAI.", "Review request"),
-            "choose_articles_page": ("Choose your articles page", "We found more than one page that could hold your articles. Pick the one to use.", "Choose a page"),
             "waiting_github_owner_approval": ("Your GitHub owner hasn't approved MLAI yet",
                 "Send your GitHub organisation owner the approval link from MLAI, or invite your developer to your team to do it.",
                 "Get the link"),
             "choose_repository": ("Choose your website's repository", "Pick the GitHub repository that holds your website so we can keep going.",
                 "Choose your repository"),
-            "send_pr_to_reviewer": ("Your change needs a reviewer on GitHub", "Send the pull request to the person who reviews changes to your website.", "Get the link"),
-        }
-        if ask == "buy_points":
-            from .founder_journey import article_price_and_balance
-            owner = get_user_model().objects.filter(pk=_owner(organization)).first()
-            cost, balance = article_price_and_balance(organization, owner)
-            missing = max(1, cost - balance)
-            value = (f"You need {missing} more points", f"This article uses {cost} points. You have {balance}.", f"Get {missing} more points")
-        else:
-            value = rows.get(ask)
+        }.get(state.get("ask"))
         if value and event != "your_turn":value = ("Reminder: " + value[0], value[1], value[2])
         return value
-    if event == "blog_live":return "Your blog page is live", f"New articles can now go live on {host}.", "View your blog"
-    if event == "article_live":return "Your article is live!", f"{title} is now on {host}.", "View article"
-    if event == "research_ready":return "Your research is ready", "Choose a topic for your next article.", "View your articles"
     if event == "article_stopped":
         from founder_articles import unwritten
-        if unwritten.over(run):
-            # In the chat these words stand alone, without the subject.
-            body = f"We couldn't write {unwritten.name_of(run)}. {unwritten.last_word(run)['body']}"
-        else:
-            body = projection.line("stopped", run=run, outcome=projection.article_outcome(run))["body"]
-        return "We couldn't write this one", body, "Open your startup"
+        run = state["run"]
+        # In the chat these words stand alone, without the subject.
+        return "We couldn't write this one", f"We couldn't write {unwritten.name_of(run)}. {unwritten.last_word(run)['body']}", "Open your startup"
     return {
-        "ladder_exhausted": ("Your website's checks didn't accept the blog page", "Your articles are still ready to copy.", "Open your startup"),
-        "staff_fixing_update": ("We're still fixing your blog setup", "This one is on us and nothing is needed from you. "
-            "Within a week of it stopping you'll have a working blog page or a straight answer.", "Open your startup"),
-        "staff_fixing_cant_be_done": ("We couldn't set up your blog yet", "We couldn't make your website work with MLAI "
-            "articles yet. Check your points activity for any refund. We'll let you know when we can help.", "Open your startup"),
         "team_resolved": ("All sorted", "We fixed the problem and picked up where we left off.", "Open your startup"),
         "join_approved": ("You're on the team", "You're on the team for " + str(organization.name)[:120] + ".", "Open your startup"),
         "member_joined": ("Someone joined your team", str(state.get("first_name") or "Someone")[:100] + " joined " + str(organization.name)[:120] + ".", "Review your team"),
@@ -249,17 +202,16 @@ def _copy(event, state, organization):
 
 
 def _notice_extras(config, event, ask, state, link):
-    """The topic cards or article screenshot a notice carries (topic_choice_message).
+    """The topic cards a notice carries (topic_choice_message).
 
     Topic notices list the three topics with their search trends, each linking
-    to the same choice page with that topic picked. Draft notices carry the
-    preview screenshot of the generated article. Both are saved with the
+    to the same choice page with that topic picked. They are saved with the
     notice, so a retry sends exactly what the first attempt rendered.
     """
-    from .topic_choice_message import TOPIC_LIMIT, article_screenshot_url, card_from_topic
+    from .topic_choice_message import TOPIC_LIMIT, card_from_topic
     extras = {}
     try:
-        if ask == "choose_research_topic" or (event == "research_ready" and state.get("topic_choices")):
+        if ask == "choose_research_topic":
             from urllib.parse import quote
             from .discovery_handoff import pending_selection
             selection = pending_selection(config)
@@ -276,10 +228,6 @@ def _notice_extras(config, event, ask, state, link):
                                    "difficulty": card.difficulty, "why": card.why, "chart_url": card.chart_url})
                 if topics:
                     extras["topics"] = topics
-        elif ask in {"review_draft", "approve_setup"} and state.get("run") is not None:
-            screenshot = article_screenshot_url(getattr(state["run"], "result", None))
-            if screenshot:
-                extras["screenshot"] = screenshot
     except Exception:  # A missing extra must never stop the notice itself.
         logger.warning("founder_notice_extras_failed org=%s event=%s", config.organization_id, event, exc_info=True)
     return extras
@@ -297,7 +245,7 @@ def _reserve(config, item, event, state, *, now, only_user=None):
     from founder_tools.membership import has_membership, shared_workspace
 
     workspace = shared_workspace(organization)
-    if not workspace and event in {"ladder_exhausted", "member_joined"}:
+    if not workspace and event == "member_joined":
         recipients = [user for user in recipients if user.pk == _owner(organization)]
     if only_user is not None:
         if event == "join_approved" and workspace and has_membership(only_user, workspace):
@@ -307,12 +255,6 @@ def _reserve(config, item, event, state, *, now, only_user=None):
         else:
             recipients = [user for user in recipients if user.pk == only_user.pk]
     link = state.get("link") or projection.destination(organization, company.pk, run_id=state.get("run_id"), ask=ask, item=item)
-    if event == "research_ready" and state.get("topic_choices"):
-        link = projection.destination(organization, company.pk, run_id=state["run_id"], ask="choose_research_topic")
-    elif link and event == "research_ready":
-        from urllib.parse import urlsplit, urlunsplit
-        target = urlsplit(link)
-        link = urlunsplit((target.scheme, target.netloc, "/my-startup/articles", target.query, ""))
     if not link:
         return 0
     extras = _notice_extras(config, event, ask, state, link)
@@ -339,94 +281,41 @@ def _reserve(config, item, event, state, *, now, only_user=None):
     return created
 
 
-SETUP_WORKFLOWS = frozenset({"article_system_setup", "hosted_native_verification"})
+def article_item_state(run):
+    """How the article that ``run`` should bring stands, for its founder's letters.
 
-
-def item_state(organization, run, *, config, now):
-    """A notification item reads durable state, without the full dashboard queries.
-
-    None for a run nobody is written to about: P2 did not apply to its startup
-    when it was started (``p2_foundation.stamped``).
+    ``founder_notification_outbox`` says once that the article can be opened.
+    Reading it is no task to remind about.
     """
     from founder_articles import unwritten
-    from founder_articles.runs import article_of, marked
-    if marked(run):
-        # founder_notification_outbox says once that the article can be opened. Reading it is no task to remind about.
-        done, copy_id = run.status == "completed" or article_of(run) is not None, None
-        if not done and unwritten.over(run) and unwritten.points(run)["state"] != "pending":
-            done, copy_id = True, "stopped"
-        return {"state": "done" if done else "working", "ask": None, "copyId": copy_id, "run_id": run.run_id, "run": run}
-    if not p2_foundation.stamped(run):
-        return None
-    decision = projection.run_decision(organization, run, config=config, user=None, now=now)
-    receipt = mapping(mapping(run.result).get("publish_pr_v1"))
-    if (run.workflow in {"article_system_setup", "hosted_native_verification"}
-            and not mapping(run.result).get("merge_v1") and receipt.get("kind") in {"setup", "scaffold", "proxy"}):
-        approval = mapping(mapping(run.result).get("owner_merge_approval_v1"))
-        if not approval or mapping(mapping(mapping(run.result).get("self_heal_v1")).get("merge_worker")).get("manual"):
-            decision = {"state": "your_turn", "action": {"id": "approve_on_github" if approval else "approve_setup"}}
-    if decision is None:
-        if run.status in {"completed", "awaiting_approval", "approval_required"} and run.approval_state != "approved":
-            decision = {"state": "your_turn", "action": {"id": "review_draft"}}
-        else:
-            decision = {"state": "working", "action": None}
-    ask = _reviewer_ask(mapping(decision.get("action")).get("id"), getattr(config, "website_connection", None), run)
-    if ask == "review_draft" and run.workflow in SETUP_WORKFLOWS:
-        # A blog-page setup awaiting the founder is not an article draft: never
-        # tell them "Your draft is ready. Read your article" for it.
-        ask = "approve_setup"
-    if ask == "review_draft":
-        from website_adapter import on_new_path
-        if on_new_path(getattr(config, "website_connection", None)):
-            # Drafts from before have pages of their own there (founder_articles.older). This is an earlier version of one.
-            return {"state": "done", "ask": None, "copyId": None, "run_id": run.run_id, "run": run}
-    return {"state": decision["state"], "ask": ask,
-        "copyId": decision.get("copyId"), "run_id": run.run_id, "run": run}
+    from founder_articles.runs import article_of
+    done, copy_id = run.status == "completed" or article_of(run) is not None, None
+    if not done and unwritten.over(run) and unwritten.points(run)["state"] != "pending":
+        done, copy_id = True, "stopped"
+    return {"state": "done" if done else "working", "ask": None, "copyId": copy_id, "run_id": run.run_id, "run": run}
 
 
-def _reviewer_ask(ask, connection, run=None):
-    """Plan E8: remind about the reviewer step when the founder cannot merge alone."""
-    if ask != "approve_on_github":
-        return ask
-    from .website_repository_selection import REVIEWER_ACTION, reviewer_needed
-    return REVIEWER_ACTION if reviewer_needed(connection, run) else ask
-
-
-def website_item_state(config, *, now, setup_run=None):
-    """Current website asks/live proof, including goals with no CF run yet."""
-    from . import founder_journey_cohort as cohorts, registry_policy
-    from .website_goal_notifications import notice_for
-    from .website_models import WebsiteConnectionOperation
-    organization = config.organization
+def _asks(config, *, now):
+    """Everything this startup's founders are asked right now, by item."""
+    from integrations.services import github_owner_requests as owner_requests
+    from .discovery_handoff import pending_discovery
+    organization, asks = config.organization, {}
+    run = pending_discovery(config)
+    if run is not None:
+        asks["research:" + run.run_id] = {"ask": "choose_research_topic", "run": run, "run_id": run.run_id}
     connection = getattr(config, "website_connection", None)
-    if connection and connection.organization_id == organization.pk:
-        if connection.state == "revoked":
-            return {"state": "your_turn", "ask": "authorize_github", "run_id": None,
-                "since": getattr(connection, "updated_at", None)}
-        from website_adapter import on_new_path
-        if on_new_path(connection):
-            return {"state": "done", "ask": None, "run_id": None}       # website_adapter.tell says the rest.
-        operation = WebsiteConnectionOperation.objects.filter(connection=connection, generation=connection.generation,
-            action="prepare").order_by("-created_at", "-pk").first()
-        notice = notice_for(operation, now=now) if operation else None
-        if notice and notice["state"] == "needs_you":
-            ask = registry_policy.canonical_action_id(notice.get("action"))
-            if ask is None and notice.get("action") == "choose_articles_page":
-                # Asked only under the founder's recorded "I choose" consent (plan A9).
-                from .founder_journey import PAGE_CHOICE_ACTION, _page_policy, retired_actions
-                if PAGE_CHOICE_ACTION not in retired_actions(page_policy=_page_policy(operation.receipt)):
-                    ask = PAGE_CHOICE_ACTION
-            if ask in OWNER_ASKS | {"approve_on_github", "review_draft"}:
-                return {"state": "your_turn", "ask": _reviewer_ask(ask, connection), "run_id": None, "since": getattr(operation, "updated_at", None)}
-        if (notice and notice["state"] == "done") or cohorts.has_connected_website(organization):
-            return {"state": "done", "ask": None, "verified_live": True, "run_id": None}
-    if setup_run is None:
-        if connection is None:
-            return None
-        from workflow_runs.models import ContentFactoryRun
-        setup_run = ContentFactoryRun.objects.filter(organization=organization,
-            workflow__in={"article_system_setup", "hosted_native_verification"}).order_by("-created_at", "-pk").first()
-    return item_state(organization, setup_run, config=config, now=now) if setup_run else None
+    if connection and connection.organization_id == organization.pk and connection.state == "revoked":
+        # website_adapter.tell says everything else about a website.
+        asks[f"website:{organization.pk}"] = {"ask": "authorize_github", "since": getattr(connection, "updated_at", None)}
+    waiting = owner_requests.wait_status(config, now=now)
+    if waiting is not None:
+        # Plan E13: it stops the moment the owner approves, the website is connected or the request is cleared.
+        asks[f"{OWNER_REQUEST_ITEM}{organization.pk}"] = {"ask": waiting["ask"], "since": waiting["since"]}
+    if (getattr(settings, "MY_STARTUP_TEAM_ENABLED", False)
+            and mapping(mapping(config.pillar_strategy).get("startup_team")).get("requests")):
+        for identifier in projection.optional("founder_tools.startup_team", "pending_request_ids", organization, default=[]):
+            asks[f"team:{identifier}"] = {"ask": "approve_join_request"}
+    return {item: {"state": "your_turn", "run_id": None, **ask} for item, ask in asks.items()}
 
 
 def first_run_budget(cap=FIRST_RUN_SEND_CAP):
@@ -473,10 +362,7 @@ def observe(config, item, state, *, now, budget=None):
     notices = deepcopy(mapping(mapping(config.pillar_strategy).get("founder_notices")))
     last = notices.setdefault("last", {})
     previous = mapping(last.get(item))
-    event_kind = "your_turn" if state["state"] == "your_turn" and state.get("ask") else "article_stopped" if state.get("copyId") == "stopped" else "ladder_exhausted" if state.get("copyId") == "done_copy_ready_ladder_exhausted" else None
-    if state["state"] == "done" and mapping(mapping(getattr(state.get("run"), "result", None)).get("deploy_v1")).get("url"):
-        event_kind = "article_live" if item.startswith("article:") else "blog_live"
-    if state.get("verified_live") and item.startswith("website:"):event_kind = "blog_live"
+    event_kind = "your_turn" if state["state"] == "your_turn" else "article_stopped" if state.get("copyId") == "stopped" else None
     same = (previous.get("state"), previous.get("ask"), previous.get("event")) == (state["state"], state.get("ask"), event_kind)
     reminders = bool(getattr(settings, "MY_STARTUP_TURN_REMINDERS_ENABLED", False))
     event = None
@@ -494,8 +380,7 @@ def observe(config, item, state, *, now, budget=None):
         stale = started is not None and now - started >= STALE_ASK
         backlog = bool(not previous and event_kind == "your_turn" and stale)
         # Any first notice of an item that is not provably fresh (old, or no
-        # start evidence at all, e.g. an article that went live weeks ago when
-        # notifications are first switched on) spends the sweep's allowance.
+        # start evidence at all) spends the sweep's allowance.
         capped = bool(not previous and event_kind and (started is None or stale))
         if capped and not _spend_first_run(budget):
             return 0
@@ -507,7 +392,7 @@ def observe(config, item, state, *, now, budget=None):
     strategy = {**mapping(config.pillar_strategy), "founder_notices": {**notices, "version": 1}}
     OrganizationContentConfig.objects.filter(pk=config.pk).update(pillar_strategy=strategy)
     config.pillar_strategy = strategy
-    created = _reserve(config, item, event, state, now=now) if event and not state.get("already_announced") else 0
+    created = _reserve(config, item, event, state, now=now) if event else 0
     if same and state["state"] == "your_turn" and state.get("ask") and reminders:
         created += _remind(config, item, state, previous, now=now, budget=budget)
     return created
@@ -566,15 +451,6 @@ def _resolve_escalation(config, alert_id, *, now):
     config.pillar_strategy = OrganizationContentConfig.objects.values_list("pillar_strategy", flat=True).get(pk=config.pk)
 
 
-def owner_request_item_state(config, *, now):
-    """The startup's GitHub owner-request ask (plan E13), or None when there is none."""
-    from integrations.services import github_owner_requests as owner_requests
-    status = owner_requests.wait_status(config, now=now)
-    if status is None:
-        return None
-    return {"state": "your_turn", "ask": status["ask"], "run_id": None, "since": status["since"]}
-
-
 def _remind(config, item, state, previous, *, now, budget):
     """Queue the latest due reminder rung once; earlier rungs it overtook are skipped."""
     since = _moment(previous.get("at"))
@@ -610,27 +486,8 @@ def _current(config, notice, *, now):
     if notice["event"] == "join_approved":
         candidate = get_user_model().objects.filter(pk=notice["user_id"], is_active=True).first()
         user = candidate if projection.optional("founder_tools.startup_team", "viewer_role", candidate, organization) == "member" else None
-    if notice["event"] in {"ladder_exhausted", "member_joined"} and notice["user_id"] != _owner(organization):return None
+    if notice["event"] == "member_joined" and notice["user_id"] != _owner(organization):return None
     if user is None:return None
-    if notice["event"] == "research_ready":
-        from workflow_runs.models import ContentFactoryRun
-        from .run_topic_delivery import verified_topic_delivery
-        from .run_execution_control import require_current_principal
-        run = ContentFactoryRun.objects.filter(run_id=notice.get("run_id"), organization=organization).first()
-        if run is None or not str(notice.get("state", "")).startswith("ready:"):
-            return None
-        try:
-            require_current_principal(run)
-        except ValueError:
-            return None
-        if verified_topic_delivery(run, evidence_id=notice["state"][6:], current=True) is None:
-            return None
-        from urllib.parse import parse_qs, urlsplit
-        if parse_qs(urlsplit(notice.get("link", "")).query).get("topic_selection") == ["1"]:
-            from .discovery_handoff import pending_discovery
-            current = pending_discovery(config)
-            if current is None or current.run_id != run.run_id:
-                return None
     if notice.get("ask") == "choose_research_topic":
         from .discovery_handoff import may_notify, pending_discovery
         run = pending_discovery(config)
@@ -638,26 +495,8 @@ def _current(config, notice, *, now):
             return None
         return user if (run is not None and run.run_id == notice.get("run_id")
                         and may_notify(config, run, user, notice.get("channel"))) else None
-    if notice["event"] in {"your_turn", "your_turn_reminder_24h", "your_turn_reminder_72h"}:
-        from workflow_runs.models import ContentFactoryRun
-        if notice["item"].startswith("website:"):
-            state = website_item_state(config, now=now)
-            return user if state and state.get("state") == "your_turn" and state.get("ask") == notice.get("ask") else None
-        if notice["item"].startswith(OWNER_REQUEST_ITEM):
-            # Plan E13: stops the moment the owner approves, the website is
-            # connected or the request is cleared.
-            state = owner_request_item_state(config, now=now)
-            return user if state and state.get("ask") == notice.get("ask") else None
-        run = ContentFactoryRun.objects.filter(run_id=notice.get("run_id"), organization=organization).first()
-        if run is not None:
-            from .founder_journey import is_hidden_run
-            if run.status in {"cancelled", "denied"} or is_hidden_run(run):return None
-            state = item_state(organization, run, config=config, now=now)
-            if state is None or state.get("state") != "your_turn" or state.get("ask") != notice.get("ask"):return None
-        elif notice.get("ask") == "approve_join_request":
-            pending = projection.optional("founder_tools.startup_team", "pending_request_ids", organization, default=[])
-            if notice["item"].removeprefix("team:") not in pending:return None
-        else:return None
+    if notice["event"].startswith("your_turn"):
+        return user if mapping(_asks(config, now=now).get(notice["item"])).get("ask") == notice.get("ask") else None
     return user
 
 
@@ -692,8 +531,8 @@ def _topic_intro(notice):
 
 
 def _email_payload(notice, address):
-    """One frozen Resend request: topic cards or the article screenshot when the notice has them."""
-    from .topic_choice_message import render_email_html, render_text, screenshot_email_html
+    """One frozen Resend request, with topic cards when the notice has them."""
+    from .topic_choice_message import render_email_html, render_text
     cards = _cards(notice)
     text = notice["body"] + "\n\n" + notice["button"] + ": " + notice["link"]
     content = ""
@@ -703,9 +542,6 @@ def _email_payload(notice, address):
         text = render_text(cards, intro=_topic_intro(notice), footer="See all your topics: " + notice["link"])
         content = render_email_html(cards, intro=_topic_intro(notice))
         paragraphs, action = (), ("See all your topics", notice["link"])
-    elif notice.get("screenshot"):
-        what = "your blog page" if notice.get("ask") == "approve_setup" else "your article"
-        content = screenshot_email_html(notice["screenshot"], title=what, link=notice["link"])
     return {
         "from": _sender_address(),
         "to": [address],
@@ -724,17 +560,13 @@ def _email_payload(notice, address):
 
 
 def _chat_text(notice):
-    """The MLAI Chat DM body (markdown): topic cards, or the screenshot above the button."""
+    """The MLAI Chat DM body (markdown), with topic cards when the notice has them."""
     from .topic_choice_message import render_text
     cards = _cards(notice)
     if cards:
         return render_text(cards, intro="**Pick your next article.** " + _topic_intro(notice), markdown=True,
                            footer="[See all your topics](" + notice["link"] + ")")
-    body = notice["body"]
-    if notice.get("screenshot"):
-        what = "your blog page" if notice.get("ask") == "approve_setup" else "your article"
-        body += "\n\n![Screenshot of " + what + "](" + notice["screenshot"] + ")"
-    return body + "\n\n[" + notice["button"] + "](" + notice["link"] + ")"
+    return notice["body"] + "\n\n[" + notice["button"] + "](" + notice["link"] + ")"
 
 
 def _sender_address():
@@ -757,7 +589,7 @@ def _deliver(row, config, notice, *, now):
         user = _current(config, notice, now=timezone.now())
         if not projection.verified_email(user) or notice["payload"].get("to") != [user.email]:return "skipped"
         _assert_claim(row)
-        transport.post_email(notice["payload"], bounded_key(notice["key"], 256), exact_key=True)
+        transport.post_email(notice["payload"], bounded_key(notice["key"], 256))
         return "sent"
     devices = _devices(user)
     if not devices or len(devices) > 8:return "skipped"
@@ -828,27 +660,8 @@ def drain(now=None, *, limit=25, clock=time.monotonic):
     return counts
 
 
-def _observe_discovery(config, *, now, budget):
-    from .discovery_handoff import pending_discovery
-
-    run = pending_discovery(config)
-    item = "research:" + run.run_id if run else None
-    notices = mapping(mapping(config.pillar_strategy).get("founder_notices"))
-    previous = mapping(notices.get("last"))
-    for key, record in previous.items():
-        if key.startswith("research:") and key != item and mapping(record).get("state") == "your_turn":
-            observe(config, key, {"state": "done", "ask": None}, now=now, budget=budget)
-    if run is None:
-        return 0
-    already_announced = any(mapping(row).get("item") == item and mapping(row).get("event") == "research_ready"
-                            for row in mapping(notices.get("outbox")).values())
-    return observe(config, item, {"state": "your_turn", "ask": "choose_research_topic",
-        "run": run, "run_id": run.run_id, "already_announced": already_announced},
-        now=now, budget=budget)
-
-
 def run_transition_sweep(now=None, limit=None):
-    """Observe bounded current P2 items, queue once, then drain recipient messages."""
+    """Observe a bounded number of startups, queue each transition once, then drain the messages."""
     if not getattr(settings, "MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED", False):
         return {"skipped": "flag_off"}
     from organizations.models import Organization
@@ -873,35 +686,16 @@ def run_transition_sweep(now=None, limit=None):
             config = OrganizationContentConfig.objects.select_for_update().get(pk=candidate.pk)
             config.organization = candidate.organization
             checked += 1
-            runs = ContentFactoryRun.objects.filter(organization=config.organization).order_by("-created_at", "-pk")[:20]
-            setup_run = None
-            for run in runs:
-                if journeys.is_hidden_run(run):continue
-                article = run.workflow in {"article_generation", "direct_generate", "confirmed_topic", "article_revision", "content_factory_article"}
-                setup = run.workflow in {"article_system_setup", "hosted_native_verification"}
-                if not article and not setup:continue
-                if setup:
-                    setup_run = run
-                    break
-                state = item_state(config.organization, run, config=config, now=now)
-                if state is not None:
-                    created += observe(config, "article:" + run.run_id, state, now=now, budget=budget)
-            created += _observe_discovery(config, now=now, budget=budget)
-            website = website_item_state(config, now=now, setup_run=setup_run)
-            if website is not None:
-                created += observe(config, "website:" + str(config.organization_id), website, now=now, budget=budget)
-            owner_item = OWNER_REQUEST_ITEM + str(config.organization_id)
-            owner_request = owner_request_item_state(config, now=now)
-            if owner_request is None and mapping(mapping(mapping(mapping(config.pillar_strategy).get("founder_notices")).get("last")).get(owner_item)).get("state") == "your_turn":
-                # The request cleared (connected, or forgotten): record it so
-                # reminders stop and the staff alert resolves.
-                owner_request = {"state": "done", "ask": None, "run_id": None}
-            if owner_request is not None:
-                created += observe(config, owner_item, owner_request, now=now, budget=budget)
-            requests = mapping(mapping(config.pillar_strategy).get("startup_team")).get("requests")
-            pending = projection.optional("founder_tools.startup_team", "pending_request_ids", config.organization, default=[]) if requests and getattr(settings, "MY_STARTUP_TEAM_ENABLED", False) else []
-            for identifier in pending:
-                created += observe(config, "team:" + str(identifier), {"state": "your_turn", "ask": "approve_join_request"}, now=now, budget=budget)
+            runs = ContentFactoryRun.objects.filter(organization=config.organization, run_request__saved_article=True)
+            states = {"article:" + run.run_id: article_item_state(run)
+                      for run in runs.order_by("-created_at", "-pk")[:20] if not journeys.is_hidden_run(run)}
+            states.update(_asks(config, now=now))
+            for item, record in mapping(mapping(mapping(config.pillar_strategy).get("founder_notices")).get("last")).items():
+                if mapping(record).get("state") == "your_turn":
+                    # What nobody asks any more is over: its reminders stop and the staff alert resolves.
+                    states.setdefault(item, {"state": "done", "ask": None})
+            for item, state in states.items():
+                created += observe(config, item, state, now=now, budget=budget)
     return {"checked": checked, "queued": created, "first_run_deferred": budget["deferred"], **drain(now)}
 
 
@@ -922,42 +716,10 @@ def notify_website_work(organization, item, *, subject, body, button, link="", u
     return _notify(organization, item, "website_work", only_user=user, said=(subject, body, button), link=link)
 
 
-def notify_staff_fixing(organization, op, event):
-    """Tell the founder how a staff fix stands (plan B25): one notice per fix and event."""
-    if event not in {"staff_fixing_update", "staff_fixing_cant_be_done"}:
-        raise ValueError("Unknown staff-fixing notice")
-    since = str(((op.receipt or {}).get("staff_fixing") or {}).get("since") or "")
-    return _notify(organization, f"website:staff-fixing:{op.pk}:{since}", event)
-
-
 def notify_team_resolved(organization, item, *, by_user):
     """Staff's audited resolution queues one private message per current recipient."""
     if not getattr(by_user, "is_active", False) or not getattr(by_user, "is_staff", False):return 0
     return _notify(organization, item, "team_resolved")
-
-
-def notify_verified_research_ready(run, *, evidence_id):
-    """Reserve the existing durable outbox only for current verified choices."""
-    from organizations.models import Organization
-    from workflow_runs.models import ContentFactoryRun
-    from .run_topic_delivery import verified_topic_delivery
-    from .run_execution_control import require_current_principal
-    if not owns_notifications(run.organization):
-        return 0
-    with transaction.atomic():
-        Organization.objects.select_for_update().get(pk=run.organization_id)
-        current = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
-        require_current_principal(current)
-        proof = verified_topic_delivery(current, evidence_id=evidence_id, current=True)
-        if proof is None:
-            return 0
-        config = OrganizationContentConfig.objects.select_for_update().filter(organization_id=current.organization_id).first()
-        if config is None:
-            return 0
-        config.organization = current.organization
-        return _reserve(config, "research:" + current.run_id, "research_ready",
-            {"state": "ready:" + evidence_id, "run_id": current.run_id,
-             "topic_choices": current.workflow == "auto_discovery" and current.status == "awaiting_confirmation"}, now=timezone.now())
 
 
 def notify_join_approved(organization, *, member_user):

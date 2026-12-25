@@ -3,7 +3,6 @@
 from uuid import UUID
 
 from django.conf import settings
-from django.http import HttpResponseBadRequest
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.permissions import IsAuthenticated
 
@@ -11,7 +10,7 @@ from community_chat.account_sessions import ACCESS_TOKEN_PREFIX
 from community_chat.authentication import CommunityChatAccountAuthentication
 from community_chat.throttles import StartupThrottleMixin
 
-from .links import API_PREFIX, rewrite_payload
+from .links import rewrite_payload
 
 
 def pending_member_access_enabled():
@@ -29,14 +28,13 @@ def require_my_startup_access(user):
     """
     from community_chat.models import CommunityMemberProfile
     from community_chat.onboarding import has_community_access, require_community_access
-    from content_factory.founder_journey_cohort import v2_enabled
 
     if not pending_member_access_enabled():
         require_community_access(user)
         return
     if has_community_access(user):
         return
-    if v2_enabled() and CommunityMemberProfile.objects.filter(
+    if CommunityMemberProfile.objects.filter(
         user=user, status=CommunityMemberProfile.Status.PENDING,
     ).exists():
         return
@@ -75,20 +73,6 @@ class MyStartupAuthentication(CommunityChatAccountAuthentication):
 class MyStartupViewMixin(StartupThrottleMixin):
     authentication_classes = (MyStartupAuthentication,)
 
-    def dispatch(self, request, *args, **kwargs):
-        # Preview subresources have no fetch headers: pin their startup in the
-        # URL, then let the original view perform its existing ownership check.
-        scoped_company = kwargs.pop("startup_company_id", None)
-        if scoped_company:
-            requested = request.GET.get("company_id") or request.GET.get("companyId")
-            if requested and str(requested) != str(scoped_company):
-                return HttpResponseBadRequest("Conflicting startup identity.")
-            query = request.GET.copy()
-            query["company_id"] = str(scoped_company)
-            request.GET = query
-            request.META["QUERY_STRING"] = query.urlencode()
-        return super().dispatch(request, *args, **kwargs)
-
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
         # A member awaiting review never reaches billing or purchases: they get
@@ -114,24 +98,6 @@ class MyStartupViewMixin(StartupThrottleMixin):
             company_id = ""
         if hasattr(response, "data"):
             response.data = rewrite_payload(response.data, company_id=company_id)
-        elif (
-            company_id
-            and kwargs.get("run_id")
-            and not getattr(response, "streaming", False)
-        ):
-            content_type = response.get("Content-Type", "").lower()
-            if any(
-                kind in content_type for kind in ("text/", "javascript", "json", "xml")
-            ):
-                run_id = kwargs["run_id"]
-                old = f"/api/v1/vibe-marketing/runs/{run_id}/live-preview/".encode()
-                new = f"{API_PREFIX}companies/{company_id}/vibe-marketing/runs/{run_id}/live-preview/".encode()
-                response.content = response.content.replace(old, new)
-                # The representation was rewritten; upstream validators no
-                # longer describe these bytes.
-                for header in ("ETag", "Content-MD5"):
-                    if header in response:
-                        del response[header]
         response["Cache-Control"] = "private, no-store"
         response["Referrer-Policy"] = "no-referrer"
         return super().finalize_response(request, response, *args, **kwargs)
@@ -143,9 +109,8 @@ def startup_view(view_class, initkwargs=None):
         "CurrentUserView", "CurrentUserBalanceView", "FounderToolsBootstrapView",
         "FounderToolsProfileView", "VibeMarketingBootstrapView",
     }
-    poll_views = {"VibeMarketingRunView", "VibeMarketingResearchAutomationRunStatusView"}
     read_bucket = "bootstrap" if view_class.__name__ in bootstrap_views else (
-        "poll" if view_class.__name__ in poll_views else "read"
+        "poll" if view_class.__name__ == "VibeMarketingRunView" else "read"
     )
     adapted = type(
         f"MyStartup{view_class.__name__}",

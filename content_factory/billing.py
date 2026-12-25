@@ -11,7 +11,6 @@ FREE_CONTENT_FACTORY_DOMAINS = {"mlai.au"}
 INSUFFICIENT_ROO_POINTS_ERROR_CODE = "INSUFFICIENT_ROO_POINTS"
 CONTENT_FACTORY_ACTION_ARTICLE_GENERATION = "article_generation"
 CONTENT_FACTORY_ACTION_CONTENT_ISLAND_TOPIC_GENERATION = "content_island_topic_generation"
-FREE_SETUP_ACTIONS = frozenset({"prepare", "repo_scan", "content_factory_scan", "article_system_setup", "website_verify"})
 # Startup research a new founder needs before any article. Free only behind
 # ARTICLES_FREE_SETUP_RESEARCH_ENABLED, and capped per account per day.
 FREE_SETUP_RESEARCH_ACTIONS = frozenset({"startup_autofill", "website_baseline"})
@@ -25,15 +24,14 @@ FREE_SETUP_RESEARCH_WINDOW_SECONDS = 24 * 60 * 60
 def free_setup_actions() -> frozenset:
     """Return the AI actions that skip the 6-point balance floor.
 
-    Setup work is always free. Startup autofill and the website baseline join
-    it only while ARTICLES_FREE_SETUP_RESEARCH_ENABLED is on, because Content
-    Factory refuses a 'free' authorization for them until it accepts one.
+    Startup autofill and the website baseline, and only while
+    ARTICLES_FREE_SETUP_RESEARCH_ENABLED is on.
     """
     from django.conf import settings
 
     if getattr(settings, "ARTICLES_FREE_SETUP_RESEARCH_ENABLED", False):
-        return FREE_SETUP_ACTIONS | FREE_SETUP_RESEARCH_ACTIONS
-    return FREE_SETUP_ACTIONS
+        return FREE_SETUP_RESEARCH_ACTIONS
+    return frozenset()
 
 
 def normalized_account_key(user) -> str:

@@ -1,38 +1,20 @@
-from .website_removal import WebsiteArticleRemovalView
-from .website_metrics import WebsiteMetricsView
-from .company_billing import CompanyBillingView
-from .article_preview_lease import ArticlePreviewLeaseView, ArticlePreviewLeaseProxyView
-from .article_review_views import VibeMarketingArticleReviewView
-from .website_abandoned_update import WebsiteAbandonedUpdateView
-from .website_setup_preview_views import WebsiteSetupPreviewAssetView, WebsiteSetupPreviewRecoveryView
-from .founder_draft_views import FounderDraftCopiedView, FounderDraftDownloadView, FounderDraftPostedLinkView
-from .website_views import WebsiteConnectionView, WebsiteConnectionActionView, WebsiteConnectionOperationView, WebsiteCostUsageView
 from django.urls import include, path
 
+from .article_voice_reshape_views import ArticleVoiceAgentView
+from .company_billing import CompanyBillingView
 from .custom_island_views import ContentIslandRemoveView, CustomContentIslandView
-from .github_repository_views import VibeMarketingGitHubRepositoryView
-from .island_research_views import ContentIslandResearchView, ContentIslandResearchAdoptView
-
-from .admin_views import VibeMarketingAdminUsageView
 from .editorial_views import EditorialCatalogApprovalView, EditorialCatalogView, EditorialBriefSuggestionView, EditorialArticlesView, EditorialFirstAudienceView
+from .island_research_views import ContentIslandResearchView, ContentIslandResearchAdoptView
 from .notification_channel_views import (
-    VibeMarketingNotificationChannelDeliveryView,
     VibeMarketingNotificationChannelDetailView,
     VibeMarketingNotificationChannelResendView,
     VibeMarketingNotificationChannelVerifyView,
     VibeMarketingNotificationChannelsView,
-    VibeMarketingResearchAutomationRunNowView,
-    VibeMarketingResearchAutomationRunStatusView,
-    VibeMarketingResearchAutomationView,
 )
+from .older_pages import MARKETING
 from .vibe_marketing_views import (
     VibeMarketingAutofillView,
     VibeMarketingArticleView,
-    VibeMarketingArticleSystemSetupView,
-    VibeMarketingArticleSetupAcceptView,
-    VibeMarketingArticleSetupDisconnectView,
-    VibeMarketingArticleSetupResetView,
-    VibeMarketingArticleSystemRevisionsView,
     VibeMarketingAbnLookupView,
     VibeMarketingBaselineGoogleRefreshView,
     VibeMarketingBaselineHistoryView,
@@ -41,69 +23,23 @@ from .vibe_marketing_views import (
     VibeMarketingBootstrapView,
     VibeMarketingAuthorPhotoPreviewView,
     VibeMarketingCompanyAvatarView,
-    VibeMarketingDailyReplayView,
     VibeMarketingDiscoveryView,
-    VibeMarketingGitHubConnectView,
-    VibeMarketingGitHubReposView,
     VibeMarketingLearnedRuleDetailView,
     VibeMarketingLearnedRulesView,
     VibeMarketingLocationLookupView,
-    VibeMarketingRunArtifactsView,
-    VibeMarketingRunCommentDetailView,
-    VibeMarketingRunCommentsAcceptRevisionView,
-    VibeMarketingRunCommentsSubmitView,
-    VibeMarketingRunCommentsView,
-    VibeMarketingRunControlView,
-    VibeMarketingRunLivePreviewProxyView,
-    VibeMarketingRunLivePreviewResourceView,
-    VibeMarketingRunLivePreviewView,
+    VibeMarketingRunCancelView,
     VibeMarketingRunView,
-    VibeMarketingScanView,
     VibeMarketingSettingsView,
     VibeMarketingTopicFeedbackRestoreView,
     VibeMarketingTopicFeedbackView,
     VibeMarketingWrittenArticleDiscardView,
 )
 
-
-from .reviewed_article_pr_views import FounderReviewedArticlePRView
-
-from .article_voice_reshape_views import ArticleVoiceAgentView
-
 urlpatterns = [
     path("article-voice-agent/", ArticleVoiceAgentView.as_view(), name="article-voice-agent"),
     path("article-voice-agent", ArticleVoiceAgentView.as_view()),
-    path("runs/<str:run_id>/article/reviewed-pr", FounderReviewedArticlePRView.as_view()),
-    path("runs/<str:run_id>/article/reviewed-pr/", FounderReviewedArticlePRView.as_view(), name="founder-reviewed-article-pr"),
-    path("website-metrics", WebsiteMetricsView.as_view()),
-    path("website-metrics/", WebsiteMetricsView.as_view()),
     path("company-billing", CompanyBillingView.as_view()),
     path("company-billing/", CompanyBillingView.as_view()),
-    path("github/repository/", VibeMarketingGitHubRepositoryView.as_view(), name="vibe-marketing-github-repository"),
-    path("github/repository", VibeMarketingGitHubRepositoryView.as_view(), name="vibe-marketing-github-repository-no-slash"),
-    path("website-connection", WebsiteConnectionView.as_view(), name="website-connection"),
-    path("website-connection/", WebsiteConnectionView.as_view()),
-    path("website-connection/removal", WebsiteArticleRemovalView.as_view(), name="website-article-removal"),
-    path("website-connection/removal/", WebsiteArticleRemovalView.as_view()),
-    path("website-connection/usage", WebsiteCostUsageView.as_view()),
-    path("website-connection/usage/", WebsiteCostUsageView.as_view()),
-    path("website-connection/operations/<uuid:operation_id>", WebsiteConnectionOperationView.as_view()),
-    path("website-connection/operations/<uuid:operation_id>/", WebsiteConnectionOperationView.as_view()),
-    path("website-connection/<str:action>", WebsiteConnectionActionView.as_view(), name="website-connection-action"),
-    path("website-connection/<str:action>/", WebsiteConnectionActionView.as_view()),
-    path("runs/<str:run_id>/article-review/preview-lease", ArticlePreviewLeaseView.as_view()),
-    path("article-preview/<str:token>/<str:run_id>/", ArticlePreviewLeaseProxyView.as_view()),
-    path("article-preview/<str:token>/<str:run_id>/<path:proxy_path>", ArticlePreviewLeaseProxyView.as_view()),
-    # P1.10 draft tools (IF-P1-13). They sit above the runs/<run_id>/<action>
-    # catch-all so they never reach VibeMarketingRunControlView.
-    path("runs/<str:run_id>/copied", FounderDraftCopiedView.as_view(), name="vibe-founder-draft-copied-no-slash"),
-    path("runs/<str:run_id>/copied/", FounderDraftCopiedView.as_view(), name="vibe-founder-draft-copied"),
-    path("runs/<str:run_id>/posted-link", FounderDraftPostedLinkView.as_view(), name="vibe-founder-draft-posted-link-no-slash"),
-    path("runs/<str:run_id>/posted-link/", FounderDraftPostedLinkView.as_view(), name="vibe-founder-draft-posted-link"),
-    path("runs/<str:run_id>/article/download", FounderDraftDownloadView.as_view(), name="vibe-founder-draft-download-no-slash"),
-    path("runs/<str:run_id>/article/download/", FounderDraftDownloadView.as_view(), name="vibe-founder-draft-download"),
-    path("runs/<str:run_id>/article-review", VibeMarketingArticleReviewView.as_view(), name="vibe-article-review"),
-    path("runs/<str:run_id>/article-review/", VibeMarketingArticleReviewView.as_view(), name="vibe-article-review-slash"),
     path("islands/research", ContentIslandResearchView.as_view(), name="vibe-marketing-island-research-no-slash"),
     path("islands/research/", ContentIslandResearchView.as_view(), name="vibe-marketing-island-research"),
     path("islands/research/<str:run_id>/adopt", ContentIslandResearchAdoptView.as_view(), name="vibe-marketing-island-research-adopt"),
@@ -119,7 +55,6 @@ urlpatterns = [
     path("editorial-catalog/approve/", EditorialCatalogApprovalView.as_view(), name="vibe-marketing-editorial-catalog-approve"),
     path("editorial-catalog/first-audience", EditorialFirstAudienceView.as_view(), name="vibe-marketing-editorial-first-audience-no-slash"),
     path("editorial-catalog/first-audience/", EditorialFirstAudienceView.as_view(), name="vibe-marketing-editorial-first-audience"),
-    path("admin/usage/", VibeMarketingAdminUsageView.as_view(), name="vibe-marketing-admin-usage"),
     path("analytics/", include("content_analytics.urls")),
     path("bootstrap/", VibeMarketingBootstrapView.as_view(), name="vibe-marketing-bootstrap"),
     path("company/avatar", VibeMarketingCompanyAvatarView.as_view(), name="vibe-marketing-company-avatar-no-slash"),
@@ -138,20 +73,6 @@ urlpatterns = [
     path("baseline/google-refresh/", VibeMarketingBaselineGoogleRefreshView.as_view(), name="vibe-marketing-baseline-google-refresh"),
     path("baseline/history", VibeMarketingBaselineHistoryView.as_view(), name="vibe-marketing-baseline-history-no-slash"),
     path("baseline/history/", VibeMarketingBaselineHistoryView.as_view(), name="vibe-marketing-baseline-history"),
-    path("github/connect", VibeMarketingGitHubConnectView.as_view(), name="vibe-marketing-github-connect-no-slash"),
-    path("github/connect/", VibeMarketingGitHubConnectView.as_view(), name="vibe-marketing-github-connect"),
-    path("github/repos", VibeMarketingGitHubReposView.as_view(), name="vibe-marketing-github-repos-no-slash"),
-    path("github/repos/", VibeMarketingGitHubReposView.as_view(), name="vibe-marketing-github-repos"),
-    path("scan", VibeMarketingScanView.as_view(), name="vibe-marketing-scan-no-slash"),
-    path("scan/", VibeMarketingScanView.as_view(), name="vibe-marketing-scan"),
-    path("article-system-setup", VibeMarketingArticleSystemSetupView.as_view(), name="vibe-marketing-article-system-setup-no-slash"),
-    path("article-system-setup/", VibeMarketingArticleSystemSetupView.as_view(), name="vibe-marketing-article-system-setup"),
-    path("article-setup/accept", VibeMarketingArticleSetupAcceptView.as_view(), name="vibe-marketing-article-setup-accept-no-slash"),
-    path("article-setup/accept/", VibeMarketingArticleSetupAcceptView.as_view(), name="vibe-marketing-article-setup-accept"),
-    path("article-setup/disconnect", VibeMarketingArticleSetupDisconnectView.as_view(), name="vibe-marketing-article-setup-disconnect-no-slash"),
-    path("article-setup/disconnect/", VibeMarketingArticleSetupDisconnectView.as_view(), name="vibe-marketing-article-setup-disconnect"),
-    path("article-setup/reset", VibeMarketingArticleSetupResetView.as_view(), name="vibe-marketing-article-setup-reset-no-slash"),
-    path("article-setup/reset/", VibeMarketingArticleSetupResetView.as_view(), name="vibe-marketing-article-setup-reset"),
     path("discovery", VibeMarketingDiscoveryView.as_view(), name="vibe-marketing-discovery-no-slash"),
     path("discovery/", VibeMarketingDiscoveryView.as_view(), name="vibe-marketing-discovery"),
     path("article", VibeMarketingArticleView.as_view(), name="vibe-marketing-article-no-slash"),
@@ -196,46 +117,15 @@ urlpatterns = [
     path("lookups/abns/", VibeMarketingAbnLookupView.as_view(), name="vibe-marketing-abn-lookup"),
     path("runs/<str:run_id>", VibeMarketingRunView.as_view(), name="vibe-marketing-run-no-slash"),
     path("runs/<str:run_id>/", VibeMarketingRunView.as_view(), name="vibe-marketing-run"),
-    path("runs/<str:run_id>/artifacts", VibeMarketingRunArtifactsView.as_view(), name="vibe-marketing-run-artifacts-no-slash"),
-    path("runs/<str:run_id>/artifacts/", VibeMarketingRunArtifactsView.as_view(), name="vibe-marketing-run-artifacts"),
-    path("runs/<str:run_id>/live-preview", VibeMarketingRunLivePreviewView.as_view(), name="vibe-marketing-run-live-preview-no-slash"),
-    path("runs/<str:run_id>/live-preview/", VibeMarketingRunLivePreviewView.as_view(), name="vibe-marketing-run-live-preview"),
-    path("runs/<str:run_id>/setup-preview/abandoned-update", WebsiteAbandonedUpdateView.as_view(), name="vibe-marketing-abandoned-setup-update"),
-    path("runs/<str:run_id>/setup-preview/abandoned-update/", WebsiteAbandonedUpdateView.as_view(), name="vibe-marketing-abandoned-setup-update-slash"),
-    path("runs/<str:run_id>/setup-preview/recover", WebsiteSetupPreviewRecoveryView.as_view(), name="vibe-marketing-setup-preview-recover"),
-    path("runs/<str:run_id>/setup-preview/<str:revision>/<str:artifact_id>", WebsiteSetupPreviewAssetView.as_view(), name="vibe-marketing-setup-preview-asset"),
-    path("runs/<str:run_id>/live-preview/proxy/", VibeMarketingRunLivePreviewProxyView.as_view(), name="vibe-marketing-run-live-preview-proxy-root"),
-    path("runs/<str:run_id>/live-preview/proxy/<path:proxy_path>", VibeMarketingRunLivePreviewProxyView.as_view(), name="vibe-marketing-run-live-preview-proxy"),
-    path("runs/<str:run_id>/live-preview/resource", VibeMarketingRunLivePreviewResourceView.as_view(), name="vibe-marketing-run-live-preview-resource-no-slash"),
-    path("runs/<str:run_id>/live-preview/resource/", VibeMarketingRunLivePreviewResourceView.as_view(), name="vibe-marketing-run-live-preview-resource"),
-    path("runs/<str:run_id>/article-system-revisions", VibeMarketingArticleSystemRevisionsView.as_view(), name="vibe-marketing-run-article-system-revisions-no-slash"),
-    path("runs/<str:run_id>/article-system-revisions/", VibeMarketingArticleSystemRevisionsView.as_view(), name="vibe-marketing-run-article-system-revisions"),
-    path("runs/<str:run_id>/comments", VibeMarketingRunCommentsView.as_view(), name="vibe-marketing-run-comments-no-slash"),
-    path("runs/<str:run_id>/comments/", VibeMarketingRunCommentsView.as_view(), name="vibe-marketing-run-comments"),
-    path("runs/<str:run_id>/comments/submit", VibeMarketingRunCommentsSubmitView.as_view(), name="vibe-marketing-run-comments-submit-no-slash"),
-    path("runs/<str:run_id>/comments/submit/", VibeMarketingRunCommentsSubmitView.as_view(), name="vibe-marketing-run-comments-submit"),
-    path("runs/<str:run_id>/comments/accept-revision", VibeMarketingRunCommentsAcceptRevisionView.as_view(), name="vibe-marketing-run-comments-accept-revision-no-slash"),
-    path("runs/<str:run_id>/comments/accept-revision/", VibeMarketingRunCommentsAcceptRevisionView.as_view(), name="vibe-marketing-run-comments-accept-revision"),
-    path("runs/<str:run_id>/comments/<uuid:comment_id>", VibeMarketingRunCommentDetailView.as_view(), name="vibe-marketing-run-comment-detail-no-slash"),
-    path("runs/<str:run_id>/comments/<uuid:comment_id>/", VibeMarketingRunCommentDetailView.as_view(), name="vibe-marketing-run-comment-detail"),
-    path("runs/<str:run_id>/<str:action>", VibeMarketingRunControlView.as_view(), name="vibe-marketing-run-control-no-slash"),
-    path("runs/<str:run_id>/<str:action>/", VibeMarketingRunControlView.as_view(), name="vibe-marketing-run-control"),
-    path("daily/replay", VibeMarketingDailyReplayView.as_view(), name="vibe-marketing-daily-replay-no-slash"),
-    path("daily/replay/", VibeMarketingDailyReplayView.as_view(), name="vibe-marketing-daily-replay"),
     path("notifications/channels", VibeMarketingNotificationChannelsView.as_view(), name="vibe-marketing-notification-channels-no-slash"),
     path("notifications/channels/", VibeMarketingNotificationChannelsView.as_view(), name="vibe-marketing-notification-channels"),
-    path("notifications/channels/delivery", VibeMarketingNotificationChannelDeliveryView.as_view(), name="vibe-marketing-notification-channel-delivery-no-slash"),
-    path("notifications/channels/delivery/", VibeMarketingNotificationChannelDeliveryView.as_view(), name="vibe-marketing-notification-channel-delivery"),
     path("notifications/channels/<uuid:channel_id>/verify", VibeMarketingNotificationChannelVerifyView.as_view(), name="vibe-marketing-notification-channel-verify-no-slash"),
     path("notifications/channels/<uuid:channel_id>/verify/", VibeMarketingNotificationChannelVerifyView.as_view(), name="vibe-marketing-notification-channel-verify"),
     path("notifications/channels/<uuid:channel_id>/resend", VibeMarketingNotificationChannelResendView.as_view(), name="vibe-marketing-notification-channel-resend-no-slash"),
     path("notifications/channels/<uuid:channel_id>/resend/", VibeMarketingNotificationChannelResendView.as_view(), name="vibe-marketing-notification-channel-resend"),
     path("notifications/channels/<uuid:channel_id>", VibeMarketingNotificationChannelDetailView.as_view(), name="vibe-marketing-notification-channel-detail-no-slash"),
     path("notifications/channels/<uuid:channel_id>/", VibeMarketingNotificationChannelDetailView.as_view(), name="vibe-marketing-notification-channel-detail"),
-    path("notifications/automation/run-now", VibeMarketingResearchAutomationRunNowView.as_view(), name="vibe-marketing-notification-automation-run-now-no-slash"),
-    path("notifications/automation/run-now/", VibeMarketingResearchAutomationRunNowView.as_view(), name="vibe-marketing-notification-automation-run-now"),
-    path("notifications/automation/runs/<uuid:automation_run_id>", VibeMarketingResearchAutomationRunStatusView.as_view(), name="vibe-marketing-notification-automation-run-status-no-slash"),
-    path("notifications/automation/runs/<uuid:automation_run_id>/", VibeMarketingResearchAutomationRunStatusView.as_view(), name="vibe-marketing-notification-automation-run-status"),
-    path("notifications/automation", VibeMarketingResearchAutomationView.as_view(), name="vibe-marketing-notification-automation-no-slash"),
-    path("notifications/automation/", VibeMarketingResearchAutomationView.as_view(), name="vibe-marketing-notification-automation"),
+    path("runs/<str:run_id>/cancel", VibeMarketingRunCancelView.as_view(), name="vibe-marketing-run-cancel-no-slash"),
+    path("runs/<str:run_id>/cancel/", VibeMarketingRunCancelView.as_view(), name="vibe-marketing-run-cancel"),
+    *MARKETING,
 ]

@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 STOPPED = ("failed", "blocked")
 REASON = "not_written"
 # With these, and as long as nothing is decided, MLAI still tries a stopped run again by itself.
-TRYING = (None, "wait", "retry", "resume")
+TRYING = (None, "retry", "resume")
 SETTLED = timedelta(minutes=10)
 # The next try is this late only when something is wrong on our side. The founder shouldn't wait for that too.
 LATE = timedelta(hours=1)
@@ -37,13 +37,6 @@ def _receipt(run) -> Mapping:
     return _mapping(_mapping(run.result).get("article_terminal_refund"))
 
 
-def settles(run) -> bool:
-    """Whether it is decided here what becomes of a run and its points, and by none of the older ways."""
-    from .runs import marked
-
-    return marked(run) and run.status not in ("cancelled", "denied")
-
-
 def ended_at(run) -> datetime:
     return max(filter(None, (run.last_event_emitted_at, run.updated_at)))
 
@@ -51,7 +44,7 @@ def ended_at(run) -> datetime:
 def given_up(run, now: Optional[datetime] = None) -> bool:
     """Whether nothing will try a stopped run again."""
     from content_factory.failure_policy_engine import policy_mode
-    from content_factory.website_goal import stamp
+    from content_factory.saved_values import stamp
 
     healing = _mapping(_mapping(run.result).get("self_heal_v1"))
     if healing.get("last_action") not in TRYING:

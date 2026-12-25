@@ -19,9 +19,9 @@ founder's recorded logins, so an installation on someone else's account
 can never attach to a founder. Then the new installation's repositories are
 matched back to the startup (``website_adapter.back_from_github``). When
 exactly one pending startup matches exactly one repository, the installation is
-registered for that founder, the repository is bound and the work on it starts,
-as if the founder had connected it. If the bind is refused, a registration made
-for it is removed again. A startup that is already connected, an event without
+registered for that founder, the repository becomes their website and the work on
+it starts, as if the founder had connected it. If we get no key to it, a
+registration made for it is removed again. A startup that is already connected, an event without
 a matching requester, an ambiguous match and a request older than
 :data:`REQUEST_DAYS` are left alone.
 
@@ -31,10 +31,10 @@ reminders (``content_factory.founder_transitions``). When the founder's own
 request was approved but the pickup could not pick one repository (none or
 several that may be theirs, or a repository two pending startups claim), the
 request is marked ``pickup: ambiguous`` and the installation is registered for
-that founder (the same requester proof the exact match binds on), so the
-founder chooses the repository in the picker instead of waiting in silence. A request older than the window is
-``expired`` and also falls back to the picker (:func:`wait_status`). Nothing
-is bound without the founder choosing it.
+that founder (GitHub named them as the one who asked), so the founder chooses
+the repository in the picker instead of waiting in silence. A request older than
+the window is ``expired`` and also falls back to the picker (:func:`wait_status`).
+Nothing is connected then without the founder choosing it.
 
 ``ARTICLES_GITHUB_OWNER_APPROVAL_PICKUP_ENABLED`` (default on) is the kill switch.
 """
@@ -189,7 +189,7 @@ def _mark_ambiguous(config, request, *, installation_id, account, now) -> bool:
     """Record an approved request the pickup could not match to one repository (plan E13).
 
     The installation is registered for the founder GitHub named as the
-    requester, so their repository picker lists it; nothing is bound.
+    requester, so their repository picker lists it; nothing is connected.
     """
     from django.contrib.auth import get_user_model
     from django.db import transaction
@@ -333,8 +333,8 @@ def _connect(config, request, repo, *, installation_id, account) -> int:
         logger.info("github_owner_request_unmatched org=%s reason=founder_changed", organization.pk)
         return 0
     from integrations.models import GitHubInstallation
-    # The bind verifies access through the founder's own installations, so
-    # register this one first, and remove it again if the bind is refused.
+    # Their own list of repositories shows what is in this installation from now
+    # on, unless their website can't be connected through it.
     registered_before = GitHubInstallation.objects.filter(user=user, installation_id=installation_id).exists()
     upsert_github_installation(user=user, installation_id=installation_id,
                                account_login=str(account.get("login") or ""), account_type=str(account.get("type") or ""))

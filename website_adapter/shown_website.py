@@ -17,10 +17,10 @@ from content_factory.website_models import WebsiteConnection
 from integrations.services import github_callback_reasons as github, github_owner_requests
 from integrations.services.github_installations import user_github_installations
 
-from . import comes_here, files, queue, trips
+from . import files, queue, trips
 from .connecting import Taken, holds_ours
 from .models import WebsiteChange, WebsiteJob
-from .publishing import Website, connection_of
+from .publishing import Website
 from .shown import Button, busy, button, leads, looks_different, on_its_way
 from .state import CANNOT, GETTING_READY, LEAVING, NEEDS_YOU, NOT_CONNECTED, READY, WE_ARE_ON_IT, last_connect
 from .trying import place_of
@@ -65,11 +65,8 @@ class _Shown(NamedTuple):
 
 
 def read(organization, user, *, may: bool, company_id="") -> Dict[str, Any]:
-    """``newPath`` is no while the older code takes articles off this website, which only the older screens show. ``may`` is
-    whether this person may change anything about it, and ``canStartOver`` whether another repository, another folder or a
-    wish is still possible."""
-    if not comes_here(connection_of(organization)):
-        return {"newPath": False}
+    """``newPath`` tells an app with older screens that these are the ones. ``may`` is whether this person may change anything
+    about it, and ``canStartOver`` whether another repository, another folder or a wish is still possible."""
     website = Website(organization, older=True)
     connection = website.connection
     if connection:

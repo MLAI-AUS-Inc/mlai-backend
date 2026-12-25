@@ -12,10 +12,10 @@ DOT_MESSAGES_SCOPE = "agent:messages:send"
 SOCIALS_SCOPE = "socials:schedule"
 CAPABILITIES = (
     {"id": "pulse", "title": "Pulse updates", "description": "Read your startup brief and save private narrative drafts for founder review. Financial evidence remains server-owned.", "scopes": ["startup:brief:read", "startup:draft:write"]},
-    {"id": "articles-read", "title": "Read articles", "description": "Read article setup, Roo prices, existing drafts and run progress.", "scopes": ["article:read"]},
+    {"id": "articles-read", "title": "Read articles", "description": "Read what can be written, Roo prices, existing drafts and run progress.", "scopes": ["article:read"]},
     {"id": "articles-generate", "title": "Research and generate articles", "description": "Start paid research or generation only after approving the quoted Roo cost.", "scopes": ["article:generate"]},
     {"id": "articles-edit", "title": "Edit article drafts", "description": "Revise private article drafts with revision conflict protection.", "scopes": ["article:draft:write"]},
-    {"id": "articles-publish", "title": "Publish reviewed articles", "description": "Publish the exact reviewed article through your verified repository integration.", "scopes": ["article:publish"]},
+    {"id": "articles-publish", "title": "Check article publishing", "description": "See where an article stands on your website and get the link where you publish it. Your AI can't publish for you.", "scopes": ["article:publish"]},
     {"id": "socials", "title": "Socials calendar", "description": "Your AI can read posts and schedule new ones for the accounts you choose. Posts go live automatically. It cannot move or cancel posts.", "scopes": [SOCIALS_SCOPE]},
     {"id": "community-read", "title": "Read community messages", "description": "List, read and search only the channels you select and can currently access.", "scopes": ["community:read"]},
     {"id": "community-read-state", "title": "Mark channels read for me", "description": "After your agent catches you up, it can clear unread badges in your selected public channels, only up to what it showed you. Mentions stay unread unless you ask. You can undo for two minutes.", "scopes": ["community:read-state"]},

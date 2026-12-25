@@ -18,8 +18,9 @@ from django.utils import timezone
 from django.utils.functional import cached_property
 
 from content_factory.models import OrganizationContentConfig
-from content_factory.publish_reviewed_draft import may_publish
 from content_factory.website_models import WebsiteConnection
+from founder_tools.services import organization_owner_user_id
+from founder_tools.startup_team import member_may_publish
 
 from . import older as from_before, queue, shown
 from .changes import what_is_on
@@ -38,6 +39,19 @@ class CantPublish(Exception):
     def __init__(self, words: str, status: int = 409) -> None:
         super().__init__(words)
         self.words, self.status = words, status
+
+
+def may_publish(user, organization) -> bool:
+    """The owner of a startup, and whoever of its team was given the right to publish. Asked again at every press."""
+    if not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
+        return False
+    if organization_owner_user_id(organization) == user.pk:
+        return True
+    try:
+        return member_may_publish(user, organization) is True
+    except Exception:
+        logger.exception("publish_rights_unknown organization=%s", organization.pk)
+        return False
 
 
 def read(organization, user, *, only: Optional[Sequence[str]] = None) -> Dict[str, Any]:

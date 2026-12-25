@@ -1,49 +1,25 @@
-"""Who has the founder journey, and the marker it keeps on a startup.
+"""The marker that the founder journey keeps on a startup, and what the apps are told about it.
 
-Every startup has the same My startup. ``MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED`` is the one switch for all of it:
-while it is off, nobody has it.
-
-The marker lives in ``OrganizationContentConfig.pillar_strategy`` under ``founder_journey`` (no table of its own). It
-holds what a startup's journey has to remember: the press that created it, the return from GitHub, "Publish
-automatically" and the owner's approval of a setup. Its ``cohort`` says ``legacy`` for some startups from before
-24 December 2026. Nothing reads that any more.
+Every startup has the same My startup. The marker lives in ``OrganizationContentConfig.pillar_strategy`` under
+``founder_journey`` (no table of its own). It holds what a startup's journey has to remember: the press that created it
+and the return from GitHub. In some startups from before 2027 its ``cohort`` says ``legacy``, and it still holds
+``publishAutomatically``, ``setupApproval`` and ``ownerClickRequired``. Nothing reads those any more.
 """
 from __future__ import annotations
 
 from copy import deepcopy
 from datetime import timedelta
 
-from django.conf import settings
 from django.db import transaction
-from django.db.models import F, Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from .p2_foundation import P2_PRIVATE_STRATEGY_KEYS
 
 MARKER_KEY = "founder_journey"
 FIRST_PROFILE_KEY = "founder_first_profile"
-POSTED_ARTICLES_KEY = "founder_posted_articles"
-# pillar_strategy keys owned by the founder journey. A Content Factory
-# strategy sync must never drop them and workers must never see them.
-# P2 adds its own bookkeeping keys (self-heal counters, the startup team, founder
-# notices; IF-P2-28), which are stripped the same way.
-PRIVATE_STRATEGY_KEYS = (MARKER_KEY, FIRST_PROFILE_KEY, POSTED_ARTICLES_KEY, *P2_PRIVATE_STRATEGY_KEYS)
-
 MARKER_VERSION = 1
 NEW_JOURNEY = "new_journey"
 CREATE_KEY_WINDOW_HOURS = 24
-
-_UNSET = object()
-
-
-# ---------------------------------------------------------------------------
-# Settings
-
-
-def v2_enabled() -> bool:
-    """True when ``MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED`` is on."""
-    return bool(getattr(settings, "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED", False))
 
 
 def _domain(organization) -> str:
@@ -108,8 +84,6 @@ def _base_marker(assigned_by, *, now=None) -> dict:
         "createKeySha256": None,
         "createdCompanyId": None,
         "githubReturn": None,
-        "publishAutomatically": None,
-        "setupApproval": None,
     }
 
 
@@ -148,50 +122,29 @@ def _save_marker(config, marker) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Who has it
-
-
-def is_new_journey(organization, config=None) -> bool:
-    """Whether this startup has the founder journey: every saved one does, while the switch is on."""
-    return v2_enabled() and bool(getattr(organization, "pk", None))
-
-
-# ---------------------------------------------------------------------------
 # Writers
 
 
-def update_marker(organization, *, github_return=_UNSET, publish_automatically=_UNSET,
-                  owner_click_required=_UNSET, setup_approval=_UNSET):
-    """Merge the allowlisted keys into a startup's marker, and return it.
+def update_marker(organization, *, github_return):
+    """Remember in a startup's marker how its founder came back from GitHub, and return the marker.
 
-    Only ``githubReturn``, ``publishAutomatically``, ``ownerClickRequired``
-    and ``setupApproval`` change; every other ``pillar_strategy`` key stays as
-    it is. A startup without a marker (or without a config row) gets one
-    first. While the switch is off only a startup that has a marker is
-    written to; for any other this does nothing and returns None.
+    Every other ``pillar_strategy`` key stays as it is. A startup without a
+    marker (or without a config row) gets one first.
     """
-    updates = {key: value for key, value in (
-        ("githubReturn", github_return), ("publishAutomatically", publish_automatically),
-        ("ownerClickRequired", owner_click_required), ("setupApproval", setup_approval),
-    ) if value is not _UNSET}
     if organization is None or not getattr(organization, "pk", None):
         return None
     with transaction.atomic():
         config = _locked_config(organization, create=False)
-        if not _valid(_raw_marker(config)) and not is_new_journey(organization):
-            return None
         config = config or _locked_config(organization, create=True)
         marker = _raw_marker(config)
         marker = deepcopy(marker) if _valid(marker) else {**(marker or {}), **_base_marker("first_use")}
-        marker.update(deepcopy(updates))
+        marker["githubReturn"] = deepcopy(github_return)
         _save_marker(config, marker)
         return deepcopy(marker)
 
 
 def mark_created(organization, *, company_id, create_key_sha256=None) -> None:
     """Remember the press that created this startup. A startup that already has a marker keeps its own."""
-    if not is_new_journey(organization):
-        return
     with transaction.atomic():
         config = _locked_config(organization, create=True)
         marker = _raw_marker(config)
@@ -235,20 +188,17 @@ def find_company_for_create_key(profile, key_sha256, *, within_hours=CREATE_KEY_
 
 
 def public_payload(user):
-    """The company bootstrap's ``founderJourney`` object, or None while the switch is off.
+    """The company bootstrap's ``founderJourney`` object.
 
-    The released apps still read ``cohort`` and ``optInAvailable`` from it.
+    Released apps still read ``cohort`` and ``optInAvailable`` from it.
     """
-    if not v2_enabled():
-        return None
     return {
         "version": 1,
         "contractVersion": 2,
         "cohort": NEW_JOURNEY,
         "optInAvailable": False,
         "staffView": bool(getattr(user, "is_staff", False)),
-        "copyReadyBeforeVerification": bool(
-            getattr(settings, "ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED", False)),
+        "copyReadyBeforeVerification": True,
     }
 
 
@@ -260,14 +210,12 @@ def _open_to(user):
 
 
 def account_payload(user):
-    """The founder profile's ``founderJourney`` object, or None while the switch is off.
+    """The founder profile's ``founderJourney`` object.
 
     ``companies`` lists every startup this account can open, a team member's
     too: a released app takes a startup that is missing from it for one with
     the older screens.
     """
-    if not v2_enabled():
-        return None
     companies = _open_to(user)
     return {
         "version": 1,
@@ -288,13 +236,8 @@ def organization_has_website(organization) -> bool:
 
 
 def has_connected_website(organization) -> bool:
-    """True when a connected (not paused, revoked or disconnected) website has a verified target, or is one that
-    ``website_adapter`` looks after and has ready."""
+    """True when ``website_adapter`` has a connected (not paused, revoked or disconnected) website of theirs ready."""
     from .website_models import WebsiteConnection
-    if organization is None or not getattr(organization, "pk", None):
-        return False
-    # Only a target of the connection's current generation counts: a reconnect
-    # bumps the generation and leaves the old generation's verified targets.
-    connected = WebsiteConnection.objects.filter(organization_id=organization.pk, state=WebsiteConnection.State.CONNECTED)
-    return connected.filter(Q(website_setup__method_version__gt=0) | Q(
-        website_setup=None, targets__generation=F("generation"), targets__verified_at__isnull=False)).exists()
+    return bool(getattr(organization, "pk", None)) and WebsiteConnection.objects.filter(
+        organization_id=organization.pk, state=WebsiteConnection.State.CONNECTED,
+        website_setup__method_version__gt=0).exists()
