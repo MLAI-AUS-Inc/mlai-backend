@@ -31,10 +31,15 @@ _COMPUTER = 1280                        # How wide the worker has a page open fo
 _ABOUT = {"article": "How an article looks", "articles": "Your articles page", "home": "Your home page"}
 
 YOURS = "This is your own website with this article on it. Visitors don't see any of it before you publish."
+GOING_LIVE = "This is your own website with this article on it. We are putting it online now."
+NOT_YET = "This is your own website with this article on it. It isn't online yet."
 LIVE = "This is your own website with this article on it. It is live."
+LIVE_THERE = "This article is live on your website. Open it there to see how it looks."
 BEFORE = "This is from before your last changes."
 BUILDING = "We are building your website with this article on it. That takes a few minutes, and you can leave this page."
 AGAIN = f"{BEFORE} We are building it again, which takes a few minutes."
+IN_LINE = "We are building other websites right now, and begin with yours in about {minutes} minutes. You can leave this page."
+NOTHING_YET = "There is no preview of this article as it is now."
 NOT_KEPT = "We built your website with this article, but couldn't keep the pages to show you. We try again after your next change."
 NOT_NOW = "We can't build your website with this article just now. Open the preview again in a few minutes."
 CONNECT = "Connect your website to see this article on it."
@@ -49,19 +54,26 @@ def of_article(article, *, user, company_id) -> Dict[str, Any]:
     found, now = website.tried(article), version(article)
     site = found.get("website") or {"state": "not_connected"}
     pages = links(found.get("pages") or (), site, user=user, company_id=company_id, article="Your article")
-    state, newest = found.get("state") or "", found.get("version") == now
-    if state == "working":
-        words = AGAIN if pages else BUILDING
-    elif state == "waiting":
+    state, newest = found.get("state") or "", bool(pages) and found.get("version") == now
+    publishing = bool(found.get("publishing"))  # Publish stands on the same screen, and says there what is in the way.
+    if state == "waiting" and not publishing:
         words = " ".join([BEFORE] * bool(pages and not newest) + [found["words"]])
+    elif newest:                                # Whatever is at work now, these pages are the article as it is.
+        words = LIVE if found.get("live") else YOURS if not publishing else NOT_YET if state == "waiting" else GOING_LIVE
+    elif state == "waiting":
+        words = BEFORE if pages else NOTHING_YET
+    elif state == "working" and found.get("minutes"):
+        words = " ".join([BEFORE] * bool(pages) + [IN_LINE.format(minutes=found["minutes"])])
+    elif state == "working":
+        words = AGAIN if pages else BUILDING
     elif pages:
-        words = BEFORE if not newest else LIVE if found.get("live") else YOURS
+        words = BEFORE
     elif state == "done":
-        words = LIVE if found.get("live") else NOT_KEPT
+        words = LIVE_THERE if found.get("live") else NOT_KEPT
     else:
         words = NOT_NOW if site["state"] == "ready" else _AT_WORK.get(site["state"]) or site.get("words") or CONNECT
     return {"state": {"working": "building", "waiting": "waiting"}.get(state, "ready" if pages else "none"), "words": words, "step": found.get("step") or "",
-            "newest": bool(pages) and newest, "builtAt": found.get("at") if pages else None, "link": found.get("live") or "", "pages": pages,
+            "newest": newest, "builtAt": found.get("at") if pages else None, "link": found.get("live") or "", "pages": pages,
             "pollAfterMs": _SOON if state == "working" else 0}
 
 

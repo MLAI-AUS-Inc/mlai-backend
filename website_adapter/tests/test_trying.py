@@ -48,7 +48,7 @@ class Trying(TestCase):
         job = self.start()
         self.assertEqual((job.kind, job.about, job.asked_by), ("check", ["article-1:v1"], self.user))
         self.assertEqual(self.start().pk, job.pk, "it is on its way")
-        nothing = {"words": "", "step": "", "version": "", "at": "", "address": "", "pages": [], "pictures": [], "remarks": [], "live": "",
+        nothing = {"words": "", "step": "", "minutes": 0, "publishing": False, "version": "", "at": "", "address": "", "pages": [], "pictures": [], "remarks": [], "live": "",
                    "website": {"state": "ready", "words": "", "home": "https://example.test", "articles_at": ""}}
         self.assertEqual(self.look(), {**nothing, "state": "working"})
         claimed = self.worker.claim()
@@ -66,6 +66,34 @@ class Trying(TestCase):
         self.worker.finish(self.worker.claim(), "needs_us", problem="our_machine")
         self.assertEqual((self.look("v2")["state"], self.look("v2")["version"]), ("waiting", "v1"))
         self.assertTrue(self.look("v2")["words"])
+
+    def test_somebody_who_waits_behind_other_websites_knows_for_how_long(self):
+        others = [website(founder(name)) for name in ("bo", "cy", "di")]
+        for number, other in enumerate(others):
+            start_check(other, package(article=f"article-{number + 2}"))
+        renew_look(website(founder("ed")))
+        self.start()
+        self.assertEqual(self.look()["minutes"], 0, "somebody may come any moment")
+        WebsiteJob.objects.update(updated_at=timezone.now() - timedelta(minutes=1))
+        self.assertEqual(self.look()["minutes"], 0, "nobody works yet, so nobody can tell")
+        first = self.worker.claim()
+        self.assertEqual((first["request"]["articles"][0]["article_id"], self.look()["minutes"]), ("article-2", 15), "two more, and seeing whether a design is new takes seconds")
+        self.worker.finish(first, "done")
+        self.worker.finish(self.worker.claim(), "done")
+        self.worker.claim()
+        self.assertEqual((self.look()["state"], self.look()["minutes"]), ("working", 5))
+        self.worker.finish(WebsiteJob.objects.filter(state="working").values("id").get(), "done")
+        for _ in range(2):
+            claimed = self.worker.claim()
+        self.assertEqual((claimed["request"]["articles"][0]["article_id"], self.look()["minutes"]), ("article-1", 0))
+
+    def test_a_press_on_publish_is_no_try(self):
+        self.start()
+        self.tried(self.worker.claim())
+        queue.ask(self.website, WebsiteJob.PUBLISH, about=["article-1:v1"], request={"articles": [package()]})
+        WebsiteJob.objects.update(updated_at=timezone.now() - timedelta(minutes=1))
+        now = self.look()
+        self.assertEqual((now["state"], now["publishing"], now["minutes"], now["version"], now["pages"]), ("working", True, 0, "v1", PAGES))
 
     def test_a_version_that_was_tried_before_pages_were_kept_is_tried_once_more(self):
         self.start()

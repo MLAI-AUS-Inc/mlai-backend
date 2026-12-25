@@ -228,11 +228,13 @@ in our private storage, for the people of that startup only (`built.py`). Nothin
 
 - Every article is built once when it is finished, also when places in it still need a look. After that when its founder
   stops typing or leaves (`prepare`), and when somebody opens the preview (`POST built`). A version that was built isn't
-  built again.
+  built again. A press on Publish keeps the pages that it puts online as well, also when a check before it had stopped.
 - The answer: `state` is `building`, `waiting` (something is in the way), `ready`, or `none`. `words` is one sentence to
   show, and `step` is what is happening. `pages` has one row for each page: `name` (`article`, `articles` or `home`), `text`,
   `place` (its path on the website), and the addresses `computer` and `phone`. `builtAt` says when, and `link` where the
   article is live.
+- `words` says about how many minutes a preview still waits behind other websites. After a press on Publish it says that the
+  article goes online, and `newest` stays true: the pages are the article as it is.
 - While a newer version is being built, `pages` holds the one from before, and `newest` is false. Ask again after
   `pollAfterMs`, and not at all when that is 0. An address stays the same for three hours, so a screen that asks again
   doesn't load the page again.

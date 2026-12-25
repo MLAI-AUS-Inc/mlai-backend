@@ -45,7 +45,8 @@ def start(connection, package: Mapping[str, Any], user=None) -> Optional[Website
 def seen(connection, article_id: str, version: str) -> Dict[str, Any]:
     """How far that is for an article. ``state`` is ``done`` once this version was tried or is live, ``working`` while a
     worker has it or it waits for one, ``step`` what is happening, and ``waiting`` when something is in the way, which
-    ``words`` say. Empty when nobody asked.
+    ``words`` say. Empty when nobody asked. ``minutes`` is about how long it still waits behind other websites, and
+    ``publishing`` says that a founder pressed Publish for this version, so it isn't only tried.
 
     The rest is what the newest try of this article showed, which ``version`` names: ``at`` what time, where the article will
     be, its page and the articles page as they were built, pictures of them, and what somebody who looked at them remarked.
@@ -59,7 +60,8 @@ def seen(connection, article_id: str, version: str) -> Dict[str, Any]:
     stopped = said(job.problem, host=website.host, link=job.link)["words"] if job and job.problem else ""
     found = row.checked if row else {}
     return {"state": "waiting" if stopped else "working" if job else "done" if now or live else "", "words": stopped,
-            "step": job.step if job and not stopped else "", "version": row.article_version if row else "", "at": str(found.get("at") or ""),
+            "step": job.step if job and not stopped else "", "minutes": queue.minutes_in_line(job) if job and not stopped else 0,
+            "publishing": bool(job) and job.kind == WebsiteJob.PUBLISH, "version": row.article_version if row else "", "at": str(found.get("at") or ""),
             "address": next(iter(row.made.get("addresses") or ()), "") if row else "", "pages": _pages(row) or [],
             "pictures": files.shown(found.get("pictures") or ()), "remarks": found.get("remarks") or [],
             "live": website.address(live) if live else "", "website": {**{name: website.standing[name] for name in ("state", "words")}, **place_of(website)}}

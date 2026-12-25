@@ -35,7 +35,8 @@ logger = logging.getLogger(__name__)
 LEASE = timedelta(minutes=3)
 PAUSES = tuple(timedelta(minutes=minutes) for minutes in (1, 5, 15, 60))        # After a turn that failed on our side.
 MOST_FAILURES = 5
-_EACH = 10              # Minutes to get one website ready. Most take 3 to 14.
+#: Minutes for one website, for who waits behind it. Most connects take 3 to 14, and most checks of an article 2 to 8.
+_EACH = {WebsiteJob.CONNECT: 10, WebsiteJob.CHECK: 5}
 ENDED = (WebsiteJob.DONE, WebsiteJob.CANCELLED)
 _WAITS_FOR_A_PERSON = (WebsiteJob.NEEDS_FOUNDER, WebsiteJob.NEEDS_US)
 #: A founder presses a button for these, and the same workers do them that look and check.
@@ -244,16 +245,18 @@ def money_is_spent() -> bool:
 
 def minutes_in_line(job: WebsiteJob) -> int:
     """In about how many minutes somebody begins with a job, while all workers do the same for others. 0 when it may be any moment."""
-    now = timezone.now()
-    if job.state != WebsiteJob.QUEUED or job.step or job.updated_at > now - timedelta(seconds=30):
+    now, each = timezone.now(), _EACH.get(job.kind)
+    if not each or job.state != WebsiteJob.QUEUED or job.step or job.updated_at > now - timedelta(seconds=30):
         return 0
     same = WebsiteJob.objects.filter(kind=job.kind)
     # Whoever ended a turn a moment ago is about to take the next one, so they count as well.
     just_ended = ~Q(state__in=(WebsiteJob.QUEUED, WebsiteJob.WORKING)) & Q(updated_at__gte=now - timedelta(minutes=1))
     at_work = same.filter(Q(state=WebsiteJob.WORKING, lease_until__gte=now) | just_ended).exclude(worker="")
     workers = at_work.values("worker").distinct().count()
-    first = same.filter(_due(now)).annotate(since=Coalesce("not_before", "created_at")).filter(since__lt=job.created_at).count()
-    return 5 * ceil((first + 1) * _EACH / workers / 5) if workers else 0
+    first = same.filter(_due(now)).annotate(since=Coalesce("not_before", "created_at")).filter(since__lt=job.created_at)
+    for name in BY_ITSELF:
+        first = first.exclude(about__contains=[name])           # Looking takes seconds.
+    return 5 * ceil((first.count() + 1) * each / workers / 5) if workers else 0
 
 
 def _due(moment) -> Q:
