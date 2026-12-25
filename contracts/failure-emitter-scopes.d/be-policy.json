@@ -9,8 +9,8 @@
       "adapter": "audited_v0_observation",
       "owner": "backend.website_reconciliation",
       "allowed_codes_ref": "contracts/failure-codes.json#/codes",
-      "source": "Saved run or goal causal code projected into a private recovery receipt or read-only report. Executor selection separately reads the authenticated organization registry view; unknown observations cannot authorize repository writes.",
-      "test": "content_factory.tests_p2_policy.PolicyTests.test_legacy_dry_run_never_changes_runs_or_calls_providers"
+      "source": "Saved run or goal causal code projected into a private recovery receipt. Executor selection separately reads the authenticated organization registry view; unknown observations cannot authorize repository writes.",
+      "test": "content_factory.tests_p2_policy.PolicyTests.test_an_observed_decision_changes_nothing_and_calls_nobody"
     },
     {
       "path": "content_factory/failure_policy_engine.py",
@@ -21,8 +21,8 @@
       "adapter": "audited_v0_observation",
       "owner": "backend.website_reconciliation",
       "allowed_codes_ref": "contracts/failure-codes.json#/codes",
-      "source": "Saved run or goal causal code projected into a private recovery receipt or read-only report. Executor selection separately reads the authenticated organization registry view; unknown observations cannot authorize repository writes.",
-      "test": "content_factory.tests_p2_policy.PolicyTests.test_legacy_dry_run_never_changes_runs_or_calls_providers"
+      "source": "Saved run or goal causal code projected into a private recovery receipt. Executor selection separately reads the authenticated organization registry view; unknown observations cannot authorize repository writes.",
+      "test": "content_factory.tests_p2_policy.PolicyTests.test_an_observed_decision_changes_nothing_and_calls_nobody"
     },
     {
       "path": "content_factory/failure_policy_engine.py",
@@ -33,8 +33,8 @@
       "adapter": "audited_v0_observation",
       "owner": "backend.website_reconciliation",
       "allowed_codes_ref": "contracts/failure-codes.json#/codes",
-      "source": "Saved run or goal causal code projected into a private recovery receipt or read-only report. Executor selection separately reads the authenticated organization registry view; unknown observations cannot authorize repository writes.",
-      "test": "content_factory.tests_p2_policy.PolicyTests.test_legacy_dry_run_never_changes_runs_or_calls_providers"
+      "source": "Saved run or goal causal code projected into a private recovery receipt. Executor selection separately reads the authenticated organization registry view; unknown observations cannot authorize repository writes.",
+      "test": "content_factory.tests_p2_policy.PolicyTests.test_an_observed_decision_changes_nothing_and_calls_nobody"
     },
     {
       "path": "content_factory/failure_policy_engine.py",
@@ -45,20 +45,8 @@
       "adapter": "audited_v0_observation",
       "owner": "backend.website_reconciliation",
       "allowed_codes_ref": "contracts/failure-codes.json#/codes",
-      "source": "Saved run or goal causal code projected into a private recovery receipt or read-only report. Executor selection separately reads the authenticated organization registry view; unknown observations cannot authorize repository writes.",
-      "test": "content_factory.tests_p2_policy.PolicyTests.test_legacy_dry_run_never_changes_runs_or_calls_providers"
-    },
-    {
-      "path": "content_factory/failure_policy_engine.py",
-      "function": "dry_run_report",
-      "field": "code",
-      "expression": "_code(mapping(run.result))",
-      "site_sha256": "213315de058ba3bd69174a2b6ec6b78619038bb96806949aba7deaa77fcdfde3",
-      "adapter": "audited_v0_observation",
-      "owner": "backend.website_reconciliation",
-      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
-      "source": "Saved run or goal causal code projected into a private recovery receipt or read-only report. Executor selection separately reads the authenticated organization registry view; unknown observations cannot authorize repository writes.",
-      "test": "content_factory.tests_p2_policy.PolicyTests.test_legacy_dry_run_never_changes_runs_or_calls_providers"
+      "source": "Saved run or goal causal code projected into a private recovery receipt. Executor selection separately reads the authenticated organization registry view; unknown observations cannot authorize repository writes.",
+      "test": "content_factory.tests_p2_policy.PolicyTests.test_an_observed_decision_changes_nothing_and_calls_nobody"
     }
   ],
   "nonfailure_sites": []

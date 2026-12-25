@@ -1,7 +1,7 @@
 """Actual dispatch/runner composition for optional website-check review boundaries.
 
 Only HTTP is mocked. Admission, local BLOCKED receipts, exact-key replay,
-current nonce/cohort checks and the scheduler's status contract remain real.
+current nonce checks and the scheduler's status contract remain real.
 """
 from contextlib import ExitStack
 from copy import deepcopy
@@ -23,7 +23,6 @@ from roo.models import ScheduledDiscoveryHeartbeat
 from workflow_runs.models import ContentFactoryRun
 from . import founder_website_checks as checks, vibe_marketing_views as views
 from .models import OrganizationContentConfig
-from .p2_foundation import p2_applies
 from .self_heal_testing import ALL_FLAGS_ON, make_p2_org
 
 FLAGS = {**ALL_FLAGS_ON, 'MY_STARTUP_WEBSITE_CHECKS_BACKGROUND_ENABLED': True,
@@ -124,18 +123,16 @@ class WebsiteCheckBoundaryTests(TransactionTestCase):
         self.assertEqual(self.receipt()['nonce'], 'new-worker-owns-this-claim')
         self.assertEqual(ContentFactoryRun.objects.filter(organization=self.org, workflow='website_baseline').count(), 0)
 
-    def test_per_organization_kill_overrides_legacy_opt_in_at_claim_and_dispatch(self):
-        with override_settings(ARTICLES_SELF_HEAL_LEGACY_ORGANIZATIONS=str(self.org.pk)):
-            with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS=str(self.org.pk)):
-                self.assertTrue(p2_applies(self.org), 'The explicit opt-in remains P2; the kill must be checked separately')
-                self.assertEqual(checks._claim(self.config.pk, self.now), ('skipped', None))
-            state, claim = checks._claim(self.config.pk, self.now)
-            self.assertEqual(state, 'claimed')
-            with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS=self.org.domain), \
-                    patch.object(views.http_client, 'post') as post, patch.object(views.http_client, 'get') as get:
-                self.assertEqual(checks._dispatch(claim, self.now), 'skipped')
-                post.assert_not_called(); get.assert_not_called()
-            self.assertEqual(self.receipt()['state'], 'cancelled')
+    def test_the_founder_journey_switch_stops_it_at_claim_and_dispatch(self):
+        off = override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False)
+        with off:
+            self.assertEqual(checks._claim(self.config.pk, self.now), ('skipped', None))
+        state, claim = checks._claim(self.config.pk, self.now)
+        self.assertEqual(state, 'claimed')
+        with off, patch.object(views.http_client, 'post') as post, patch.object(views.http_client, 'get') as get:
+            self.assertEqual(checks._dispatch(claim, self.now), 'skipped')
+            post.assert_not_called(); get.assert_not_called()
+        self.assertEqual(self.receipt()['state'], 'cancelled')
 
     @override_settings(MY_STARTUP_WEBSITE_CHECKS_BACKGROUND_ENABLED=False)
     def test_registered_command_runner_is_healthy_and_skipped_when_off(self):

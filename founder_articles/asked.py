@@ -44,9 +44,13 @@ def picture_cost(organization) -> Optional[int]:
     return image_regeneration_cost(organization.domain)
 
 
+def _points(cost: int) -> str:
+    return f"{cost} point{'' if cost == 1 else 's'}"
+
+
 def picture_price(organization) -> str:
     cost = picture_cost(organization)
-    return f"Making one uses {cost} Roo Point{'' if cost == 1 else 's'}. Your own costs nothing." if cost else ""
+    return f"Making one uses {_points(cost)}. Your own costs nothing." if cost else ""
 
 
 def _charge(article: Article, *, user, job: str, cost: int) -> None:
@@ -58,7 +62,7 @@ def _charge(article: Article, *, user, job: str, cost: int) -> None:
                             created_by_slack_id="", idempotency_key=f"founder-article:{job}:charge",
                             reference_type="CONTENT_FACTORY_IMAGE", reference_id=job)
     except InsufficientBalanceError as exc:
-        raise NotPossible(f"A new picture uses {cost} Roo Points, and you have fewer than that.", 402) from exc
+        raise NotPossible(f"A new picture uses {_points(cost)}, and you have fewer than that.", 402) from exc
 
 
 def _give_back(about: Mapping) -> None:

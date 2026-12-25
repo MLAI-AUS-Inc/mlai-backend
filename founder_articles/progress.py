@@ -21,8 +21,6 @@ _STOPPED = ("failed", "blocked", "cancelled", "denied")
 _EXTRAS = ("plan_resource_asset", "generate_resource_pdf", "generate_content_images")
 # What a founder reads in place of the line that an article stands at. Our search service being out says nothing about a topic.
 _HELD_UP = {"DATAFORSEO_UNAVAILABLE": "Waiting for our search service. We keep trying by ourselves"}
-_ENDED = {"DATAFORSEO_UNAVAILABLE": "Our search service didn't answer, so there was nothing to write from",
-          "INSUFFICIENT_SOURCE_SUPPORT": "There were too few good sources about this topic"}
 _SEARCHING = ("reading", "facts")
 
 
@@ -31,7 +29,7 @@ def lines(run) -> List[Dict[str, Any]]:
     steps, stopped = dict(run.steps.values_list("step_key", "status")), run.status in _STOPPED
     at = -1 if run.status in _WAITING else len(LINES) if run.status == "completed" else _stopped_at(steps) if stopped else _at(steps)
     now, later = (("failed", "Stopped here"), ("pending", None)) if stopped else (("running", "Now"), ("pending", "Up next"))
-    why = _why(run, _ENDED) if stopped else getattr(run, "held_up", "")
+    why = "" if stopped else getattr(run, "held_up", "")
     shown = []
     for index, (name, words, _) in enumerate(LINES):
         status, standing = ("completed", "Done") if index < at else now if index == at else later
@@ -42,11 +40,7 @@ def lines(run) -> List[Dict[str, Any]]:
 
 def held_up(run) -> str:
     """Why an article stands still that is tried again, when that isn't its own fault. Empty for all others."""
-    return _why(run, _HELD_UP)
-
-
-def _why(run, words: Mapping[str, str]) -> str:
-    return words.get(str((run.result or {}).get("error_code") or ""), "") if run.status in ("failed", "blocked") else ""
+    return _HELD_UP.get(str((run.result or {}).get("error_code") or ""), "") if run.status in ("failed", "blocked") else ""
 
 
 def doing(run) -> str:

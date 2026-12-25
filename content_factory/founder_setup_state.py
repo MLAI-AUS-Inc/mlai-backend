@@ -1,4 +1,4 @@
-"""E6: the server-owned setup state, the same for every cohort (decision D15).
+"""E6: the server-owned setup state, the same for every startup (decision D15).
 
 The founder journey answers with ``setup`` when the client asks for it
 (``?setup=1``): the four guided steps in the approved order (GitHub, target
@@ -12,8 +12,7 @@ clients stop deriving the step and only render it.
 
 Every state is one of three: the founder's turn (one named ask), working on it
 (nothing for the founder to do), or we're fixing it (ours to fix, staff are
-told by the existing alert paths). Legacy organisations get the same state:
-there is no second journey.
+told by the existing alert paths).
 
 This is a read projection. Nothing here writes, spends, starts a run or
 widens any authority; every command it points to rechecks its own guards.
@@ -220,7 +219,7 @@ def setup_facts(organization, *, company=None, config=None, user=None, marker=No
 
 def setup_state(organization, *, company=None, config=None, user=None, marker=None, connection=None,
                 setup_run=None, read_runs=True) -> dict:
-    """The ``setup`` body for ``organization`` (any cohort).
+    """The ``setup`` body for ``organization``.
 
     With ``read_runs`` the latest connection and setup run are read here;
     the journey passes the ones it already read.

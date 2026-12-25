@@ -1,4 +1,4 @@
-"""P1.14: a new-journey setup merges only after the owner's click; legacy merge policy is unchanged."""
+"""P1.14: a setup merges only after the owner's click."""
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -9,7 +9,7 @@ from django.utils import timezone
 from workflow_runs.models import ContentFactoryRun
 from . import founder_journey_cohort as cohort
 from . import website_prepare
-from .founder_journey_testing import ALL_P1_FLAGS_ON, make_named_legacy_org, make_new_journey_org
+from .founder_journey_testing import ALL_P1_FLAGS_ON, make_new_journey_org
 from .tests_setup_merge import PR, PR_URL, SetupMergeBase, _open_pull
 from .website_connections import contract_for
 from .website_models import WebsiteConnection, WebsiteConnectionTarget
@@ -17,7 +17,6 @@ from .website_setup_owner_approval import may_merge_setup, on_owner_setup_approv
 from content_factory import vibe_marketing_views as views
 
 BASE, HEAD = "a" * 40, "b" * 40
-LEGACY = ("talathrive", "vyavos", "pawshare", "la_vie", "mlai")
 V2_OFF = {**ALL_P1_FLAGS_ON, "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED": False}
 
 
@@ -75,32 +74,17 @@ class OwnerApprovalHooksTests(TestCase):
         on_owner_setup_approve(organization=built.organization, user=built.owner, run=SimpleNamespace(run_id="s"), data={})
         self.assertEqual(cohort.read_marker(built.organization)["publishAutomatically"]["origin"], "opt_in_existing_publisher")
 
-    def test_g10_the_owner_click_survives_v2_off_and_the_disabled_list(self):
+    def test_g10_the_owner_click_survives_v2_off(self):
         with override_settings(**ALL_P1_FLAGS_ON):
             built = make_new_journey_org()
             _connect(built)
             with patch("content_factory.website_goal.enrolled", return_value=False):
                 website_prepare.start_prepare(built.config, company_id=built.company.pk, user=built.owner)
             self.assertIs(cohort.read_marker(built.organization)["ownerClickRequired"], True)
-        run = SimpleNamespace(run_id="setup-1")
-        for label, flags in (("v2 off", V2_OFF), ("disabled", {**ALL_P1_FLAGS_ON,
-                "MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS": built.organization.domain})):
-            with self.subTest(label), override_settings(**flags):
-                self.assertFalse(cohort.is_new_journey(built.organization))
-                self.assertTrue(requires_owner_click(built.organization))
-                self.assertIs(may_merge_setup(organization=built.organization, run=run), False)
-
-    def test_legacy_orgs_never_need_the_click_and_the_hooks_return_none(self):
-        for name in LEGACY:
-            with self.subTest(org=name), override_settings(**ALL_P1_FLAGS_ON):
-                built = make_named_legacy_org(name)
-                before = cohort.read_marker(built.organization)
-                run = SimpleNamespace(run_id=f"{name}-setup")
-                require_owner_click(built.organization)
-                self.assertFalse(requires_owner_click(built.organization))
-                self.assertIsNone(on_owner_setup_approve(organization=built.organization, user=built.owner, run=run, data={"merge": "manual"}))
-                self.assertIsNone(may_merge_setup(organization=built.organization, run=run))
-                self.assertEqual(cohort.read_marker(built.organization), before)
+        with override_settings(**V2_OFF):
+            self.assertFalse(cohort.is_new_journey(built.organization))
+            self.assertTrue(requires_owner_click(built.organization))
+            self.assertIs(may_merge_setup(organization=built.organization, run=SimpleNamespace(run_id="setup-1")), False)
 
 
 class PrepareOwnerClickTests(TestCase):
@@ -194,27 +178,12 @@ class PrepareOwnerClickTests(TestCase):
             _connect(built)
             require_owner_click(built.organization)
             run = _setup_run(built)
-        for label, flags in (("v2 off", V2_OFF), ("disabled", {**ALL_P1_FLAGS_ON,
-                "MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS": str(built.organization.pk)})):
-            with self.subTest(label), override_settings(**flags):
-                outcome, merge = self.merge(built, run)
-                merge.assert_not_called()
-                self.assertEqual(outcome["status"], "needs_user")
-                _, post = self.approve(built, _setup_run(built, run_id=f"setup-{label.replace(' ', '-')}", pr=False))
-                post.assert_not_called()
-
-    def test_legacy_merge_policy_is_unchanged_with_every_flag_on(self):
-        for name in LEGACY:
-            with self.subTest(org=name), override_settings(**ALL_P1_FLAGS_ON):
-                built = make_named_legacy_org(name)
-                run = _setup_run(built, run_id=f"{name}-setup")
-                outcome, merge = self.merge(built, run)
-                self.assertEqual(outcome, {"status": "pending"})
-                merge.assert_called_once()
-                self.assertIs(merge.call_args.kwargs["automatic"], True)
-                outcome, post = self.approve(built, _setup_run(built, run_id=f"{name}-preview", pr=False))
-                self.assertEqual(outcome, {"status": "pending"})
-                post.assert_called_once()
+        with override_settings(**V2_OFF):
+            outcome, merge = self.merge(built, run)
+            merge.assert_not_called()
+            self.assertEqual(outcome["status"], "needs_user")
+            _, post = self.approve(built, _setup_run(built, run_id="setup-v2-off", pr=False))
+            post.assert_not_called()
 
 
 @override_settings(**ALL_P1_FLAGS_ON)

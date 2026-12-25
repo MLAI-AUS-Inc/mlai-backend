@@ -87,17 +87,14 @@ class SourceRepinTests(TransactionTestCase):
             self.apply()
         self.assertFalse(self.provider_calls)
 
-    @override_settings(ARTICLES_SOURCE_FOLLOW_ENABLED=False)
-    def test_legacy_never_calls_provider(self):
-        legacy = make_named_legacy_org('la_vie').organization
-        ContentFactoryRun.objects.filter(pk=self.run.pk).update(organization=legacy)
+    @override_settings(ARTICLES_SOURCE_FOLLOW_ENABLED=False, MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False)
+    def test_without_the_founder_journey_it_never_calls_the_provider(self):
         with self.assertRaises(WebsiteAuthorityError):
             self.apply()
         self.assertFalse(self.provider_calls)
 
     @override_settings(ARTICLES_SOURCE_REPIN_ENABLED=False, ARTICLES_SOURCE_FOLLOW_ENABLED=True)
-    def test_follow_switch_repins_a_legacy_run_without_the_p2_flag(self):
-        # The stuck founders are legacy-cohort: the follow switch alone must reach them.
+    def test_the_follow_switch_alone_reaches_a_startup_from_before(self):
         legacy = make_named_legacy_org('la_vie').organization
         ContentFactoryRun.objects.filter(pk=self.run.pk).update(organization=legacy, workflow='direct_generate')
         self.connection.organization = legacy

@@ -364,7 +364,7 @@ class FirstArticleProviderChainTests(OneClickBillingFixture,TransactionTestCase)
         self.assert_canonical_generation_replay(expected_stamp={"version":1,"cohort":"legacy","failure_policy":"pre_p2"})
 
     def test_p2_stamp_and_requester_merge_ownership_are_frozen_before_the_first_reservation(self):
-        with override_settings(ARTICLES_SELF_HEAL_LEGACY_ORGANIZATIONS=str(self.org.pk),
+        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True,
                 ARTICLES_FAILURE_POLICY_V2_ENABLED=True,ARTICLES_MERGE_WORKER_ENABLED=True):
             self.assert_canonical_generation_replay(expected_stamp={"version":1,"cohort":"p2","failure_policy":"v2"},
                 expected_merge_policy="backend_worker")

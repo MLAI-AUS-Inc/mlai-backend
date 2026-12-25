@@ -306,6 +306,51 @@ class ReconciliationSweepTests(TestCase):
         mock_get.assert_not_called()
         self.assertEqual(summary["checked"], 0)
 
+    def test_a_start_that_was_turned_down_is_known_after_a_minute(self):
+        run = _make_run("turned-down", workflow="article_generation", status=ContentFactoryRunStatus.QUEUED, age_minutes=2)
+        ContentFactoryRun.objects.filter(pk=run.pk).update(current_step="queued")
+        remote = {"run_id": "turned-down", "workflow": "article_generation", "status": "failed",
+                  "current_step": "dispatch_rejected", "error": "Dispatch rejected by backend: website_connection_required",
+                  "result": {"status": "failed", "error_code": "dispatch_rejected"}}
+        with patch("content_factory.reconciliation.requests.get", return_value=_FakeResponse(200, remote)):
+            summary = run_content_factory_reconciliation_sweep()
+        self.assertEqual(summary["adopted"], 1)
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.current_step), (ContentFactoryRunStatus.FAILED, "dispatch_rejected"))
+
+    def test_a_start_that_waits_for_its_turn_is_left_alone_until_it_is_stale(self):
+        for number, answer in enumerate((
+            _FakeResponse(200, {"run_id": "waits", "workflow": "article_generation", "status": "queued"}),
+            _FakeResponse(200), _FakeResponse(404, {"detail": "Run not found"}), _FakeResponse(503),
+        )):
+            with self.subTest(number=number):
+                run = _make_run(f"waits-{number}", workflow="article_generation", status=ContentFactoryRunStatus.QUEUED, age_minutes=2)
+                ContentFactoryRun.objects.filter(pk=run.pk).update(current_step="queued")
+                with patch("content_factory.reconciliation.requests.get", return_value=answer) as asked, \
+                        patch("content_factory.reconciliation.requests.post") as told:
+                    summary = run_content_factory_reconciliation_sweep()
+                    again = run_content_factory_reconciliation_sweep()
+                asked.assert_called_once()
+                told.assert_not_called()
+                self.assertEqual((summary["remote_active"], summary["errors"], again["checked"]), (1, 0, 0))
+                run.refresh_from_db()
+                self.assertEqual(run.status, ContentFactoryRunStatus.QUEUED)
+
+    def test_only_a_start_without_any_report_is_asked_about_early(self):
+        began = _make_run("began", workflow="article_generation", status=ContentFactoryRunStatus.QUEUED, age_minutes=5)
+        ContentFactoryRun.objects.filter(pk=began.pk).update(current_step="fetch_org_config")
+        new = _make_run("new", workflow="article_generation", status=ContentFactoryRunStatus.QUEUED, age_minutes=0)
+        ContentFactoryRun.objects.filter(pk=new.pk).update(current_step="queued")
+        unanswered = _make_run("order-key", workflow="article_generation", status=ContentFactoryRunStatus.QUEUED, age_minutes=5)
+        ContentFactoryRun.objects.filter(pk=unanswered.pk).update(
+            current_step="queued", run_request={**unanswered.run_request, "client_request_id": "order-key"})
+        placeholder = _make_run("vibe-marketing-direct_generate-new", status=ContentFactoryRunStatus.QUEUED, age_minutes=5)
+        ContentFactoryRun.objects.filter(pk=placeholder.pk).update(current_step="queued")
+        with patch("content_factory.reconciliation.requests.get") as asked:
+            summary = run_content_factory_reconciliation_sweep()
+        asked.assert_not_called()
+        self.assertEqual((summary["checked"], summary["failed_placeholder"]), (0, 0))
+
     def test_terminal_runs_are_not_probed(self):
         _make_run("real-run-done", status=ContentFactoryRunStatus.COMPLETED)
 

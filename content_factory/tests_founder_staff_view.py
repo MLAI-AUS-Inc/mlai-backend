@@ -1,9 +1,8 @@
-"""P1.11 (IF-P1-18): USD amounts, SHAs and operation ids are staff-only on the new journey.
+"""P1.11 (IF-P1-18): USD amounts, SHAs and operation ids are staff-only on the founder journey.
 
-For a non-staff founder of a new-journey organisation, the website cost usage
-read (direct and through the My startup facade) keeps counts, coverage and
-points and drops USD, SHAs and operation UUIDs. Staff and the legacy cohort
-see today's payload, with every P1 flag on.
+For a founder, the website cost usage read (direct and through the My startup
+facade) keeps counts, coverage and points and drops USD, SHAs and operation
+UUIDs. Staff see the full payload.
 """
 from copy import deepcopy
 from unittest.mock import patch
@@ -69,23 +68,20 @@ class FounderCostUsageTests(TestCase):
         self.assertEqual(founder_cost_usage(deepcopy(USAGE)), FOUNDER_USAGE)
 
     @override_settings(**ALL_P1_FLAGS_ON)
-    def test_a_new_journey_founder_sees_no_usd_sha_or_operation_id(self):
-        usage = self.read_usage(make_new_journey_org())
-        self.assertEqual(usage, FOUNDER_USAGE)
-        text = str(usage)
-        for hidden in (GOAL_ID, SHA, "usd", "Usd"):
-            self.assertNotIn(hidden, text)
+    def test_a_founder_sees_no_usd_sha_or_operation_id(self):
+        for built in (make_new_journey_org(), *(make_named_legacy_org(name) for name in NAMED_LEGACY_ORGS)):
+            with self.subTest(domain=built.organization.domain):
+                usage = self.read_usage(built)
+                self.assertEqual(usage, FOUNDER_USAGE)
+                text = str(usage)
+                for hidden in (GOAL_ID, SHA, "usd", "Usd"):
+                    self.assertNotIn(hidden, text)
 
     @override_settings(**ALL_P1_FLAGS_ON)
     def test_staff_see_the_full_payload(self):
         self.assertEqual(self.read_usage(make_new_journey_org(), staff=True), USAGE)
 
-    def test_legacy_orgs_and_v2_off_see_todays_payload(self):
-        new = make_new_journey_org()
-        with override_settings(**WITHOUT_V2):
-            self.assertEqual(self.read_usage(new), USAGE)
-        for name in NAMED_LEGACY_ORGS:
-            built = make_named_legacy_org(name, marker=name != "mlai")
-            for flags in (ALL_P1_FLAGS_ON, WITHOUT_V2):
-                with self.subTest(name=name, v2=flags["MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED"]), override_settings(**flags):
-                    self.assertEqual(self.read_usage(built), USAGE)
+    def test_with_v2_off_everybody_sees_the_full_payload(self):
+        for built in (make_new_journey_org(), make_named_legacy_org("talathrive")):
+            with self.subTest(domain=built.organization.domain), override_settings(**WITHOUT_V2):
+                self.assertEqual(self.read_usage(built), USAGE)

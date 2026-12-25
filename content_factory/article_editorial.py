@@ -1,5 +1,6 @@
 """Article attribution from persisted writing decisions; never today's catalogue."""
 from copy import deepcopy
+from itertools import chain, count
 from .editorial_contract import ArticleEditorialAdmission, ArticleEditorialBrief
 
 
@@ -72,10 +73,24 @@ def _is_descendant(run, ancestor_id, organization):
     return False
 
 
+def _own_address(rows, run, wanted, analytics_id):
+    """The address that a saved article has in this table, where no two articles of a startup have the same.
+
+    The writer gives two articles the same one now and then. The later one takes the next that is free, as it does on
+    the website.
+    """
+    own = rows.filter(source_run_id=run.run_id).first() or (rows.filter(analytics_id=analytics_id).first() if analytics_id else None)
+    if own is not None:
+        return own.slug
+    taken = set(rows.filter(slug__startswith=wanted[:250]).values_list("slug", flat=True))
+    return next(name for name in chain([wanted], (f"{wanted[:250]}-{number}" for number in count(2))) if name not in taken)
+
+
 def upsert_written_article(*, organization, slug, defaults, source_run_id=None,
                            analytics_id=None, incoming_admission=None):
     """Serialize both completion paths by organization and preserve writing lineage."""
     from django.db import IntegrityError, transaction
+    from founder_articles import MARK
     from organizations.models import Organization
     from workflow_runs.models import ContentFactoryRun
     from .models import WrittenArticle
@@ -115,6 +130,8 @@ def upsert_written_article(*, organization, slug, defaults, source_run_id=None,
         elif incoming_admission is not None:
             raise ArticleEditorialConflict("Editorial evidence requires its writing run")
         snapshot = snapshot_from_run(run, organization, incoming_admission) if run else None
+        if run and saved_request.get(MARK) is True:
+            slug = _own_address(WrittenArticle.objects.filter(organization=organization), run, slug, analytics_id)
         article = WrittenArticle.objects.select_for_update().filter(organization=organization, analytics_id=analytics_id).first() if analytics_id else None
         by_slug = WrittenArticle.objects.select_for_update().filter(organization=organization, slug=slug).first()
         if article and by_slug and article.pk != by_slug.pk:

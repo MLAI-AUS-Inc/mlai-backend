@@ -123,8 +123,8 @@ def github_settings_return(value, company_id):
         from integrations.services.github_callback_reasons import inventory_return
         return inventory_return(value, company_id)
     if parsed.path == "/my-startup/website":
-        # P1.14: the new-journey website page (accepted only while the
-        # GitHub callback redirects are on; see github_callback_reasons).
+        # P1.14: the website page (accepted only while the GitHub callback
+        # redirects are on; see github_callback_reasons).
         from integrations.services.github_callback_reasons import website_settings_return
         return website_settings_return(value, company_id)
     if parsed.path != "/my-startup/connections/github" or query.get("company_id") != [str(company_id)]:
@@ -143,7 +143,7 @@ def github_settings_return(value, company_id):
 
 
 def _new_journey_organization(company):
-    """The company's existing organisation when it is in the new journey, else None."""
+    """The company's organisation when it has one and the new My startup is on, else None."""
     if getattr(company, "organization_id", None) is None:
         return None
     from integrations.services.github_callback_reasons import is_new_journey_organization
@@ -152,7 +152,7 @@ def _new_journey_organization(company):
 
 
 def _new_journey_github_refusal(company):
-    """IF-P1-08: a new-journey startup without a website cannot start a GitHub connection."""
+    """IF-P1-08: a startup without a website cannot start a GitHub connection."""
     organization = _new_journey_organization(company)
     if organization is None:
         return None
@@ -182,9 +182,8 @@ def _peek_github_ticket(ticket):
 def _bad_ticket_is_signed(ticket):
     """Whether a bad GitHub ticket is one we signed (expired, replayed or for an ended session).
 
-    Such a ticket goes to the fixed route for every cohort, so Chat can
-    restart the connection in one click. A tampered ticket keeps today's 400.
-    Nothing in it is used.
+    Such a ticket goes to the fixed route, so Chat can restart the connection
+    in one click. A tampered ticket keeps today's 400. Nothing in it is used.
     """
     try:
         payload = signing.loads(ticket, salt=SALT)
@@ -197,10 +196,10 @@ def _bad_ticket_is_new_journey(ticket):
     """Whether a bad GitHub ticket goes to the fixed route rather than today's 400.
 
     Only a ticket whose signature still checks out (expired, replayed, or for
-    a revoked Chat session) and whose company's organisation is new-journey.
-    Its age is deliberately not checked: it is read only to find the cohort,
-    and the fixed route carries nothing from it. A tampered or unsigned
-    ticket, and every legacy one, keeps today's 400.
+    a revoked Chat session) and whose company has an organisation, while the
+    new My startup is on. Its age is deliberately not checked, and the fixed
+    route carries nothing from it. A tampered or unsigned ticket keeps
+    today's 400.
     """
     try:
         payload = signing.loads(ticket, salt=SALT)
@@ -222,7 +221,7 @@ def _on_new_website_path(company):
 
 
 def _new_journey_return(payload, company):
-    """The new-journey return: the website page on the web, today's native link on the desktop."""
+    """The return of a Chat flow: the website page on the web, today's native link on the desktop."""
     from integrations.services.github_callback_reasons import chat_return_url
     return chat_return_url(company_id=company.pk, return_to=payload.get("return_to"),
                            editor_return=github_settings_return(payload.get("github_settings_return"), company.pk))
@@ -411,7 +410,7 @@ def connect_browser(request):
         refuse_no_website = _new_journey_organization(company) is not None and not organization_has_website(company.organization)
         organization = None if refuse_no_website else ensure_company_organization(company)
         if organization is None:
-            # IF-P1-08: a new-journey startup without a website mints no GitHub state.
+            # IF-P1-08: a startup without a website mints no GitHub state.
             if refuse_no_website and new_journey_org is not None:
                 return _new_journey_redirect(reasons.NO_WEBSITE, payload, company, new_journey_org)
             return HttpResponseBadRequest("Add your startup website in Startup details first.")

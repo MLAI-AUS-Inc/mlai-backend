@@ -10,11 +10,9 @@ need contents and pull requests only. The App's own permissions never change.
 
 Everything here applies only while ``ARTICLES_LIVE_URL_VERIFICATION_ENABLED``
 is on. With ``ARTICLES_NO_WORKFLOW_ALL_COHORTS_ENABLED`` (a kill switch, on by
-default) it applies to every organisation, legacy ones included (plan step 7),
-so a new setup never writes a workflow into a founder's repository. With that
-switch off only new-journey organisations (``founder_journey_cohort``) are
-selected and legacy ones keep exact-commit CI proof. Workflow files already in
-a legacy repository are left alone and stay writable (:func:`new_journey_selected`).
+default) it applies to every organisation (plan step 7), so a new setup never
+writes a workflow into a founder's repository. With that switch off only
+new-journey organisations (``founder_journey_cohort``) are selected.
 """
 from __future__ import annotations
 

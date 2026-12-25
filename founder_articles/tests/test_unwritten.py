@@ -103,7 +103,7 @@ class UnwrittenTests(_OnNewPath):
         self.given_up(run)
         self.assertEqual([self.closes(), self.closes(), self.balance(), self.topic()], [1, 0, 12, KeywordStatus.PENDING])
         for journey in (self.home(), self.home(run)):
-            self.assertEqual(journey, ("done", "We couldn't write this one", "Refunded 12 points.", "Try another topic"))
+            self.assertEqual(journey, ("done", "We couldn't write this one", "Something went wrong on our side. Refunded 12 points.", "Try again"))
         self.assertEqual(self.page(run), ("failed", "stopped", REFUNDED, False, False))
         run.refresh_from_db()
         self.assertEqual(decide(run).action, "none")
@@ -113,12 +113,32 @@ class UnwrittenTests(_OnNewPath):
     def test_a_free_article_is_free_again(self):
         run = self.stopped(free=True, self_heal_v1=GIVEN_UP)
         self.assertEqual(self.closes(), 1)
-        self.assertEqual(self.home(), ("done", "We couldn't write this one", "Your free article is still waiting for you.", "Write my first article · free"))
+        self.assertEqual(self.home(), ("done", "We couldn't write this one", "Something went wrong on our side. Your free article is still waiting for you.",
+                                       "Write my first article · free"))
         self.assertEqual(self.page(run)[1:3], ("stopped", {"state": "no_charge", "points": None}))
         self.assertIs(evidence.refund_owns_charge(ContentFactoryRun.objects.get(pk=run.pk)), True)
         self.stopped(free=True, keyword="hedges", self_heal_v1=GIVEN_UP)        # The next one costs nothing either, and is the last.
         self.assertEqual(self.closes(), 1)
-        self.assertEqual(self.home(), ("done", "We couldn't write this one", "No charge.", "Try another topic"))
+        self.assertEqual(self.home(), ("done", "We couldn't write this one", "Something went wrong on our side. No charge.", "Try again"))
+
+    def test_a_founder_reads_why_and_needs_another_topic_only_when_it_was_the_topics_fault(self):
+        for code, why, way_on in (
+            ("INSUFFICIENT_SOURCE_SUPPORT", "There were too few good sources about this topic.", "Try another topic"),
+            ("DATAFORSEO_UNAVAILABLE", "Our search service didn't answer, so there was nothing to write from.", "Try again"),
+            ("dispatch_rejected", "Something went wrong on our side.", "Try again"),
+            ("", "Something went wrong on our side.", "Try again"),
+        ):
+            with self.subTest(code=code):
+                run = self.stopped(error_code=code, self_heal_v1=GIVEN_UP)
+                self.assertEqual(self.closes(), 1)
+                body = f"{why} Refunded 12 points."
+                for journey in (self.home(), self.home(run)):
+                    self.assertEqual(journey, ("done", "We couldn't write this one", body, way_on))
+                # The page of the run in the phone app draws its own last word from these.
+                self.assertEqual(self.get(f"vibe-marketing/runs/{run.run_id}").data["lastWord"],
+                                 {"headline": "We couldn't write this one", "body": body, "button": way_on})
+                self.assertEqual(founder_transitions._copy("article_stopped", {"run": ContentFactoryRun.objects.get(pk=run.pk)}, self.organization)[1],
+                                 f"We couldn't write {unwritten.name_of(run)}. {body}")
 
     def test_a_run_that_was_held_back_ends_the_same_way_and_keeps_its_status(self):
         first, second = (self.stopped(status="blocked", self_heal_v1=GIVEN_UP) for _ in range(2))
@@ -179,12 +199,13 @@ class UnwrittenTests(_OnNewPath):
         with mock.patch.object(PointsService, "refund", side_effect=RuntimeError("The ledger is away.")) as refund:
             self.assertEqual(self.closes(), 1)
         refund.assert_called_once()
-        self.assertEqual((self.home()[2], self.page(run)[2]), ("We're checking the points for this article.", {"state": "pending", "points": None}))
+        self.assertEqual((self.home()[2], self.page(run)[2]),
+                         ("Something went wrong on our side. We're checking the points for this article.", {"state": "pending", "points": None}))
         self.assertEqual((self.closes(), self.balance()), (0, 12))
-        self.assertEqual(self.home()[2], "Refunded 12 points.")
+        self.assertEqual(self.home()[2], "Something went wrong on our side. Refunded 12 points.")
 
-    def test_founders_with_an_older_history_read_the_same_after_ten_minutes(self):
-        self.founder_of("talathrive")
+    @override_settings(ARTICLES_SELF_HEAL_POLICY_ENABLED=False)
+    def test_while_nothing_tries_a_run_again_founders_read_the_same_after_ten_minutes(self):
         run = self.stopped(ended=timedelta(minutes=9))
         self.assertEqual((self.closes(), self.page(run)[0]), (0, "running"))
         ContentFactoryRun.objects.filter(pk=run.pk).update(updated_at=timezone.now() - timedelta(minutes=11), last_event_emitted_at=None)
@@ -215,7 +236,7 @@ class UnwrittenTests(_OnNewPath):
                 self.given_up(run)
                 for _ in range(3):
                     minute()
-                self.assertEqual(sent, ["We couldn't write “street trees”. Refunded 12 points.\n\n"
+                self.assertEqual(sent, ["We couldn't write “street trees”. Something went wrong on our side. Refunded 12 points.\n\n"
                                         f"Open your startup: https://chat.example/my-startup/?company_id={self.company.pk}"])
 
     def test_the_older_ways_to_settle_a_run_stand_back(self):

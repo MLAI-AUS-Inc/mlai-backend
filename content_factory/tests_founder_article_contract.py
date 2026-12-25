@@ -12,7 +12,6 @@ from workflow_runs.models import ContentFactoryRun
 from .founder_journey_contract import FounderContractMismatch, STEPS, validate_journey
 from .tests_founder_journey_unit import JourneyFixture, make_run
 from .founder_journey_testing import make_named_legacy_org
-from . import founder_journey as journey
 from . import vibe_marketing_views as views
 
 
@@ -47,7 +46,7 @@ class FounderArticleContractTests(JourneyFixture, TestCase):
         self.assertEqual(list(ContentFactoryRun.objects.order_by('pk').values()), before)
         self.assertEqual(OrganizationContentConfig.objects.values().get(organization=self.org), config)
 
-    def test_actual_route_descriptor_refuses_foreign_hidden_missing_and_legacy_scope_before_observation(self):
+    def test_actual_route_descriptor_refuses_foreign_hidden_and_missing_scope_before_observation(self):
         foreign = make_named_legacy_org('la_vie')
         other = make_run(foreign.organization)
         hidden = make_run(self.org, status='cancelled', result={'cancellation_reason': 'draft_deleted'})
@@ -62,7 +61,7 @@ class FounderArticleContractTests(JourneyFixture, TestCase):
                 {'company_id': str(foreign.company.pk), 'view': 'route'})
             force_authenticate(request, user=foreign.owner)
             response = views.VibeMarketingRunView.as_view()(request, run_id=other.run_id)
-            self.assertEqual(response.status_code, 404, response.data)
+            self.assertEqual((response.status_code, response.data['kind']), (200, 'article'), response.data)
 
     def test_actual_first_article_http_cards_keep_nullable_topic_and_original_schema(self):
         from rest_framework.test import APIRequestFactory, force_authenticate
@@ -154,14 +153,6 @@ class FounderArticleContractTests(JourneyFixture, TestCase):
             with self.subTest(identifier=identifier), self.assertRaises(Http404):
                 self.journey(run_id=identifier)
 
-    def test_legacy_selector_returns_before_any_article_or_entitlement_read(self):
-        old = make_named_legacy_org("la_vie")
-        with patch("content_factory.first_article_entitlement.entitlement_state") as read:
-            value = journey.project_founder_journey(old.organization, user=old.owner,
-                company=old.company, run_id="missing-run")
-        read.assert_not_called()
-        self.assertEqual(value, journey.legacy_payload(old.company.pk))
-
     def test_failure_copy_never_uses_worker_text_and_preserves_execution(self):
         run = make_run(self.org, status="failed", result={"error_code": "UNREGISTERED_SYNTHETIC_CODE",
             "error": "sk-secret-synthetic do not render", "failure_class": "permanent"})
@@ -226,7 +217,7 @@ class FounderArticleContractTests(JourneyFixture, TestCase):
             with self.subTest(value=str(value)), self.assertRaises(FounderContractMismatch):
                 _validate(value, schema, {})
 
-    def test_actual_error_http_preserves_legacy_envelope_and_uses_only_server_copy(self):
+    def test_actual_error_http_keeps_the_old_fields_and_uses_only_server_copy(self):
         from rest_framework.response import Response
         from rest_framework.test import APIRequestFactory, force_authenticate
         from community_chat.my_startup_journey_views import FirstArticleStartView
@@ -234,7 +225,7 @@ class FounderArticleContractTests(JourneyFixture, TestCase):
         body = {"detail": "sk-synthetic-worker-secret must not become primary copy",
             "failure": {"code": "UNKNOWN_WORKER_WORDS", "message": "raw worker text", "retryable": True}}
         old = make_named_legacy_org("la_vie")
-        for owner, company, canonical in ((self.owner, self.company, True), (old.owner, old.company, False)):
+        for owner, company in ((self.owner, self.company), (old.owner, old.company)):
             request = APIRequestFactory().post("/api/v1/my-startup/first-article/start/",
                 {"company_id": str(company.pk)}, format="json")
             force_authenticate(request, user=owner)
@@ -243,16 +234,13 @@ class FounderArticleContractTests(JourneyFixture, TestCase):
                     patch("community_chat.throttles.StartupScopedThrottle.allow_request", return_value=True):
                 response = FirstArticleStartView.as_view()(request)
             self.assertEqual(response.status_code, 503)
-            if canonical:
-                self.assertEqual(response.data["articleError"]["failure"]["code"], "UNREGISTERED_FAILURE_CODE")
-                self.assertNotIn("sk-synthetic", str(response.data["articleError"]))
-                self.assertEqual({key: value for key, value in response.data.items() if key != "articleError"}, body)
-                target = os.environ.get("FOUNDER_EXPORT_R5_ARTICLE_ERROR")
-                if target:
-                    Path(target).write_text(json.dumps({"source": "actual scoped HTTP finalizer; synthetic external failure",
-                        "status": response.status_code, "body": response.data}, indent=2) + "\n")
-            else:
-                self.assertEqual(response.data, body)
+            self.assertEqual(response.data["articleError"]["failure"]["code"], "UNREGISTERED_FAILURE_CODE")
+            self.assertNotIn("sk-synthetic", str(response.data["articleError"]))
+            self.assertEqual({key: value for key, value in response.data.items() if key != "articleError"}, body)
+            target = os.environ.get("FOUNDER_EXPORT_R5_ARTICLE_ERROR")
+            if target:
+                Path(target).write_text(json.dumps({"source": "actual scoped HTTP finalizer; synthetic external failure",
+                    "status": response.status_code, "body": response.data}, indent=2) + "\n")
         from .founder_article_errors import article_error_envelope
         for code in COMMAND_COPY:
             self.assertEqual(article_error_envelope({"code": code})["failure"]["code"], code)

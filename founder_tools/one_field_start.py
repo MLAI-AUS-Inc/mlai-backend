@@ -2,9 +2,8 @@
 
 ``POST /api/v1/founder-tools/companies/`` with ``createNew`` and
 ``firstProfile`` takes this path only while ``MY_STARTUP_ONE_FIELD_START_ENABLED``
-is on and a startup added now would join the new journey
-(``founder_journey_cohort.new_startup_cohort()``). Otherwise every new key is
-ignored and today's create runs unchanged.
+and the founder journey (``founder_journey_cohort.v2_enabled()``) are on.
+Otherwise every new key is ignored and the plain create runs.
 
 On this path:
 
@@ -64,8 +63,8 @@ def _truthy(value) -> bool:
 
 
 def one_field_create_requested(data) -> bool:
-    """True when this company POST takes the one-field path (flag on, new-journey launch, new company)."""
-    from content_factory.founder_journey_cohort import NEW_JOURNEY, new_startup_cohort
+    """True when this company POST takes the one-field path (both switches on, a new company)."""
+    from content_factory.founder_journey_cohort import v2_enabled
 
     if not getattr(settings, "MY_STARTUP_ONE_FIELD_START_ENABLED", False):
         return False
@@ -74,7 +73,7 @@ def one_field_create_requested(data) -> bool:
     return bool(_truthy(data.get("firstProfile", data.get("first_profile")))
                 and _truthy(data.get("createNew", data.get("create_new")))
                 and not (data.get("companyId") or data.get("company_id"))
-                and new_startup_cohort() == NEW_JOURNEY)
+                and v2_enabled())
 
 
 def normalize_website(value) -> str:
@@ -236,15 +235,15 @@ def _done_key(user_id, key_sha) -> str:
 def remember_create(user_id, key_sha, company_id) -> None:
     """Remember which company this key created, for 24 h.
 
-    The org marker holds the key only for a new-journey org; a create that
-    binds to an organisation made before launch stays legacy and has no
-    marker, so this cache entry is what lets its retry replay. The view
-    writes it only when no marker carries the key.
+    The marker of a new startup holds the key. A create that binds to an
+    organisation which already has a marker leaves that one as it is, so this
+    cache entry is what lets its retry replay. The view writes it only when
+    the marker does not carry the key.
     """
     from content_factory.founder_journey_cohort import CREATE_KEY_WINDOW_HOURS
     try:
         cache.set(_done_key(user_id, key_sha), str(company_id), CREATE_KEY_WINDOW_HOURS * 3600)
-    except Exception:  # noqa: BLE001 - the marker still replays new-journey creates
+    except Exception:  # noqa: BLE001 - the marker still replays a new startup's create
         logger.warning("founder_company_create_remember_failed", exc_info=True)
 
 

@@ -24,6 +24,9 @@ This sweep is the safety net for the pull direction:
 - Only workflows content-factory's durable status read actually covers are
   probed; for anything else a 404 proves nothing, so those runs are left to
   the callback spine.
+- An article that content-factory took in and then turned down leaves only a
+  receipt over there, so a start without a first report is asked about after
+  a minute. Until the stale threshold only an end is adopted.
 
 Remote runs with no local record are already materialized by the callback
 handlers' ``update_or_create`` spine whenever any event arrives; this module
@@ -122,6 +125,10 @@ def _probe_interval() -> timedelta:
     return timedelta(minutes=_setting_int("CONTENT_FACTORY_RECONCILIATION_PROBE_INTERVAL_MINUTES", 2))
 
 
+# A start that the worker took in reports within seconds. One that it turned down says so only when it is asked.
+START_REPORTS_WITHIN = timedelta(minutes=1)
+
+
 def _batch_limit() -> int:
     return _setting_int("CONTENT_FACTORY_RECONCILIATION_BATCH_LIMIT", 10)
 
@@ -138,9 +145,11 @@ def discovery_reconciliation_since(value):
 
 
 def _stale_run_candidates(now):
+    from .run_state import ARTICLE_WORKFLOWS
+    not_begun = Q(workflow__in=ARTICLE_WORKFLOWS, status=ContentFactoryRunStatus.QUEUED, current_step="queued",
+                  updated_at__lt=now - START_REPORTS_WITHIN) & ~Q(run_id__startswith=PLACEHOLDER_RUN_ID_PREFIX)
     return ContentFactoryRun.objects.filter(
-        status__in=ACTIVE_RUN_STATUSES,
-        updated_at__lt=now - _stale_after(),
+        Q(updated_at__lt=now - _stale_after()) | not_begun, status__in=ACTIVE_RUN_STATUSES,
     ).filter(
         Q(reconciled_at__isnull=True) | Q(reconciled_at__lt=now - _probe_interval())
     ).filter(_legacy_delivery_rows("run_request")).order_by("updated_at", "pk")
@@ -191,6 +200,17 @@ def _stamp_reconciled(run_id: str, now) -> None:
     # .update() skips auto_now, so the probe stamp does not disturb the
     # updated_at staleness signal the sweep itself keys on.
     ContentFactoryRun.objects.filter(run_id=run_id).filter(legacy_event_rows()).update(reconciled_at=now)
+
+
+def _ended(response) -> bool:
+    """Whether the worker says that this run is over."""
+    from workflow_runs.status import normalize_run_status
+    try:
+        payload = response.json() if response.status_code == 200 else None
+    except ValueError:
+        return False
+    return (isinstance(payload, dict) and bool(payload.get("status"))
+            and normalize_run_status(payload["status"]) not in ACTIVE_RUN_STATUSES)
 
 
 def _finalize_run_failure(run_id: str, *, error: str, outcome: str, now) -> bool:
@@ -433,9 +453,13 @@ def run_content_factory_reconciliation_sweep(*, limit: Optional[int] = None, now
     for run in candidates:
         if run.workflow == "island_refresh" and not admitted_nightly_refresh(run):
             continue
+        from .dispatch_binding import run_is_dispatch_token_keyed
+        # A start that hasn't begun is asked about early. Then only an end counts: one that waits for its turn has time.
+        early = run.updated_at >= now - _stale_after()
+        if early and run_is_dispatch_token_keyed(run):
+            continue
         summary["checked"] += 1
 
-        from .dispatch_binding import run_is_dispatch_token_keyed
         if run_is_dispatch_token_keyed(run):
             from .dispatch_models import ContentFactoryDispatchOutbox
             if ContentFactoryDispatchOutbox.objects.filter(client_request_id=run.run_id,
@@ -487,6 +511,11 @@ def run_content_factory_reconciliation_sweep(*, limit: Optional[int] = None, now
             logger.warning(
                 "Reconciliation probe for run %s failed: %s", run.run_id, exc
             )
+            continue
+
+        if early and not _ended(response):
+            summary["remote_active"] += 1
+            _stamp_reconciled(run.run_id, now)
             continue
 
         if response.status_code == 200:

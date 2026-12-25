@@ -27,7 +27,7 @@ END = START + timedelta(days=1)
 
 
 class JourneyFunnelTests(TransactionTestCase):
-    def founder(self, *, seconds=None, legacy=False, staff=False):
+    def founder(self, *, seconds=None, untimed=False, staff=False):
         user = User.objects.create_user(email=f'{uuid4().hex}@synthetic.test', is_staff=staff)
         User.objects.filter(pk=user.pk).update(date_joined=START)
         CommunityMemberProfile.objects.update_or_create(user=user, defaults={
@@ -37,7 +37,7 @@ class JourneyFunnelTests(TransactionTestCase):
         VibeRaisingCompany.objects.create(profile=profile, organization=org, name='Synthetic')
         result = {'draft_ready_v1': {'version': 1, 'revision': 'rev1', 'at': (START+timedelta(seconds=seconds)).isoformat()}} if seconds is not None else {}
         run = ContentFactoryRun.objects.create(run_id=uuid4().hex, organization=org, domain=org.domain,
-            workflow='confirmed_topic', status='awaiting_approval' if seconds is not None or legacy else 'running', result=result)
+            workflow='confirmed_topic', status='awaiting_approval' if seconds is not None or untimed else 'running', result=result)
         return user, org, run
 
     def report(self):
@@ -45,7 +45,7 @@ class JourneyFunnelTests(TransactionTestCase):
 
     def test_nearest_rank_uses_readiness_proof_not_mutable_run_clock(self):
         rows = [self.founder(seconds=seconds) for seconds in (60, 120, 900, 1800)]
-        self.founder(legacy=True)
+        self.founder(untimed=True)
         self.founder(seconds=1, staff=True)
         for _, _, run in rows:
             ContentFactoryRun.objects.filter(pk=run.pk).update(updated_at=START+timedelta(days=20))
@@ -82,8 +82,7 @@ class JourneyFunnelTests(TransactionTestCase):
         self.assertEqual(self.report()['timeToFirstDraft']['sampleSize'], 0)
         self.assertIsNone(self.report()['timeToFirstDraft']['p90Seconds'])
 
-    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True,
-                       MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT=START.isoformat())
+    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True)
     def test_real_delivery_survives_deletion_without_consumed_cancel_false_positive(self):
         from .founder_funnel import has_first_draft
         from .first_article_entitlement import _write

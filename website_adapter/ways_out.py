@@ -98,8 +98,8 @@ def everything(website: "Website", titles: Mapping[str, str]) -> List[Dict[str, 
         return [_way(website, KEEP, "Disconnect your website", "Nothing from MLAI is on your website, so nothing changes there.", "Disconnect", nothing, titles)]
     ours, own, one = named(what), f" {_OWN}" if what.page else "", what.pages == 1
     off = going(website)
-    remove_all = _way(website, REMOVE_ALL, "Take all articles off", f"{_so_many(off)}: {named(off)}. Your website stays connected, and you still have your "
-                      f"articles here.{own if off.page else ' Your articles page stays too.' if what.page else ''}", "Take all off", off, titles) if off.articles else \
+    remove_all = _way(website, REMOVE_ALL, "Take all articles off", f"{_so_many(off)}: {named(off)}. {_kept(off)}"
+                      f"{own if off.page else ' Your articles page stays too.' if what.page else ''}", "Take all off", off, titles) if off.articles else \
         _way(website, REMOVE_ALL, "Take your articles page off", f"{_so_many(off)}: {named(off)}. Your website stays connected, and the page comes back with your "
              f"next article.{own}", "Take it off", off, titles)
     pictures = f" {_PICTURES}" if any(row.imported for row in what.articles) else ""
@@ -122,6 +122,16 @@ def _named_by(address: str) -> str:
     """For an article that isn't here any more, what its address says."""
     words = re.sub(r"[\W_]+", " ", address.rstrip("/").split("/")[-1].partition(".")[0]).strip()
     return words[:1].upper() + words[1:] or "An article"
+
+
+def _kept(what: Going) -> str:
+    """Where a founder finds these afterwards. One from before this app has no page of its own here."""
+    before = sum(row.imported for row in what.articles)
+    if not before:
+        return "Your website stays connected, and you still have your articles here."
+    if before < len(what.articles):
+        return "Your website stays connected. Your newer articles stay here, and the older ones stay in the history of your code on GitHub."
+    return f"Your website stays connected. The {'article stays' if before == 1 else 'articles stay'} in the history of your code on GitHub."
 
 
 def _so_many(what: Going) -> str:

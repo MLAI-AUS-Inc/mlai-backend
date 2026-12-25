@@ -195,8 +195,6 @@ class OwnerSetupApproveTests(TestCase):
                                                                      user=self.built.owner)
             merge.assert_not_called()
             self.assertEqual(outcome["status"], "needs_user")
-            # The journey is the legacy body while V2 is off.
-            self.assertEqual(_project(self.built)["stage"], "legacy")
 
 
 @override_settings(**FLAGS)

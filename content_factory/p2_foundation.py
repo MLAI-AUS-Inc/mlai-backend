@@ -1,16 +1,15 @@
-"""The P2 cohort, the per-run stamp and the backend-owned keys (IF-P2-26, IF-P2-28).
+"""Who P2 applies to, the per-run stamp and the backend-owned keys (IF-P2-26, IF-P2-28).
 
 Every P2 package decides "does this apply to this startup?" with
-:func:`p2_applies` and nothing else. The P2 cohort is the P1 new-journey cohort
-(``founder_journey_cohort.is_new_journey``) plus the legacy organisations an
-operator opted in one at a time through ``ARTICLES_SELF_HEAL_LEGACY_ORGANIZATIONS``.
-The backend always re-reads the cohort live, so removing an org from the opt-in
-list takes effect at the next request or tick.
+:func:`p2_applies` and nothing else: it does for every startup that has the
+founder journey (``founder_journey_cohort.is_new_journey``).
 
-Content Factory cannot read the cohort, so dispatch stamps it on the run request
+Content Factory cannot ask that, so dispatch stamps it on the run request
 (:func:`stamp_run_request`) under ``self_heal_policy_v1``, next to the optional
 ``merge_policy``. CF ignores keys its request models do not declare, so the
-backend can deploy first; a run without a stamp is legacy in CF.
+backend can deploy first; a run without a stamp is legacy in CF. A run without
+the ``p2`` stamp is from before every startup had the founder journey
+(:func:`stamped`).
 
 This module imports nothing from the rest of ``content_factory`` at module
 level, so the cohort and editorial modules can import its constants.
@@ -57,41 +56,27 @@ def _optional(module: str, name: str):
         return None
 
 
-def legacy_opt_in_ids() -> frozenset[int]:
-    """The organisation ids in ``ARTICLES_SELF_HEAL_LEGACY_ORGANIZATIONS``.
-
-    The setting is a comma list of positive integer ids. Blank, non-numeric,
-    zero and negative entries are ignored, so a malformed list can only opt
-    in fewer organisations, never more.
-    """
-    raw = getattr(settings, "ARTICLES_SELF_HEAL_LEGACY_ORGANIZATIONS", "") or ""
-    items = raw if isinstance(raw, (list, tuple, set, frozenset)) else str(raw).split(",")
-    ids = set()
-    for item in items:
-        text = str(item).strip()
-        if text.isascii() and text.isdigit() and int(text) > 0:
-            ids.add(int(text))
-    return frozenset(ids)
-
-
 def p2_applies(organization) -> bool:
-    """True when new P2 behaviour applies to ``organization`` (the P2 cohort).
-
-    That is a new-journey organisation (``is_new_journey``, which needs the P1
-    V2 switch) or an organisation opted in by id. ``None`` and unsaved
-    organisations are never in the cohort.
-    """
-    if organization is None or getattr(organization, "pk", None) is None:
-        return False
-    if organization.pk in legacy_opt_in_ids():
-        return True
+    """True when P2 behaviour applies to ``organization``: a startup with the founder journey."""
     from .founder_journey_cohort import is_new_journey
     return is_new_journey(organization)
 
 
 def policy_v2_applies(organization) -> bool:
-    """True when ``ARTICLES_FAILURE_POLICY_V2_ENABLED`` is on and the org is in the P2 cohort."""
+    """True when ``ARTICLES_FAILURE_POLICY_V2_ENABLED`` is on and P2 applies to ``organization``."""
     return bool(getattr(settings, "ARTICLES_FAILURE_POLICY_V2_ENABLED", False)) and p2_applies(organization)
+
+
+def stamped(run) -> bool:
+    """Whether P2 applied to this run's startup when it was dispatched.
+
+    For many startups it did not until the end of December 2026. A run of
+    theirs that stopped before that is history: nothing repairs it now, gives
+    points back for it or writes to anybody about it.
+    """
+    request = getattr(run, "run_request", None)
+    stamp = request.get(STAMP_KEY) if isinstance(request, dict) else None
+    return isinstance(stamp, dict) and stamp.get("cohort") == "p2"
 
 
 def policy_stamp(organization) -> dict:
@@ -144,7 +129,7 @@ def _member_without_publish_rights(organization, requester_user_id) -> bool:
 def merge_policy_for(organization, *, requester_user_id) -> str | None:
     """``"backend_worker"`` when only the backend merge worker may merge this run, else None (IF-P2-15).
 
-    Either the merge worker is on and the org is in the P2 cohort, or the
+    Either the merge worker is on and P2 applies to the startup, or the
     requester is a startup-team member who may not publish. The second clause
     holds whatever the policy mode and worker flag say (M12).
     """
@@ -158,9 +143,9 @@ def merge_policy_for(organization, *, requester_user_id) -> str | None:
 
 
 def stamp_run_request(payload: dict, *, organization, requester_user_id=None) -> dict:
-    """Stamp ``payload`` in place with the P2 cohort and merge policy, and return it.
+    """Stamp ``payload`` in place with the policy and the merge policy, and return it.
 
-    Existing cohort and merge-policy values are immutable. A later caller
+    Existing stamp and merge-policy values are immutable. A later caller
     that knows the requester may add a missing merge policy, so an early
     outbox stamp cannot bypass the member permission guard.
     """

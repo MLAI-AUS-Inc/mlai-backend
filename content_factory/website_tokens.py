@@ -230,10 +230,8 @@ def mint_website_token(data, *, permission_mode="read", action="read"):
         if profile == "workflow_files" and action in {"setup", "restoration"}:
             from .website_live_verification import new_journey_selected
             if new_journey_selected(connection.organization):
-                # Live-URL verified new-journey sites never get a workflow file (IF-P1-16).
-                # A legacy repository's existing kit stays writable: plan step 7
-                # stops requiring it, it does not forbid or remove it.
-                # Removing one an opted-in site already has stays allowed.
+                # A website verified by its live pages never gets a workflow file (IF-P1-16).
+                # Removing one it already has stays allowed.
                 raise WebsiteAuthorityError("invalid_permission_profile", "This website is verified by its live pages and needs no workflow files.", status=400)
         if profile == "workflow_files":
             _workflow_operation(connection, data, action)

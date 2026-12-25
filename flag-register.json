@@ -734,12 +734,6 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "ARTICLES_SELF_HEAL_LEGACY_ORGANIZATIONS",
-      "default": "",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "ARTICLES_SELF_HEAL_POLICY_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -748,12 +742,6 @@
     {
       "name": "ARTICLES_SELF_HEAL_PRESERVE_CODE_ENABLED",
       "default": "true",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_SELF_HEAL_REPORT_ENABLED",
-      "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
     },
@@ -1855,26 +1843,8 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "MY_STARTUP_FOUNDER_JOURNEY_OPT_IN_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS",
-      "default": "",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED",
       "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT",
-      "default": "",
       "owner": "platform",
       "expiry": "2027-02-28"
     },

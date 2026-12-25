@@ -18,7 +18,22 @@ a plain page. Publishing belongs to `website_adapter`, which asks `founder_artic
 - A press on "Write an article" is one request, also when it says for the first time whom the article is for:
   `firstAudience: {description}`, 3 to 280 characters. The customer is saved and approved, and the article is written for them
   (`content_first_article.with_described_customer`). So nothing is lost when the founder closes the page right after it. With
-  400 `invalid_audience` the sentence has to be typed again, and 403 `owner_only` says that only the founder adds a customer.
+  400 `invalid_audience` the sentence has to be typed again, and 403 `audience_by_owner` says that only the founder adds a
+  customer.
+- For a saved customer the press carries the plan, which the apps make by themselves (`editorialBrief`). It can be older than
+  the customer: one who was changed since is taken as they are now. A customer from the editor who needs a next step and has
+  none for this country may go without one from this press on, because the page said that the article ends without an offer
+  (`content_first_article.with_current_plan`). Only a person's press does that. An AI app is refused, as before.
+- Every refusal of a press has a `reason`, and `founder_article_errors` has the words for each reason. Everybody on the team
+  reads them. A new refusal needs a line there, or people read "Check your saved progress".
+- A topic is written about once. `topic_coverage` knows the topics that the startup has an article about, also by the words
+  that the article was asked for with, because the writer often gives it other ones. It also knows those of the articles that
+  are at work (`runs.being_written`). The pages don't offer them, and a press on one is refused with `topic_written` or
+  `topic_at_work`. A topic is free again as soon as the points of its order are back (`unwritten.paid_back`), or its draft was
+  deleted. An order that is sent again after a lost answer goes on with its own article.
+- The writer gives two articles the same web address now and then. In `WrittenArticle`, where a startup has each address
+  once, the later one takes the next that is free, as it does on the website. This older table never holds up a finished
+  article: one that gets no row here is written down when it is published.
 - Whoever is on a startup's team may have an article written for it, whoever made the startup. There are two kinds of teams:
   a shared startup, where everybody has the same rights (`founder_tools.membership`), and the older list of invited people,
   who need the right to spend the startup's points (`founder_tools.startup_team`). Everything that asks whether somebody may
@@ -44,12 +59,17 @@ except the ones that were denied or cancelled.
 - A try ends at once when content-factory says for good that a run can't go on (`FINAL_REFUSALS` there). When it never takes a
   try, the hour begins with the first time it was asked.
 - While our search service is out of order (`DATAFORSEO_UNAVAILABLE`), an article waits and is tried again for up to a day. The
-  line that it stands at says so, and at the end why it stopped (`progress.py`). The number that the service answers with is in
+  line that it stands at says so (`progress.py`). The number that the service answers with is in
   the message to staff (`provider_code`), for example 40210 for an account without money. A research that failed isn't tried
   again: its points come back at once, and the founder starts a new one.
 - Then content-factory is asked once more. Only its `no_draft` closes the run. Half a draft is kept like a whole one.
 - Closing is for good and happens in the minute sweep, never while somebody looks. The points or the free article go back,
   the topic is free again, and the founder gets one letter that names the article. The status of the run stays as it is.
+- `last_word` is what a founder reads then, in every app, in the letter and in the chat: why there is no article, what became
+  of the points, and the way on. The topic is only given up when it was at fault ("Try another topic"), otherwise the same one
+  can be ordered again ("Try again"). A run says it as `lastWord: {headline, body, button}`.
+- A start that content-factory turned down (`dispatch_rejected`) ends the same way. The sweep of `reconciliation.py` asks about
+  a start that hasn't reported after a minute, because content-factory doesn't say it by itself.
 - An article that its founder stopped takes the older way of settling the points and sends no letter. Its page says that
   they stopped it and what became of the points (`after_their_stop`), and the home page goes on with their next step.
 
@@ -83,6 +103,9 @@ waits while the older code takes articles off one.
 The server draws every part, at first and after each change, so what a founder sees is what is stored. The page is a
 document of its own in a sealed frame: it runs our one script (`page.js`), can call nothing, and talks to the app around it
 through messages. The app passes each request on with the founder's own sign-in.
+
+A website can keep its menu at the top of the screen. When that has no background, because a script of the website would
+give it one, it would lie over the words, so it scrolls away with the page (`menus.js`, also on the built pages below).
 
 | Address, below `/api/v1/my-startup/` | |
 |---|---|
@@ -208,11 +231,13 @@ in our private storage, for the people of that startup only (`built.py`). Nothin
 
 - Every article is built once when it is finished, also when places in it still need a look. After that when its founder
   stops typing or leaves (`prepare`), and when somebody opens the preview (`POST built`). A version that was built isn't
-  built again.
+  built again. A press on Publish keeps the pages that it puts online as well, also when a check before it had stopped.
 - The answer: `state` is `building`, `waiting` (something is in the way), `ready`, or `none`. `words` is one sentence to
   show, and `step` is what is happening. `pages` has one row for each page: `name` (`article`, `articles` or `home`), `text`,
-  `place` (its path on the website), and the addresses `computer` and `phone`. `builtAt` says when, and `link` where the
-  article is live.
+  `place` (its path on the website), and the addresses `computer` and `phone`. `builtAt` says when, and `link` where a
+  visitor found the article.
+- `words` says about how many minutes a preview still waits behind other websites. After a press on Publish it says that the
+  article goes online, and `newest` stays true: the pages are the article as it is.
 - While a newer version is being built, `pages` holds the one from before, and `newest` is false. Ask again after
   `pollAfterMs`, and not at all when that is 0. An address stays the same for three hours, so a screen that asks again
   doesn't load the page again.

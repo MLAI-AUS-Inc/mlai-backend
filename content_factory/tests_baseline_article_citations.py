@@ -105,9 +105,6 @@ class ContentFilesNotLiveTest(TestCase):
     def test_a_merged_content_file_is_not_citable_until_live(self):
         self._article("merged", ArticlePublishStatus.MERGED, on_main_verified_at=timezone.now())
         self.assertEqual(_baseline_published_articles(self.organization), [])
-        from content_factory.founder_journey_cohort import _published_articles
-        self.assertFalse(_published_articles(self.organization).exists())
         self._article("live", ArticlePublishStatus.LIVE, live_url="https://files.example/articles/live/")
         self.assertEqual([item["url"] for item in _baseline_published_articles(self.organization)],
                          ["https://files.example/articles/live/"])
-        self.assertEqual(list(_published_articles(self.organization).values_list("slug", flat=True)), ["live"])

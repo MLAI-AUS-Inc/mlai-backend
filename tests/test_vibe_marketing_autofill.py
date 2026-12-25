@@ -430,6 +430,7 @@ class VibeMarketingAutofillTests(TestCase):
             self.assertEqual(json["brand_name"], "MLAI")
             self.assertEqual(json["company_linkedin_url"], "https://www.linkedin.com/company/mlai-aus-inc")
             self.assertEqual(json["location"], "Melbourne, Australia")
+            self.assertEqual(json["country"], "AU")
             self.assertEqual(json["abn"], "94 807 394 137")
             self.assertEqual(json["existing_fields"]["companyContext"], "AI workflow automation for founders.")
             self.assertEqual(json["existing_fields"]["competitors"], ["buildclub.ai", "aussiefoundersclub.com"])
@@ -2293,11 +2294,56 @@ class VibeMarketingAutofillTests(TestCase):
             )
 
         self.assertEqual(response.status_code, 202, response.data)
-        self.assertEqual(captured["topic"], "doctor jobs sydney")
+        self.assertEqual(captured["topic"], "Doctor jobs sydney")
         self.assertEqual(captured["target_keyword"], "doctor jobs sydney")
         self.assertEqual(captured["topic_candidate_id"], legacy_frontend_id)
         self.assertEqual(captured["topic_selection"]["resolved"]["id"], canonical_backend_id)
         self.assertEqual(captured["topic_selection"]["resolved"]["rawCandidateId"], f"keyword:{keyword.id}")
+
+    @override_settings(CONTENT_FACTORY_URL="https://content-factory.test", CONTENT_FACTORY_API_KEY="secret-key", IS_LOCAL_ENV=False)
+    def test_a_topic_whose_title_a_research_wrote_after_the_page_was_opened_can_still_be_pressed(self):
+        organization, _created = Organization.objects.get_or_create(domain="acme.com", defaults={"name": "Acme"})
+        self.company.organization = organization
+        self.company.save(update_fields=["organization", "updated_at"])
+        config, _created = OrganizationContentConfig.objects.get_or_create(organization=organization)
+        config.github_repo = "acme/site"
+        config.baseline_skipped_at = timezone.now()
+        config.save(update_fields=["github_repo", "baseline_skipped_at", "updated_at"])
+        keyword = ResearchedKeyword.objects.create(
+            organization=organization, keyword="doctor jobs sydney", volume=120, difficulty=0, opportunity_index=900,
+            status=KeywordStatus.PENDING,
+        )
+        ContentFactoryRun.objects.create(
+            run_id="research-that-ended-meanwhile", workflow="auto_discovery", domain=organization.domain,
+            organization=organization, status=ContentFactoryRunStatus.AWAITING_CONFIRMATION,
+            run_request={"domain": organization.domain},
+            result={"all_opportunities": [
+                {"keyword": "doctor jobs sydney", "suggested_title": "How doctors find their next job in Sydney"}]},
+        )
+        captured = {}
+
+        def fake_post(url, json=None, headers=None, timeout=None):
+            captured.update(json or {})
+            return _Response(status_code=202, payload={"run_id": "article-retitled-1", "status": "queued"})
+
+        with patch("content_factory.vibe_marketing_views.http_client.post", side_effect=fake_post):
+            response = self.client.post(
+                "/api/v1/vibe-marketing/article/",
+                {
+                    "expectedCostPoints": 12,
+                    "clientRequestId": "vibe-article-retitled-1",
+                    "topicCandidateId": f"topic:keyword{keyword.id}:doctor-jobs-sydney",
+                    "selectedTitle": "Doctor jobs sydney",
+                    "targetKeyword": "doctor jobs sydney",
+                    "deliveryMode": "content_only",
+                    "deliveryModeExplicit": True,
+                },
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 202, response.data)
+        self.assertEqual(captured["topic"], "How doctors find their next job in Sydney")
+        self.assertEqual(captured["target_keyword"], "doctor jobs sydney")
 
     @override_settings(CONTENT_FACTORY_URL="https://content-factory.test", CONTENT_FACTORY_API_KEY="secret-key", IS_LOCAL_ENV=False)
     def test_article_start_rejects_legacy_frontend_topic_id_with_stale_keyword(self):
@@ -2908,8 +2954,7 @@ class VibeMarketingAutofillTests(TestCase):
             captured.update(json or {})
             return _Response(status_code=202, payload={"run_id": "article-exact-preview-restart-1", "status": "queued"})
 
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False,
-                ARTICLES_SELF_HEAL_LEGACY_ORGANIZATIONS=str(organization.pk) if p2 else "",
+        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=p2,
                 ARTICLES_FAILURE_POLICY_V2_ENABLED=p2, ARTICLES_MERGE_WORKER_ENABLED=p2,
                 MY_STARTUP_TEAM_ENABLED=False), patch(
                 "content_factory.vibe_marketing_views.http_client.post", side_effect=fake_post) as post, patch.object(

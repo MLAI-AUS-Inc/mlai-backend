@@ -103,10 +103,8 @@ class NeverReady(_Before):
             return founder_journey.project_founder_journey(self.company.organization, user=self.user, company=self.company)["headline"]
 
         self.run_("run-1", "failed")
-        with override_settings(ARTICLES_FAILURE_POLICY_V2_ENABLED=True, ARTICLES_SELF_HEAL_LEGACY_ORGANIZATIONS=str(self.company.organization_id)):
+        with override_settings(ARTICLES_FAILURE_POLICY_V2_ENABLED=True, MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True):
             self.assertNotEqual(says(), "We're fixing this")
-            WebsiteConnectionOperation.objects.create(connection=self.site, generation=1, idempotency_key="off", action="remove-articles", state="awaiting_merge")
-            self.assertEqual(says(), "We're fixing this", "the older code still works on this one")
 
     def test_what_they_correct_with_the_first_press_counts(self):
         self.assertEqual(self.app.say(address="www.banksia.example/shop").status_code, 202)

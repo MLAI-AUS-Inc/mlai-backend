@@ -9,7 +9,7 @@
       "identity": "content_factory/article_editorial.py:upsert_written_article:0697dd48837225608a5041a22aced805bd473e6b52238f50664c6372a7011eca:1",
       "path": "content_factory/article_editorial.py",
       "function": "upsert_written_article",
-      "line": 178,
+      "line": 202,
       "kind": "inferred_run_save",
       "fields": [],
       "statement_sha256": "0697dd48837225608a5041a22aced805bd473e6b52238f50664c6372a7011eca",
@@ -19,10 +19,11 @@
         "article"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "54734b7f92ec18633e3bc34d1419cd39b3d24571b2036b27f9d9d518a59c4bf6",
+      "function_sha256": "8d9fb224806feae368395b255202a86322931f3b4373f0c5f01e4cbbdc2faf52",
       "classification": "non_cf_model",
       "test_refs": [
-        "content_factory/tests_website_removal.py"
+        "content_factory/tests_website_removal.py",
+        "founder_articles/tests/test_runs.py"
       ],
       "reason": "The saved article receiver is WrittenArticle, not ContentFactoryRun. The organization-scoped upsert now protects an archived or moved source under the existing organization lock. An exact repeat is read-only and a distinct claimant receives a conflict.",
       "guard": "WrittenArticle constructor/query assignment; inferred alias over-approximation.",
@@ -1804,7 +1805,7 @@
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:ac89f7bd3a2285e6edde28c30c70017042f938eb77e3d4aa9e781b14b934eeb0:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9447,
+      "line": 9470,
       "kind": "model_get_or_create",
       "fields": [],
       "statement_sha256": "ac89f7bd3a2285e6edde28c30c70017042f938eb77e3d4aa9e781b14b934eeb0",
@@ -1814,7 +1815,7 @@
         "locked_runs"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "99bc0896316891ba5b5e9bf63badae28d0f541954bdb52ea2fac795864f5d329",
+      "function_sha256": "338e0e92578fdf5d8d507da98581b8820c9129e6067ec550871d8e1408c823f5",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
@@ -1823,7 +1824,7 @@
         "content_factory/tests_editorial_snapshot_unit.py",
         "content_factory/tests_pulse_sync.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged. A pull request is counted only while the failure policy is on; the switch of the weekly report is gone. The writes, their order and the lock are unchanged.",
       "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
@@ -1831,7 +1832,7 @@
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:9658931d6d53055eee98af491523a9fdefd04dfbcab343675a7105cb3d5ebd7e:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9553,
+      "line": 9576,
       "kind": "model_update_or_create",
       "fields": [],
       "statement_sha256": "9658931d6d53055eee98af491523a9fdefd04dfbcab343675a7105cb3d5ebd7e",
@@ -1839,7 +1840,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "99bc0896316891ba5b5e9bf63badae28d0f541954bdb52ea2fac795864f5d329",
+      "function_sha256": "338e0e92578fdf5d8d507da98581b8820c9129e6067ec550871d8e1408c823f5",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
@@ -1848,7 +1849,7 @@
         "content_factory/tests_editorial_snapshot_unit.py",
         "content_factory/tests_pulse_sync.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged. A pull request is counted only while the failure policy is on; the switch of the weekly report is gone. The writes, their order and the lock are unchanged.",
       "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
@@ -1856,7 +1857,7 @@
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:eb8e3160ac24440e1adcedc82dc3d63ab1d882e4828e51493f88dce3eccb93dc:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9557,
+      "line": 9580,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -1868,7 +1869,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "99bc0896316891ba5b5e9bf63badae28d0f541954bdb52ea2fac795864f5d329",
+      "function_sha256": "338e0e92578fdf5d8d507da98581b8820c9129e6067ec550871d8e1408c823f5",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
@@ -1877,7 +1878,7 @@
         "content_factory/tests_editorial_snapshot_unit.py",
         "content_factory/tests_pulse_sync.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged. A pull request is counted only while the failure policy is on; the switch of the weekly report is gone. The writes, their order and the lock are unchanged.",
       "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
@@ -1885,7 +1886,7 @@
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:af11c36f9a6d10b772242707fadaad759efadf45fe07524f7b03c35a26e84460:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9592,
+      "line": 9615,
       "kind": "model_delete",
       "fields": [],
       "statement_sha256": "af11c36f9a6d10b772242707fadaad759efadf45fe07524f7b03c35a26e84460",
@@ -1895,7 +1896,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "99bc0896316891ba5b5e9bf63badae28d0f541954bdb52ea2fac795864f5d329",
+      "function_sha256": "338e0e92578fdf5d8d507da98581b8820c9129e6067ec550871d8e1408c823f5",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
@@ -1904,7 +1905,7 @@
         "content_factory/tests_editorial_snapshot_unit.py",
         "content_factory/tests_pulse_sync.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged. A pull request is counted only while the failure policy is on; the switch of the weekly report is gone. The writes, their order and the lock are unchanged.",
       "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
@@ -1964,7 +1965,7 @@
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:da0d7c616ae6a1c5835d56850ae0983c99bad7f33731172fc294909113dd3b9a:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9569,
+      "line": 9592,
       "kind": "model_create",
       "fields": [],
       "statement_sha256": "da0d7c616ae6a1c5835d56850ae0983c99bad7f33731172fc294909113dd3b9a",
@@ -1972,7 +1973,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "99bc0896316891ba5b5e9bf63badae28d0f541954bdb52ea2fac795864f5d329",
+      "function_sha256": "338e0e92578fdf5d8d507da98581b8820c9129e6067ec550871d8e1408c823f5",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
@@ -1981,7 +1982,7 @@
         "content_factory/tests_editorial_snapshot_unit.py",
         "content_factory/tests_pulse_sync.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged. A pull request is counted only while the failure policy is on; the switch of the weekly report is gone. The writes, their order and the lock are unchanged.",
       "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
@@ -1989,7 +1990,7 @@
       "identity": "content_factory/service_views.py:ContentFactoryCallbackView._handle_topic_selection:361577fbafd7277d3e552ce013bf7fe6b572c4dccfc110659065faca1c5064e6:1",
       "path": "content_factory/service_views.py",
       "function": "ContentFactoryCallbackView._handle_topic_selection",
-      "line": 7018,
+      "line": 7237,
       "kind": "run_named_save",
       "fields": [
         "status",
@@ -2000,10 +2001,11 @@
       "direct_model_chain": false,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "3d6c5659fba244a4bd1c4330c28b9b03a04b878fd4bfece88dca132b5bae03ef",
+      "function_sha256": "fcb3609f972f0b2f84f65b58cfb44c962c100fec80b37ea5b3d4712737451a91",
       "classification": "non_cf_model",
       "test_refs": [
-        "content_factory/tests_run_retired_writers.py"
+        "content_factory/tests_run_retired_writers.py",
+        "tests/test_research_automations.py"
       ],
       "reason": "The reported automation_run.save receiver is AutomationRun, not ContentFactoryRun. Actual owned topic callback dispatch is separately intercepted.",
       "guard": "AutomationRun resolved from notification context.",
@@ -2013,7 +2015,7 @@
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:9c242e937382cdb29a1d60bc83cef8504e97c62ffa1b377bd3fe3ac902833b01:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9584,
+      "line": 9607,
       "kind": "model_create",
       "fields": [],
       "statement_sha256": "9c242e937382cdb29a1d60bc83cef8504e97c62ffa1b377bd3fe3ac902833b01",
@@ -2021,7 +2023,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "99bc0896316891ba5b5e9bf63badae28d0f541954bdb52ea2fac795864f5d329",
+      "function_sha256": "338e0e92578fdf5d8d507da98581b8820c9129e6067ec550871d8e1408c823f5",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
@@ -2030,7 +2032,7 @@
         "content_factory/tests_editorial_snapshot_unit.py",
         "content_factory/tests_pulse_sync.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged. A pull request is counted only while the failure policy is on; the switch of the weekly report is gone. The writes, their order and the lock are unchanged.",
       "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
@@ -6120,17 +6122,8 @@
     {
       "path": "content_factory/failure_policy_engine.py",
       "function": "decide",
-      "function_sha256": "808dec669a30434c2203008b51dabdf592c61dcb7612e7cfa174c398fa1a3003",
-      "reason": "Separately reviewed execution-effect policy selector and entrypoint excludes current owners or saved owned goal children before attempts or dispatch.",
-      "test_refs": [
-        "content_factory/tests_run_policy_retirement.py"
-      ]
-    },
-    {
-      "path": "content_factory/failure_policy_engine.py",
-      "function": "_decide",
-      "function_sha256": "cd4903c38243fd434b6fd919dfd386afc3e86554767bbf85d8e8cb1fe500a911",
-      "reason": "Separately reviewed execution-effect policy selector and entrypoint excludes current owners or saved owned goal children before attempts or dispatch. An indeterminate reserved remote action hands off to staff and suppresses another dispatch or refund. A refused or staff-held recovery receipt is terminal for automatic recovery. A typed SDK expiry or setup-verification stop with a PR-creation receipt returns observe before registry policy or elapsed-time selection. The existing hosted verifier or approval flow owns the next action. A run whose attempt was refused for good is stopped, or handed to the copy-ready channel when it has a draft, instead of waiting out its wall. Setup runs keep their own rule. A research is never tried again, also not one whose attempt is still uncertain: content-factory has no way to go on with one and answers 409.",
+      "function_sha256": "62c0caddcffed4fea2aa34640cd66f86ea1229b56e8d9d7ad59864915fb5668f",
+      "reason": "Separately reviewed execution-effect policy selector and entrypoint excludes current owners or saved owned goal children before attempts or dispatch. An indeterminate reserved remote action hands off to staff and suppresses another dispatch or refund. A refused or staff-held recovery receipt is terminal for automatic recovery. A typed SDK expiry or setup-verification stop with a PR-creation receipt returns observe before registry policy or elapsed-time selection. The existing hosted verifier or approval flow owns the next action. A run whose attempt was refused for good is stopped, or handed to the copy-ready channel when it has a draft, instead of waiting out its wall. Setup runs keep their own rule. A research is never tried again, also not one whose attempt is still uncertain: content-factory has no way to go on with one and answers 409. The selector and its entry are one function: the current owner is still excluded first, before the policy, the registry entry or an attempt is read. The policy applies to every startup, so no cohort is read, and the form for the weekly report is gone.",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
         "content_factory/tests_background_alert_audience.py",
@@ -6143,8 +6136,8 @@
     {
       "path": "content_factory/failure_policy_engine.py",
       "function": "apply",
-      "function_sha256": "e4a2ec922a005c75ea00860a48314075ea524c81d099ff82fe4ebabf8707bd7d",
-      "reason": "Private policy metadata writes use the already locked fresh Run, retain event-owner refusal and unrelated result fields, preserve the worker clock, and keep every original authority and decision check in apply. All five apply call sites and the lock-acquiring compatibility wrapper were manually reviewed. After the third ambiguous authenticated resume response the locked action receipt transfers to staff, keeping the same attempt and budget. An exact refusal releases only its unused slot after the organization, configuration and run are locked and the winning claim is rechecked. Ambiguous conflicts retain the slot. The registry policy a receipt names is read with the configuration this claim has just locked, instead of asking for the cohort once more. Every check that permits an action still asks live. A final refusal of a run other than a setup releases its unused slot under the same locks and the same recheck of the winning claim, and leaves the run due for the next sweep, which stops it. A refusal that may change marks the attempt declined and spends it.",
+      "function_sha256": "e56033c181b3a783dab976ab17af11a05847c79f33249f42f64ff0b9d47d70d5",
+      "reason": "Private policy metadata writes use the already locked fresh Run, retain event-owner refusal and unrelated result fields, preserve the worker clock, and keep every original authority and decision check in apply. All five apply call sites and the lock-acquiring compatibility wrapper were manually reviewed. After the third ambiguous authenticated resume response the locked action receipt transfers to staff, keeping the same attempt and budget. An exact refusal releases only its unused slot after the organization, configuration and run are locked and the winning claim is rechecked. Ambiguous conflicts retain the slot. The registry policy a receipt names comes from the registry alone: it applies to every startup, so neither a cohort nor a configuration is read for it. Every check that permits an action still asks live. A final refusal of a run other than a setup releases its unused slot under the same locks and the same recheck of the winning claim, and leaves the run due for the next sweep, which stops it. A refusal that may change marks the attempt declined and spends it.",
       "test_refs": [
         "content_factory/tests_p2_policy.py",
         "content_factory/tests_run_policy_retirement.py",
@@ -6202,13 +6195,14 @@
     {
       "path": "content_factory/failure_policy_engine.py",
       "function": "_candidates",
-      "function_sha256": "1378855b4ab02fb5dae8f15f899b3a173b5ab4786c5b160767613492855c8203",
-      "reason": "Separately reviewed execution-effect policy selector and entrypoint excludes current owners or saved owned goal children before attempts or dispatch. F1 review: the selector also excludes marked test organisations; it stays read-only and writes no ContentFactoryRun state. A run whose draft was kept in founder_articles is excluded as well; the selector stays read-only.",
+      "function_sha256": "c766292b286a8e4e687113b56596d2ede6f74243ca39b15c2dac80e2b6296816",
+      "reason": "Separately reviewed execution-effect policy selector and entrypoint excludes current owners or saved owned goal children before attempts or dispatch. F1 review: the selector also excludes marked test organisations; it stays read-only and writes no ContentFactoryRun state. A run whose draft was kept in founder_articles is excluded as well; the selector stays read-only. Only a run that was stamped for this policy when it was dispatched is a candidate (run_request.self_heal_policy_v1.cohort is p2), so a run from before the policy applied to its startup is never tried again, charged, refunded or alerted. No startup goes first any more, and older website setups are no longer looked through.",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
         "content_factory/tests_background_alert_audience.py",
         "content_factory/tests_self_heal_class_before_wall.py",
-        "founder_articles/tests/test_runs.py"
+        "founder_articles/tests/test_runs.py",
+        "content_factory/tests_p2_policy.py"
       ]
     },
     {
@@ -6549,10 +6543,11 @@
     {
       "path": "content_factory/paid_article_commands.py",
       "function": "PaidArticleCommandRefusal.__init__",
-      "function_sha256": "0860331169a91ad6db8ce4911f8eaf5957bb23c5cc0c23df2ab3243513cbad78",
-      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority.",
+      "function_sha256": "e17fa84dd839f9773f3ee7b02bd1778c700a8fab83d6f4179c39708455fe2183",
+      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority. The sentence of each refusal comes from one list, which also names every refusal that exists.",
       "test_refs": [
-        "content_factory/tests_paid_article_http_replay.py"
+        "content_factory/tests_paid_article_http_replay.py",
+        "founder_articles/tests/test_team.py"
       ]
     },
     {
@@ -6836,8 +6831,8 @@
     {
       "path": "content_factory/editorial_views.py",
       "function": "mutate_catalog_response",
-      "function_sha256": "d95f4f525112ad6d941f5167c4dacda79086140bb48f79487db220bc4f30ba12",
-      "reason": "Under the organisation lock, require current active membership of the canonical shared startup or current legacy founder ownership before reading or writing the catalogue. Validate the revision and bind any keyed receipt to the authorized company, caller and exact body. The service path remains draft-only. The transaction grants no Run, Job or billing authority. Plan B9 (any-founder branch, merged with #1382) only adds an advisory read of in-flight article runs after the save commits; it writes no ContentFactoryRun state.",
+      "function_sha256": "1460b3d0aa5b0630b0c076078df287b9caadf9600992aa40654dc55b48ba9fc7",
+      "reason": "Under the organisation lock, require current active membership of the canonical shared startup or current legacy founder ownership before reading or writing the catalogue. Validate the revision and bind any keyed receipt to the authorized company, caller and exact body. The service path remains draft-only. The transaction grants no Run, Job or billing authority. Plan B9 (any-founder branch, merged with #1382) only adds an advisory read of in-flight article runs after the save commits; it writes no ContentFactoryRun state. The answer to a save and to its replay also names a whole name for each customer whose saved one breaks off (audience_names). It is worked out from the catalogue that was read or written, and stored nowhere.",
       "test_refs": [
         "content_factory/tests_catalog_commands.py",
         "content_factory/tests_catalog_brief_commands.py",
@@ -6877,18 +6872,19 @@
     {
       "path": "content_factory/editorial_first_audience.py",
       "function": "first_audience_response",
-      "function_sha256": "0b21e697f26c56558d17c43c0659eec8293c10c77e423474b68cfbd2a2650c45",
-      "reason": "Current active owner, exact raw body/key/company and locked catalogue revision bind durable local catalogue changes or a committed at-most-once suggestion claim. Retained namespaces reject unseen keys after admission is disabled; response validation and fresh authority/catalogue rechecks hold unknown external outcomes. No Run, Job or billing authority is granted.",
+      "function_sha256": "5d29115c0a5be0c0af99012dfc16f24326c8825c8411d4b17e62ac1dd8ec94f4",
+      "reason": "Current active owner, exact raw body/key/company and locked catalogue revision bind durable local catalogue changes or a committed at-most-once suggestion claim. Retained namespaces reject unseen keys after admission is disabled; response validation and fresh authority/catalogue rechecks hold unknown external outcomes. No Run, Job or billing authority is granted. The catalogue in the answer, also for a customer who was saved before and for a replay, names a whole name for each customer whose saved one breaks off (audience_names). It is stored nowhere.",
       "test_refs": [
         "content_factory/tests_catalog_commands.py",
-        "content_factory/tests_catalog_brief_commands.py"
+        "content_factory/tests_catalog_brief_commands.py",
+        "content_factory/tests_editorial_first_audience.py"
       ]
     },
     {
       "path": "content_factory/editorial_first_audience.py",
       "function": "_keyed_first_audience_response",
-      "function_sha256": "e23cdb02b793c7a9143b847a0c260a7bd9ba67fb6d33736f5d4a8ada1de6be45",
-      "reason": "Recheck active shared membership or legacy founder ownership under the organisation lock and lock the catalogue configuration. Commit the local approval and exact actor-bound command receipt together. Replay validates the saved audience version and content hash. This path grants no Run, Job or billing authority.",
+      "function_sha256": "bd8ed676a67791fb82bbe6d78e7c792a2cb29b042e40c4f5f9eae7bf7c57eb01",
+      "reason": "Recheck active shared membership or legacy founder ownership under the organisation lock and lock the catalogue configuration. Commit the local approval and exact actor-bound command receipt together. Replay validates the saved audience version and content hash. This path grants no Run, Job or billing authority. The catalogue in the answer, also for a customer who was saved before and for a replay, names a whole name for each customer whose saved one breaks off (audience_names). It is stored nowhere.",
       "test_refs": [
         "content_factory/tests_catalog_commands.py",
         "content_factory/tests_catalog_brief_commands.py",
@@ -8505,6 +8501,93 @@
         "content_factory/tests_paid_article_http_replay.py"
       ],
       "review": "Who was invited to a startup from before the claims was refused, although the founder had given them the right to spend its points. The same check of roster, right, price and confirmation admits them now for one request, and the outbox sends their paid press on. Claims, replays, debits and refunds are unchanged."
+    },
+    {
+      "scope": "Every startup has the same My startup",
+      "source_commit": "84c50fb5d59bdc3b74650c2b95e3a704d1152e88",
+      "writer_contexts": [
+        "content_factory/service_views.py:_sync_content_factory_run_snapshot:ac89f7bd3a2285e6edde28c30c70017042f938eb77e3d4aa9e781b14b934eeb0:1",
+        "content_factory/service_views.py:_sync_content_factory_run_snapshot:9658931d6d53055eee98af491523a9fdefd04dfbcab343675a7105cb3d5ebd7e:1",
+        "content_factory/service_views.py:_sync_content_factory_run_snapshot:eb8e3160ac24440e1adcedc82dc3d63ab1d882e4828e51493f88dce3eccb93dc:1",
+        "content_factory/service_views.py:_sync_content_factory_run_snapshot:af11c36f9a6d10b772242707fadaad759efadf45fe07524f7b03c35a26e84460:1",
+        "content_factory/service_views.py:_sync_content_factory_run_snapshot:da0d7c616ae6a1c5835d56850ae0983c99bad7f33731172fc294909113dd3b9a:1",
+        "content_factory/service_views.py:_sync_content_factory_run_snapshot:9c242e937382cdb29a1d60bc83cef8504e97c62ffa1b377bd3fe3ac902833b01:1"
+      ],
+      "control_contexts": [
+        "content_factory/failure_policy_engine.py:decide",
+        "content_factory/failure_policy_engine.py:apply",
+        "content_factory/failure_policy_engine.py:_candidates"
+      ],
+      "test_refs": [
+        "content_factory/tests_p2_policy.py",
+        "content_factory/tests_p2_notify.py",
+        "content_factory/tests_run_policy_retirement.py",
+        "content_factory/tests_self_heal_class_before_wall.py"
+      ],
+      "review": "The two groups of startups are one, so the failure policy applies to every startup. To keep what stopped before that as it is, the sweep takes up only runs that were stamped for the policy at dispatch; it looks at fewer runs than the two groups had together, and no longer at older website setups. The weekly report on the older group, its switch and its own form of the decision are gone. Locks and their order, transactions, fences, the check for the current owner, attempts, refunds and clocks are unchanged."
+    },
+    {
+      "scope": "The words of a refused press",
+      "source_commit": "1b34066856eb5428b78ac2d19a4cb6885d7bcf43",
+      "writer_contexts": [],
+      "control_contexts": [
+        "content_factory/paid_article_commands.py:PaidArticleCommandRefusal.__init__"
+      ],
+      "test_refs": [
+        "founder_articles/tests/test_team.py",
+        "content_factory/tests_paid_article_http_replay.py"
+      ],
+      "review": "Only the sentence of a refusal changed: an order whose points came back, and somebody who may not spend the startup's points, are told what to do. Which presses are refused, with which reason and status, is unchanged."
+    },
+    {
+      "scope": "A paid research without a topic ends its automation",
+      "source_commit": "df3262052de56737a00cdc38e2a60406aec8e831",
+      "writer_contexts": [
+        "content_factory/service_views.py:ContentFactoryCallbackView._handle_topic_selection:361577fbafd7277d3e552ce013bf7fe6b572c4dccfc110659065faca1c5064e6:1"
+      ],
+      "control_contexts": [],
+      "test_refs": [
+        "tests/test_research_automations.py"
+      ],
+      "review": "The branch for a research without topic options used normalize_domain without importing it, so the automation's run stayed open after the refund and a sweep failed it later with a time-out. The import is the only change. The writes, their order, the refund and the statuses are unchanged."
+    },
+    {
+      "scope": "A second article with the same address",
+      "source_commit": "69b7509dec5ec0f8ea881e68a4769177f53414bf",
+      "writer_contexts": [
+        "content_factory/article_editorial.py:upsert_written_article:0697dd48837225608a5041a22aced805bd473e6b52238f50664c6372a7011eca:1"
+      ],
+      "control_contexts": [],
+      "test_refs": [
+        "founder_articles/tests/test_runs.py"
+      ],
+      "review": "Only for a run whose article is saved here: the row's address is the one it has already, or the next that is free, where the writer gives two articles the same. The conflict made the last report of the later article fail, so that article never opened. The run is read under the same lock as before, and the writes, their order and all other runs' addresses are unchanged."
+    },
+    {
+      "scope": "Whole names of customers beside the catalogue",
+      "source_commit": "48a056e27656ead5b79f9edb996320c275391ebb",
+      "writer_contexts": [],
+      "control_contexts": [
+        "content_factory/editorial_views.py:mutate_catalog_response"
+      ],
+      "test_refs": [
+        "content_factory/tests_editorial_catalog_api_unit.py"
+      ],
+      "review": "Only the answer changes: one function puts the advice about the offers' pages and the whole names beside the saved catalogue, for a read, a save and a replay alike. The lock, the check of who may save, the revision, the receipt and what is written are unchanged, and no run is read or written for it."
+    },
+    {
+      "scope": "Whole names of customers in every answer about a first one",
+      "source_commit": "30e73e3fc1034d25ef9f9ece871f09bb7b2e7632",
+      "writer_contexts": [],
+      "control_contexts": [
+        "content_factory/editorial_first_audience.py:first_audience_response",
+        "content_factory/editorial_first_audience.py:_keyed_first_audience_response"
+      ],
+      "test_refs": [
+        "content_factory/tests_editorial_first_audience.py",
+        "content_factory/tests_catalog_commands.py"
+      ],
+      "review": "Only the answer changes: a customer who was approved before, and a replay, answer with the same catalogue as the first approval does. Who may ask, the lock, the revision, the receipt and what is written are unchanged, and no run is read or written for it."
     }
   ]
 }

@@ -1,11 +1,10 @@
-"""P1.14: GitHub callbacks that never strand a new-journey founder.
+"""P1.14: GitHub callbacks that never strand a founder.
 
 With ``MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED`` on, a GitHub
-connection started from MLAI Chat for a new-journey organisation
-(``founder_journey_cohort.is_new_journey``) never ends on a text error page.
+connection started from MLAI Chat never ends on a text error page.
 Every failure branch of the GitHub callback and of the Chat browser handoff
 returns a 302 back into the app with one typed reason from :data:`REASONS`
-(sent as the ``github`` query value on the web, or stored in the cohort
+(sent as the ``github`` query value on the web, or stored in the journey
 marker on the desktop, whose native link carries no extra keys).
 
 What this module owns:
@@ -22,9 +21,9 @@ Which repository holds the website, and the work on it, is
 ``website_adapter.back_from_github``.
 
 With ``MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED`` (a kill switch,
-default on) the same typed redirects cover every Chat-started connection,
-legacy organisations included, and a bad Chat state or ticket of any cohort
-goes to the fixed route so Chat can restart the connection in one click.
+default on) the same typed redirects hold while the new My startup is
+switched off too, and a bad Chat state or ticket goes to the fixed route so
+Chat can restart the connection in one click.
 
 Slack and user-level OAuth, missing or non-chat state, and other flows
 with both flags off still use the existing callback.
@@ -55,8 +54,8 @@ from . import github_website_access
 logger = logging.getLogger(__name__)
 
 FLAG = "MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED"
-#: Kill switch (default on): every Chat-started connection, whatever its
-#: cohort, returns to Chat with a typed reason instead of a text page.
+#: Kill switch (default on): every Chat-started connection returns to Chat
+#: with a typed reason instead of a text page.
 ALL_CHAT_FLAG = "MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED"
 
 CONNECTED = "connected"
@@ -102,7 +101,7 @@ def all_chat_returns_enabled() -> bool:
 
 
 def is_new_journey_organization(organization) -> bool:
-    """The cohort gate: the organisation is in the new journey (V2 on, not disabled)."""
+    """The startup exists and the new My startup is on (V2)."""
     if organization is None or not getattr(organization, "pk", None):
         return False
     from content_factory.founder_journey_cohort import is_new_journey
@@ -110,15 +109,14 @@ def is_new_journey_organization(organization) -> bool:
 
 
 def gate_open(organization) -> bool:
-    """The flag is on and the organisation is in the new journey."""
+    """The flag and the new My startup are on."""
     return redirects_enabled() and is_new_journey_organization(organization)
 
 
 def chat_return_open(organization) -> bool:
     """A Chat-started callback for ``organization`` returns to Chat on every failure.
 
-    True for every organisation while :data:`ALL_CHAT_FLAG` is on, and for a
-    new-journey one under the older flag.
+    Under :data:`ALL_CHAT_FLAG`, or under the older flag with V2 on.
     """
     if organization is None or not getattr(organization, "pk", None):
         return False
@@ -195,7 +193,7 @@ def _frontend() -> str:
 
 
 def website_return_path(company_id) -> str:
-    """``/my-startup/website?company_id=<uuid>``: where a new-journey Chat flow returns on the web."""
+    """``/my-startup/website?company_id=<uuid>``: where a Chat flow returns on the web."""
     return WEBSITE_PATH + "?" + urlencode({"company_id": str(company_id)})
 
 
@@ -259,7 +257,7 @@ def redirect_with_reason(reason, *, organization, company_id, return_url):
 
 
 def chat_return_url(*, company_id, return_to, editor_return) -> str:
-    """The return URL a new-journey Chat GitHub connection signs into its state.
+    """The return URL a Chat GitHub connection signs into its state.
 
     The native link for the desktop, the owned GitHub editor when the client
     asked for it, and otherwise the website page.
@@ -310,7 +308,7 @@ def website_settings_return(value, company_id):
 
 @dataclass
 class ChatCallback:
-    """A GitHub callback on the new-journey path. ``response`` set means: return it now."""
+    """A GitHub callback of a Chat flow. ``response`` set means: return it now."""
     oauth_state: object = None
     company: object = None
     organization: object = None
@@ -353,64 +351,37 @@ def _used(raw_state) -> bool:
     return bool(cache.get("github-oauth-used:" + hashlib.sha256(raw_state.encode()).hexdigest()))
 
 
-def bad_state_redirect_applies(raw_state) -> bool:
-    """Whether a bad Chat-shaped state goes to the fixed route rather than today's 400.
+def bad_state_redirect_applies() -> bool:
+    """Whether a bad Chat-shaped state goes to the fixed route rather than today's 400 (contract IF-P1-17).
 
-    Never while V2 is off (the kill switch and the time before launch keep
-    today's 400 for everyone). A state whose signature still checks out
-    (expired, replayed, or for a revoked Chat session) names its organisation,
-    which is read only to keep today's 400 for a legacy organisation; nothing
-    else in it is used, and the fixed route carries nothing from it. An
-    unsigned or tampered state names no organisation it can be trusted for,
-    so it takes the fixed route (contract IF-P1-17).
+    The fixed route lets Chat restart the connection in one click and carries
+    nothing from the state. With both switches off it stays today's 400.
     """
-    if all_chat_returns_enabled():
-        # Every Chat-started connection takes the fixed route, which lets
-        # Chat restart the connection in one click.
-        return True
     from content_factory.founder_journey_cohort import v2_enabled
-    if not v2_enabled():
-        return False
-    from integrations.services.github_connections import GITHUB_OAUTH_STATE_SALT
-    try:
-        # Signature only: the age is deliberately not checked here.
-        payload = signing.loads(raw_state, salt=GITHUB_OAUTH_STATE_SALT)
-    except (signing.BadSignature, ValueError, TypeError):
-        return True
-    context = payload.get("chat_context") if isinstance(payload, dict) else None
-    organization_id = context.get("organization_id") if isinstance(context, dict) else None
-    if organization_id is None:
-        return True
-    from organizations.models import Organization
-    try:
-        organization = Organization.objects.filter(pk=organization_id).first()
-    except (ValueError, TypeError):
-        return True
-    return organization is None or is_new_journey_organization(organization)
+    return all_chat_returns_enabled() or v2_enabled()
 
 
-def _bad_state(raw_state):
-    if not bad_state_redirect_applies(raw_state):
+def _bad_state():
+    if not bad_state_redirect_applies():
         return None
     response = state_expired_redirect()
     return ChatCallback(response=response) if response is not None else None
 
 
 def begin_callback(request) -> Optional[ChatCallback]:
-    """Decide whether a GitHub callback takes the new-journey path.
+    """Decide whether a GitHub callback takes the path of a Chat flow.
 
     Apart from signed Articles inventory returns, returns None for today's
-    path (flag off, no state, a non-chat state, or a
-    valid Chat state of a legacy organisation): the caller then runs its
+    path (flag off, no state, or a non-chat state): the caller then runs its
     unchanged code, so those responses stay byte for byte. Otherwise returns
     a :class:`ChatCallback`; when its ``response`` is set the caller returns
     it at once (a bad state, a changed startup, an owner approval request, a
     cancelled or failed authorization).
 
-    The legacy decision is a pure read: the state is only consumed once the
-    organisation is known to be new-journey. A bad Chat state takes the fixed
-    route only as :func:`bad_state_redirect_applies` decides; otherwise it
-    also returns None, and today's code answers its 400.
+    The decision is a pure read: the state is only consumed once this path is
+    taken. A bad Chat state takes the fixed route only as
+    :func:`bad_state_redirect_applies` decides; otherwise it also returns
+    None, and today's code answers its 400.
     """
     redirects = redirects_enabled() or all_chat_returns_enabled()
     raw_state = request.GET.get("state")
@@ -422,7 +393,7 @@ def begin_callback(request) -> Optional[ChatCallback]:
     try:
         payload = signing.loads(raw_state, salt=GITHUB_OAUTH_STATE_SALT, max_age=GITHUB_OAUTH_STATE_TIMEOUT_SECONDS)
     except (signing.BadSignature, ValueError, TypeError):
-        return _bad_state(raw_state) if redirects else None
+        return _bad_state() if redirects else None
     context = payload.get("chat_context") if isinstance(payload, dict) else None
     # A signed inventory handoff never falls through to legacy repository
     # assignment, including when the optional founder redirects are disabled.
@@ -433,10 +404,10 @@ def begin_callback(request) -> Optional[ChatCallback]:
     if not redirects and not inventory and not grant:
         return None
     if not isinstance(context, dict) or payload.get("type") != "org" or _used(raw_state):
-        return _bad_state(raw_state)
+        return _bad_state()
     from community_chat.startups.oauth_context import valid_chat_oauth_context
     if not valid_chat_oauth_context(context, context.get("user_id")):
-        return _bad_state(raw_state)
+        return _bad_state()
     from organizations.models import Organization
     try:
         organization = Organization.objects.filter(pk=context.get("organization_id")).first() \
@@ -448,7 +419,7 @@ def begin_callback(request) -> Optional[ChatCallback]:
     try:
         oauth_state = validate_github_oauth_state(raw_state, request=request)
     except ValueError:
-        return _bad_state(raw_state)
+        return _bad_state()
     from django.contrib.auth import get_user_model
     from founder_tools.membership import companies_for_user
 

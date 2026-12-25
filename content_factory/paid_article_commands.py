@@ -23,13 +23,20 @@ def _exact(value, expected):
         and all(type(value[key]) is type(item) and value[key] == item for key, item in expected.items()))
 
 
+DETAILS = {
+    'operation_conflict': 'Review the original article request before trying again.',
+    'in_progress': 'The original article request is still being confirmed.',
+    'permission_denied': "An article uses the startup's points. Ask its founder to let you use them.",
+    'refunded': 'That article stopped, and its points are back. Press again to start a new one.',
+}
+
+
 class PaidArticleCommandRefusal(ValueError):
     def __init__(self, reason='operation_conflict', *, status=409):
-        if reason not in {'operation_conflict', 'in_progress', 'permission_denied', 'refunded'}:
+        if reason not in DETAILS:
             raise ValueError('Unknown article command refusal.')
         self.reason, self.status = reason, status
-        super().__init__('The original article request is still being confirmed.' if reason == 'in_progress'
-            else 'Review the original article request before trying again.')
+        super().__init__(DETAILS[reason])
 
 
 def _identity(data, header):

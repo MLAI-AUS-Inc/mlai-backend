@@ -19,6 +19,7 @@ from founder_tools.models import VibeRaisingCompany
 from workflow_runs.models import ContentFactoryRun
 from community_chat.admin_access import AdminError, require_mlai_admin
 from . import registry_policy
+from .founder_journey_cohort import NEW_JOURNEY
 from .models import OrganizationContentConfig
 from .staff_alert_rules import mapping, failure_code, open_alert, overdue, global_alerts
 from .staff_escalation import ask_since, ladder as escalation_ladder
@@ -86,12 +87,10 @@ def startup_row(org, company, run, *, now, stuck=()):
     run is still in progress or finished.
     """
     config = _config(org)
-    strategy = mapping(getattr(config, "pillar_strategy", None))
-    marker = mapping(strategy.get("founder_journey"))
     result = mapping(getattr(run, "result", None))
     code = failure_code(run) if run else None
     heal = mapping(result.get("self_heal_v1"))
-    # Read the P2 registry directly here: staff inspect every cohort, without changing founder projection gates.
+    # Read the P2 registry directly here: what staff see never depends on the founder projection's gates.
     # A code only the legacy registry knows falls back to it, the same lookup the stuck alert uses, so a stop
     # the founder can fix reads as Your turn in both places.
     registry = registry_policy.load_registry()
@@ -119,7 +118,7 @@ def startup_row(org, company, run, *, now, stuck=()):
     transitions = result.get("last_transitions", heal.get("history", []))
     transitions = transitions if isinstance(transitions, list) else []
     return {"organizationId": org.pk, "companyId": str(company.pk) if company else None, "startupName": org.name,
-            "domain": org.domain, "createdAt": org.created_at.isoformat(), "cohort": marker.get("cohort", "legacy"),
+            "domain": org.domain, "createdAt": org.created_at.isoformat(), "cohort": NEW_JOURNEY,
             "state": state, "stuckReason": stuck_reason, "stuckCount": len(stuck), "stage": stage, "ask": ask, "copyId": copy_id,
             "code": code, "runId": getattr(run, "run_id", None), "attempts": heal.get("attempts", 0), "capped": bool(heal.get("capped")),
             "lastTransitions": [{k: t.get(k) for k in ("at", "from", "to")} for t in transitions[-3:] if isinstance(t, dict)],

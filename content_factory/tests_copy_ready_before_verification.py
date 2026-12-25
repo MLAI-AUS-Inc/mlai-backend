@@ -15,7 +15,7 @@ from rest_framework.response import Response
 from founder_tools.services import FounderCompanyContext
 
 from . import vibe_marketing_views as views
-from .founder_journey_cohort import opt_in, read_marker, update_marker
+from .founder_journey_cohort import update_marker
 from .founder_journey_testing import ALL_P1_FLAGS_ON, NAMED_LEGACY_ORGS, _connect, make_named_legacy_org, make_new_journey_org
 from .portable_drafts import copy_ready_reported_mode
 from .website_contract import CONNECTION_FIELDS
@@ -126,7 +126,7 @@ class NewJourneyCopyReadyTests(_StartHarness, TestCase):
         for shape, build in (("explicit", portable_request), ("confirmed only", confirmed_only_request)):
             for operable in (False, True):
                 with self.subTest(shape=shape, github_operable=operable):
-                    request = self.content_factory_request(build(self.built), github_operable=operable)
+                    request = self.content_factory_request(build(self.built, f"{shape} {operable}"), github_operable=operable)
                     self.assertEqual((request["delivery_mode"], request["github_repo"]), ("content_only", ""))
                     self.assertIs(request["delivery_mode_explicit"], True)
                     for field in (*CONNECTION_FIELDS, "branch", "app_root"):
@@ -239,12 +239,3 @@ class FromBeforeTests(_StartHarness, TestCase):
                 for label, flags in (("none", {}), *FLAG_SETS):
                     with self.subTest(name=name, marker=marker, flags=label), override_settings(**flags):
                         self.write_the_same_way(built)
-
-    @override_settings(**ALL_P1_FLAGS_ON)
-    def test_one_that_joined_the_new_journey(self):
-        built = make_named_legacy_org("talathrive")
-        opt_in(built.organization, built.owner)
-        marker = read_marker(built.organization)
-        self.assertEqual(marker["cohort"], "new_journey")
-        self.assertEqual(marker["publishAutomatically"]["origin"], "opt_in_existing_publisher")
-        self.write_the_same_way(built)

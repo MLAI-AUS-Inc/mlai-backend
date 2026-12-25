@@ -1,8 +1,8 @@
 """P1.10: copy receipt, posted link and the article zip (IF-P1-13).
 
-All three sit behind ARTICLES_DRAFT_TOOLS_ENABLED and the new-journey cohort,
-are scoped to the selected company's runs, are for the startup owner only, and
-never approve or charge a run. Legacy orgs get 404 with every P1 flag on.
+All three sit behind ARTICLES_DRAFT_TOOLS_ENABLED and the founder journey's V2
+switch, are scoped to the selected company's runs, are for the startup owner
+only, and never approve or charge a run.
 """
 import hashlib
 import io
@@ -24,7 +24,7 @@ from roo.models import Ledger
 from workflow_runs.models import ContentFactoryRun
 
 from . import founder_draft_views as tools
-from .founder_journey_testing import ALL_P1_FLAGS_ON, NAMED_LEGACY_ORGS, make_named_legacy_org, make_new_journey_org
+from .founder_journey_testing import ALL_P1_FLAGS_ON, make_new_journey_org
 from .models import OrganizationContentConfig
 from .tests_founder_draft_export import snapshot
 from .vibe_marketing_views import VibeMarketingRunControlView
@@ -409,7 +409,7 @@ class DraftToolTests(TestCase):
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.json(), {"detail": "Your article isn't ready to download yet.", "reason": "not_ready"})
 
-    # -- flags and the legacy cohort ---------------------------------------
+    # -- flags --------------------------------------------------------------
 
     def test_every_endpoint_is_not_found_with_the_flag_off_or_v2_off(self, _latest):
         for flags in (TOOLS_OFF, V2_OFF):
@@ -422,23 +422,6 @@ class DraftToolTests(TestCase):
                             self.assertEqual(response.status_code, 404)
                             self.assertEqual(response.remote_calls, 0)
         self.assertEqual(_posted(self.org), {})
-
-    @override_settings(**FLAGS)
-    def test_legacy_orgs_get_not_found_with_every_flag_on(self, _latest):
-        for name in NAMED_LEGACY_ORGS:
-            for marker in (True, False):
-                with self.subTest(org=name, marker=marker):
-                    built = make_named_legacy_org(name, marker=marker, domain=f"{name}-{uuid4().hex[:6]}.example.test",
-                                                  owner_email=f"{uuid4().hex[:8]}@synthetic.example.test")
-                    run = _run(built.organization)
-                    for route, method in (("copied", "post"), ("posted-link", "post"), ("article/download", "get")):
-                        response = self.call(method, route, run=run, user=built.owner, company=built.company,
-                                             body={"revision": "rev-1", "url": "https://medium.com/@me/x"})
-                        self.assertEqual(response.status_code, 404)
-                        self.assertEqual(response.json(), {"detail": "Not found."})
-                        self.assertEqual(response.remote_calls, 0)
-                    self.assertNotIn("founder_posted_articles",
-                                     OrganizationContentConfig.objects.get(organization=built.organization).pillar_strategy)
 
 
 class MarkdownFallbackTests(SimpleTestCase):

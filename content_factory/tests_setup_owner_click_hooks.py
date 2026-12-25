@@ -3,10 +3,9 @@
 be-github-b owns ``content_factory.website_setup_owner_approval``. This
 package only calls it, through ``importlib``: the owner's approve of a setup
 run records the owner click before anything can merge, and "manual" never
-merges server-side and returns the pull request. A missing module, an
-organisation that needs no owner click and every legacy organisation keep
-today's path exactly. The hook module here is a stub injected through
-``sys.modules``.
+merges server-side and returns the pull request. A missing module and an
+organisation that needs no owner click keep today's path exactly. The hook
+module here is a stub injected through ``sys.modules``.
 """
 import sys
 import types
@@ -20,7 +19,7 @@ from workflow_runs.models import ContentFactoryRun
 
 from . import vibe_marketing_views as views
 from .founder_journey_cohort import is_new_journey, read_marker
-from .founder_journey_testing import ALL_P1_FLAGS_ON, NAMED_LEGACY_ORGS, _connect, make_named_legacy_org, make_new_journey_org
+from .founder_journey_testing import ALL_P1_FLAGS_ON, _connect, make_new_journey_org
 from .website_views import SETUP_OWNER_APPROVAL_MODULE, setup_owner_approval_hooks
 
 WITHOUT_V2 = {**ALL_P1_FLAGS_ON, "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED": False}
@@ -222,26 +221,8 @@ class NewJourneyOwnerClickTests(_SetupRunHarness, TestCase):
         merge.assert_not_called()
 
 
-class LegacyOwnerClickTests(_SetupRunHarness, TestCase):
-    """G1 and G10 for this package: the legacy cohort's approve is unchanged."""
-
-    def results(self, built, **hooks):
-        run = self.make_setup_run(built)
-        response, payload, merge, events = self.approve(built, run, data={"merge": "manual"}, **hooks)
-        return {"status": response.status_code, "body": {**response.data, "runId": None},
-                "payload": payload, "merged_on_approve": merge.called}
-
-    def test_every_named_legacy_org_keeps_todays_approve(self):
-        for name in NAMED_LEGACY_ORGS:
-            built = make_named_legacy_org(name)
-            today = self.results(built, absent=True)
-            self.assertEqual(today["status"], 200, name)
-            for label, flags in (("all P1 flags on", ALL_P1_FLAGS_ON), ("minus V2", WITHOUT_V2)):
-                for hooks in ({"absent": True}, {"stub": OwnerApprovalStub(may_merge=False)}):
-                    with self.subTest(name=name, flags=label, hooks=sorted(hooks)), override_settings(**flags):
-                        self.assertEqual(self.results(built, **hooks), today)
-                        if "stub" in hooks:
-                            self.assertEqual(hooks["stub"].approvals, [])
+class StickyOwnerClickTests(_SetupRunHarness, TestCase):
+    """G10 for this package."""
 
     def test_a_sticky_owner_click_survives_v2_off(self):
         built = make_new_journey_org()
