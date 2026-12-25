@@ -104,6 +104,9 @@ The server draws every part, at first and after each change, so what a founder s
 document of its own in a sealed frame: it runs our one script (`page.js`), can call nothing, and talks to the app around it
 through messages. The app passes each request on with the founder's own sign-in.
 
+A website can keep its menu at the top of the screen. When that has no background, because a script of the website would
+give it one, it would lie over the words, so it scrolls away with the page (`menus.js`, also on the built pages below).
+
 | Address, below `/api/v1/my-startup/` | |
 |---|---|
 | `GET articles` | every article of the startup, newest first, and `canDelete` |

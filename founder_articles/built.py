@@ -3,7 +3,7 @@
 A worker builds the website with every finished article to check it, and saves the pages that matter while it is open: the
 article, the articles page that lists it, and the home page when a website is connected (content-factory, decision
 2026-12-24-built-pages). Here they are shown to the people of that startup. Such a page can't be edited: ``page.py`` has
-the one for that. It holds one script, ours, so that a link to another page of these leads there. See ``built.js``.
+the one for that. It holds one script, ours, so that a link to another page of these leads there. See ``built.js`` and ``menus.js``.
 """
 from __future__ import annotations
 
@@ -134,4 +134,4 @@ def shown(page: str, *, width: str, home: str, places: Iterable[str], nonce: str
 
 @lru_cache(maxsize=None)
 def _ours() -> str:
-    return Path(__file__).with_name("built.js").read_text(encoding="utf-8")
+    return "".join(Path(__file__).with_name(name).read_text(encoding="utf-8") for name in ("menus.js", "built.js"))
