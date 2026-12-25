@@ -234,8 +234,8 @@ in our private storage, for the people of that startup only (`built.py`). Nothin
   built again. A press on Publish keeps the pages that it puts online as well, also when a check before it had stopped.
 - The answer: `state` is `building`, `waiting` (something is in the way), `ready`, or `none`. `words` is one sentence to
   show, and `step` is what is happening. `pages` has one row for each page: `name` (`article`, `articles` or `home`), `text`,
-  `place` (its path on the website), and the addresses `computer` and `phone`. `builtAt` says when, and `link` where the
-  article is live.
+  `place` (its path on the website), and the addresses `computer` and `phone`. `builtAt` says when, and `link` where a
+  visitor found the article.
 - `words` says about how many minutes a preview still waits behind other websites. After a press on Publish it says that the
   article goes online, and `newest` stays true: the pages are the article as it is.
 - While a newer version is being built, `pages` holds the one from before, and `newest` is false. Ask again after

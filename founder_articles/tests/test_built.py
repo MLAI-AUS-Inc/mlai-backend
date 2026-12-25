@@ -208,6 +208,32 @@ class Built(TestCase):
         now = self.press()
         self.assertEqual((now["state"], now["words"], now["link"], WebsiteJob.objects.count()), ("none", built.LIVE_THERE, "https://ada.example/shop/blog/trees/", 1))
 
+    def test_one_that_no_visitor_found_yet_is_not_called_live(self):
+        self.press()
+        self.built()
+        job = queue.ask(self.website, WebsiteJob.PUBLISH, about=[queue.of_article(self.article.pk, version(self.article))], user=self.user)
+        WebsiteChange.objects.update(state="live", landed={"seen_live_at": ""}, made={"addresses": ["/blog/trees/"], "files": [{"path": "blog/trees.md"}]})
+        self.worker.finish(self.worker.claim(), "needs_founder", problem="press_publish_at_host", link="https://host.example/ada")
+        self.assertEqual((self.see()["words"], self.see()["link"]), (built.NOT_YET, ""), "it waits for a press at their host")
+        WebsiteJob.objects.filter(pk=job.pk).update(state="done", problem="")
+        self.assertEqual((self.see()["state"], self.see()["words"], self.see()["link"]), ("ready", built.ON_IT, ""), "nobody could look")
+        queue.ask(self.website, WebsiteJob.DISCONNECT, user=self.user)
+        self.assertEqual((self.see()["words"], self.see()["link"]), (built.ON_IT, ""))
+        WebsiteChange.objects.update(landed={"seen_live_at": "2026-12-24T02:00:00+00:00"})
+        self.assertEqual((self.see()["words"], self.see()["link"]), (built.LIVE, "https://ada.example/shop/blog/trees/"))
+
+    def test_a_website_that_was_left_can_be_connected_again(self):
+        self.press()
+        self.built()
+        WebsiteChange.objects.update(state="live", landed={"seen_live_at": "2026-12-24T02:00:00+00:00"}, checked={"passed": True, "pages": []})
+        queue.ask(self.website, WebsiteJob.DISCONNECT, user=self.user)
+        self.assertEqual(self.see()["words"], built.LIVE_THERE, "it is taken out last")
+        WebsiteChange.objects.create(connection=self.website, kind="removal", number=2, state="live", takes_out=[str(WebsiteChange.objects.get().pk)])
+        self.assertEqual((self.see()["state"], self.see()["words"], self.see()["link"]), ("none", "Your website is being disconnected.", ""))
+        self.website.state = "disconnected"
+        self.website.save()
+        self.assertEqual((self.see()["state"], self.see()["words"], self.see()["link"]), ("none", built.CONNECT, ""))
+
     def test_one_that_was_tried_before_there_were_pages_is_built_once_more(self):
         self.press()
         self.built()

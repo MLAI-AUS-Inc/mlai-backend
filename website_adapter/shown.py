@@ -221,10 +221,15 @@ def to_open(address: str, row: WebsiteChange, rows: Iterable[WebsiteChange]) -> 
     if not address or when is None or when < timezone.now() - _KEPT:
         return address
     others = [each for each in about if each.landed.get("pull_request") != last.landed.get("pull_request")]
-    if not any(_seen(each) or each.imported or not each.made.get("files") for each in others):
+    if not any(map(_was_there, others)):
         return address
     parts, mark = urlsplit(address), f"updated={when:%H%M%S}"
     return urlunsplit(parts._replace(query=f"{parts.query}&{mark}" if parts.query else mark))
+
+
+def _was_there(row: WebsiteChange) -> bool:
+    """A visitor found it, or it was on their website before we came."""
+    return bool(row.landed.get("seen_live_at") or row.imported or not row.made.get("files"))
 
 
 def _seen(row: WebsiteChange) -> Optional[datetime]:

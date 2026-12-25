@@ -30,10 +30,11 @@ _SOON = 4_000                           # Milliseconds until a screen asks again
 _COMPUTER = 1280                        # How wide the worker has a page open for a computer.
 _ABOUT = {"article": "How an article looks", "articles": "Your articles page", "home": "Your home page"}
 
-YOURS = "This is your own website with this article on it. Visitors don't see any of it before you publish."
-GOING_LIVE = "This is your own website with this article on it. We are putting it online now."
-NOT_YET = "This is your own website with this article on it. It isn't online yet."
-LIVE = "This is your own website with this article on it. It is live."
+ON_IT = "This is your own website with this article on it."
+YOURS = f"{ON_IT} Visitors don't see any of it before you publish."
+GOING_LIVE = f"{ON_IT} We are putting it online now."
+NOT_YET = f"{ON_IT} It isn't online yet."
+LIVE = f"{ON_IT} It is live."
 LIVE_THERE = "This article is live on your website. Open it there to see how it looks."
 BEFORE = "This is from before your last changes."
 BUILDING = "We are building your website with this article on it. That takes a few minutes, and you can leave this page."
@@ -58,8 +59,12 @@ def of_article(article, *, user, company_id) -> Dict[str, Any]:
     publishing = bool(found.get("publishing"))  # Publish stands on the same screen, and says there what is in the way.
     if state == "waiting" and not publishing:
         words = " ".join([BEFORE] * bool(pages and not newest) + [found["words"]])
-    elif newest:                                # Whatever is at work now, these pages are the article as it is.
-        words = LIVE if found.get("live") else YOURS if not publishing else NOT_YET if state == "waiting" else GOING_LIVE
+    elif newest and found.get("live"):          # Whatever is at work now, these pages are the article as it is.
+        words = LIVE
+    elif newest and publishing:
+        words = NOT_YET if state == "waiting" else GOING_LIVE
+    elif newest:                                # Once it is in their code, what stands beside Publish says why nobody found it yet.
+        words = ON_IT if found.get("in_code") else YOURS
     elif state == "waiting":
         words = BEFORE if pages else NOTHING_YET
     elif state == "working" and found.get("minutes"):
@@ -68,10 +73,12 @@ def of_article(article, *, user, company_id) -> Dict[str, Any]:
         words = AGAIN if pages else BUILDING
     elif pages:
         words = BEFORE
-    elif state == "done":
-        words = LIVE_THERE if found.get("live") else NOT_KEPT
+    elif found.get("live"):
+        words = LIVE_THERE
+    elif site["state"] != "ready":
+        words = _AT_WORK.get(site["state"]) or site.get("words") or CONNECT
     else:
-        words = NOT_NOW if site["state"] == "ready" else _AT_WORK.get(site["state"]) or site.get("words") or CONNECT
+        words = NOT_KEPT if state == "done" else NOT_NOW
     return {"state": {"working": "building", "waiting": "waiting"}.get(state, "ready" if pages else "none"), "words": words, "step": found.get("step") or "",
             "newest": newest, "builtAt": found.get("at") if pages else None, "link": found.get("live") or "", "pages": pages,
             "pollAfterMs": _SOON if state == "working" else 0}

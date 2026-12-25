@@ -48,7 +48,7 @@ class Trying(TestCase):
         job = self.start()
         self.assertEqual((job.kind, job.about, job.asked_by), ("check", ["article-1:v1"], self.user))
         self.assertEqual(self.start().pk, job.pk, "it is on its way")
-        nothing = {"words": "", "step": "", "minutes": 0, "publishing": False, "version": "", "at": "", "address": "", "pages": [], "pictures": [], "remarks": [], "live": "",
+        nothing = {"words": "", "step": "", "minutes": 0, "publishing": False, "version": "", "at": "", "address": "", "pages": [], "pictures": [], "remarks": [], "in_code": False, "live": "",
                    "website": {"state": "ready", "words": "", "home": "https://example.test", "articles_at": ""}}
         self.assertEqual(self.look(), {**nothing, "state": "working"})
         claimed = self.worker.claim()
