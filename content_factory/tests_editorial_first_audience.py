@@ -20,7 +20,7 @@ from content_factory.editorial_catalog import (
 from content_factory.editorial_contract import (
     ArticleEditorialBrief, AudienceOption, normalize_cta_options, resolve_editorial_brief,
 )
-from content_factory.editorial_first_audience import _default_name, country_from_location, market_of
+from content_factory.editorial_first_audience import country_from_location, market_of, shown_names
 from content_factory.models import OrganizationContentConfig
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 from organizations.models import Organization
@@ -269,19 +269,19 @@ class CountryFromLocationTests(TestCase):
                 self.assertEqual(market_of(startup), expected)
 
 
-class DefaultNameTests(TestCase):
-    def test_a_long_sentence_gives_the_name_of_the_people_and_not_its_first_six_words(self):
-        for description, expected in (
-            ("Visitors to Sydney who have never been in a kayak before", "Visitors to Sydney"),
-            (SENTENCE, "Small cafe owners in Melbourne"),
-            ("Busy founders, looking for their first ten customers in Australia", "Busy founders"),
-            ("Parents of young children with allergies in the outer suburbs", "Parents of young children with allergies"),
-            ("Managers of aged care homes and their nursing teams", "Managers of aged care homes"),
-            ("Growers in the north of the state that sell at markets", "Growers in the north"),
-            ('Use this as the "home base" for readers such as: - **Australian locum doctors:** they look for shifts', "Australian locum doctors"),
-            # Six words or fewer are the founder's own name for them, whatever they are.
-            ("People who run", "People who run"), ("Cafe owners.", "Cafe owners"),
-            ("x" * 100 + " and many more words than six in here", "x" * 80),
-        ):
-            with self.subTest(description=description):
-                self.assertEqual(_default_name(description), expected)
+class ShownNameTests(TestCase):
+    def test_a_name_that_was_cut_in_the_middle_of_a_thought_is_shown_whole_and_stays_as_it_was_saved(self):
+        def saved(identity, description, name=None):
+            return {"id": identity, "description": description, "name": name or " ".join(description.split()[:6])}
+
+        self.assertEqual(shown_names([
+            saved("founders", "First-time founders in Australia who are building their first web app"),
+            saved("patients", "Adults in Singapore with back, neck and joint pain"),
+            saved("doctors", "Use this company as the “home base” in articles for readers such as: – **Australian locum doctors:** "
+                             "they look for shifts – **Hospitals and clinics:** they need to fill rosters"),
+            # The first six words may say it all, and a founder's own name for them is theirs.
+            saved("owners", "Small cafe owners in regional Victoria who want more customers"),
+            saved("own", "Small cafe owners in Melbourne who want more customers", "Cafes"),
+            saved("short", "Cafe owners"),
+        ]), {"founders": "First-time founders in Australia", "patients": "Adults in Singapore with back, neck and joint pain",
+             "doctors": "Australian locum doctors, hospitals and clinics"})

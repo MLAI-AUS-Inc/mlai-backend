@@ -197,7 +197,8 @@ def _catalog(config):
 
 
 def _audience_payload(item, status):
-    return {"id": item.get("id"), "name": _clean(item.get("name"), 160) or _clean(item.get("description"), 80),
+    from .editorial_first_audience import shown_name
+    return {"id": item.get("id"), "name": _clean(shown_name(item), 160) or _clean(item.get("description"), 80),
             "description": _clean(item.get("description"), 2000), "status": status}
 
 
@@ -207,7 +208,6 @@ def audience_for(organization, config, facts) -> dict | None:
     Never None when the profile has a one-line description. None only with no
     audience at all and no description (the journey's ``describe_customer``).
     """
-    from .editorial_first_audience import _default_name
     catalog = _catalog(config)
     options = (catalog or {}).get("audience_options") or []
     approved = [item for item in options if item.get("status") == "approved"]
@@ -222,7 +222,7 @@ def audience_for(organization, config, facts) -> dict | None:
     facts = facts or {}
     if facts.get("targetAudience") and len(facts["targetAudience"]) >= AUDIENCE_MIN:
         description = facts["targetAudience"]
-        return {"id": None, "name": _default_name(description), "description": description, "status": "draft"}
+        return {"id": None, "name": startup_words.who(description), "description": description, "status": "draft"}
     inferred = infer_audience(facts.get("oneLiner"), facts.get("name"))
     if inferred:
         return {"id": None, "name": _cut_at_word(inferred, 80), "description": inferred, "status": "inferred"}
@@ -325,7 +325,7 @@ def _usable_audience(audience) -> str:
     description = _clean((audience or {}).get("description"), AUDIENCE_MAX).rstrip(" .")
     if not description or description.startswith((startup_words.NEED, startup_words.WANT)):
         return ""
-    return startup_words.lower_first(_cut_at_word(description, 80))
+    return startup_words.lower_first(startup_words.who(description))
 
 
 def description_titles(facts, audience) -> list[str]:
@@ -630,11 +630,10 @@ def _resolve_audience(press, card_audience, config) -> dict:
             raise FirstArticleRefusal(400, DETAIL_INVALID_AUDIENCE, "invalid_audience")
         return {**_audience_payload(item, item["status"]), "version": item.get("version")}
     if press["audienceDescription"]:
-        from .editorial_first_audience import _default_name
         same = _catalog_audience_with_description(config, press["audienceDescription"])
         if same is not None:
             return {**_audience_payload(same, same["status"]), "version": same.get("version")}
-        return {"id": None, "name": _default_name(press["audienceDescription"]),
+        return {"id": None, "name": startup_words.who(press["audienceDescription"]),
                 "description": press["audienceDescription"], "status": "inferred"}
     if card_audience is None or len(card_audience.get("description") or "") < AUDIENCE_MIN:
         raise FirstArticleRefusal(400, DETAIL_INVALID_AUDIENCE, "invalid_audience")

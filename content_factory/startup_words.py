@@ -9,8 +9,8 @@ tradies do, so its title is "How tradies can get paid".
 
 :func:`phrase` finds one of the first two, :func:`helped` finds who does what in
 the second, :func:`searches` finds what people type who look for either,
-:func:`audience` finds whom the startup is for, and :func:`readers` finds that
-in a list of them with notes. They read only the words that are there. When a
+:func:`audience` finds whom the startup is for, :func:`readers` finds that
+in a list of them with notes, and :func:`who` makes a name of it. They read only the words that are there. When a
 description fits neither, they say so, and the caller falls back to words that
 are always right: a title that is wrong English costs a founder's trust, a
 plain one doesn't.
@@ -147,7 +147,7 @@ _MADE = frozenset("backed based born built created designed developed founded in
 _AND = re.compile(r"(,?\s+(?:and|or|&)\s+|[,;]\s+)", re.IGNORECASE)
 # The words of the form that overviews of startups are written on, and a name in a list there: "- **Locum doctors:** …".
 _FORM = re.compile(r"^.{0,40}?\buse this company as the \W?home base\W? in articles for readers such as\s*:?\s*", re.IGNORECASE)
-_LISTED = re.compile(r"(?:^|\s)(?:[-*•]|\d+[.)])\s+\*\*([^*]+)\*\*")
+_LISTED = re.compile(r"(?:^|\s)(?:[-*•·–]|\d+[.)])\s+\*\*([^*]+)\*\*")
 
 
 # The marks of a layout, and where a point of a list begins. A list is often saved as one long line.
@@ -159,6 +159,12 @@ _ANNOUNCES = re.compile(
     r"groups?|markets?)\s*(?::\s*|\n\s*)$", re.IGNORECASE)
 _NAME_ENDS = re.compile(r"[:.;(]|\s[–—-]\s|,?\s(?:who|that|which|where|because)\s", re.IGNORECASE)
 _NAMES_MAX, _NAME_WORDS_MAX, _SEARCH_WORDS_MAX = 4, 8, 6
+# "Writing for …" has room for this much.
+WHO_MAX = 60
+# From here on a sentence about people no longer says who they are, and none of the others ends a name.
+_SAYS_MORE = frozenset("who whom whose that which where when while because if so but looking wanting trying needing seeking wishing hoping".split())
+_LEADS_ON = frozenset("a an the to of in at on by for from with without and or their our your its".split())
+_ANYBODY = frozenset("anybody anyone everybody everyone individuals people somebody someone those".split())
 
 
 def _base(word) -> str:
@@ -209,13 +215,21 @@ def sentences(text) -> list[str]:
 
 def _without_name(text, name) -> str:
     """'Acme | Payroll for cafes' and 'Acme is payroll for cafes' -> 'Payroll for cafes'."""
-    name = " ".join(str(name or "").split())
     parts = [part.strip() for part in re.split(r"\s+[|•·–—-]+\s+|:\s+", text) if part.strip()]
-    others = [part for part in parts if part.lower() != name.lower()]
-    text = next((part for part in others if " " in part), (others or parts or [""])[0])
-    if name and text.lower().startswith(name.lower()) and not text[len(name):len(name) + 1].isalnum():
-        text = re.sub(r"^(?:is|are)\s+", "", text[len(name):].strip(" :,|–—-"), flags=re.IGNORECASE)
-    return text
+    others = [part for part in parts if _after_name(part, name) != ""]
+    text = next((part for part in others if " " in part), (others or [""])[0])
+    after = _after_name(text, name)
+    return text if after is None else re.sub(r"^(?:is|are)\s+", "", after, flags=re.IGNORECASE)
+
+
+def _after_name(text, name):
+    """What follows the startup's name at the start of a text, or None: "Stat Doctors is …" begins with StatDoctor too."""
+    letters = [letter for letter in str(name or "") if letter.isalnum()]
+    if not letters:
+        return None
+    several = "s?" if len(letters) >= 8 else ""
+    begins = re.match(r"[\W_]*".join(map(re.escape, letters)) + several + r"(?![^\W_])", text, re.IGNORECASE)
+    return text[begins.end():].strip(" :,|–—-") if begins else None
 
 
 def _short(text):
@@ -518,10 +532,16 @@ def people(text) -> str:
         return str(text or "").strip()
     names = [name.strip(" .,;:") for name in _LISTED.findall(plain)]
     if not names or not _LISTED.match(plain):
-        plain = re.sub(r"^(?:[-*•]|\d+[.)])\s+", "", plain.replace("**", "")).strip(" :")
+        plain = re.sub(r"^(?:[-*•·–]|\d+[.)])\s+", "", plain.replace("**", "")).strip(" :")
         return "" if plain.startswith("[") else plain
     names = list(dict.fromkeys([names[0], *map(lower_first, names[1:])]))
-    return "" if names[0].startswith("[") else " and ".join(filter(None, (", ".join(names[:-1]), names[-1])))
+    return "" if names[0].startswith("[") else _together(names)
+
+
+def _together(names) -> str:
+    """'Doctors' and 'hospitals and clinics' -> 'Doctors, hospitals and clinics'."""
+    *others, last = names
+    return ", ".join(names) if not others or " and " in last else f"{', '.join(others)} and {last}"
 
 
 def audience(text, name="") -> str:
@@ -530,7 +550,7 @@ def audience(text, name="") -> str:
     if not found:
         return ""
     for each in found:
-        tail = each.rpartition(" for ")[2].strip(" .,;:!?") if " for " in each else ""
+        tail = f" {each}".rpartition(" for ")[2].strip(" .,;:!?") if " for " in f" {each}" else ""
         if len(tail) >= AUDIENCE_MIN and not _NOT_PEOPLE.match(tail):
             return tail
     served = _served(found[0])
@@ -559,5 +579,27 @@ def readers(text) -> str:
     names = [name for name in names if name and len(name.split()) <= _NAME_WORDS_MAX][:_NAMES_MAX]
     if not names:
         return " ".join(text.split())
-    *others, last = [names[0], *map(lower_first, names[1:])]
-    return f"{', '.join(others)} and {last}" if others else last
+    return _together([names[0], *map(lower_first, names[1:])])
+
+
+def who(text) -> str:
+    """The people themselves, short enough for "Writing for …": "Owners of small businesses who want a website" gives
+    "Owners of small businesses". What is said about them is left out, unless they are nobody without it."""
+    words = readers(text).split()
+    plain = [word.strip(",;:").casefold() for word in words]
+    more = next((at for at, word in enumerate(plain) if at and word in _SAYS_MORE), len(words))
+    nobody = more == 1 and plain[0] in _ANYBODY        # "People who want to get paid faster"
+    if nobody or more == 1 and len(" ".join(words)) <= WHO_MAX:
+        more = len(words)
+    words, plain = words[:more], plain[:more]
+    if len(" ".join(words)) > WHO_MAX:
+        fits = max((at for at in range(1, len(words)) if len(" ".join(words[:at])) <= WHO_MAX), default=1)
+        # A new part begins here, and never inside a list: "Adults in Singapore | with back, neck and …".
+        parts = [at for at in range(2, fits + 1) if not nobody and plain[at] in _LEADS_ON | _LINKS and "," not in "".join(words[:at])]
+        words = words[:max(parts, default=fits)]
+        while len(words) > 1 and plain[len(words) - 1] in _LEADS_ON:
+            words.pop()
+        listed = "" if parts else " ".join(words).rpartition(",")[0]
+        if ", " in listed:                             # "Plumbers, electricians, carpenters, …" ends with a whole one of them.
+            words = " and ".join(listed.rsplit(", ", 1)).split()
+    return " ".join(words)[:WHO_MAX].strip(" ,;:.")

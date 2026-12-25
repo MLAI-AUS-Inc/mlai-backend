@@ -86,6 +86,13 @@ class PhraseTests(SimpleTestCase):
                      "Acme - payroll for cafes", "Acme is payroll for cafes", "Acme offers payroll for cafes"):
             with self.subTest(text=text):
                 self.assertEqual(words.phrase(text, "Acme"), ("noun", "payroll for cafes"))
+        # However it is written. "Stat Doctors" alone says nothing about what StatDoctor does.
+        for text, says in {"Stat Doctors": None, "Stat-Doctor is a marketplace for locums": ("noun", "a marketplace for locums"),
+                           "Stat doctors for hospitals": None, "Statistics for doctors": ("noun", "statistics for doctors")}.items():
+            with self.subTest(text=text):
+                self.assertEqual(words.phrase(text, "StatDoctor"), says)
+        self.assertEqual(words.audience("Stat doctors for hospitals", "StatDoctor"), "hospitals")
+        self.assertEqual(words.phrase("Gophers in the garden", "Go"), ("noun", "gophers in the garden"))
 
     def test_a_long_description_ends_where_a_new_thought_begins(self):
         for text, thing in {
@@ -267,6 +274,42 @@ class ReadersTests(SimpleTestCase):
         self.assertEqual(words.readers(None), "")
 
 
+class WhoTests(SimpleTestCase):
+    def test_the_people_without_what_is_said_about_them(self):
+        for text, people in {
+            "Visitors to Sydney who have never been in a kayak before": "Visitors to Sydney",
+            "Small cafe owners in Melbourne who want more weekday customers": "Small cafe owners in Melbourne",
+            "First-time founders in Australia who are building their first web app": "First-time founders in Australia",
+            "Owners of small Australian businesses who want a simple website for their trade or shop": "Owners of small Australian businesses",
+            "Australians with a small shed who want to set up a safe home workshop": "Australians with a small shed",
+            "Busy founders, looking for their first ten customers in Australia": "Busy founders",
+            "Growers in the north of the state that sell at markets": "Growers in the north of the state",
+            'Use this as the "home base" for readers such as: - **Australian locum doctors:** they look for shifts': "Australian locum doctors",
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(words.who(text), people)
+
+    def test_what_fits_stays_whole(self):
+        for text in ("Adults in Singapore with back, neck and joint pain", "Managers of aged care homes and their nursing teams",
+                     "People who run", "Cafe owners.", "People who want to get paid faster", "Startups that have raised a seed round"):
+            with self.subTest(text=text):
+                self.assertEqual(words.who(text), text.rstrip("."))
+
+    def test_a_long_one_ends_with_a_whole_part(self):
+        for text, people in {
+            "Adults in Singapore with chronic back, neck, shoulder, knee, hip and ankle pain": "Adults in Singapore",
+            "Parents of young children with allergies in the outer suburbs of Melbourne": "Parents of young children with allergies",
+            "Plumbers, electricians, carpenters, builders, roofers, painters and tilers in Sydney":
+                "Plumbers, electricians, carpenters, builders and roofers",
+            "People who want to get the invoices of their small business paid without a single phone call": "People who want to get the invoices of their small business",
+            "Founders who have raised their first round and are about to hire a first head of marketing": "Founders",
+            "x" * 100 + " and many more words": "x" * 60,
+            "": "",
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(words.who(text), people)
+
+
 class SentenceTests(SimpleTestCase):
     def test_a_full_stop_in_a_name_ends_nothing(self):
         self.assertEqual(words.sentences("Cafe in St. Kilda. Open all day, e.g. for lunch."),
@@ -287,6 +330,8 @@ class PeopleTests(SimpleTestCase):
             f"{self.FORM} - **[Persona 1]:** [Brief description]": "",
             f"{self.FORM} **Locum doctors:**": "Locum doctors",
             "1. **Clinics** want **quick** help 2. **Trainers**": "Clinics and trainers",
+            f"{self.FORM} – **Australian locum doctors:** They look for shifts – **Hospitals and clinics:** They fill rosters":
+                "Australian locum doctors, hospitals and clinics",
             "**Parents** who plan a **party** at home": "Parents who plan a party at home",
             "Parents who plan a **party** at home": "Parents who plan a party at home",
         }.items():

@@ -604,10 +604,10 @@ def seed_draft_audience(organization, audience) -> str | None:
     it later (decision 1). Returns the audience id, or None.
     """
     from .editorial_catalog import review_payload
-    from .editorial_first_audience import _audience_id, _default_name, _reader_task
+    from .editorial_first_audience import _audience_id, _reader_task
     from .editorial_views import mutate_catalog_response
     from .models import OrganizationContentConfig
-    from .startup_words import readers
+    from .startup_words import readers, who
 
     description = _clean(readers(audience), 280)
     if len(description) < 3:
@@ -620,7 +620,7 @@ def seed_draft_audience(organization, audience) -> str | None:
         return None
     if current["audience_options"]:
         return None
-    name = _default_name(description)
+    name = who(description)
     option = {
         "catalog_schema_version": 2, "id": _audience_id(name, set()), "name": name, "description": description,
         "reader_task": _reader_task(description), "allow_no_offer": True,

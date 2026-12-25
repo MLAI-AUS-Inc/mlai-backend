@@ -279,6 +279,18 @@ starts from). The worker counts the searches there and reads the results that pe
 get there. A draft of a profile is researched where the draft says the startup is.
 A worker that doesn't know the key asks about Australia.
 
+## The name of a customer
+
+Until 25 December 2026 a customer's name was the first six words of what was said
+about them, so some saved names break off ("First-time founders in Australia who
+are"). The owner's catalogue `GET`, and the answer to each save, carry
+`audience_names` beside `audience_options`: a whole name for each customer whose
+saved name breaks off like that, by their ID, and `{}` when there is none
+(`content_factory.editorial_first_audience.shown_names`). An app shows that name, and
+sends the entry back as it is saved, because the owner's receipt covers its content.
+Who edits the customer finds the whole name in the form, and saving it replaces the
+older one.
+
 ## Owner Save API
 
 Local update, 27 September 2026: the editor uses **Add/Edit → Save**. There is no
