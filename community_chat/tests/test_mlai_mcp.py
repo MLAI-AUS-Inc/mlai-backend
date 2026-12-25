@@ -209,6 +209,18 @@ class UnifiedOAuthTests(SimpleTestCase):
             claude = next(item for item in config.client_catalog() if item["id"] == "claude")
         self.assertEqual(claude["installUrl"], override)
 
+    def test_chatgpt_and_codex_open_the_approved_openai_listing(self):
+        rows = {item["id"]: item for item in config.client_catalog()}
+        for client in ("chatgpt", "codex"):
+            self.assertEqual(rows[client]["installUrl"], config.OPENAI_DIRECTORY_URL)
+            self.assertEqual(rows[client]["method"], "directory")
+            self.assertIn("allow monthly updates", " ".join(rows[client]["instructions"]))
+        self.assertEqual(rows["cursor"]["method"], "deeplink")
+        override = "https://chatgpt.com/plugins/other-listing"
+        with override_settings(MLAI_MCP_CLIENT_INSTALL_URLS={"chatgpt": override}):
+            rows = {item["id"]: item for item in config.client_catalog()}
+        self.assertEqual({rows["chatgpt"]["installUrl"], rows["codex"]["installUrl"]}, {override})
+
     def test_canonical_endpoint_remains_independently_disabled(self):
         with override_settings(MLAI_MCP_ENABLED=False):
             with self.assertRaises(oauth.OAuthError):

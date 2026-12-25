@@ -97,9 +97,11 @@ def availability(resource=None):
 
 
 # MLAI's published listing in Claude's connector directory (published 12 Dec 2026).
-# The MLAI connector sends founders here instead of the custom-connector form;
-# MLAI_MCP_CLIENT_INSTALL_URLS["claude"] still overrides it.
+# The MLAI connector sends founders to these listings instead of a custom
+# connector form; MLAI_MCP_CLIENT_INSTALL_URLS still overrides each one.
 CLAUDE_DIRECTORY_URL = "https://claude.ai/plugins/id/plugin_01V3Yq6wyS4vXA1DCFauHV4J"
+# The listing OpenAI approved on 25 Dec 2026, shared by ChatGPT and Codex.
+OPENAI_DIRECTORY_URL = "https://chatgpt.com/plugins/plugin_asdk_app_6b1e6c3723a48191b8ac8ae13d330acd"
 
 
 def client_catalog():
@@ -121,8 +123,10 @@ def client_catalog():
             # Existing deployments may have configured the shared OpenAI listing
             # under ChatGPT before the picker consolidated it into Codex.
             override = overrides.get("chatgpt")
-        if unified and key == "claude" and not override:
-            override = CLAUDE_DIRECTORY_URL
+        if unified and not override:
+            override = {"claude": CLAUDE_DIRECTORY_URL, "chatgpt": OPENAI_DIRECTORY_URL,
+                # One listing serves both OpenAI apps, so an override does too.
+                "codex": (overrides.get("chatgpt") if isinstance(overrides, dict) else None) or OPENAI_DIRECTORY_URL}.get(key)
         raw = str(override or "")
         try:
             parsed = urlsplit(raw)
@@ -165,9 +169,11 @@ def client_catalog():
         }[key]
         if key == "chatgpt" and install:
             instructions = ["Open MLAI’s listing in ChatGPT and choose Connect.",
-                "Sign in to MLAI as an approved member and choose one startup. Select read access and any draft edits you need. Only the owning founder can access articles."]
+                "Sign in to MLAI, choose one startup and allow monthly updates, so it can read the brief and save private drafts."]
         if key == "codex" and install:
-            instructions = ["Open Valley's listing in Codex and choose Install.", "Sign in to MLAI and choose your startup."]
+            instructions = (["Open MLAI's listing and choose Connect. ChatGPT and Codex share it, so it then shows in Codex too.",
+                "Sign in to MLAI, choose one startup and allow monthly updates, so it can read the brief and save private drafts."] if unified else
+                ["Open Valley's listing in Codex and choose Install.", "Sign in to MLAI and choose your startup."])
         if key == "claude" and method == "directory":
             instructions = [
                 "Open MLAI in Claude's connector directory and choose Connect.",
