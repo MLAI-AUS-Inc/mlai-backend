@@ -126,7 +126,7 @@ class NewJourneyCopyReadyTests(_StartHarness, TestCase):
         for shape, build in (("explicit", portable_request), ("confirmed only", confirmed_only_request)):
             for operable in (False, True):
                 with self.subTest(shape=shape, github_operable=operable):
-                    request = self.content_factory_request(build(self.built), github_operable=operable)
+                    request = self.content_factory_request(build(self.built, f"{shape} {operable}"), github_operable=operable)
                     self.assertEqual((request["delivery_mode"], request["github_repo"]), ("content_only", ""))
                     self.assertIs(request["delivery_mode_explicit"], True)
                     for field in (*CONNECTION_FIELDS, "branch", "app_root"):

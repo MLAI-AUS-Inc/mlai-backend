@@ -338,9 +338,9 @@ def description_titles(facts, audience) -> list[str]:
         if who:                                        # What the readers do, not what the startup does for them.
             people, does = who
             return [f"How {people} can {does}", f"Common mistakes {people} make when they try to {does}",
-                    f"What it takes for {people} to {does}"]
+                    f"Common questions from {people} about how to {does}, answered"]
         templates = {
-            "action": ("How to {text}", "Common mistakes to avoid when you {text}", "What it takes to {text}"),
+            "action": ("How to {text}", "Common mistakes to avoid when you {text}", "Common questions about how to {text}, answered"),
             "noun": ("A beginner's guide to {text}", "Common mistakes to avoid with {text}",
                      "Questions to ask before choosing {text}"),
         }[kind]
@@ -416,9 +416,24 @@ def all_topics(*, organization, config, facts, audience=None) -> list[dict]:
     return chosen
 
 
-def topics_for(*, organization, config, facts, audience=None) -> list[dict]:
-    """Up to 3 topics (the first is the card's topic), never repeating an existing post."""
-    return all_topics(organization=organization, config=config, facts=facts, audience=audience)[:TOPIC_COUNT]
+def topics_for(*, organization, config, facts, audience=None, running=None) -> list[dict]:
+    """Up to 3 topics (the first is the card's topic), never repeating an existing post or one of their articles here.
+
+    The article that is being written (``running``) has its own topic on the card, so the others are ones to change to.
+    """
+    from founder_articles.runs import being_written
+    from .topic_coverage import build_topic_coverage_memory, match_covered_topic
+    topics = all_topics(organization=organization, config=config, facts=facts, audience=audience)
+    if [topic["source"] for topic in topics[:TOPIC_COUNT]] == ["research"] * TOPIC_COUNT:
+        return topics[:TOPIC_COUNT]                    # Researched topics with an article were left out before.
+    written = build_topic_coverage_memory(organization, at_work=being_written(organization))
+    now = normalise_title(_mapping(running.run_request).get("topic")) if running is not None else None
+
+    def is_running(topic):
+        return normalise_title(topic["title"]) == now
+    left = [topic for topic in topics if topic["source"] == "research" or is_running(topic)
+            or not match_covered_topic(keyword=topic["title"], memory=written)]
+    return sorted(left, key=is_running, reverse=True)[:TOPIC_COUNT]
 
 
 def first_topic(*, organization, company, config, facts=None) -> dict | None:
@@ -480,12 +495,12 @@ def card_payload(context, user, config=None, *, include_profile_intake=False) ->
     facts = profile_facts(company, organization, config)
     audience = audience_for(organization, config, facts)
     from .editorial_first_audience import market_of
-    topics = topics_for(organization=organization, config=config, facts=facts, audience=audience)
+    running = _in_flight_article_run(organization)
+    topics = topics_for(organization=organization, config=config, facts=facts, audience=audience, running=running)
     entitlement = entitlement_state(organization, user, config=config)
     first_article = first_article_capability(entitlement)
     price, balance = article_price_and_balance(organization, user)
     free = bool(first_article["free"])
-    running = _in_flight_article_run(organization)
     available = running is None and first_article["status"] != "in_progress"
     if running is not None:
         # "See progress" opens the article that is being written. A founder who

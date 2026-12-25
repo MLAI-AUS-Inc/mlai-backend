@@ -9,7 +9,7 @@
       "identity": "content_factory/article_editorial.py:upsert_written_article:0697dd48837225608a5041a22aced805bd473e6b52238f50664c6372a7011eca:1",
       "path": "content_factory/article_editorial.py",
       "function": "upsert_written_article",
-      "line": 178,
+      "line": 202,
       "kind": "inferred_run_save",
       "fields": [],
       "statement_sha256": "0697dd48837225608a5041a22aced805bd473e6b52238f50664c6372a7011eca",
@@ -19,10 +19,11 @@
         "article"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "54734b7f92ec18633e3bc34d1419cd39b3d24571b2036b27f9d9d518a59c4bf6",
+      "function_sha256": "8d9fb224806feae368395b255202a86322931f3b4373f0c5f01e4cbbdc2faf52",
       "classification": "non_cf_model",
       "test_refs": [
-        "content_factory/tests_website_removal.py"
+        "content_factory/tests_website_removal.py",
+        "founder_articles/tests/test_runs.py"
       ],
       "reason": "The saved article receiver is WrittenArticle, not ContentFactoryRun. The organization-scoped upsert now protects an archived or moved source under the existing organization lock. An exact repeat is read-only and a distinct claimant receives a conflict.",
       "guard": "WrittenArticle constructor/query assignment; inferred alias over-approximation.",
@@ -8548,6 +8549,18 @@
         "tests/test_research_automations.py"
       ],
       "review": "The branch for a research without topic options used normalize_domain without importing it, so the automation's run stayed open after the refund and a sweep failed it later with a time-out. The import is the only change. The writes, their order, the refund and the statuses are unchanged."
+    },
+    {
+      "scope": "A second article with the same address",
+      "source_commit": "69b7509dec5ec0f8ea881e68a4769177f53414bf",
+      "writer_contexts": [
+        "content_factory/article_editorial.py:upsert_written_article:0697dd48837225608a5041a22aced805bd473e6b52238f50664c6372a7011eca:1"
+      ],
+      "control_contexts": [],
+      "test_refs": [
+        "founder_articles/tests/test_runs.py"
+      ],
+      "review": "Only for a run whose article is saved here: the row's address is the one it has already, or the next that is free, where the writer gives two articles the same. The conflict made the last report of the later article fail, so that article never opened. The run is read under the same lock as before, and the writes, their order and all other runs' addresses are unchanged."
     }
   ]
 }

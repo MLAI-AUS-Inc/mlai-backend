@@ -160,7 +160,7 @@ from content_factory.topic_feedback import (
     serialize_topic_feedback,
 )
 from .founder_library_commands import atomic_author_settings
-from content_factory.topic_coverage import build_topic_coverage_memory, match_covered_topic
+from content_factory.topic_coverage import AT_WORK, build_topic_coverage_memory, match_covered_topic
 from content_factory.vibe_marketing_workflows import (
     DISCOVERY_WORKFLOWS,
     VIBE_MARKETING_WORKFLOWS,
@@ -2134,7 +2134,13 @@ def _researched_titles(runs):
     return titles
 
 
+def _was_looked_up(keyword):
+    """Whether a research found numbers for these search words. Articles, and orders for them, keep theirs here too."""
+    return bool(keyword.volume or keyword.opportunity_index or keyword.difficulty_source not in {"legacy_default", ""})
+
+
 def _topic_candidate_from_keyword(keyword, title=""):
+    looked_up = _was_looked_up(keyword)
     title = title or keyword.keyword[:1].upper() + keyword.keyword[1:]
     intent = str(keyword.intent or "").replace("_", " ").strip()
     difficulty_source = keyword.difficulty_source or "legacy_default"
@@ -2162,8 +2168,8 @@ def _topic_candidate_from_keyword(keyword, title=""):
         "reason": reason,
         "source": "researched_keyword",
         "intent": keyword.intent,
-        "opportunityScore": keyword.opportunity_index,
-        "volume": keyword.volume,
+        "opportunityScore": keyword.opportunity_index if looked_up else None,
+        "volume": keyword.volume if looked_up else None,
         "tier": keyword.tier,
         "status": keyword.status,
         "alreadyWritten": already_written,
@@ -2730,6 +2736,8 @@ def _stored_keyword_topic_candidates(
             coverage_match=coverage_match,
         ):
             continue
+        if not include_written and not keyword.times_selected and not _was_looked_up(keyword):
+            continue  # The writer's own words for an article that is gone: nobody chose or researched them as a topic.
         title = (titles or {}).get(normalize_topic_feedback_keyword(keyword.keyword))
         candidates.append(_apply_topic_coverage_to_candidate(_topic_candidate_from_keyword(keyword, title), coverage_match))
         if len(candidates) >= limit:
@@ -3992,7 +4000,16 @@ def _persist_completed_article_memory_if_possible(run):
     organization = Organization.objects.filter(domain__iexact=domain).first()
     if organization is None:
         return None
-    return _persist_article_memory_from_run(organization=organization, run=run)
+    from founder_articles.runs import marked
+    if not marked(run):
+        return _persist_article_memory_from_run(organization=organization, run=run)
+    try:
+        with transaction.atomic():
+            return _persist_article_memory_from_run(organization=organization, run=run)
+    except Exception:
+        # A finished article never waits for this table. Without a row it gets one when it is published.
+        logger.exception("saved_article_memory_failed run=%s", run.run_id)
+        return None
 
 
 def _apply_publish_child_evidence_to_article(organization, source_run, child_run):
@@ -7815,10 +7832,12 @@ def forget_deleted_draft(organization, run):
         if attempt.pk != run.pk and attempt.status in FAILED_RUN_STATUSES and not useful_delivery(attempt):
             _hide_kept_draft_sibling(attempt, now=timezone.now())
     written = WrittenArticle.objects.filter(organization=organization, source_run_id=run.run_id).first()
-    if written is None:
-        _release_cancelled_article_keyword(organization, run)
-    elif written.publish_status == ArticlePublishStatus.WRITTEN:
+    if written is not None:
+        if written.publish_status != ArticlePublishStatus.WRITTEN:
+            return
         _delete_written_article(written)
+    # The writer may have given the article other search words than the topic it was asked for with.
+    _release_cancelled_article_keyword(organization, run)
 
 
 def _release_failed_article_keyword(organization, run):
@@ -18987,6 +19006,7 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
         organization=context.organization,
         keyword=target_keyword or topic,
         title=selected_title or custom_title or topic,
+        order=request_id,
     )
     distinct_custom_task = False
     if coverage_match and custom_title and not selected_candidate and coverage_match.article:
@@ -18998,14 +19018,17 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
             pass  # The normal admission validation supplies the actionable error.
     if coverage_match and not distinct_custom_task:
         written_article = coverage_match.article
+        reason, detail = (
+            ("topic_at_work", "An article about this topic is being written now.")
+            if coverage_match.reason == AT_WORK
+            else ("topic_written", "This topic has already been written about.")
+            if written_article or coverage_match.reason == "written_article"
+            else ("topic_covered", "You skipped this topic, or one of your articles covers it.")
+        )
         return Response(
             {
-                "detail": (
-                    "This topic has already been written. Choose a pending topic or enter a new custom article."
-                    if written_article
-                    else "This topic is not available because it matches a previously skipped or covered topic."
-                ),
-                "reason": "topic_written" if written_article else "topic_covered",
+                "detail": f"{detail} Choose another one, or describe a different idea.",
+                "reason": reason,
                 "field": "topicCandidateId",
                 "writtenArticle": _serialize_written_article(written_article) if written_article else None,
                 "coveredTopic": _serialize_topic_coverage_match(coverage_match),

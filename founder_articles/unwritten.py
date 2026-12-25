@@ -64,6 +64,15 @@ def closed(run) -> bool:
     return _receipt(run).get("settlement_reason") == REASON
 
 
+def paid_back(run) -> bool:
+    """Whether the points of a run are back, whoever gave them back. A founder is told to press again then."""
+    from content_factory.billing_lineage import original_article_spend_for_run
+    from roo.models import Ledger
+
+    spend = original_article_spend_for_run(run)
+    return spend is not None and Ledger.objects.filter(kind="REFUND", refund_of=spend).exists()
+
+
 def over(run) -> bool:
     """Whether a run ended without an article, and not because its founder stopped it."""
     from content_factory.founder_journey import is_owner_initiated_stop

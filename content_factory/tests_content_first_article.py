@@ -23,6 +23,9 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from community_chat import my_startup_journey_views as journey_views
 from community_chat.throttles import StartupScopedThrottle
+from founder_articles import deletion
+from founder_articles.models import Article
+from founder_articles.tests.sample import article
 from roo.models import Ledger
 from startup_updates.models import StartupProfile
 from workflow_runs.models import ContentFactoryRun
@@ -35,7 +38,7 @@ from . import vibe_marketing_views as views
 from .dispatch_models import ContentFactoryDispatchOutbox
 from .editorial_catalog import review_payload
 from .founder_journey_testing import ALL_P1_FLAGS_ON, NAMED_LEGACY_ORGS, make_named_legacy_org, make_new_journey_org
-from .models import OrganizationContentConfig
+from .models import OrganizationContentConfig, WrittenArticle
 
 FREE = {"ARTICLES_FREE_FIRST_ARTICLE_ENABLED": True, "ARTICLES_FIRST_ARTICLE_GOAL_ENABLED": False,
         "ARTICLES_FREE_FIRST_ARTICLE_DAILY_CAP": 0, "ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD": 0}
@@ -201,7 +204,7 @@ class CardTests(CardFixture, TestCase):
         self.assertEqual([topic["title"] for topic in cards.description_topics(
             {"name": "Acme", "oneLiner": "Helps students put their portfolio online"}, {})],
             ["How students can put their portfolio online", "Common mistakes students make when they try to put their portfolio online",
-             "What it takes for students to put their portfolio online"])
+             "Common questions from students about how to put their portfolio online, answered"])
 
     def test_a_first_person_one_liner_falls_back_to_the_audience_or_the_name(self):
         facts = {"name": "Acme", "oneLiner": "Our platform for physios"}
@@ -252,6 +255,54 @@ class CardTests(CardFixture, TestCase):
         self.assertEqual(ids[0], "fresh")
         self.assertNotIn("same-title", ids)
         self.assertNotIn("same-slug", ids)
+
+    def ordered(self, topic, status="completed", **result):
+        """The run of an article that a founder asked for with this topic. The worker cuts the search words of a long one."""
+        return ContentFactoryRun.objects.create(
+            run_id=f"ordered-{uuid4().hex[:12]}", workflow="direct_generate", domain=self.org.domain, organization=self.org, status=status,
+            run_request={"saved_article": True, "topic": topic, "target_keyword": " ".join(topic.lower().split()[:10])}, result=result)
+
+    def titles(self):
+        card = self.card()
+        return [topic["title"] for topic in (card["topic"], *card["alternatives"]) if topic]
+
+    def test_a_topic_with_an_article_is_not_offered_again(self):
+        """Its writer gave the article another title and other search words. The page offered its topic again, first of all."""
+        for one_liner in (ONE_LINER, "We help apartment gardeners grow native plants in small spaces", "The easiest way to book a physio near you"):
+            with self.subTest(one_liner):
+                StartupProfile.objects.filter(organization=self.org).update(short_description=one_liner)
+                first, second, third = self.titles()
+                topic, run = self.card()["topic"]["id"], self.ordered(first)
+                WrittenArticle.objects.create(organization=self.org, slug="a-summer-of-pots", title="What nobody tells you about summer",
+                                              primary_keyword="summer pots", source_run_id=run.run_id)
+                saved = Article.objects.create(organization=self.org, run=run, document=article(title="What nobody tells you about summer"))
+                self.assertEqual(self.titles(), [second, third])
+                refused = self.press({"topicId": topic})
+                self.assertEqual((refused.status_code, refused.data["reason"], self.card_submissions), (400, "invalid_topic", []), refused.data)
+                deletion.delete(saved)
+                self.assertEqual(self.titles(), [first, second, third])
+
+    def test_nor_is_one_whose_draft_came_from_a_run_that_stopped(self):
+        """The older table has no row of such an article before it is published."""
+        first, second, third = self.titles()
+        run = self.ordered(first, status="failed")
+        saved = Article.objects.create(organization=self.org, run=run, document=article(title="What nobody tells you about summer"))
+        self.assertEqual(self.titles(), [second, third])
+        deletion.delete(saved)
+        self.assertEqual(self.titles(), [first, second, third])
+
+    def test_while_an_article_is_written_the_card_has_its_topic_and_the_others_to_change_to(self):
+        first, second, third = self.titles()
+        run = self.ordered(second, status="running")
+        self.assertEqual((self.card()["available"], self.titles()), (False, [second, first, third]))
+        for status, result, offered in (
+                ("failed", {}, [first, third]),                    # It is tried again by itself.
+                ("failed", {"article_terminal_refund": {"settlement_reason": "not_written"}}, [first, second, third]),
+                ("cancelled", {"cancellation_reason": "owner_cancelled"}, [first, second, third])):
+            with self.subTest(status=status, over=bool(result)):
+                run.status, run.result = status, result
+                run.save()
+                self.assertEqual((self.card()["available"], self.titles()), (True, offered))
 
     def test_audience_order_approved_then_draft_then_target_audience_then_inferred(self):
         facts = {"oneLiner": ONE_LINER, "targetAudience": None}

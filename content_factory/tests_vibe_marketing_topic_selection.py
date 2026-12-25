@@ -5,6 +5,7 @@ from content_factory.vibe_marketing_views import (
     _article_selection_conflicts,
     _is_custom_topic_run,
     _resolve_topic_selection_candidate,
+    _stored_keyword_topic_candidates,
     _topic_candidates_from_runs,
     _topic_selection_candidate_pool,
 )
@@ -109,6 +110,16 @@ class VibeMarketingTopicSelectionTest(TestCase):
 
         self.assertIsNotNone(resolved)
         self.assertEqual(resolved["keyword"], "doctor jobs sydney")
+
+    def test_search_words_that_nobody_chose_or_researched_are_no_topic(self):
+        """An article leaves the words that its writer chose for it. They are free again once it is deleted."""
+        for keyword, known in (("how to train a team", {}), ("ai for small clinics", {"times_selected": 1}),
+                               ("clinic rosters", {"difficulty_source": "missing"})):
+            ResearchedKeyword.objects.create(organization=self.organization, keyword=keyword, keyword_normalized=keyword, **known)
+        listed = {topic["keyword"]: (topic["volume"], topic["opportunityScore"])
+                  for topic in _stored_keyword_topic_candidates(self.organization)}
+        # A founder's own idea is there again, without numbers that nobody measured. A research may well find none.
+        self.assertEqual(listed, {"ai for small clinics": (None, None), "clinic rosters": (0, 0.0)})
 
     def test_frontend_hyphenated_stored_keyword_candidate_id_resolves_from_submission(self):
         keyword = ResearchedKeyword.objects.create(

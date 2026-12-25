@@ -26,6 +26,14 @@ a plain page. Publishing belongs to `website_adapter`, which asks `founder_artic
   (`content_first_article.with_current_plan`). Only a person's press does that. An AI app is refused, as before.
 - Every refusal of a press has a `reason`, and `founder_article_errors` has the words for each reason. Everybody on the team
   reads them. A new refusal needs a line there, or people read "Check your saved progress".
+- A topic is written about once. `topic_coverage` knows the topics that the startup has an article about, also by the words
+  that the article was asked for with, because the writer often gives it other ones. It also knows those of the articles that
+  are at work (`runs.being_written`). The pages don't offer them, and a press on one is refused with `topic_written` or
+  `topic_at_work`. A topic is free again as soon as the points of its order are back (`unwritten.paid_back`), or its draft was
+  deleted. An order that is sent again after a lost answer goes on with its own article.
+- The writer gives two articles the same web address now and then. In `WrittenArticle`, where a startup has each address
+  once, the later one takes the next that is free, as it does on the website. This older table never holds up a finished
+  article: one that gets no row here is written down when it is published.
 - Whoever is on a startup's team may have an article written for it, whoever made the startup. There are two kinds of teams:
   a shared startup, where everybody has the same rights (`founder_tools.membership`), and the older list of invited people,
   who need the right to spend the startup's points (`founder_tools.startup_team`). Everything that asks whether somebody may

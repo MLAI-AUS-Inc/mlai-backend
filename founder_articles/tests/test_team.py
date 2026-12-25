@@ -5,6 +5,8 @@ founder who made it invites people, and says who may spend the startup's points.
 """
 from contextlib import contextmanager
 from datetime import timedelta
+from functools import partial
+from itertools import count
 from types import SimpleNamespace
 from unittest import mock
 from uuid import uuid4
@@ -44,7 +46,7 @@ class _Pressed(_OnNewPath):
     def setUp(self):
         super().setUp()
         self.replace(requests.sessions.Session, "request", side_effect=requests.ConnectionError("Nothing outside is reached."))
-        self.sent, self.answer = [], 202
+        self.sent, self.answer, self.streets = [], 202, count(1)
         self.replace(http_client, "post", side_effect=self.writer)
         self.guest = User.objects.create_user(email=f"{uuid4().hex}@guest.example", first_name="Guest", email_verified_at=timezone.now())
         self.price = get_content_factory_article_cost_points(self.organization.domain, user=self.guest)
@@ -79,8 +81,10 @@ class _Pressed(_OnNewPath):
 
     def press(self, user=None, **data):
         self.client_.force_authenticate(user or self.guest)
-        return self.post("vibe-marketing/article", {"customTitle": "How to pick a street tree", "expectedCostPoints": self.price,
-                                                    "costConfirmed": True, "client_request_id": f"press-{uuid4().hex}", **data})
+        # Nobody orders an article twice while it is being written.
+        return self.post("vibe-marketing/article", {"customTitle": f"How to pick a tree for {next(self.streets)} Banksia Street",
+                                                    "expectedCostPoints": self.price, "costConfirmed": True,
+                                                    "client_request_id": f"press-{uuid4().hex}", **data})
 
     @contextmanager
     def group(self, name):
@@ -196,7 +200,8 @@ class DescribedCustomerTests(_Pressed):
                 self.made.config.pillar_strategy = {key: value for key, value in self.made.config.pillar_strategy.items() if key != CATALOG_KEY}
                 self.made.config.save(update_fields=["pillar_strategy"])
                 planners = [("People who plan streets", "approved")]
-                press, before = {"client_request_id": f"press-{uuid4().hex}"}, PointsService.get_balance(self.user)["balance"]
+                press = {"client_request_id": f"press-{uuid4().hex}", "customTitle": f"How to water {name}"}
+                before = PointsService.get_balance(self.user)["balance"]
                 for again in range(2):
                     answer = self.press("People who plan streets", **press)
                     self.assertEqual(answer.status_code, 202, answer.data)
@@ -407,15 +412,17 @@ class RefusedPressTests(_Pressed):
     def test_a_topic_that_has_its_article_already(self):
         written = WrittenArticle.objects.create(organization=self.organization, title="How to pick a street tree", slug="street-tree",
                                                 primary_keyword="How to pick a street tree")
-        self.assertIn("You have an article about this", self.said(self.press(self.guest), 400, "topic_written"))
-        with mock.patch.object(views, "match_covered_topic", return_value=SimpleNamespace(article=None)), \
+        press = partial(self.press, self.guest, customTitle="How to pick a street tree")
+        self.assertIn("You have an article about this", self.said(press(), 400, "topic_written"))
+        with mock.patch.object(views, "match_covered_topic", return_value=SimpleNamespace(article=None, reason="skipped")), \
                 mock.patch.object(views, "_serialize_topic_coverage_match", return_value={}):
-            self.assertIn("skipped", self.said(self.press(self.guest), 400, "topic_covered"))
+            self.assertIn("skipped", self.said(press(), 400, "topic_covered"))
         self.assertEqual((self.sent, WrittenArticle.objects.get()), ([], written))
 
     def test_an_order_whose_points_came_back_starts_with_a_new_press(self):
         """A phone sends the same order again after it lost the connection, maybe hours later."""
-        order = {"client_request_id": f"press-{uuid4().hex}"}
+        topic = {"customTitle": "How to pick a street tree"}
+        order = {"client_request_id": f"press-{uuid4().hex}", **topic}
         self.assertEqual(self.press(self.guest, **order).status_code, 202)
         spent = Ledger.objects.get(kind="SPEND")
         PointsService.refund(user=spent.user, delta=self.price, source=spent.source, description="The article stopped.", created_by_slack_id="test",
@@ -424,7 +431,8 @@ class RefusedPressTests(_Pressed):
         self.assertIn("Its points are back", self.said(again, 409, "refunded"))
         self.assertEqual(again.data["detail"], "That article stopped, and its points are back. Press again to start a new one.")
         self.assertEqual(len(self.sent), 1)
-        self.assertEqual(self.press(self.guest).status_code, 202)
+        self.assertEqual(self.press(self.guest, **topic).status_code, 202)
+        self.said(self.press(self.guest, **topic), 400, "topic_at_work")
 
     def test_nobody_else_learns_anything_about_a_startup(self):
         stranger = User.objects.create_user(email=f"{uuid4().hex}@guest.example", email_verified_at=timezone.now())
