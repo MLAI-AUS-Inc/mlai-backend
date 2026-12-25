@@ -22,6 +22,11 @@ TRYING = (None, "wait", "retry", "resume")
 SETTLED = timedelta(minutes=10)
 # The next try is this late only when something is wrong on our side. The founder shouldn't wait for that too.
 LATE = timedelta(hours=1)
+# Why there is no article, in a founder's words. What isn't named here went wrong on our side.
+TOO_FEW_SOURCES = "INSUFFICIENT_SOURCE_SUPPORT"
+WHY = {TOO_FEW_SOURCES: "There were too few good sources about this topic.",
+       "DATAFORSEO_UNAVAILABLE": "Our search service didn't answer, so there was nothing to write from."}
+OURS = "Something went wrong on our side."
 
 
 def _mapping(value) -> Mapping:
@@ -157,6 +162,20 @@ def points(run) -> Dict[str, Any]:
     if status == "not_required" or not paid_article_request(_mapping(run.run_request)):
         return {"state": "no_charge", "points": None}
     return {"state": "pending", "points": None}
+
+
+def last_word(run) -> Dict[str, Any]:
+    """The step for a run that is over: why there is no article, what became of the points, and the way on.
+
+    Its topic is free again with the points. Only when the topic was at fault does a founder need another one."""
+    from content_factory.founder_journey_alerts import run_stop_code
+    from content_factory.founder_journey_p2 import line
+
+    code, said = run_stop_code(run.result), line("stopped", run=run, outcome=points(run))
+    said["body"] = f"{WHY.get(code, OURS)} {said['body']}"
+    if code != TOO_FEW_SOURCES and said["next"]["kind"] == "write_article":
+        said["next"]["label"] = "Try again"
+    return said
 
 
 def after_their_stop(run, decision: Mapping) -> Dict[str, Any]:

@@ -230,10 +230,11 @@ def _copy(event, state, organization):
     if event == "research_ready":return "Your research is ready", "Choose a topic for your next article.", "View your articles"
     if event == "article_stopped":
         from founder_articles import unwritten
-        body = projection.line("stopped", run=run, outcome=projection.article_outcome(run))["body"]
         if unwritten.over(run):
             # In the chat these words stand alone, without the subject.
-            body = f"We couldn't write {unwritten.name_of(run)}. {body}"
+            body = f"We couldn't write {unwritten.name_of(run)}. {unwritten.last_word(run)['body']}"
+        else:
+            body = projection.line("stopped", run=run, outcome=projection.article_outcome(run))["body"]
         return "We couldn't write this one", body, "Open your startup"
     return {
         "ladder_exhausted": ("Your website's checks didn't accept the blog page", "Your articles are still ready to copy.", "Open your startup"),

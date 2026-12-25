@@ -59,12 +59,17 @@ except the ones that were denied or cancelled.
 - A try ends at once when content-factory says for good that a run can't go on (`FINAL_REFUSALS` there). When it never takes a
   try, the hour begins with the first time it was asked.
 - While our search service is out of order (`DATAFORSEO_UNAVAILABLE`), an article waits and is tried again for up to a day. The
-  line that it stands at says so, and at the end why it stopped (`progress.py`). The number that the service answers with is in
+  line that it stands at says so (`progress.py`). The number that the service answers with is in
   the message to staff (`provider_code`), for example 40210 for an account without money. A research that failed isn't tried
   again: its points come back at once, and the founder starts a new one.
 - Then content-factory is asked once more. Only its `no_draft` closes the run. Half a draft is kept like a whole one.
 - Closing is for good and happens in the minute sweep, never while somebody looks. The points or the free article go back,
   the topic is free again, and the founder gets one letter that names the article. The status of the run stays as it is.
+- `last_word` is what a founder reads then, in every app, in the letter and in the chat: why there is no article, what became
+  of the points, and the way on. The topic is only given up when it was at fault ("Try another topic"), otherwise the same one
+  can be ordered again ("Try again"). A run says it as `lastWord: {headline, body, button}`.
+- A start that content-factory turned down (`dispatch_rejected`) ends the same way. The sweep of `reconciliation.py` asks about
+  a start that hasn't reported after a minute, because content-factory doesn't say it by itself.
 - An article that its founder stopped takes the older way of settling the points and sends no letter. Its page says that
   they stopped it and what became of the points (`after_their_stop`), and the home page goes on with their next step.
 

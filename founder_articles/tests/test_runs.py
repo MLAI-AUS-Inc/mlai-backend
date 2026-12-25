@@ -475,9 +475,9 @@ class ProgressTests(_OnNewPath):
             return self.page(run)["progress"][1]["copy"]
 
         for code, meanwhile, at_last in (
-            ("DATAFORSEO_UNAVAILABLE", "Waiting for our search service. We keep trying by ourselves", "Our search service didn't answer, so there was nothing to write from"),
-            ("INSUFFICIENT_SOURCE_SUPPORT", "Collecting facts and sources", "There were too few good sources about this topic"),
-            ("INTERNAL_ERROR", "Collecting facts and sources", "Collecting facts and sources"),
+            ("DATAFORSEO_UNAVAILABLE", "Waiting for our search service. We keep trying by ourselves", "Our search service didn't answer, so there was nothing to write from."),
+            ("INSUFFICIENT_SOURCE_SUPPORT", "Collecting facts and sources", "There were too few good sources about this topic."),
+            ("INTERNAL_ERROR", "Collecting facts and sources", "Something went wrong on our side."),
         ):
             with self.subTest(code=code):
                 run = self.run_(status="failed", document=False, error_code=code)
@@ -489,7 +489,8 @@ class ProgressTests(_OnNewPath):
                 run.result = {**run.result, "self_heal_v1": {"last_action": "stop"}}
                 run.save(update_fields=["result"])
                 self.assertIs(unwritten.close(run), True)
-                self.assertEqual((line(run)["headline"], line(run)["body"]), (at_last, "Stopped here"))
+                self.assertEqual((line(run)["headline"], line(run)["body"]), ("Collecting facts and sources", "Stopped here"))
+                self.assertTrue(self.journey(run)["body"].startswith(at_last), self.journey(run)["body"])
 
     def test_the_home_page_says_what_is_being_done_and_leads_there(self):
         run = self.run_(status="queued", document=False)
