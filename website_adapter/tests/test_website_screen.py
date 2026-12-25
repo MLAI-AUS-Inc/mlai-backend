@@ -132,6 +132,14 @@ class WebsiteScreen(TestCase):
                 WebsiteJob.objects.create(connection=self.website, kind="connect", state="done", request={"only": "address"}, result={"address": ADDRESS})
                 self.assertEqual(self.app.website()["words"], words.BESIDE)
 
+    def test_it_says_so_from_the_first_moment_that_it_is_ready(self):
+        """The record is saved before the older app's open work at GitHub is tidied up, which took five minutes at mlai.au."""
+        for newest, reads in (("/articles/one", words.BESIDE), ("", words.WITH_THE_FIRST)):
+            with self.subTest(newest=newest):
+                self.site(facts={"newest_article": newest}, changes=[{"kind": "setup", "state": "waiting"}])
+                WebsiteJob.objects.create(connection=self.website, kind="connect", state="working")
+                self.assertEqual(self.app.website()["words"], reads)
+
     def test_a_ready_website_that_nobody_could_open(self):
         self.site(facts={"address": ""})
         now = self.app.website()

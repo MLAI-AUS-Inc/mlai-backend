@@ -284,7 +284,10 @@ class Website:
     def lists_its_own(self) -> bool:
         """They had articles before ours. So the page that lists them is theirs, and what we add to their code is no page of its own."""
         connects = WebsiteJob.objects.filter(connection=self.connection, kind=WebsiteJob.CONNECT, state=WebsiteJob.DONE, result__has_key="had_articles")
-        return bool(connects.order_by("-created_at").values_list("result__had_articles", flat=True).first())
+        said = connects.order_by("-created_at").values_list("result__had_articles", flat=True).first()
+        if said is None:            # It is ready, and the first connect still tidies up what the older app had left open at GitHub.
+            return bool(self.facts.get("newest_article"))
+        return bool(said)
 
     @property
     def page_goes(self) -> Optional[WebsiteJob]:

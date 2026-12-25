@@ -232,6 +232,12 @@ class AnotherDesign(TestCase):
         self.assertTrue(renew_look(self.website))
         self.assertEqual((self.previews().get().state, self.worker.claim()["request"]), ("queued", {"preview": True}))
 
+    def test_a_press_does_not_wait_for_one_that_made_room_for_somebody_else(self):
+        renew_look(self.website)
+        self.worker.finish(self.worker.claim(), "later", again_in=60)
+        press = queue.ask(self.website, WebsiteJob.PUBLISH, about=["article-1:v1"], user=self.founder)
+        self.assertEqual(self.worker.claim()["id"], str(press.pk))
+
     def test_a_check_of_an_article_waits_for_it_and_goes_on_beside_a_press_elsewhere(self):
         renew_look(self.website)
         job = self.worker.claim()
