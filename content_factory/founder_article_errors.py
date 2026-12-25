@@ -65,7 +65,7 @@ def article_error_envelope(body):
     candidate = body.get("code") or body.get("error_code") or failure.get("code")
     code = candidate if isinstance(candidate, str) and (candidate in known or candidate in COMMAND_COPY) else "UNREGISTERED_FAILURE_CODE"
     entry = known.get(code, {})
-    reason = body.get("reason")
+    reason = body.get("exactly") or body.get("reason")
     selected = COMMAND_COPY.get(code) or (REASON_COPY.get(reason) if isinstance(reason, str) else None)
     if code == "INSUFFICIENT_ROO_POINTS":
         selected = ("Add points to continue", "Your article hasn't started yet.", "Get points")

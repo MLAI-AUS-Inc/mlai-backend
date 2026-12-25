@@ -25,7 +25,8 @@ a plain page. Publishing belongs to `website_adapter`, which asks `founder_artic
   none for this country may go without one from this press on, because the page said that the article ends without an offer
   (`content_first_article.with_current_plan`). Only a person's press does that. An AI app is refused, as before.
 - Every refusal of a press has a `reason`, and `founder_article_errors` has the words for each reason. Everybody on the team
-  reads them. A new refusal needs a line there, or people read "Check your saved progress".
+  reads them. A new refusal needs a line there, or people read "Check your saved progress". Phones know only the first
+  article's older reasons: `exactly` beside it is a finer one, for the words alone.
 - A topic is written about once. `topic_coverage` knows the topics that the startup has an article about, also by the words
   that the article was asked for with, because the writer often gives it other ones. It also knows those of the articles that
   are at work (`runs.being_written`). The pages don't offer them, and a press on one is refused with `topic_written` or

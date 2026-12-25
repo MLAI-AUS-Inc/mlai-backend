@@ -291,6 +291,15 @@ class CardTests(CardFixture, TestCase):
         deletion.delete(saved)
         self.assertEqual(self.titles(), [first, second, third])
 
+    def test_a_topic_that_somebody_types_and_has_an_article_about_says_so(self):
+        """"Describe the article you want" is no answer to somebody who just did."""
+        mine = {"topicId": None, "customTopic": "Summer pots on a balcony"}
+        WrittenArticle.objects.create(organization=self.org, slug="summer-pots", title=mine["customTopic"], primary_keyword="summer pots on a balcony")
+        refused = self.press(mine)
+        self.assertEqual((refused.status_code, refused.data["reason"], self.card_submissions), (400, "invalid_topic", []), refused.data)
+        self.assertEqual(refused.data["articleError"]["failure"]["copy"], {"headline": "You have an article about this",
+            "body": "Choose another topic, or describe a different idea.", "button": "Choose a topic"})
+
     def test_while_an_article_is_written_the_card_has_its_topic_and_the_others_to_change_to(self):
         first, second, third = self.titles()
         run = self.ordered(second, status="running")
