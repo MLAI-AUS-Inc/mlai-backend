@@ -285,8 +285,9 @@ startup revision schemas remain prerequisites.
   after compatible backend and consent UI are released. The existing
   `COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED` gate remains a prerequisite.
 - `MLAI_MCP_CLIENT_INSTALL_URLS` maps `chatgpt`, `claude`, `codex`, `cursor` to
-  approved public HTTPS listings. Empty entries use manual/deep-link setup and do
-  not imply approval. Legacy Valley catalogue and override semantics stay intact
+  approved public HTTPS listings. Without an entry, Claude opens MLAI's directory
+  listing and ChatGPT and Codex open the shared OpenAI listing (defaults in
+  `startup_updates/mcp/config.py`); Cursor uses its deep link. Legacy Valley catalogue and override semantics stay intact
   until the unified rollout is enabled.
 - `MLAI_MCP_COMMUNITY_ENABLED=false` requires the compatible relay release,
   `MLAI_MCP_COMMUNITY_RELAY_URL` (one pinned HTTPS origin), and a random shared

@@ -322,8 +322,10 @@ Applies to `/mcp/mlai` and `/mcp/valley` unless stated. No migration.
   approval is pending so the reason can be shown (approving stays refused).
   `agent-connection/` adds `serviceName`. `POST agent-draft-task/?company_id=`
   with `{month, updateId?, timezone?}` returns
-  `{prompt, month, windowStart, windowEnd, requestId, serviceName}`: the request
+  `{prompt, shortPrompt, month, windowStart, windowEnd, requestId, serviceName}`: the request
   a founder gives their AI, covering the whole chosen month in their timezone.
+  `shortPrompt` is the same request in under 2,000 encoded characters, for links
+  that open a chat with the text filled in.
 - Chat-reply save (`PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED`, default off; off, both
   routes answer 404 and clients send the request from the device as before).
   `POST agent-draft-reply/?company_id=` with `{month, installationId, channelId,
