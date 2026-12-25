@@ -584,6 +584,35 @@ class ResearchedTitleTests(ContentIslandBootstrapTestCase):
         self.assertEqual(self._titles(self.bootstrap("summary")["topicCandidates"]), told)
         self.assertEqual(self._titles(self.bootstrap("full")["topicCandidates"]), told)
 
+    def test_words_of_a_research_that_still_runs_are_no_topics_yet(self):
+        self._research("before", options=[("fbt exemptions", "Which staff benefits are exempt from fringe benefits tax?")])
+        self.make_keyword("psi rules ato")
+        running = ContentFactoryRun.objects.create(
+            run_id="running", workflow="auto_discovery", domain=self.organization.domain,
+            status=ContentFactoryRunStatus.RUNNING, run_request={"domain": self.organization.domain},
+        )
+        self.make_cluster("company tax", ["division 7a loan"])
+        self.make_keyword("fbt exemptions")                     # An earlier research has its title.
+        offered = {
+            "psi rules ato": "Psi rules ato",
+            "fbt exemptions": "Which staff benefits are exempt from fringe benefits tax?",
+        }
+
+        payload = self.bootstrap("summary")
+        self.assertEqual(self._titles(payload["topicCandidates"]), offered)
+        self.assertEqual([topic for pillar in payload["topicPillars"] for topic in pillar["topicCandidates"]], [])
+
+        # It said nothing for an hour, so nobody waits for its titles.
+        ContentFactoryRun.objects.filter(pk=running.pk).update(created_at=timezone.now() - timedelta(minutes=61))
+        self.assertEqual(self._titles(self.bootstrap("summary")["topicCandidates"]), {**offered, "division 7a loan": "Division 7a loan"})
+
+        running.delete()
+        title = "What Division 7A means when you borrow from your company"
+        self._research("running", options=[("division 7a loan", title)])
+        payload = self.bootstrap("summary")
+        self.assertEqual(self._titles(payload["topicCandidates"]), {**offered, "division 7a loan": title})
+        self.assertEqual(self._titles(payload["topicPillars"][0]["topicCandidates"]), {"division 7a loan": title})
+
     def test_the_title_stays_when_the_keyword_belongs_to_a_cluster(self):
         self.make_cluster("company tax", ["division 7a loan"])
         self._research("research", options=[("division 7a loan", "What Division 7A means when you borrow from your company")])

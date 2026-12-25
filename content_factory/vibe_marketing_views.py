@@ -254,6 +254,7 @@ DISCOVERY_TOPIC_CANDIDATE_STATUSES = {
     ContentFactoryRunStatus.COMPLETED,
 }
 RECENT_DISCOVERY_TOPIC_RUN_LIMIT = 12
+RESEARCH_WRITES_TITLES_WITHIN = timedelta(hours=1)  # One that takes longer has stopped without telling us.
 CONTENT_ISLAND_METADATA_KEYS = (
     "pillarSlug",
     "pillarName",
@@ -2132,6 +2133,16 @@ def _researched_titles(runs):
                     # The newest research comes first and keeps its word.
                     titles.setdefault(normalize_topic_feedback_keyword(topic.get("keyword")), title)
     return titles
+
+
+def _words_without_titles_yet(organization, runs, titles):
+    """The search words that a running topic research has stored. It writes their titles last: until then they are no topics to offer."""
+    began = min((run.created_at for run in runs if run.workflow in DISCOVERY_WORKFLOWS and run.status in RUNNING_RUN_STATUSES
+                 and run.created_at > timezone.now() - RESEARCH_WRITES_TITLES_WITHIN), default=None)
+    if began is None:
+        return set()
+    stored = ResearchedKeyword.objects.filter(organization=organization, discovered_at__gte=began).values_list("keyword", flat=True)
+    return {normalize_topic_feedback_keyword(keyword) for keyword in stored} - titles.keys()
 
 
 def _was_looked_up(keyword):
@@ -13001,6 +13012,8 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
         for item in declined_topic_feedback_all
         if normalize_topic_feedback_keyword(item.keyword)
     }
+    titles = _researched_titles(discovery_topic_runs)
+    left_out_keyword_keys = declined_keyword_keys | _words_without_titles_yet(context.organization, latest_runs, titles)
     coverage_memory = build_topic_coverage_memory(context.organization, article_limit=100 if compact else None)
     written_memory = _written_topic_memory(context.organization, keyword_limit=500 if compact else None)
     lap("memory")
@@ -13008,7 +13021,7 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
         discovery_topic_runs,
         organization=context.organization,
         limit=topic_limit,
-        declined_keyword_keys=declined_keyword_keys,
+        declined_keyword_keys=left_out_keyword_keys,
         coverage_memory=coverage_memory,
         written_memory=written_memory,
     )
@@ -13018,7 +13031,7 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
         organization=context.organization,
         include_written=True,
         limit=topic_limit,
-        declined_keyword_keys=declined_keyword_keys,
+        declined_keyword_keys=left_out_keyword_keys,
         coverage_memory=coverage_memory,
         written_memory=written_memory,
     )
@@ -13027,10 +13040,10 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
     topic_pillars = _topic_pillars_for_bootstrap(
         context.organization,
         config,
-        declined_keyword_keys=declined_keyword_keys,
+        declined_keyword_keys=left_out_keyword_keys,
         coverage_memory=coverage_memory,
         compact=compact,
-        titles=_researched_titles(discovery_topic_runs),
+        titles=titles,
     )
     topic_pillars = _canonicalize_topic_pillars(topic_pillars)
     lap("pillars")
