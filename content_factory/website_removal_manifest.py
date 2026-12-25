@@ -65,13 +65,15 @@ def current_articles(organization):
 
 
 def shown_articles(organization):
-    """The current articles that a founder still sees here: all but the ones they deleted.
+    """The current articles that a founder still sees here: all but the ones they deleted and the ones that are still being written.
 
-    One of those may still be live, on a website they disconnected. Its topic stays covered.
+    A deleted one may still be live, on a website they disconnected. Its topic stays covered. One that is still being
+    written is shown as that. These lists would say that it was approved and is on its way to the website.
     """
-    from founder_articles.publishing import deleted_runs
+    from founder_articles.publishing import being_written, deleted_runs
 
-    return current_articles(organization).exclude(source_run_id__in=deleted_runs(organization))
+    return (current_articles(organization).exclude(source_run_id__in=deleted_runs(organization))
+            .exclude(source_run_id__in=being_written(organization)))
 
 
 def can_manage(site, user):

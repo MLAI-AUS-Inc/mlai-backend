@@ -12,6 +12,7 @@ returned: formatting that would not survive is dropped, words never are.
 from __future__ import annotations
 
 from functools import lru_cache
+from html import escape
 from html.parser import HTMLParser
 import re
 from typing import Iterable, List, NamedTuple
@@ -35,6 +36,10 @@ _NOTHING_WIDE = re.compile("[\u200b\u2060\ufeff\u00ad]")
 # Most sentences hold nothing that could mean formatting, so they need no reading back.
 _PLAIN = re.compile(r"(?!(?:import|export|\d{1,9}[.)])(?: |$))[^\W_](?:[^\W_]| (?! )|[.,;!?'\"()%$\u2013\u2014\u2018\u2019\u201c\u201d\u2026-])*(?<! )|")
 _WEB_ADDRESS = re.compile(r"https?://[^\s<>\"'`()\[\]{}|\\^]+[^\s<>\"'`()\[\]{}|\\^.,;:!?]")
+# What Cloudflare puts in place of an e-mail address in a page that goes through it, with the address in code.
+_COVER = re.compile(r"""<(a|span)\b[^>]*?\bdata-cfemail=["']?([0-9a-f]+)[^>]*>(.*?)</\1\s*>""", re.I | re.S)
+_COVER_LINK = re.compile(r"""(?:https?://[^\s/"'<>]+)?/cdn-cgi/l/email-protection#([0-9a-f]+)""", re.I)
+_COVER_WORDS = re.compile(r"\[email(?:\s|&nbsp;|&#160;)+protected\]", re.I)
 
 
 class Run(NamedTuple):
@@ -202,9 +207,29 @@ def _with_web_addresses(run: Run) -> List[Run]:
     return parts
 
 
+def _uncovered(code: str) -> str:
+    """The first byte is the key to all others."""
+    if len(code) % 2 or len(code) < 4:
+        return ""
+    key, *hidden = bytes.fromhex(code)
+    return escape(bytes(byte ^ key for byte in hidden).decode("utf-8", errors="replace"))
+
+
+def with_addresses(html: str) -> str:
+    """The e-mail addresses a founder wrote, where Cloudflare covered them on the way to the page that was edited.
+
+    Our own pages ask it not to. A page that was open before, or words from another website, can still hold such
+    a cover, and saving it would put a dead link and "[email protected]" on a founder's website.
+    """
+    if "cfemail" not in html and "email-protection" not in html:
+        return html
+    html = _COVER.sub(lambda cover: _COVER_WORDS.sub(lambda _: _uncovered(cover[2]), cover[3]), html)
+    return _COVER_LINK.sub(lambda link: f"mailto:{_uncovered(link[1])}", html)
+
+
 def _read(html: str) -> List[Run]:
     reader = _Reader()
-    reader.feed(html or "")
+    reader.feed(with_addresses(html or ""))
     reader.close()
     return _tidy_runs(reader.runs)
 

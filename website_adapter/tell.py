@@ -15,8 +15,8 @@ from django.utils import timezone
 from . import leaving, older, queue, registry, ways_out
 from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
-from .shown import ENDED
-from .words import BESIDE, WITH_THE_FIRST, not_seen, said
+from .shown import ENDED, looks_different, to_open
+from .words import BESIDE, NOT_SHOWN, WITH_THE_FIRST, not_seen, said
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +24,7 @@ _DONE, _CANCELLED = "done", "cancelled"
 _TOO_LATE = timedelta(days=2)           # Older news is no news.
 _NOBODY_CAME = 20                       # Minutes, before our staff hears that work is left waiting.
 _NOT_YET = {WebsiteJob.PUBLISH: "Your article isn't on your website yet", WebsiteJob.CONNECT: "Your website isn't ready for articles yet",
-            WebsiteJob.REMOVE: "Your article is still on your website", WebsiteJob.DISCONNECT: "Your website isn't disconnected yet"}
+            WebsiteJob.DISCONNECT: "Your website isn't disconnected yet"}
 #: A founder pressed a button and may have left. They hear that it isn't done, also when only we can do something.
 _PRESSED = (WebsiteJob.CONNECT, WebsiteJob.PUBLISH, WebsiteJob.REMOVE, WebsiteJob.DISCONNECT)
 
@@ -43,7 +43,7 @@ def sweep(now: Optional[datetime] = None) -> Dict[str, Any]:
     went_well = pressed & Q(state=WebsiteJob.DONE) & ~only_the_address & ~Q(told=_DONE)
     came_to_nothing = pressed & Q(state=WebsiteJob.CANCELLED, result__has_any_keys=list(ENDED)) & ~Q(told=_CANCELLED)
     told, jobs = 0, WebsiteJob.objects.filter(created_at__gte=alerts_since()).select_related("connection__organization", "asked_by").defer("saved")
-    for job in jobs.filter(waits | went_well | came_to_nothing)[:50]:
+    for job in jobs.filter(waits | went_well | came_to_nothing).order_by("ended_at")[:50]:        # Their letters come in the order it happened.
         news = job.state if job.state in queue.ENDED else job.problem
         if news == _DONE:
             registry.follow(job.connection_id)          # Once more, in case it was missed when the job ended.
@@ -73,7 +73,7 @@ def _tell_staff(job: WebsiteJob, news: str) -> None:
 def _tell_founder(job: WebsiteJob, news: str) -> None:
     from content_factory.founder_transitions import notify_website_work
 
-    if queue.LOOK_BACK in job.about or queue.LOOK in job.about:
+    if not set(queue.BY_ITSELF).isdisjoint(job.about):
         return                          # They only opened a screen, or changed their own code, and read it here.
     off = job.kind in (WebsiteJob.REMOVE, WebsiteJob.DISCONNECT)
     if off and news in (_DONE, _CANCELLED):
@@ -92,19 +92,22 @@ def _tell_founder(job: WebsiteJob, news: str) -> None:
         subject, body, button, link = _is_live(job, titles)
     else:
         words = next((words for how, words in ENDED.items() if how in job.result), "") if news == _CANCELLED else said(job.problem, host=_host(job), off=off)["words"]
+        if job.problem in NOT_SHOWN and not off:
+            words = f"{words} {looks_different(_facts(job) or {}, _changes(job), inside=True)}".strip()
         if job.kind == WebsiteJob.PUBLISH and not job.request.get("articles"):
             subject = "Your articles page isn't on your website yet"
         elif job.kind == WebsiteJob.PUBLISH and (changed := _only_changes(job)):
             subject = "Your changes aren't on your website yet" if changed > 1 else "Your change isn't on your website yet"
         else:
-            subject = _NOT_YET.get(job.kind, "Your website needs you")
+            subject = ways_out.still_there(job) if job.kind == WebsiteJob.REMOVE else _NOT_YET.get(job.kind, "Your website needs you")
         body, button, link = words, "Open MLAI", ""
     about = "article" if job.kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE) else "website"        # Decides who on a team may hear it.
     notify_website_work(job.connection.organization, f"{about}:{job.pk}:{news}", subject=subject, body=body, button=button, link=link, user=job.asked_by)
 
 
 def _is_ready(job: WebsiteJob) -> Tuple[str, str, str, str]:
-    return "Your website is ready for articles", WITH_THE_FIRST if job.result.get("changes_code") else BESIDE, "Write an article", ""
+    words = WITH_THE_FIRST if job.result.get("changes_code") and not job.result.get("had_articles") else BESIDE
+    return "Your website is ready for articles", f"{words} {looks_different(_facts(job) or {}, _changes(job))}".strip(), "Write an article", ""
 
 
 def _went_in(job: WebsiteJob) -> List[str]:
@@ -121,8 +124,8 @@ def _only_changes(job: WebsiteJob) -> int:
 
 
 def _is_live(job: WebsiteJob, titles: Sequence[str]) -> Tuple[str, str, str, str]:
-    where = (job.connection.site_url or job.connection.organization.domain or "your website").split("://")[-1].strip("/")
-    link = str(job.result.get("link") or "")
+    facts = _facts(job) or {}
+    where, link = ways_out.where(job, facts), _to_open(job)
     if len(titles) > 1 and _only_changes(job):
         whose, what, button = "Your changes are", f"The new versions of {len(titles)} articles are", "View your articles"
     elif len(titles) > 1:
@@ -134,8 +137,19 @@ def _is_live(job: WebsiteJob, titles: Sequence[str]) -> Tuple[str, str, str, str
     else:
         whose, what, button = "Your articles page is", "It is", "View your articles page"
     if not job.result.get("opened", True):          # As far as their host or their code tells. We couldn't see it ourselves.
-        return f"{whose} published", f"{what} in your website's code. {not_seen(_facts(job) or {}, where)}", button, link
+        return f"{whose} published", f"{what} in your website's code. {not_seen(facts, where)}", button, link
     return f"{whose} live!", f"{what} now on {where}.", button, link
+
+
+def _to_open(job: WebsiteJob) -> str:
+    """The page that this job is about, and no older copy of it."""
+    link, links, rows = str(job.result.get("link") or ""), job.result.get("links") or {}, _changes(job)
+    row = next((row for row in rows if link and links.get(str(row.pk)) == link), None)
+    return to_open(link, row, rows) if row else link
+
+
+def _changes(job: WebsiteJob) -> List[WebsiteChange]:
+    return list(WebsiteChange.objects.filter(connection_id=job.connection_id).defer("contents", "checked"))
 
 
 def _facts(job: WebsiteJob) -> Optional[Dict[str, Any]]:

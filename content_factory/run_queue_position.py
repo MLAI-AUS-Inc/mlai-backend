@@ -61,10 +61,13 @@ QUEUE_POSITION_MAX_CANDIDATES = 500
 ETA_MIN_SAMPLES = 5
 ETA_SAMPLE_WINDOW = timedelta(days=7)
 ETA_MAX_SAMPLES = 50
-# Status polls serialize every queued run every few seconds, so the median is
-# cached per queue rather than re-aggregated on each poll.
+# A run's queue is named in its result, which holds a whole article: megabytes
+# to read for one word. So only this many of the newest results are opened.
+ETA_MAX_CANDIDATES = 200
+# Every page of a founder with a queued run asks for the median. It hardly
+# moves within an hour, so one page an hour works it out for all of them.
 ETA_MEDIAN_CACHE_PREFIX = "content-factory:queue-eta-median:"
-ETA_MEDIAN_CACHE_SECONDS = 60
+ETA_MEDIAN_CACHE_SECONDS = 60 * 60
 
 
 def interactive_queue_class(payload) -> Optional[str]:
@@ -168,12 +171,13 @@ def _median_run_seconds(queue_name: str, *, now: datetime) -> Optional[float]:
     """Median working time of recently completed runs on ``queue_name``, or None below the sample floor."""
     from workflow_runs.models import ContentFactoryRun
 
+    newest = (
+        ContentFactoryRun.objects.filter(status=COMPLETED_STATUS, updated_at__gte=now - ETA_SAMPLE_WINDOW)
+        .order_by("-updated_at")
+        .values_list("pk", flat=True)[:ETA_MAX_CANDIDATES]
+    )
     rows = (
-        ContentFactoryRun.objects.filter(
-            status=COMPLETED_STATUS,
-            result__queue_name=queue_name,
-            updated_at__gte=now - ETA_SAMPLE_WINDOW,
-        )
+        ContentFactoryRun.objects.filter(pk__in=list(newest), result__queue_name=queue_name)
         .annotate(first_started=Min("steps__started_at"), last_completed=Max("steps__completed_at"))
         .order_by("-updated_at")
         .values_list("first_started", "last_completed")[:ETA_MAX_SAMPLES]

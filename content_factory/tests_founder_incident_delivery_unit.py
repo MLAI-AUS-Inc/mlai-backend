@@ -79,6 +79,20 @@ class FounderIncidentDeliveryTests(SimpleTestCase):
         self.assertEqual(details["item"], "monthly_update")
         self.assertNotIn("self_heal_attempts", details)
 
+    def test_staff_read_which_service_refused_and_with_which_number(self):
+        run = SimpleNamespace(result={"error_code": "DATAFORSEO_UNAVAILABLE",
+                                      "diagnostics": {"provider": "dataforseo", "status_code": 40210, "words": "Insufficient Funds."}},
+                              run_request={}, run_id="run", workflow="auto_discovery")
+        details = staff_alert_rules.enrich_alert_details({}, organization=SimpleNamespace(billing_user_id=None), run=run)
+        text = alerts.alert_text({"alert_reason": "run_terminal", "attempts": 1, "details": details}, {
+            "org_id": 88, "domain": "", "company_id": "", "run_id": "run", "workflow": run.workflow, "run_status": "failed",
+            "stop_code": "DATAFORSEO_UNAVAILABLE", "step_attempts": None, "staff_link": ""})
+        self.assertIn("provider=dataforseo, provider_code=40210", text)
+        self.assertNotIn("Insufficient", text)
+        run.result = {"error_code": "INTERNAL_ERROR"}
+        details = staff_alert_rules.enrich_alert_details({}, organization=SimpleNamespace(billing_user_id=None), run=run)
+        self.assertFalse({"provider", "provider_code"} & set(details))
+
     @patch.object(founder_stuck_alerts, "_names", return_value=("Startup", "Founder"))
     def test_prepare_notice_distinguishes_worker_claims_from_actual_dispatches(self, _names):
         condition = founder_stuck_alerts._operation_condition({

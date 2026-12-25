@@ -70,6 +70,7 @@ def enrich_alert_details(receipt, *, organization, run):
     request = mapping(getattr(run, "run_request", None))
     heal = mapping(result.get("self_heal_v1"))
     quality = mapping(result.get("article_preview_quality"))
+    outside = mapping(result.get("diagnostics"))
     transitions = result.get("last_transitions", heal.get("history", []))
     transitions = transitions if isinstance(transitions, list) else []
     workflow = getattr(run, "workflow", "")
@@ -77,6 +78,8 @@ def enrich_alert_details(receipt, *, organization, run):
     details = {"founder_user_id": request.get("roo_points_requested_by_user_id") or organization.billing_user_id,
                "item": item,
                "code": failure_code(run) if run else None, "run_id": getattr(run, "run_id", None),
+               # Of a service that we pay for, with its own number: 40210 is DataForSEO's for an account without money.
+               "provider": outside.get("provider"), "provider_code": outside.get("status_code"),
                "self_heal_attempts": quality.get("self_heal_attempt", heal.get("attempts")),
                "last_transitions": transitions[-3:]}
     return _safe_details(details)

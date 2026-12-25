@@ -47,7 +47,7 @@ class WebsiteView(_Founder):
 
     def _read(self) -> Dict[str, Any]:
         """Somebody of the team who isn't its owner sees all of it, and changes nothing."""
-        return shown_website.read(self._organization(), self.request.user, may=getattr(self, "startup_context", None) is None)
+        return shown_website.read(self._organization(), self.request.user, may=getattr(self, "startup_context", None) is None, company_id=self.company.pk)
 
 
 class RepositoriesView(_Founder):

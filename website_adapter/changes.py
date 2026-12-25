@@ -131,3 +131,8 @@ def what_is_on(rows: Iterable[WebsiteChange]) -> List[WebsiteChange]:
     gone = {each for row in rows if row.kind == WebsiteChange.REMOVAL and row.state == WebsiteChange.LIVE for each in row.takes_out}
     there = [row for row in rows if row.state == WebsiteChange.LIVE and row.kind != WebsiteChange.REMOVAL and str(row.pk) not in gone]
     return sorted(there, key=lambda row: (str(row.landed.get("at") or ""), len(row.on_top_of), row.number))
+
+
+def is_in_their_code(rows: Sequence[WebsiteChange]) -> bool:
+    """Whether something we made is in the founder's code, or may be on its way there at this moment."""
+    return any(row.state == WebsiteChange.PUBLISHING for row in rows) or any(row.made.get("files") for row in what_is_on(rows))

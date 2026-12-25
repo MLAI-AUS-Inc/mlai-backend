@@ -1,11 +1,14 @@
 """Older code leaves these websites alone. Each of its regular rounds would otherwise read, judge or change them."""
 from contextlib import ExitStack
+from datetime import timedelta
+from unittest.mock import patch
 
 from django.core.cache import cache
 from django.test import TestCase, override_settings
+from django.utils import timezone
 
 from content_factory import (github_webhook, website_capability_record, website_connection_invariants, website_prepare,
-                             website_setup_doctor, website_source_sync)
+                             website_reconciliation, website_setup_doctor, website_source_sync)
 from content_factory.models import OrganizationContentConfig
 from content_factory.website_connections import authority_guard, contract_for
 from content_factory.website_contract import WebsiteAuthorityError
@@ -52,6 +55,24 @@ class RegularRounds(TestCase):
         acted = self.rounds()
         self.assertEqual(set(acted.values()), {True}, f"the same rounds do something on an older website: {acted}")
 
+    def test_an_older_proof_is_renewed_for_older_websites_only(self):
+        long_ago = timezone.now() - timedelta(days=30)
+        OrganizationContentConfig.objects.update(default_publish_target_id="blog")
+        WebsiteConnectionOperation.objects.create(connection=self.website, generation=self.website.generation, action="deployment-verify", state="completed",
+                                                  idempotency_key="live")
+        WebsiteConnectionOperation.objects.update(updated_at=long_ago)
+
+        def looked(verified_at):
+            WebsiteConnection.objects.update(last_verified_at=verified_at)
+            with patch.object(website_reconciliation, "_refresh_target", return_value=None) as target:
+                website_reconciliation.queue_verification_refreshes()
+            return target.called
+
+        when = {"it is old": long_ago, "only how it looked live is old": timezone.now()}
+        self.assertEqual({name: looked(at) for name, at in when.items()}, dict.fromkeys(when, False))
+        WebsiteSetup.objects.all().delete()
+        self.assertEqual({name: looked(at) for name, at in when.items()}, dict.fromkeys(when, True))
+
     def test_what_older_code_begins_ends_with_one_sentence(self):
         config = OrganizationContentConfig.objects.select_related("website_connection").get()
         guarded = {action: authority_guard(contract_for(self.website), action=action).__enter__ for action in ("setup", "publish", "merge", "preview", "scan")}
@@ -61,6 +82,27 @@ class RegularRounds(TestCase):
             self.assertIn("newer way", str(refused.exception), name)
             self.assertEqual(refused.exception.status, 409)
         self.assertEqual((WebsiteConnectionOperation.objects.count(), WebsiteConnection.objects.get().state), (0, "connected"))
+
+
+@override_settings(**ON)
+class OlderPages(_Founder):
+    """Every page of My startup still begins with what the older code says about the startup."""
+
+    def test_nobody_waits_for_github_to_see_a_page(self):
+        self.connected()
+
+        def asked():
+            cache.clear()
+            before = len(self.github.asked)
+            with self.github:
+                answer = self.app.http.get("/api/v1/my-startup/vibe-marketing/bootstrap", {"company_id": str(self.company.pk), "detail": "summary"})
+            self.assertEqual(answer.status_code, 200, answer.content)
+            return [address for _, address in self.github.asked[before:]]
+
+        self.assertEqual(asked(), [])
+        WebsiteJob.objects.all().delete()
+        WebsiteSetup.objects.all().delete()
+        self.assertTrue(asked(), "an older website still asks what our app may do there")
 
 
 @override_settings(**ON)

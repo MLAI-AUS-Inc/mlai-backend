@@ -51,7 +51,11 @@ def given_up(run, now: Optional[datetime] = None) -> bool:
     healing = _mapping(_mapping(run.result).get("self_heal_v1"))
     if healing.get("last_action") not in TRYING:
         return True
-    due = max(filter(None, (stamp(healing.get("next_at")), ended_at(run))))
+    due = stamp(healing.get("next_at"))
+    if _mapping(healing.get("pending_action")).get("state") in ("reserved", "uncertain") and healing.get("history"):
+        # The writer has not said yes to this try yet. Asking it again every few minutes doesn't start the clock anew.
+        due = stamp(_mapping(healing["history"][-1]).get("at")) or due
+    due = max(filter(None, (due, ended_at(run))))
     return (now or timezone.now()) - due >= (LATE if policy_mode(run.organization) == "policy" else SETTLED)
 
 

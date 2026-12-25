@@ -489,8 +489,9 @@ def journey_for_context(context, config, *, capabilities=None, owner_view=False)
         if hosted_enabled(connection) and valid_consent(saved_goal) and scope_matches(saved_goal.get("scope"), scope_for(connection, context.company.pk)):
             proof["hostedVerificationSelected"] = saved_goal["consent"]["answers"]["ci_mode"] == "hosted"
         from website_adapter import on_new_path
+        newer = on_new_path(connection)
         # The newer way says itself what it does. The older end of a connection only tidies up behind it.
-        operation = operation_summary(latest) if latest and not on_new_path(connection) else None
+        operation = operation_summary(latest) if latest and not newer else None
         if owner_view:
             from .website_preview_progress import prepare_build_progress
             build_progress = prepare_build_progress(latest, connection)
@@ -530,7 +531,9 @@ def journey_for_context(context, config, *, capabilities=None, owner_view=False)
         ci_source_runs = [projection for row in verifier_runs.exclude(status__in=["cancelled", "denied"]).order_by("-updated_at")[:12]
             if (projection := ci_source_run(row, connection, verifier_operations.get(row.run_request.get("operation_id"))))] + source_runs
     from .website_github_permissions import installation_grants
-    grants = installation_grants(connection) if connection else None
+    # The newer way finds out itself what it may do at GitHub. Here it's six questions, one after the other, before the
+    # page shows anything.
+    grants = installation_grants(connection) if connection and not newer else None
     setup_pull_request = None
     if connection:
         from .website_connections import open_setup_pr_run

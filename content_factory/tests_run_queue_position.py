@@ -5,7 +5,9 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.db import connection
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 
 from content_factory.billing import build_roo_points_authorization_payload
 from content_factory.models import ContentIslandRefreshDispatch, OrganizationContentConfig, ResearchedKeyword
@@ -318,6 +320,24 @@ class QueuePositionTests(TestCase):
         # 3 ahead on 2 slots is 2 waves; the median sample is 300 s.
         self.assertEqual(payload["queueAhead"], 3)
         self.assertEqual(payload["queueEtaSeconds"], 600)
+
+    @override_settings(CONTENT_FACTORY_INTERACTIVE_QUEUE_SLOTS=2)
+    def test_the_median_opens_the_results_of_the_newest_runs_only(self):
+        for index in range(6):
+            _completed(f"older-{index}", seconds=300, finished=NOW - timedelta(days=2))
+        for index in range(5):
+            _completed(f"newer-{index}", seconds=60, finished=NOW - timedelta(hours=1))
+        _queued("ahead", queued_at=NOW - timedelta(minutes=20))
+        me = _queued("me", queued_at=NOW - timedelta(minutes=10))
+        for opened, eta in ((5, 60), (4, None), (200, 300)):
+            cache.clear()
+            with self.subTest(opened=opened), patch("content_factory.run_queue_position.ETA_MAX_CANDIDATES", opened), \
+                    CaptureQueriesContext(connection) as asked:
+                self.assertEqual(queue_position_payload(me, now=NOW)["queueEtaSeconds"], eta)
+            # A result is a whole article. It is opened by the number of its run, or for a run that still waits.
+            whole = [each["sql"] for each in asked if '"content_factory_run"."result"' in each["sql"]]
+            self.assertTrue(whole)
+            self.assertTrue(all('"content_factory_run"."id" IN (' in sql or "'queued'" in sql for sql in whole), whole)
 
     @override_settings(CONTENT_FACTORY_INTERACTIVE_QUEUE_SLOTS=2)
     def test_the_front_of_the_line_has_no_eta_and_reads_no_median(self):

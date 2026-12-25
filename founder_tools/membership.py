@@ -18,8 +18,13 @@ def shared_workspace(organization):
 
 def active_memberships(company):
     """Query currently eligible people on an open startup."""
+    return active_memberships_of([company])
+
+
+def active_memberships_of(companies):
+    """Query currently eligible people on every open startup of a list."""
     return StartupMembership.objects.filter(
-        company=company, company__closed_at__isnull=True, removed_at__isnull=True, user__is_active=True,
+        company__in=companies, company__closed_at__isnull=True, removed_at__isnull=True, user__is_active=True,
     )
 
 

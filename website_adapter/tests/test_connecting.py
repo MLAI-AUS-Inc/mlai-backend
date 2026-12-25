@@ -105,7 +105,8 @@ class FromGitHub(_Founder):
             return shown["button"]["text"], shown["words"]
 
         def other(number, state, asked, **about):
-            job = WebsiteJob.objects.create(connection=website(repository_id=number, github_repo=f"bo/{number}", ready=False), kind="connect", state=state, **about)
+            job = WebsiteJob.objects.create(connection=website(repository_id=number, github_repo=f"bo/{number}", ready=False), kind="connect", state=state,
+                                            worker=f"worker-{number}" if state == "working" else "", **about)
             WebsiteJob.objects.filter(pk=job.pk).update(created_at=minutes(asked))
 
         self.assertIn("up to half an hour", reads()[1], "nobody is at work, so it begins at any moment")
@@ -114,6 +115,9 @@ class FromGitHub(_Founder):
         self.assertIn("begin with yours in about 10 minutes", reads()[1])
         other(2, "working", 8, lease_until=now + queue.LEASE)
         self.assertIn("in about 5 minutes", reads()[1])
+        WebsiteJob.objects.filter(worker="worker-2").update(state="done")
+        self.assertIn("in about 5 minutes", reads()[1], "it just ended one, and takes the next in a moment")
+        WebsiteJob.objects.filter(worker="worker-2").update(state="working")
         for number, asked in ((3, 7), (4, 6), (5, 5), (6, 1)):
             other(number, "queued", asked)
         self.assertIn("in about 20 minutes", reads()[1], "three are before it, and one came later")

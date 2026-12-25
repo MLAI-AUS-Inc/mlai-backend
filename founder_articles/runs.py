@@ -20,7 +20,7 @@ from django.utils import timezone
 from . import asked, older, progress, store, unwritten, website, writer
 from .document import NotAnArticle
 from .models import Article
-from .publishing import not_ready, package_of
+from .publishing import package_of
 
 logger = logging.getLogger(__name__)
 MARK = "saved_article"
@@ -71,6 +71,7 @@ def shown(run, *, someone_waits: bool = False):
         return run, None
     seen = copy(run)
     seen.status, seen.resume_available, seen.error = "completed" if article else "running", False, ""
+    seen.held_up = "" if article else progress.held_up(run)
     # As long as a stopped run may be tried again, what stopped it is our business.
     told = (run.result or {}) if article or run.status == "completed" else {}
     seen.result = {key: value for key, value in told.items() if key not in ("livePreview", "live_preview")}
@@ -115,6 +116,7 @@ def start(request):
     if error is not None or not website.writes_on_new_path(context.organization):
         return None
     data = request_of(request.data)
+    website.renew_look(context.organization)  # It takes less time than an article.
     return execute(context=context, user=request.user, data=data, header=request.headers.get("Idempotency-Key"),
                    start=lambda: start_article_generation(user=request.user, context=context, data=data))
 
@@ -153,8 +155,9 @@ def _keep(run, document: Mapping) -> Optional[Article]:
         logger.exception("The draft of run %s can't be kept.", run.run_id)
         return None
     logger.info("founder_article_kept run=%s article=%s status=%s notes=%s", run.run_id, article.pk, run.status, len(article.document["notes"]))
-    if not not_ready(article):
-        website.start_check(run.organization, package_of(article), _started_by(run))
+    website.renew_look(run.organization)
+    # Also one that its founder has to look at first: they see it on their own website when they come back.
+    website.start_check(run.organization, package_of(article), _started_by(run))
     return article
 
 

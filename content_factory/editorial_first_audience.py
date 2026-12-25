@@ -23,6 +23,7 @@ from rest_framework.response import Response
 from .editorial_catalog import OFFER_PAGE_CHECKS_KEY, article_brief_for_catalog, catalog_payload, review_payload
 from .models import OrganizationContentConfig
 from .offer_page_checks import offer_page_check_payload
+from .startup_words import lower_first, people, readers
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +34,10 @@ DEFAULT_COUNTRY = "AU"
 DESCRIPTION_MIN, DESCRIPTION_MAX = 3, 280
 NAME_MAX = 80
 NAME_WORDS = 6
+#: From here on a sentence about people no longer says who they are.
+_SAYS_MORE = frozenset("who whom whose that which where when while because if so but looking wanting trying needing seeking wishing hoping".split())
+#: And none of these ends a name.
+_LEADS_ON = frozenset("a an the to of in at on by for from with without and or their our your its".split())
 
 # Free-text startup locations ("Melbourne, Australia", "Auckland NZ") mapped to
 # ISO 3166 alpha-2 markets. Country, state and province names are matched
@@ -68,6 +73,7 @@ _PLACE_TERMS = {
     "IN": ("bengaluru", "bangalore", "mumbai", "delhi"),
     "IE": ("dublin",),
 }
+_WEBSITE_ENDINGS = {"au": "AU", "nz": "NZ", "uk": "GB", "us": "US", "ca": "CA", "sg": "SG", "in": "IN", "ie": "IE"}
 _WHOLE_LOCATION = {
     "au": "AU", "sa": "AU", "wa": "AU", "nt": "AU", "act": "AU", "nz": "NZ", "uk": "GB", "gb": "GB",
     "us": "US", "ca": "CA", "sg": "SG", "in": "IN", "ie": "IE",
@@ -82,8 +88,8 @@ def _longest_first(table):
 _LOCATION_TIERS = tuple(_longest_first(table) for table in (_REGION_TERMS, _ABBREVIATION_TERMS, _PLACE_TERMS))
 
 
-def country_from_location(location) -> str:
-    """Two upper-case letters for the startup's market, defaulting to AU."""
+def country_from_location(location, default=DEFAULT_COUNTRY) -> str:
+    """Two upper-case letters for the startup's market, or the default when the words name no place we know."""
     words = re.sub(r"[^a-z]+", " ", str(location or "").casefold()).strip()
     if words in _WHOLE_LOCATION:
         return _WHOLE_LOCATION[words]
@@ -92,19 +98,32 @@ def country_from_location(location) -> str:
         for term, code in tier:
             if f" {term} " in text:
                 return code
-    return DEFAULT_COUNTRY
+    return default
+
+
+def market_of(context) -> str:
+    """Where a startup's readers are until its founder says otherwise: where the startup says it is, else the country in
+    the ending of its website's address, else Australia."""
+    ending = str(getattr(getattr(context, "organization", None), "domain", "") or "").casefold().rpartition(".")[2]
+    return country_from_location(getattr(getattr(context, "company", None), "location", ""),
+                                 default=_WEBSITE_ENDINGS.get(ending, DEFAULT_COUNTRY))
 
 
 def _reader_task(description: str) -> str:
     """Deterministic, non-empty reader task: 'Understand <description>'."""
-    text = description.rstrip(" .")
-    if text[:1].isupper() and text[1:2].islower():
-        text = text[:1].lower() + text[1:]
-    return f"Understand {text}"
+    return f"Understand {lower_first(description.rstrip(' .'))}"
 
 
 def _default_name(description: str) -> str:
-    return " ".join(description.split()[:NAME_WORDS])[:NAME_MAX].strip()
+    """Who they are, without what is said about them: a founder reads "Writing for Visitors to Sydney"."""
+    words = readers(description).split()
+    if len(words) > NAME_WORDS:
+        words = words[:NAME_WORDS]
+        ends = next((at for at, word in enumerate(words) if at and word.strip(",;:").casefold() in _SAYS_MORE), len(words))
+        words = words[:ends]
+        while len(words) > 1 and words[-1].strip(",;:").casefold() in _LEADS_ON:
+            words.pop()
+    return " ".join(words)[:NAME_MAX].strip(" ,;:.")
 
 
 def _audience_id(name: str, taken: set[str]) -> str:
@@ -120,7 +139,9 @@ def _parse(data):
     description = data.get("description")
     if not isinstance(description, str) or not DESCRIPTION_MIN <= len(description.strip()) <= DESCRIPTION_MAX:
         return None, "Describe your typical customer in a short sentence."
-    description = " ".join(description.split())
+    description = " ".join(people(description).split())
+    if len(description) < DESCRIPTION_MIN:
+        return None, "Describe your typical customer in a short sentence."
     name = data.get("name")
     if name is not None and (not isinstance(name, str) or len(name.strip()) > NAME_MAX):
         return None, "Use a customer profile name of up to 80 characters."
@@ -210,7 +231,7 @@ def first_audience_response(context, owner_user_id, data, *, command_key=None, c
         return Response({"error": message}, status=400)
     description, name, expected_version = parsed
     organization = context.organization
-    country = country_from_location(getattr(context.company, "location", ""))
+    country = market_of(context)
     startup_name = _startup_name(context)
     strategy = _strategy(organization)
     try:
@@ -294,7 +315,7 @@ def _keyed_first_audience_response(context, owner_user_id, data, *, command_key=
                     raise CatalogCommandConflict("The audience from this request changed. Review the current catalogue.")
                 catalog = {**current, OFFER_PAGE_CHECKS_KEY: offer_page_check_payload(strategy)}
                 return Response(_payload(strategy, audience,
-                    country=country_from_location(getattr(context.company, "location", "")),
+                    country=market_of(context),
                     startup_name=_startup_name(context), catalog=catalog),
                     headers={"Idempotent-Replayed": "true",
                         "X-Catalog-Command-Revision": str(command.previous["catalog_version"])})

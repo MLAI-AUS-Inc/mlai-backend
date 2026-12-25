@@ -227,7 +227,7 @@ def _deliver(row):
             require_staff_support(admitted)
         else:
             require_article_activation(domain=row.organization.domain, actor_id=row.payload.get("actor_id") or "",
-                user=requester, expected_repo=request.get("github_repo", ""), article_request=request)
+                user=requester, expected_repo=request.get("github_repo", ""), article_request=request, started=True)
         if not portable:
             from .vibe_marketing_views import _validate_article_start_reservation
             # Provider admission examines today's configuration outside SQL.

@@ -17,6 +17,7 @@ from .editorial_catalog import (
     EDIT_FIELDS, OFFER_PAGE_CHECKS_KEY, CatalogConflict, approve_catalog, review_payload, update_catalog,
 )
 from .editorial_catalog_save import activate_saved_entries
+from .editorial_first_audience import market_of
 from .offer_page_checks import offer_page_check_payload, prepare_offer_page_checks, start_offer_page_checks
 
 
@@ -177,6 +178,7 @@ class EditorialCatalogView(APIView):
             strategy = config.pillar_strategy if config else {}
             payload = review_payload(strategy)
             payload[OFFER_PAGE_CHECKS_KEY] = offer_page_check_payload(strategy)
+            payload["country"] = market_of(context)            # What "Where are your readers?" starts with.
             if request.query_params.get("include_suggestions") == "1":
                 payload["research_suggestions"] = latest_profile_suggestions(context.organization)
             return Response(payload)

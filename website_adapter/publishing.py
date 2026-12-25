@@ -7,6 +7,8 @@ those. It is one job in the queue before it is answered, so nothing gets lost, a
 from __future__ import annotations
 
 from datetime import date, timedelta
+from functools import partial
+import logging
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -17,11 +19,14 @@ from django.utils.functional import cached_property
 
 from content_factory.models import OrganizationContentConfig
 from content_factory.publish_reviewed_draft import may_publish
+from content_factory.website_models import WebsiteConnection
 
 from . import older as from_before, queue, shown
 from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
-from .state import NEEDS_YOU, READY, standing
+from .state import LEAVING, NEEDS_YOU, NOT_CONNECTED, READY, standing
+
+logger = logging.getLogger(__name__)
 
 _MOST_AT_ONCE = 50
 _HOME = "Australia/Melbourne"           # Where most startups are.
@@ -108,7 +113,10 @@ def _make_way(website: "Website", asked: Mapping[str, Any]) -> Dict[str, Any]:
     ids = set(map(queue.id_in, asked))
     for job in website.publishing():
         older = [name for name in job.about if queue.id_in(name) in ids]
-        if any(map(website.is_live, older)):
+        if queue.THERE_AGAIN in job.about:
+            if older:
+                let_go(job)
+        elif any(map(website.is_live, older)):
             if job.problem:
                 queue.stop(job)         # It is in. Whatever it waits for, the newer version waits for that as well.
         elif older or not job.step:
@@ -124,6 +132,47 @@ def _make_way(website: "Website", asked: Mapping[str, Any]) -> Dict[str, Any]:
         elif working and not same_article:
             queue.stop(job, for_now=True)
     return wanted
+
+
+# --- what came back by itself ---------------------------------------------------------------------------------------
+
+def wait_for_visitors(connection_id) -> None:
+    """The founder brought something of ours back into their code themselves. It isn't on their website yet: their host has to build it
+    first, and at Lovable they press Publish for it. So a worker waits until a visitor finds it, as after a press here, and only then
+    do the screens call it live. Until then its ``seen_live_at`` is empty. Asking for it twice changes nothing, and this never fails:
+    what nobody waits for is shown as in their code, and not as live."""
+    try:
+        with transaction.atomic():
+            _wait_for_visitors(connection_id)
+    except Exception:
+        logger.exception("website_change_not_waited_for connection=%s", connection_id)
+
+
+def _wait_for_visitors(connection_id) -> None:
+    if not WebsiteChange.objects.filter(connection=connection_id, state=WebsiteChange.LIVE, landed__seen_live_at="").exists():
+        return
+    queue.lock(connection_id)
+    connection = WebsiteConnection.objects.select_related("organization").get(pk=connection_id)
+    website = Website(connection.organization)
+    if website.connection != connection or website.standing["state"] in (NOT_CONNECTED, LEAVING):
+        return
+    on_its_way = {queue.id_in(name) for job in website.jobs if job.kind != WebsiteJob.CHECK and not queue.is_ending(job) for name in job.about}
+    newest = {row.article_id: row for row in website.on}            # Of each article, and of the articles page under no name.
+    back = [row for row in newest.values() if row.landed.get("seen_live_at") == "" and (row.article_id or "setup") not in on_its_way]
+    articles = list(website.packages_on(row.article_id for row in back if row.article_id).values())
+    page = next((str(row.pk) for row in back if not row.article_id), "")
+    while articles or page:
+        some, articles = articles[:_MOST_AT_ONCE], articles[_MOST_AT_ONCE:]
+        names = [queue.of_article(each["article_id"], each["version"]) for each in some] + [queue.of_setup(page)] * bool(page)
+        queue.ask(connection, WebsiteJob.PUBLISH, about=[queue.THERE_AGAIN, *names], request={"articles": some, "setup": page, "there_again": True},
+                  step="Going live")
+        page = ""
+
+
+def let_go(job: WebsiteJob) -> None:
+    """Somebody pressed for something that ``job`` only waits for, and that is what counts. The rest is still waited for, by another one."""
+    queue.stop(job)
+    transaction.on_commit(partial(wait_for_visitors, job.connection_id))
 
 
 # --- the articles -------------------------------------------------------------------------------------------------
@@ -231,6 +280,21 @@ class Website:
         """A first article comes with an articles page that visitors will see. A website that had one gets none."""
         return self.setup is not None and bool(self.setup.made.get("files"))
 
+    @cached_property
+    def lists_its_own(self) -> bool:
+        """They had articles before ours. So the page that lists them is theirs, and what we add to their code is no page of its own."""
+        connects = WebsiteJob.objects.filter(connection=self.connection, kind=WebsiteJob.CONNECT, state=WebsiteJob.DONE, result__has_key="had_articles")
+        return bool(connects.order_by("-created_at").values_list("result__had_articles", flat=True).first())
+
+    @property
+    def page_goes(self) -> Optional[WebsiteJob]:
+        """What took the articles page out of their code, as long as nothing stops it and visitors may still find that page."""
+        pages = {str(row.pk) for row in self.rows if row.kind == WebsiteChange.SETUP}
+        removal = next((row for row in reversed(self.rows) if row.kind == WebsiteChange.REMOVAL), None)
+        if removal is None or removal.state != WebsiteChange.LIVE or pages.isdisjoint(map(str, removal.takes_out)):
+            return None
+        return next((job for job in self.jobs if job.kind == WebsiteJob.REMOVE and not job.problem and not queue.is_ending(job)), None)
+
     def publishing(self) -> List[WebsiteJob]:
         """The newest first."""
         return [job for job in reversed(self.jobs) if job.kind == WebsiteJob.PUBLISH and not queue.is_ending(job)]
@@ -249,7 +313,7 @@ class Website:
     def not_there(self) -> Dict[str, Mapping[str, Any]]:
         """Why an article, or the articles page (``setup``), isn't there as it was published last: what that publish said when it ended
         without getting there, or that somebody took it out of their code since. What we took off for them is named by a removal."""
-        ended = WebsiteJob.objects.filter(connection=self.connection, kind=WebsiteJob.PUBLISH, state__in=queue.ENDED)
+        ended = WebsiteJob.objects.filter(connection=self.connection, kind=WebsiteJob.PUBLISH, state__in=queue.ENDED).exclude(about__contains=[queue.THERE_AGAIN])
         last = {queue.id_in(name): job for job in ended.only("state", "about", "result").order_by("created_at") for name in job.about}
         went_in = {row.article_id or "setup": row.state for row in self.rows if row.kind != WebsiteChange.REMOVAL and row.state in (
             WebsiteChange.LIVE, WebsiteChange.TAKEN_BACK)}
@@ -261,8 +325,9 @@ class Website:
         their place has to know what the older one was."""
         live = {article: row for article in articles if (row := self.newest(article))}
         packages: Dict[str, Any] = {}
-        for article, row in live.items():
-            brought = WebsiteJob.objects.filter(connection=self.connection, kind=WebsiteJob.PUBLISH, about__contains=[queue.of_article(article, row.article_version)])
+        for article, row in live.items():               # Before they disconnected and came back it was another connection.
+            brought = WebsiteJob.objects.filter(connection__organization=self.connection.organization_id, kind=WebsiteJob.PUBLISH,
+                                                about__contains=[queue.of_article(article, row.article_version)])
             asked = brought.order_by("-created_at").values_list("request", flat=True).first() or {}
             packages.update({article: package for package in asked.get("articles") or ()
                              if (str(package.get("article_id")), str(package.get("version"))) == (article, row.article_version)})
@@ -272,3 +337,7 @@ class Website:
         """Where a visitor finds it."""
         page = next(iter(row.made.get("addresses") or ()), "") or row.kind == WebsiteChange.SETUP and str(self.facts.get("articles_at") or "")
         return str(row.landed.get("address") or "") or (f"{self.site.rstrip('/')}/{page.lstrip('/')}" if self.site and page else "")
+
+    def to_open(self, row: WebsiteChange) -> str:
+        """The same for a button, so that nobody gets an older copy."""
+        return shown.to_open(self.address(row), row, self.rows)

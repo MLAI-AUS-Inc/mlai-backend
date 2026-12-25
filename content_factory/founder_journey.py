@@ -811,6 +811,7 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
     if decision is None:
         decision = _files_only_delivery(organization, run)
 
+    from website_adapter import comes_here
     from . import founder_journey_p2 as p2
     from .p2_foundation import policy_v2_applies, p2_applies
     p2_active = p2_applies(organization)
@@ -836,7 +837,7 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
     if decision is None and policy_v2_applies(organization):
         queue = writing_facts(run, now=now) if run is not None and run.status == "queued" else None
         decision = p2.run_decision(organization, run, config=config, user=user, now=now, queue=queue)
-        if decision is None:
+        if decision is None and not comes_here(connection):         # Its next press begins anew, whatever became of an older setup.
             decision = p2.run_decision(organization, setup_run, config=config, user=user, now=now)
         if decision is None and getattr(connection, "state", None) == "revoked":
             decision = p2.line("ask_authorize_github_revoked")

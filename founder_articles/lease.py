@@ -39,12 +39,13 @@ def redeem(token: str) -> Optional[tuple]:
         article = Article.objects.select_related("organization").filter(pk=grant["article"]).first()
     except (signing.BadSignature, KeyError, TypeError, ValueError):
         return None
-    if user is None or article is None or not _may_read(user, grant.get("company"), article.organization_id):
+    if user is None or article is None or not may_read(user, grant.get("company"), article.organization_id):
         return None
     return article, _key(token)
 
 
-def _may_read(user, company_id, organization_id) -> bool:
+def may_read(user, company_id, organization_id) -> bool:
+    """Whether somebody still sees what belongs to a startup."""
     from founder_tools import membership, startup_team
 
     company = membership.companies_for_user(user).filter(pk=company_id).first()

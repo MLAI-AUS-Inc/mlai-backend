@@ -64,11 +64,10 @@ class ArticleQuoteReadTests(_LegacyRunLookupTests):
         self.user = Obj(pk=7, id=7, slack_id="U7", is_active=True)
         self.organization = Obj(pk=9, domain="example.test")
         company = Obj(organization=self.organization)
-        profile = Mock()
-        profile.companies.select_related.return_value.filter.side_effect = lambda **kw: Obj(
+        self.companies = self.enterContext(patch("founder_tools.membership.companies_for_user"))
+        self.companies.return_value.filter.side_effect = lambda *rule, **kw: Obj(
             first=lambda: company if kw["organization__domain__iexact"] == self.organization.domain else None)
-        self.profiles = self.enterContext(patch("founder_tools.models.VibeRaisingProfile.objects.filter"))
-        self.profiles.return_value.first.return_value = profile
+        self.enterContext(patch("founder_tools.models.VibeRaisingProfile.objects.filter"))
         self.actor = self.enterContext(patch("integrations.services.github_installations.resolve_user_for_actor_id", return_value=self.user))
         self.benefit = self.enterContext(patch("startup_updates.benefits.has_monthly_update_discount", return_value=False))
         self.enterContext(patch("content_factory.company_billing.resolve_content_billing_user", return_value=self.user))
@@ -105,7 +104,7 @@ class ArticleQuoteReadTests(_LegacyRunLookupTests):
         self.benefit.return_value = True
         self.assertEqual(self.quote(), 6)
         self.benefit.assert_called_with(self.user)
-        self.profiles.assert_called_with(user=self.user, role="founder")
+        self.companies.assert_called_with(self.user)
 
     def test_unowned_domain_and_unmapped_or_inactive_actor_are_rejected(self):
         with self.assertRaises(PermissionError):
@@ -133,7 +132,7 @@ class ArticleQuoteReadTests(_LegacyRunLookupTests):
     def test_source_only_quote_resolves_saved_domain_then_requires_ownership(self):
         self.paid_job()
         self.assertEqual(service.quote_content_factory_article(actor_id="U7", source_run_id="source"), 6)
-        self.profiles.return_value.first.return_value = None
+        self.companies.return_value.filter.side_effect = lambda *rule, **kw: Obj(first=lambda: None)
         with self.assertRaises(PermissionError):
             service.quote_content_factory_article(actor_id="U7", source_run_id="source")
 

@@ -782,8 +782,12 @@ def _serialize_existing_billed_job(job) -> dict:
     }
 
 
-def require_article_activation(*, domain, actor_id, user=None, expected_repo="", article_request=None):
-    """Apply the same Articles gate to older authenticated and Roo entry points."""
+def require_article_activation(*, domain, actor_id, user=None, expected_repo="", article_request=None, started=False):
+    """Apply the same Articles gate to older authenticated and Roo entry points.
+
+    ``started``: the press for this article was let in and paid for, and it only has to get to the writer. Whoever
+    pressed must still be allowed to write for the startup, also somebody who was invited to an older one.
+    """
     from integrations.services.github_installations import resolve_user_for_actor_id
     from content_factory.vibe_marketing_views import _article_capabilities_for_context, _get_config
     actor = str(actor_id or "").strip()
@@ -797,8 +801,12 @@ def require_article_activation(*, domain, actor_id, user=None, expected_repo="",
         context = founder_context_for_domain(user, normalize_domain(domain))
     except PermissionError as exc:
         from content_factory.paid_article_commands import portable_member_context
-        context = (portable_member_context(user=user, actor_id=actor, domain=normalize_domain(domain),
-            article_request=article_request or {}) if not expected_repo else None)
+        from founder_tools.startup_team import member_context_for_domain
+        context, request = None, article_request or {}
+        if not expected_repo:
+            context = portable_member_context(user=user, actor_id=actor, domain=normalize_domain(domain), article_request=request)
+            if context is None and started and explicit_portable_request(request):
+                context = member_context_for_domain(user, normalize_domain(domain), need="write_articles")
         if context is None:
             raise ArticleGenerationError(str(exc)) from exc
     config = _get_config(context.organization)

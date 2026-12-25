@@ -1470,9 +1470,8 @@ def _refresh_same_repository(config, connection, metadata, *, user):
         config.save(update_fields=["github_repo", "github_installation_id", "updated_at"])
 
 
-def transition_connection(config, *, action, expected, idempotency_key="", verified_reconnect=False, keep_drafts=False):
-    """Commit revocation before async cancellation, retaining customer content. With ``keep_drafts`` an article that waits for
-    the founder stays as it is: nobody works on it, so nothing of it has to stop."""
+def transition_connection(config, *, action, expected, idempotency_key="", verified_reconnect=False):
+    """Commit revocation before async cancellation, retaining customer content."""
     if action not in {"pause", "disconnect", "reconnect", "reset", "cleanup", "revoke", "purge"}:
         raise WebsiteAuthorityError("invalid_connection_action", "Unknown website action.", status=400)
     if action == "reconnect" and not verified_reconnect:
@@ -1598,11 +1597,12 @@ def transition_connection(config, *, action, expected, idempotency_key="", verif
                         or current.get("connection_generation") != old_generation):
                     continue
             scoped_run_rows.append(run)
-        from .run_status_contract import TERMINAL, is_awaiting
-        if keep_drafts:
-            from .run_state import ARTICLE_WORKFLOWS
-            scoped_run_rows = [run for run in scoped_run_rows if run.workflow not in ARTICLE_WORKFLOWS or not is_awaiting(run.status)]
-        active_runs = [run for run in scoped_run_rows if run.status not in TERMINAL]
+        from founder_articles.older import waits_for_its_founder
+        from .run_status_contract import TERMINAL
+        # An article that is written and waits for its founder is theirs, whatever becomes of the website. Nobody works on
+        # it, so nothing has to stop. Only a purge takes it, because that deletes what the writer has.
+        active_runs = [run for run in scoped_run_rows if run.status not in TERMINAL
+                       and not (action != "purge" and waits_for_its_founder(run))]
         runs = [run.run_id for run in active_runs]
         # A terminal run can still own a hosted preview. Stop its runtime without
         # changing completed article history or claiming that a PR was undone.

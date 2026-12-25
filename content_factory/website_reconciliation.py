@@ -1479,7 +1479,8 @@ def queue_verification_refreshes(*, limit=20, now=None, connection_id=None):
         generation=OuterRef("website_connection__generation"), action="source-reverify",
         created_at__gte=OuterRef("website_connection__last_verified_at"))
     configs = (OrganizationContentConfig.objects.select_related("website_connection__organization")
-        .filter(website_connection__state="connected", website_connection__last_verified_at__lte=now - VERIFICATION_REFRESH_AFTER)
+        .filter(website_connection__state="connected", website_connection__website_setup=None,
+            website_connection__last_verified_at__lte=now - VERIFICATION_REFRESH_AFTER)
         .exclude(default_publish_target_id="").filter(~Exists(checked)))
     if connection_id:
         configs = configs.filter(website_connection_id=connection_id)
@@ -1516,7 +1517,8 @@ def _queue_live_check_refreshes(*, limit, threshold, connection_id=None):
         generation=OuterRef("website_connection__generation"), action="source-reverify", state="pending")
     # An older CI proof belongs to the sweep above, which renews both checks.
     configs = (OrganizationContentConfig.objects.select_related("website_connection__organization")
-        .filter(website_connection__state="connected", website_connection__last_verified_at__gt=threshold)
+        .filter(website_connection__state="connected", website_connection__website_setup=None,
+            website_connection__last_verified_at__gt=threshold)
         .exclude(default_publish_target_id="")
         .filter(Exists(live_checks), ~Exists(live_checks.filter(updated_at__gt=threshold)), ~Exists(in_flight)))
     if connection_id:
