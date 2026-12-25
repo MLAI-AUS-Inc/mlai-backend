@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 SALT = "founder-built-page-v1"
 LIFETIME = 6 * 3600
 _SAME = 3 * 3600                        # An address stays the same for this long, so a screen that asks again doesn't load the page again.
-_SOON = 4_000                           # Milliseconds until a screen asks again while it is being built.
+_SOON, _LATER = 4_000, 60_000           # Milliseconds until a screen asks again while it is being built, and while it waits for tomorrow.
 _COMPUTER = 1280                        # How wide the worker has a page open for a computer.
 _ABOUT = {"article": "How an article looks", "articles": "Your articles page", "home": "Your home page"}
 
@@ -40,6 +40,7 @@ BEFORE = "This is from before your last changes."
 BUILDING = "We are building your website with this article on it. That takes a few minutes, and you can leave this page."
 AGAIN = f"{BEFORE} We are building it again, which takes a few minutes."
 IN_LINE = "We are building other websites right now, and begin with yours in about {minutes} minutes. You can leave this page."
+TOMORROW = "We built as many websites today as we can in one day, and begin with yours in about {hours}. You can publish before that."
 NOTHING_YET = "There is no preview of this article as it is now."
 NOT_KEPT = "We built your website with this article, but couldn't keep the pages to show you. We try again after your next change."
 NOT_NOW = "We can't build your website with this article just now. Open the preview again in a few minutes."
@@ -67,6 +68,8 @@ def of_article(article, *, user, company_id) -> Dict[str, Any]:
         words = ON_IT if found.get("in_code") else YOURS
     elif state == "waiting":
         words = BEFORE if pages else NOTHING_YET
+    elif state == "working" and found.get("tomorrow"):
+        words = " ".join([BEFORE] * bool(pages) + [TOMORROW.format(hours=found["tomorrow"])])
     elif state == "working" and found.get("minutes"):
         words = " ".join([BEFORE] * bool(pages) + [IN_LINE.format(minutes=found["minutes"])])
     elif state == "working":
@@ -81,7 +84,7 @@ def of_article(article, *, user, company_id) -> Dict[str, Any]:
         words = NOT_KEPT if state == "done" else NOT_NOW
     return {"state": {"working": "building", "waiting": "waiting"}.get(state, "ready" if pages else "none"), "words": words, "step": found.get("step") or "",
             "newest": newest, "builtAt": found.get("at") if pages else None, "link": found.get("live") or "", "pages": pages,
-            "pollAfterMs": _SOON if state == "working" else 0}
+            "pollAfterMs": 0 if state != "working" else _LATER if found.get("tomorrow") else _SOON}
 
 
 def links(kept: Iterable[Mapping[str, str]], site: Mapping[str, str], *, user, company_id, article: str = "") -> List[Dict[str, Any]]:

@@ -42,6 +42,7 @@ def article_controls(*, organization, company, user, run):
     from .article_publication_evidence import publication_state
     from .founder_journey_contract import _rights
     from .no_delivery_refunds import cancel_outcome, _delivery
+    from founder_articles import runs as saved_articles
     empty = _disabled()
     if run is None or user is None or organization is None or company is None:
         return empty
@@ -66,18 +67,21 @@ def article_controls(*, organization, company, user, run):
             return empty
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return empty
+    # An article with a page of its own has no draft to open before it is finished.
+    draft = ("There is no draft yet." if saved_articles.marked(current) and not saved_articles.kept(current)
+             else "Your saved draft stays available.")
     if outcome["freeArticle"]:
-        body = "Your saved draft stays available. We'll confirm whether your free article can be used again after the stop."
+        body = f"{draft} We'll confirm whether your free article can be used again after the stop."
     elif outcome["state"] == "refund":
         amount = f"{outcome['points']} points" if outcome["points"] is not None else "Your points"
         body = f"{amount} may be returned if no draft has been written and no publishing has started. We'll confirm this after the stop."
     elif outcome["state"] == "kept":
         from .website_run_authority import event_owned
-        body = ("The points stay held until the stop and any delivered value are confirmed. Your saved draft stays available."
+        body = (f"The points stay held until the stop and any delivered value are confirmed. {draft}"
             if event_owned(current) and not _delivery(current) else
-            "Writing has started, so the points stay with this article. Your saved draft stays available.")
+            f"Writing has started, so the points stay with this article. {draft}")
     else:
-        body = "We'll stop this article. Your saved draft stays available."
+        body = f"We'll stop this article. {draft}"
     deny = current.status in {"awaiting_approval", "approval_required"}
     return {"canCancel": True, "canDeny": deny,
         "cancelCopy": {"headline": "Stop this article?", "body": body, "button": "Stop article"},

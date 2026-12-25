@@ -81,8 +81,8 @@ is every press on that screen and gives the same answer, with `detail` when it c
 `shown_website.py` has every sentence and button, and `connecting.py` every press. When access is taken away on GitHub the
 connection is `revoked`, and what waits stays as it is: it goes on when the founder signs in again, or gives access back on
 GitHub itself (`connecting.access_returned`). Connecting and checking stop for the day at `WEBSITE_ADAPTER_DAILY_USD`, and our
-staff hears about it. Publishing goes on. The GitHub variable of that name sets the amount with the next release. With `0`
-both wait until it is raised again.
+staff hears about it. The founder reads in about how many hours we begin (`queue.begins_tomorrow`). Publishing goes on. The
+GitHub variable of that name sets the amount with the next release. With `0` both wait until it is raised again.
 
 Older code calls `website_adapter.leave_alone(connection)` before it changes anything, and its regular rounds leave out
 websites that have a `WebsiteSetup`. Older apps see where the website stands in their list of steps (`older_screens.py`).

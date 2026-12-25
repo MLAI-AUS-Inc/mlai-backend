@@ -118,6 +118,13 @@ class FounderArticleControlTests(JourneyFixture, TransactionTestCase):
             self.assertIn("confirm whether your free article can be used again", controls['cancelCopy']['body'])
         self.assertFalse(Ledger.objects.filter(kind__in=['SPEND', 'REFUND']).exists())
 
+    def test_an_article_with_a_page_of_its_own_has_no_draft_before_it_is_finished(self):
+        from founder_articles.runs import MARK
+        run = make_run(self.org, request={'domain': self.org.domain, 'topic': 'Retained synthetic article', MARK: True})
+        _, controls = self.read(run)
+        self.assertTrue(controls['canCancel'])
+        self.assertEqual(controls['cancelCopy']['body'], "We'll stop this article. There is no draft yet.")
+
     def test_frozen_invalid_roster_inactive_foreign_and_member_do_not_receive_owner_commands(self):
         from core.models import User
         run = make_run(self.org)

@@ -243,6 +243,17 @@ def money_is_spent() -> bool:
     return spent >= settings.WEBSITE_ADAPTER_DAILY_USD
 
 
+def begins_tomorrow(job: WebsiteJob) -> str:
+    """In about how much time somebody begins with a job that waits because today's money is spent, in words. Empty when it
+    doesn't wait for that."""
+    waits = job.state == WebsiteJob.QUEUED and job.kind in WAITS_FOR_MONEY and set(BY_ITSELF).isdisjoint(job.about)
+    if not waits or not settings.WEBSITE_ADAPTER_DAILY_USD or not money_is_spent():     # With nothing to spend, tomorrow is no better.
+        return ""
+    now = timezone.now()
+    hours = ceil((now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1) - now) / timedelta(hours=1))
+    return "an hour" if hours == 1 else f"{hours} hours"
+
+
 def minutes_in_line(job: WebsiteJob) -> int:
     """In about how many minutes somebody begins with a job, while all workers do the same for others. 0 when it may be any moment."""
     now, each = timezone.now(), _EACH.get(job.kind)
