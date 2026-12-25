@@ -62,15 +62,18 @@ DETAIL_WEBSITE_NOT_CONNECTED = ("Connect your website on GitHub and set up your 
 
 
 class FirstArticleRefusal(Exception):
-    """A founder-safe refusal: ``detail`` (a sentence), ``reason`` (closed enum) and the HTTP status."""
+    """A founder-safe refusal: ``detail`` (a sentence), ``reason`` (closed enum) and the HTTP status.
 
-    def __init__(self, status, detail, reason):
+    ``exactly`` is a finer reason from ``founder_article_errors``, for its words. The phone knows only the closed ones.
+    """
+
+    def __init__(self, status, detail, reason, exactly=""):
         super().__init__(detail)
-        self.status, self.detail, self.reason = status, detail, reason
+        self.status, self.detail, self.reason, self.exactly = status, detail, reason, exactly
 
     def body(self) -> dict:
         """The response body (no registry keys)."""
-        return {"detail": self.detail, "reason": self.reason}
+        return {"detail": self.detail, "reason": self.reason, **({"exactly": self.exactly} if self.exactly else {})}
 
 
 def card_enabled() -> bool:
@@ -1079,7 +1082,9 @@ def _dispatch(context, user, prepared, brief, entitlement, *, attempt_source, co
     if _passthrough(response):
         return response.status_code, response.data
     if response.status_code == 400:
-        raise FirstArticleRefusal(400, DETAIL_INVALID_TOPIC, "invalid_topic")
+        # An article about it is there, or being written: "describe the article you want" is no answer to somebody who did.
+        said = str(_mapping(response.data).get("reason") or "")
+        raise FirstArticleRefusal(400, DETAIL_INVALID_TOPIC, "invalid_topic", said if said.startswith("topic_") else "")
     logger.info("first_article_start_refused org=%s status=%s source=%s", organization.pk, response.status_code,
                 attempt_source)
     raise FirstArticleRefusal(409, DETAIL_NOT_AVAILABLE, "not_available")

@@ -340,6 +340,24 @@ class WebsiteScreen(TestCase):
         WebsiteJob.objects.filter(pk=self.job.pk).update(updated_at=timezone.now() - timedelta(minutes=30), created_at=timezone.now() - timedelta(minutes=30))
         self.assertEqual(self.letters(), ([], ["todays_money_is_spent"]))
 
+    @override_settings(WEBSITE_ADAPTER_DAILY_USD=5)
+    def test_when_todays_money_is_spent_a_founder_reads_when_we_begin(self):
+        self.connecting()
+        WebsiteJob.objects.create(connection=website(founder("bo")), kind="connect", state="done", usd=5)
+        now = self.app.website()
+        self.assertEqual((now["state"], now["button"]["text"]), ("getting_ready", "Waiting for its turn…"))
+        self.assertRegex(now["words"], r"begin with yours in about (an hour|\d+ hours)\. You can leave this page")
+        self.job.refresh_from_db()
+        for hour, minute, reads in ((3, 30, "21 hours"), (22, 59, "2 hours"), (23, 10, "an hour")):
+            with patch.object(queue.timezone, "now", return_value=timezone.now().replace(hour=hour, minute=minute)):
+                WebsiteJob.objects.filter(state="done").update(updated_at=queue.timezone.now())
+                self.assertEqual(queue.begins_tomorrow(self.job), reads)
+        WebsiteJob.objects.filter(state="done").update(updated_at=timezone.now())
+        with override_settings(WEBSITE_ADAPTER_DAILY_USD=0):
+            self.assertNotIn("begin with yours", self.app.website()["words"], "we stopped, and don't begin tomorrow either")
+        with override_settings(WEBSITE_ADAPTER_DAILY_USD=6):
+            self.assertNotIn("begin with yours", self.app.website()["words"])
+
     def test_our_staff_can_have_a_website_worked_out_again(self):
         self.site(changes=[{"kind": "setup"}])
         self.client.force_login(get_user_model().objects.create_superuser(email="staff@example.test", password="x"))

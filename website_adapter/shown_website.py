@@ -36,6 +36,8 @@ _WORKING = ("We find the right place for your articles and try it on a copy of y
             "You can leave this page, and we let you know when it is ready.")
 _IN_LINE = ("We are getting other websites ready right now, and begin with yours in about {minutes} minutes. "
             "You can leave this page, and we let you know when it is ready.")
+_TOMORROW = ("We got as many websites ready today as we can in one day, and begin with yours in about {hours}. "
+             "You can leave this page, and we let you know when it is ready.")
 _LONGER = "This takes longer than usual. We keep trying, and you can leave this page."
 _LONG = timedelta(minutes=20)           # In the queue, before we say so.
 #: In milliseconds, how soon a screen asks again: while we work, while something may have changed, and otherwise.
@@ -137,6 +139,8 @@ def _access(website: Website, words: str, press: Button) -> _Shown:
 
 
 def _getting_ready(website: Website, job: WebsiteJob) -> _Shown:
+    if hours := queue.begins_tomorrow(job):
+        return _Shown(_TOMORROW.format(hours=hours), busy("Waiting for its turn"))
     if minutes := queue.minutes_in_line(job):
         return _Shown(_IN_LINE.format(minutes=minutes), busy("Waiting for its turn"))
     late = job.state == WebsiteJob.QUEUED and (job.attempts > 1 or job.updated_at < timezone.now() - _LONG)

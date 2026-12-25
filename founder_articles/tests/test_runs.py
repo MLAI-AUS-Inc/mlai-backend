@@ -450,6 +450,23 @@ class ProgressTests(_OnNewPath):
     def test_nothing_is_now_while_an_article_waits_in_line(self):
         self.assertEqual(self.standing(self.run_(status="queued", document=False)), ["Up next"] * 6)
 
+    def test_an_article_that_waits_between_two_steps_says_so(self):
+        run, now = self.run_(status="running", document=False), timezone.now()
+        self.at(run, over=5)
+        run.steps.filter(status="completed").update(completed_at=now - timedelta(minutes=9))
+        writing, waiting = "Writing it and checking the facts", "Waiting for its turn. Other articles are being written right now"
+        self.assertEqual(self.journey(run)["body"], f"{writing}.", "nobody else is writing, so there is no line")
+        ContentFactoryRun.objects.create(run_id="somebody-elses", workflow="article", status="running")
+        for ended, at_work, doing in ((1, "", writing), (9, "", waiting), (9, "assemble_article", writing)):
+            with self.subTest(ended=ended, at_work=at_work):
+                self.at(run, over=5, now=at_work)
+                run.steps.filter(status="completed").update(completed_at=now - timedelta(minutes=ended))
+                self.assertEqual(self.standing(run), ["Done"] * 3 + ["Now"] + ["Up next"] * 2)
+                self.assertEqual(self.page(run)["progress"][3]["copy"]["headline"], doing)
+                self.assertEqual((self.journey(run)["headline"], self.journey(run)["body"]), ("We're writing your article", f"{doing}."))
+        self.at(run, over=11)
+        self.assertEqual(self.standing(run), ["Done"] * 5 + ["Now"], "it is finished, and we fetch it")
+
     def test_everything_is_done_once_the_article_can_be_opened(self):
         run = self.run_(document=False)
         self.at(run, over=11)

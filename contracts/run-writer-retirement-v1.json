@@ -6283,7 +6283,7 @@
     {
       "path": "content_factory/founder_article_controls.py",
       "function": "article_controls",
-      "function_sha256": "f5ab496a291dbdb4c6fdb53459a35c4619e4fd481c59cda9403b80fa654fde26",
+      "function_sha256": "dafceb3bc99a9b386025ad74db95f2de137102707264cbcebad1d4cbe8360ac6",
       "reason": "Offers controls only for the original article and startup after rereading active actor and startup access. Shared access uses the exact current membership, and the existing command rights, settlement checks and publication checks still apply.",
       "test_refs": [
         "content_factory.tests_founder_article_controls"

@@ -172,6 +172,18 @@ class Built(TestCase):
             store.edit(self.article.pk, [{"do": "words", "part": "intro", "at": "text", "html": "Councils plant fewer now."}], number=0, press=uuid4().hex, user=self.user)
             self.assertEqual(self.press()["words"], f"{built.BEFORE} {built.IN_LINE.format(minutes=25)}")
 
+    def test_who_waits_for_tomorrow_reads_that_and_may_publish(self):
+        self.press()
+        with mock.patch.object(queue, "money_is_spent", return_value=True):
+            with mock.patch.object(queue, "minutes_in_line", return_value=25):
+                now = self.see()
+            self.assertIsNone(self.worker.claim())
+            queue.ask(self.website, WebsiteJob.PUBLISH, about=[queue.of_article(self.article.pk, version(self.article))], user=self.user)
+            self.assertEqual(self.see()["words"], built.BUILDING, "that begins today")
+            self.assertEqual(self.worker.claim()["kind"], "publish")
+        self.assertEqual((now["state"], now["pollAfterMs"]), ("building", 60_000))
+        self.assertRegex(now["words"], r"^We built as many websites today as we can in one day, and begin with yours in about (an hour|\d+ hours)\. You can publish before that\.$")
+
     def test_what_is_in_the_way_is_said_and_what_was_there_stays(self):
         self.assertEqual((self.see()["state"], self.see()["words"]), ("none", built.NOT_NOW), "nobody asked")
         self.press()

@@ -4,7 +4,10 @@ The writer's steps are our business. A founder sees the few things that happen t
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping
+from datetime import timedelta
+from typing import Any, Dict, Iterable, List, Mapping
+
+from django.utils import timezone
 
 # What happens to an article, in order, and the steps of the writer behind it.
 LINES = (
@@ -22,18 +25,21 @@ _EXTRAS = ("plan_resource_asset", "generate_resource_pdf", "generate_content_ima
 # What a founder reads in place of the line that an article stands at. Our search service being out says nothing about a topic.
 _HELD_UP = {"DATAFORSEO_UNAVAILABLE": "Waiting for our search service. We keep trying by ourselves"}
 _SEARCHING = ("reading", "facts")
+_IN_LINE = "Waiting for its turn. Other articles are being written right now"
+_A_MOMENT = timedelta(minutes=2)        # Between two steps, before we say so.
 
 
 def lines(run) -> List[Dict[str, Any]]:
     """The lines and where each stands, as the progress page of the apps reads them."""
-    steps, stopped = dict(run.steps.values_list("step_key", "status")), run.status in _STOPPED
+    rows, stopped = list(run.steps.values_list("step_key", "status", "completed_at")), run.status in _STOPPED
+    steps = {name: status for name, status, _ in rows}
     at = -1 if run.status in _WAITING else len(LINES) if run.status == "completed" else _stopped_at(steps) if stopped else _at(steps)
     now, later = (("failed", "Stopped here"), ("pending", None)) if stopped else (("running", "Now"), ("pending", "Up next"))
-    why = "" if stopped else getattr(run, "held_up", "")
+    why, in_line = "" if stopped else getattr(run, "held_up", ""), _in_line(run, rows)
     shown = []
     for index, (name, words, _) in enumerate(LINES):
         status, standing = ("completed", "Done") if index < at else now if index == at else later
-        words = why if why and index == at and name in _SEARCHING else words
+        words = words if index != at else _IN_LINE if in_line else why if why and name in _SEARCHING else words
         shown.append({"id": name, "status": status, "copy": {"headline": words, "body": standing, "button": None}})
     return shown
 
@@ -44,8 +50,15 @@ def held_up(run) -> str:
 
 
 def doing(run) -> str:
-    """What is happening to the article at this moment. Empty while it waits for its turn."""
+    """What is happening to the article at this moment. Empty while it waits for its turn to begin."""
     return next((line["copy"]["headline"] for line in lines(run) if line["status"] == "running"), "")
+
+
+def _in_line(run, rows: Iterable[tuple]) -> bool:
+    """Between two steps an article waits until one of the few places is free that all articles share."""
+    ended, states = [at for _, _, at in rows if at], {status for _, status, _ in rows}
+    return (run.status == "running" and "pending" in states and states <= {"completed", "skipped", "pending"} and bool(ended)
+            and max(ended) < timezone.now() - _A_MOMENT and type(run).objects.filter(status="running").exclude(pk=run.pk).exists())
 
 
 def _at(steps: Mapping[str, str]) -> int:

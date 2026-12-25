@@ -25,7 +25,8 @@ a plain page. Publishing belongs to `website_adapter`, which asks `founder_artic
   none for this country may go without one from this press on, because the page said that the article ends without an offer
   (`content_first_article.with_current_plan`). Only a person's press does that. An AI app is refused, as before.
 - Every refusal of a press has a `reason`, and `founder_article_errors` has the words for each reason. Everybody on the team
-  reads them. A new refusal needs a line there, or people read "Check your saved progress".
+  reads them. A new refusal needs a line there, or people read "Check your saved progress". Phones know only the first
+  article's older reasons: `exactly` beside it is a finer one, for the words alone.
 - A topic is written about once. `topic_coverage` knows the topics that the startup has an article about, also by the words
   that the article was asked for with, because the writer often gives it other ones. It also knows those of the articles that
   are at work (`runs.being_written`). The pages don't offer them, and a press on one is refused with `topic_written` or
@@ -121,9 +122,10 @@ give it one, it would lie over the words, so it scrolls away with the page (`men
 | `GET built-page/<token>/` | one page of it. Its address is the permission |
 
 A run on this path gives `article: {id, title}`, or `null` while its draft is on its way. Until then it shows as being
-written, and `writing` holds six lines on how far that is (`progress.py`), each `Done`, `Now` or `Up next`. In a founder's
-journey the same lines are `article.progress`, and `url` of the step to review the draft is the address of the article in
-the apps.
+written, and `writing` holds six lines on how far that is (`progress.py`), each `Done`, `Now` or `Up next`. All articles share
+a few places at content-factory: when one has waited for a place for two minutes between two steps, the line that it stands
+at says so. In a founder's journey the same lines are `article.progress`, and `url` of the step to review the draft is the
+address of the article in the apps.
 
 For every website, `websiteStatus` says that no older setup step is left (`website.no_older_steps`), also for one that still
 waits for the press that brings it to the new path. Without it the apps put "Check your website" before the founder's article,
@@ -236,8 +238,9 @@ in our private storage, for the people of that startup only (`built.py`). Nothin
   show, and `step` is what is happening. `pages` has one row for each page: `name` (`article`, `articles` or `home`), `text`,
   `place` (its path on the website), and the addresses `computer` and `phone`. `builtAt` says when, and `link` where a
   visitor found the article.
-- `words` says about how many minutes a preview still waits behind other websites. After a press on Publish it says that the
-  article goes online, and `newest` stays true: the pages are the article as it is.
+- `words` says about how many minutes a preview still waits behind other websites, or how many hours when today's money for
+  websites is spent (`WEBSITE_ADAPTER_DAILY_USD`). After a press on Publish it says that the article goes online, and
+  `newest` stays true: the pages are the article as it is.
 - While a newer version is being built, `pages` holds the one from before, and `newest` is false. Ask again after
   `pollAfterMs`, and not at all when that is 0. An address stays the same for three hours, so a screen that asks again
   doesn't load the page again.
