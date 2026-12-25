@@ -6831,8 +6831,8 @@
     {
       "path": "content_factory/editorial_views.py",
       "function": "mutate_catalog_response",
-      "function_sha256": "d95f4f525112ad6d941f5167c4dacda79086140bb48f79487db220bc4f30ba12",
-      "reason": "Under the organisation lock, require current active membership of the canonical shared startup or current legacy founder ownership before reading or writing the catalogue. Validate the revision and bind any keyed receipt to the authorized company, caller and exact body. The service path remains draft-only. The transaction grants no Run, Job or billing authority. Plan B9 (any-founder branch, merged with #1382) only adds an advisory read of in-flight article runs after the save commits; it writes no ContentFactoryRun state.",
+      "function_sha256": "1460b3d0aa5b0630b0c076078df287b9caadf9600992aa40654dc55b48ba9fc7",
+      "reason": "Under the organisation lock, require current active membership of the canonical shared startup or current legacy founder ownership before reading or writing the catalogue. Validate the revision and bind any keyed receipt to the authorized company, caller and exact body. The service path remains draft-only. The transaction grants no Run, Job or billing authority. Plan B9 (any-founder branch, merged with #1382) only adds an advisory read of in-flight article runs after the save commits; it writes no ContentFactoryRun state. The answer to a save and to its replay also names a whole name for each customer whose saved one breaks off (audience_names). It is worked out from the catalogue that was read or written, and stored nowhere.",
       "test_refs": [
         "content_factory/tests_catalog_commands.py",
         "content_factory/tests_catalog_brief_commands.py",
@@ -8561,6 +8561,18 @@
         "founder_articles/tests/test_runs.py"
       ],
       "review": "Only for a run whose article is saved here: the row's address is the one it has already, or the next that is free, where the writer gives two articles the same. The conflict made the last report of the later article fail, so that article never opened. The run is read under the same lock as before, and the writes, their order and all other runs' addresses are unchanged."
+    },
+    {
+      "scope": "Whole names of customers beside the catalogue",
+      "source_commit": "48a056e27656ead5b79f9edb996320c275391ebb",
+      "writer_contexts": [],
+      "control_contexts": [
+        "content_factory/editorial_views.py:mutate_catalog_response"
+      ],
+      "test_refs": [
+        "content_factory/tests_editorial_catalog_api_unit.py"
+      ],
+      "review": "Only the answer changes: one function puts the advice about the offers' pages and the whole names beside the saved catalogue, for a read, a save and a replay alike. The lock, the check of who may save, the revision, the receipt and what is written are unchanged, and no run is read or written for it."
     }
   ]
 }
