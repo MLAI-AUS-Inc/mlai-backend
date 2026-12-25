@@ -31,7 +31,8 @@ _IN_SHORT = {"Checking it with your newest code": "Checking", "Adding it to a co
              "Building a copy of your website": "Checking", "Checking every page": "Checking", "Checking your website without it": "Checking",
              "Fitting it to your newest code": "Fitting it in", "Making a place for your articles": "Fitting it in",
              "Waiting for your other change to go in first": "Waiting", "Waiting for your website to update": "Waiting",
-             "Adding it to your website": "Adding it", "Trying it at your host first": "Testing it", "Going live": "Going live",
+             "Adding it to your website": "Adding it", "Trying it at your host first": "Testing it", "Waiting for your website's own tests": "Testing it",
+             "Going live": "Going live",
              "Taking it out again": "Taking it back", "Putting it back": "Putting it back", "Leaving your website as it is": "Stopping"}
 _DOING = {WebsiteJob.PUBLISH: (PUBLISHING, "Publishing"), WebsiteJob.REMOVE: (REMOVING, "Taking it off"), WebsiteJob.DISCONNECT: (LEAVING, "Disconnecting")}
 #: Milliseconds until a screen asks again. It also asks when the founder comes back to it.
