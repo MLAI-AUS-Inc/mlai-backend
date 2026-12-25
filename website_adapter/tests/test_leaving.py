@@ -128,6 +128,19 @@ class Choices(_OnTheirWebsite, TestCase):
         self.assertEqual((self.way("remove_article", self.one)["pages"], self.way("remove_article", self.one)["words"]),
                          (1, "1 page will stop working: this article. Everything else on your website stays as it is."), "also with the last of ours")
 
+    def test_whoever_leaves_before_anything_was_added_has_nothing_to_take_out(self):
+        """Their articles page was there before us, so our first row holds how their website is built, and no file."""
+        self.begin(articles=0)
+        row = WebsiteChange.objects.get(kind="setup")
+        row.made = {**row.made, "files": []}
+        row.save(update_fields=["made"])
+        self.assertEqual([way["words"] for way in self.app.leaving()["ways"]], ["Nothing from MLAI is on your website, so nothing changes there."])
+        self.app.leave("disconnect_keep")
+        self.worker.finish(self.worker.claim(), "done", result={"kept": 0})
+        last = self.app.leaving()["last"]
+        self.assertEqual((last["title"], "To take them out later" in last["words"]), ("Your website is disconnected", False))
+        self.assertNotIn("by_hand", [each["does"] for each in last["buttons"]])
+
     def test_a_website_with_nothing_of_ours_is_simply_disconnected(self):
         self.begin(articles=0)
         self.assertEqual([(way["does"], way["pages"]) for way in self.app.leaving()["ways"]], [("remove_all", 1), ("disconnect_keep", 0), ("disconnect_take_out", 1)],

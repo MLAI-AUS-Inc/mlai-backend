@@ -220,7 +220,7 @@ def last(website: "Website") -> Optional[Dict[str, Any]]:
     if gone and len(off) < len(removed):
         words, notes = PUT_BACK, []
     buttons = [button("See the change on GitHub", "link", link=job.result["pull_request"])] if job.result.get("pull_request") else []
-    if gone and website.on:
+    if gone and any(row.imported or row.made.get("files") for row in website.on):
         words += " To take them out later, connect your website again, or do it yourself."
         buttons.append(button("How to take them out", BY_HAND))
     if gone and (access := _access(website.connection)):
