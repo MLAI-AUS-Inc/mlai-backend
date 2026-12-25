@@ -72,7 +72,7 @@ class StartupThrottleTests(SimpleTestCase):
         home = Obj(community_chat_throttle_scope="community_chat_home")
         self.assertTrue(CommunityChatScopedThrottle().allow_request(request, home))
         self.assertFalse(CommunityChatScopedThrottle().allow_request(request, home))
-        for cls, method in ((my_startup_views.RepositoriesView, "GET"),
+        for cls, method in ((my_startup_views.SourcesStatusView, "GET"),
                             (my_startup_views.RunView, "GET"),
                             (my_startup_views.SettingsView, "PUT")):
             self.assertTrue(self.allowed(cls, method=method))
@@ -186,7 +186,7 @@ class StartupThrottleTests(SimpleTestCase):
             "auth/me/": "bootstrap", "points/me/balance/": "bootstrap",
             "founder-tools/profile/": "bootstrap", "vibe-marketing/bootstrap/": "bootstrap",
             "vibe-marketing/runs/example-run": "poll",
-            "vibe-marketing/github/repos": "read", "vibe-marketing/editorial-catalog/": "read",
+            "vibe-marketing/editorial-catalog/": "read",
         }
         for path, bucket in routes.items():
             with self.subTest(path=path):

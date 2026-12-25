@@ -96,7 +96,7 @@ class StartupProfileDraftUnitTests(unittest.TestCase):
         }
         load_bodies(ROOT / "founder_tools/services.py", {
             "apply_shared_startup_details", "user_may_use_organization", "string_list_from_value", "_first_value",
-            "_has_any_key", "_submitted_value", "_bool_from_value", "_normalize_organization_kind",
+            "_has_any_key", "_submitted_value", "_normalize_organization_kind",
         }, self.ns)
         self.shared_details = Mock(wraps=self.ns["apply_shared_startup_details"])
         self.ns["apply_shared_startup_details"] = self.shared_details

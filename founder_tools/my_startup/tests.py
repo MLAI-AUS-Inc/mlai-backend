@@ -6,7 +6,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from django.http import HttpResponse
-from django.test import RequestFactory, override_settings
+from django.test import override_settings
 from django.urls import Resolver404, resolve
 from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory
@@ -153,38 +153,6 @@ class StartupContractTests(TestCase):
             (MyStartupAuthentication,),
         )
 
-    @patch("community_chat.authentication.authenticate_access_token")
-    def test_preview_company_path_rejects_conflicting_query(self, authenticate):
-        authenticate.return_value = session()
-        company = uuid4()
-        request = self.factory.get("/preview/?company_id=other")
-        self.assertEqual(
-            EchoView.as_view()(request, startup_company_id=company).status_code, 400
-        )
-        authenticate.assert_not_called()
-
-    @patch("community_chat.authentication.authenticate_access_token")
-    def test_preview_resources_keep_company_scope(self, authenticate):
-        authenticate.return_value = session()
-        company = str(uuid4())
-
-        class Preview(MyStartupViewMixin, APIView):
-            def get(self, request, run_id):
-                return HttpResponse(
-                    f'<script src="/api/v1/vibe-marketing/runs/{run_id}/live-preview/assets/app.js"></script>',
-                    content_type="text/html",
-                )
-
-        response = Preview.as_view()(
-            self.request(HTTP_COOKIE="mlai_chat_access=valid"),
-            startup_company_id=company,
-            run_id="existing-run",
-        )
-        self.assertIn(
-            f"/api/v1/my-startup/companies/{company}/vibe-marketing/runs/existing-run/live-preview/assets/app.js".encode(),
-            response.content,
-        )
-
     def test_rewrite_changes_links_not_user_content(self):
         old = "https://mlai.au/founder-tools/marketing/runs/123?step=review"
         response = rewrite_payload(
@@ -218,18 +186,6 @@ class StartupContractTests(TestCase):
         self.assertEqual(
             query["next"], [ORIGIN + "/my-startup/create?step=baseline&company_id=one"]
         )
-
-    def test_private_preview_grants_keep_the_registered_capability_route(self):
-        prefix = "/api/v1/vibe-marketing/article-preview/signed%3Atoken/run-a/"
-        for suffix in ("", "assets/app.js", "__resource?url=https%3A%2F%2Fimages.test%2Fphoto"):
-            for origin in ("", "https://api.mlai.au"):
-                url = origin + prefix + suffix
-                with self.subTest(url=url):
-                    self.assertEqual(rewrite_url(url, company_id="company-a"), url)
-                    self.assertEqual(
-                        rewrite_payload({"url": url}, company_id="company-a"),
-                        {"url": url},
-                    )
 
     def test_oauth_returns_reject_lookalikes_and_escapes(self):
         for value in [

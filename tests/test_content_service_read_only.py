@@ -5,8 +5,6 @@ import importlib
 import inspect
 import hashlib
 import hmac
-from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone as utc_timezone
 import json
 import os
 from pathlib import Path
@@ -76,11 +74,11 @@ class ContentServiceCapabilityTests(unittest.TestCase):
     @override_settings(CONTENT_FACTORY_READ_ONLY=True)
     def test_lazy_and_alternate_caller_paths_block_before_claims(self):
         lazy = lambda request: self.fail("Lazy target must not execute")
-        lazy.lazy_target = ("content_factory.publish_reviewed_draft_views", "PublishReviewedDraftView")
+        lazy.lazy_target = ("content_factory.a_later_module", "LaterView")
         self.assertEqual(self.request(lazy).status_code, 503)
-        for module, name in [("integrations.api_views", "GithubScaffoldView"),
-                             ("content_factory.vibe_marketing_views", "VibeMarketingRunCommentsSubmitView"),
-                             ("content_factory.vibe_marketing_views", "VibeMarketingRunCommentsAcceptRevisionView"),
+        for module, name in [("content_factory.vibe_marketing_views", "VibeMarketingDiscoveryView"),
+                             ("content_factory.vibe_marketing_views", "VibeMarketingRunCancelView"),
+                             ("community_chat.my_startup_journey_views", "FirstArticleSwitchTopicView"),
                              ("community_chat.my_startup_journey_views", "FirstArticleStartView")]:
             view, called = self.view(name, module)
             self.assertEqual(self.request(view).status_code, 503)
@@ -91,29 +89,20 @@ class ContentServiceCapabilityTests(unittest.TestCase):
         for module,name in [("founder_tools.views", "FounderToolsProfileView"),
                             ("community_chat.onboarding_views", "CommunityOnboardingView"),
                             ("content_factory.company_billing", "CompanyBillingView"),
-                            ("content_factory.founder_draft_views", "FounderDraftCopiedView"),
-                            ("content_factory.vibe_marketing_views", "VibeMarketingRunCommentsView"),
-                            ("content_factory.vibe_marketing_views", "VibeMarketingRunCommentDetailView")]:
+                            ("content_factory.vibe_marketing_views", "VibeMarketingCompanyAvatarView")]:
             view,_ = self.view(name,module)
             self.assertIsNone(self.middleware.process_view(self.factory.post("/"),view,(),{}))
-        for name in ["VibeMarketingArticleReviewView", "FounderDraftDownloadView"]:
+        for name in ["VibeMarketingBootstrapView", "VibeMarketingRunView"]:
             view,_=self.view(name)
             self.assertIsNone(self.middleware.process_view(self.factory.get("/"),view,(),{}))
 
     @override_settings(CONTENT_FACTORY_READ_ONLY=True)
-    def test_preview_read_refused_but_download_and_options_preserved(self):
-        view,_=self.view("ArticlePreviewLeaseProxyView",adapted=True)
-        self.assertEqual(self.request(view,"GET").status_code,503)
+    def test_options_are_answered(self):
         ordinary,_=self.view()
         self.assertIsNone(self.middleware.process_view(self.factory.options("/"),ordinary,(),{}))
 
     @override_settings(CONTENT_FACTORY_READ_ONLY=True)
-    def test_safe_disable_withdrawal_and_local_settings_not_enable_or_external_media(self):
-        for name in ["VibeMarketingNotificationChannelDeliveryView", "VibeMarketingResearchAutomationView"]:
-            view,_=self.view(name)
-            req=self.factory.post("/",json.dumps({"enabled":False}),content_type="application/json")
-            self.assertIsNone(self.middleware.process_view(req,view,(),{}))
-            self.assertEqual(self.request(view,data={"enabled":True}).status_code,503)
+    def test_channel_withdrawal_and_local_settings_not_enable_or_external_media(self):
         view,_=self.view("VibeMarketingNotificationChannelDetailView")
         self.assertIsNone(self.middleware.process_view(self.factory.delete("/"),view,(),{}))
         view,_=self.view("VibeMarketingSettingsView")
@@ -205,11 +194,8 @@ class ContentServiceCapabilityTests(unittest.TestCase):
           "content_factory/first_article_entitlement.py":["reserve_entitlement"],
           "content_factory/content_first_article.py":["start_first_article","switch_topic"],
           "content_factory/vibe_marketing_views.py":["start_article_generation","_charge_roo_points_for_article","_charge_roo_points_for_content_island_topic_generation","_queue_content_factory_run"],
-          "content_factory/article_review_billing.py":["reserve_image_charge"],
-          "content_factory/website_first_article_billing.py":["reserve_or_wait","consume"],
-          "integrations/services/article_generation.py":["_charge_content_factory_user","trigger_article_generation","confirm_topic"],
-          "integrations/services/github.py":["scan_github_project"],
-          "content_factory/mcp_operations.py":["start","revise","publish"],
+          "integrations/services/article_generation.py":["_charge_content_factory_user","charge_content_factory_request_for_user","charge_content_factory_topic_generation_for_user"],
+          "content_factory/mcp_operations.py":["start","revise"],
         }
         for path,names in seams.items():
             for name in names:
@@ -241,10 +227,7 @@ class ContentServiceSettlementTests(unittest.TestCase):
                      "settings": settings, "status": status, "json": json, "verify_github_signature": verify,
                      "process_github_event": handler, "logger": Mock()}
         exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), "real-lifecycle-receiver", "exec"), namespace)
-        receiver = namespace[name]
-        if name == "ContentFactoryCallbackView":
-            receiver._post_admitted_events = lambda _self, data: handler(data)
-        return receiver.as_view()
+        return namespace[name].as_view()
 
     def dispatch(self, view, body, **headers):
         request = RequestFactory().post("/api/content-factory/callback/", body, content_type="application/json", **headers)
@@ -256,14 +239,15 @@ class ContentServiceSettlementTests(unittest.TestCase):
     def test_real_lifecycle_receivers_keep_authentication_when_generation_is_unavailable(self):
         for unavailable in ({"CONTENT_FACTORY_READ_ONLY": True}, {"CONTENT_FACTORY_READ_ONLY": False, "CONTENT_FACTORY_URL": ""}):
             with self.subTest(unavailable=unavailable), override_settings(**unavailable):
-                handler = Mock(return_value=Response({"settled": True}))
-                callback = self.receiver("ContentFactoryCallbackView", handler)
-                body = json.dumps({"event": "run_events_v2"})
-                for headers in ({}, {"HTTP_X_API_KEY": "incorrect-synthetic-key"}):
-                    self.assertEqual(self.dispatch(callback, body, **headers).status_code, 403)
-                    handler.assert_not_called()
-                self.assertEqual(self.dispatch(callback, body, HTTP_X_API_KEY="synthetic-service-key").status_code, 200)
-                handler.assert_called_once_with({"event": "run_events_v2"})
+                callback = self.receiver("ContentFactoryCallbackView", None)
+                body = json.dumps({"event": "run_events"})
+                with patch("content_factory.run_events.receive_run_events",
+                           return_value=Response({"settled": True})) as handler:
+                    for headers in ({}, {"HTTP_X_API_KEY": "incorrect-synthetic-key"}):
+                        self.assertEqual(self.dispatch(callback, body, **headers).status_code, 403)
+                        handler.assert_not_called()
+                    self.assertEqual(self.dispatch(callback, body, HTTP_X_API_KEY="synthetic-service-key").status_code, 200)
+                    handler.assert_called_once_with({"event": "run_events"})
                 webhook_handler = Mock(return_value={"updated": 1})
                 webhook = self.receiver("ContentFactoryGitHubWebhookView", webhook_handler)
                 raw = b'{"action":"closed","synthetic":true}'
@@ -271,7 +255,9 @@ class ContentServiceSettlementTests(unittest.TestCase):
                     self.assertEqual(self.dispatch(webhook, raw, HTTP_X_HUB_SIGNATURE_256=signature).status_code, 401)
                     webhook_handler.assert_not_called()
                 signature = "sha256=" + hmac.new(b"synthetic-hmac-secret", raw, hashlib.sha256).hexdigest()
-                self.assertEqual(self.dispatch(webhook, raw, HTTP_X_HUB_SIGNATURE_256=signature, HTTP_X_GITHUB_EVENT="pull_request").status_code, 200)
+                with patch("website_adapter.heard_from_github") as heard:
+                    self.assertEqual(self.dispatch(webhook, raw, HTTP_X_HUB_SIGNATURE_256=signature, HTTP_X_GITHUB_EVENT="pull_request").status_code, 200)
+                heard.assert_called_once_with("pull_request", {"action": "closed", "synthetic": True})
                 webhook_handler.assert_called_once_with("pull_request", {"action": "closed", "synthetic": True})
 
     @override_settings(CONTENT_FACTORY_READ_ONLY=True)
@@ -281,114 +267,6 @@ class ContentServiceSettlementTests(unittest.TestCase):
                              ("content_factory.service_views", "ContentFactoryRunControlView")):
             cls = type(name, (APIView,), {"__module__": module})
             self.assertTrue(blocked_view(cls.as_view(), "POST"))
-
-    def refund_fixture(self, *, waiting=False):
-        now = datetime(2026, 11, 30, tzinfo=utc_timezone.utc)
-        connection = SimpleNamespace(pk=1, generation=1, organization=object())
-        parent = SimpleNamespace(pk="parent", state="cancelled", connection=connection,
-            receipt={"goal": {"goal_id": "goal"}})
-        successor = SimpleNamespace(pk="successor", state="pending", connection=connection,
-            payload={"requested_by_user_id": "4"}, save=Mock(),
-            receipt={"first_article_billing_wait": {"predecessor_operation_id": "parent", "client_request_id": "original", "payer_user_id": "4"}})
-        row = SimpleNamespace(pk="refund", state="pending", attempts=0, next_attempt_at=None, receipt={},
-            payload={"goal_operation_id": "parent", "goal_id": "goal"}, connection_id=1, generation=1, save=Mock())
-        credits, commits = [], []
-
-        @contextmanager
-        def atomic():
-            before = list(credits)
-            try:
-                yield
-            except Exception:
-                credits[:] = before
-                raise
-            else:
-                commits.append(True)
-
-        class Query:
-            def select_for_update(self): return self
-            def select_related(self, *args): return self
-            def order_by(self, *args): return self
-            def filter(self, **kwargs):
-                self.identifier = kwargs.get("pk", "successor")
-                return self
-            def values(self, *args):
-                return SimpleNamespace(first=lambda: {"connection_id": 1, "connection__organization_id": 2})
-            def first(self):
-                return row if self.identifier == "refund" else parent if self.identifier == "parent" else successor if waiting else None
-
-        def credit_original(*_args, **_kwargs):
-            if not credits:
-                credits.append("original-credit")
-            return {"status": "refunded"}
-
-        def reserve_successor(*_args, **_kwargs):
-            successor.receipt["first_article_billing"] = {"status": "reserved"}
-
-        reserve = Mock(side_effect=reserve_successor)
-        payer = SimpleNamespace(pk=4, is_active=True)
-        replacement = extracted("content_factory/website_first_article_billing.py", "reserve_replacement_after_credit", {
-            "enabled": lambda _connection: True, "ACTIVE": {"pending", "running", "needs_user"},
-            "goals": SimpleNamespace(mapping=lambda value: value or {}),
-            "_reservation": lambda *_args: {"status": "refunded", "client_request_id": "original", "payer_user_id": "4", "cost_points": 6},
-            "_goal": lambda *_args, **_kwargs: {"consent": {"answers": {"billing": {"expected_points": 6}}}},
-            "_deny": lambda: self.fail("Valid original hold authority refused"), "reserve": reserve, "WebsiteAuthorityError": ValueError,
-        })
-        release = Mock(side_effect=credit_original)
-        advance = extracted("content_factory/website_first_article_refunds.py", "advance_refund", {
-            "transaction": SimpleNamespace(atomic=atomic), "timezone": SimpleNamespace(now=lambda: now), "timedelta": timedelta,
-            "ACTION": "refund", "REFUND_TERMINAL": {"cancelled"}, "goals": SimpleNamespace(mapping=lambda value: value or {}),
-            "release": release, "WebsiteAuthorityError": ValueError,
-        })
-        models = SimpleNamespace(WebsiteConnectionOperation=SimpleNamespace(objects=Query()), WebsiteConnection=SimpleNamespace(objects=Mock()))
-        modules = {"content_factory.website_models": models,
-            "organizations.models": SimpleNamespace(Organization=SimpleNamespace(objects=Mock())),
-            "content_factory.website_first_article_settlement": SimpleNamespace(KEY="settlement", stop_children=Mock()),
-            "content_factory.website_first_article_billing": SimpleNamespace(reserve_replacement_after_credit=replacement),
-            "content_factory.company_billing": SimpleNamespace(billing_user_for_organization=Mock(return_value=payer))}
-        user_model = SimpleNamespace(objects=Mock())
-        user_model.objects.filter.return_value.first.return_value = payer
-        return SimpleNamespace(now=now, parent=parent, successor=successor, row=row, credits=credits, commits=commits,
-            reserve=reserve, release=release, advance=advance, modules=modules, user_model=user_model, atomic=atomic)
-
-    def test_owed_refund_can_complete_without_a_replacement_hold(self):
-        for unavailable in ({"CONTENT_FACTORY_READ_ONLY": True}, {"CONTENT_FACTORY_READ_ONLY": False, "CONTENT_FACTORY_URL": ""}):
-            with self.subTest(unavailable=unavailable), override_settings(**unavailable):
-                fixture = self.refund_fixture()
-                with patch.dict(sys.modules, fixture.modules):
-                    self.assertEqual(fixture.advance("refund", now=fixture.now), "completed")
-                self.assertEqual(fixture.credits, ["original-credit"])
-                self.assertEqual(fixture.commits, [True])
-                self.assertEqual(fixture.row.receipt["status"], "credited")
-                fixture.reserve.assert_not_called()
-
-    def test_waiting_successor_retains_retry_after_credit_and_resumes_one_hold_when_writable(self):
-        for unavailable in ({"CONTENT_FACTORY_READ_ONLY": True}, {"CONTENT_FACTORY_READ_ONLY": False, "CONTENT_FACTORY_URL": ""}):
-            with self.subTest(unavailable=unavailable):
-                fixture = self.refund_fixture(waiting=True)
-                with patch.dict(sys.modules, fixture.modules), patch("django.contrib.auth.get_user_model", return_value=fixture.user_model), \
-                     patch("django.db.transaction.atomic", side_effect=fixture.atomic):
-                    with override_settings(**unavailable):
-                        self.assertEqual(fixture.advance("refund", now=fixture.now), "pending")
-                        self.assertEqual(fixture.row.receipt["status"], "credited_replacement_pending")
-                        self.assertEqual(fixture.row.next_attempt_at, fixture.now + timedelta(minutes=5))
-                        self.assertEqual(fixture.credits, ["original-credit"])
-                        fixture.reserve.assert_not_called()
-                        credited_at = fixture.row.receipt["credited_at"]
-                        self.assertEqual(fixture.advance("refund", now=fixture.now + timedelta(minutes=6)), "pending")
-                        self.assertEqual(fixture.row.receipt["credited_at"], credited_at)
-                        self.assertEqual(fixture.credits, ["original-credit"])
-                        fixture.reserve.assert_not_called()
-                    with override_settings(CONTENT_FACTORY_READ_ONLY=False, CONTENT_FACTORY_URL="http://worker.invalid", CONTENT_FACTORY_API_KEY="fixture-service-key"):
-                        self.assertEqual(fixture.advance("refund", now=fixture.now + timedelta(minutes=12)), "completed")
-                        self.assertEqual(fixture.row.receipt["status"], "credited")
-                        self.assertIsNone(fixture.row.next_attempt_at)
-                        self.assertEqual(fixture.credits, ["original-credit"])
-                        fixture.reserve.assert_called_once()
-                        self.assertIs(fixture.reserve.call_args.kwargs["accepted_quote"], True)
-                        self.assertEqual(fixture.advance("refund", now=fixture.now + timedelta(minutes=18)), None)
-                        fixture.reserve.assert_called_once()
-                        self.assertEqual(fixture.credits, ["original-credit"])
 
 
 class ContentFactoryCardRemoteFixtureTests(unittest.TestCase):

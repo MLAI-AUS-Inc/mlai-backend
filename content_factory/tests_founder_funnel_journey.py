@@ -17,6 +17,7 @@ from community_chat.staff_console_views import FounderFunnelView
 from core.models import User
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 from organizations.models import Organization
+from website_adapter.models import WebsiteJob
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStep
 from .founder_funnel import STAGES, emit_event, journey_funnel
 from .models import OrganizationContentConfig, WrittenArticle
@@ -59,30 +60,31 @@ class JourneyFunnelTests(TransactionTestCase):
 
     def test_real_package_step_copy_live_and_github_prove_their_stages(self):
         _, org, run = self.founder()
-        ContentFactoryRunStep.objects.create(run=run, step_key='package_content_delivery', status='completed',
-            completed_at=START+timedelta(seconds=75))
         OrganizationContentConfig.objects.create(organization=org, pillar_strategy={'founder_posted_articles': {
             run.run_id: {'copiedAt': (START+timedelta(seconds=80)).isoformat(), 'copiedRevision': 'rev1'}}})
+        ContentFactoryRunStep.objects.create(run=run, step_key='package_content_delivery', status='completed',
+            completed_at=START+timedelta(seconds=75))
         WrittenArticle.objects.create(organization=org, title='Synthetic', slug='synthetic', source_run_id=run.run_id,
             publish_status='live', live_verified_at=START+timedelta(seconds=90))
-        WebsiteConnection.objects.create(organization=org, github_repo='synthetic/site',
-            state='connected', last_verified_at=START+timedelta(seconds=100))
+        connection = WebsiteConnection.objects.create(organization=org, github_repo='synthetic/site', state='connected')
+        self.assertEqual(self.report()['stages']['github_upgraded']['users'], 0, 'a website counts once it is ready')
+        WebsiteJob.objects.create(connection=connection, kind=WebsiteJob.CONNECT, state=WebsiteJob.DONE,
+            ended_at=START+timedelta(seconds=100))
         report = self.report()
         for stage in ('draft_ready', 'copied', 'published', 'github_upgraded'):
             self.assertEqual(report['stages'][stage], {'users': 1, 'timedUsers': 1})
         self.assertEqual(report['timeToFirstDraft']['p50Seconds'], 75)
 
     def test_cancelled_and_malformed_receipts_do_not_become_timed_drafts(self):
-        _, _, run = self.founder(seconds=50)
-        run.status = 'cancelled'
-        run.save(update_fields=['status'])
-        self.assertEqual(self.report()['stages']['draft_ready']['users'], 0)
-        run.status, run.result = 'running', {'draft_ready_v1': {'version': True, 'revision': 'r', 'at': START.isoformat()}}
-        run.save(update_fields=['status', 'result'])
-        self.assertEqual(self.report()['timeToFirstDraft']['sampleSize'], 0)
-        self.assertIsNone(self.report()['timeToFirstDraft']['p90Seconds'])
+        _, _, run = self.founder()
+        for status, version in (('cancelled', 1), ('denied', 1), ('running', True)):
+            with self.subTest(status=status, version=version):
+                run.status, run.result = status, {'draft_ready_v1': {'version': version, 'revision': 'r', 'at': START.isoformat()}}
+                run.save(update_fields=['status', 'result'])
+                report = self.report()
+                self.assertEqual((report['stages']['draft_ready']['users'], report['timeToFirstDraft']['sampleSize']), (0, 0))
+                self.assertIsNone(report['timeToFirstDraft']['p90Seconds'])
 
-    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True)
     def test_real_delivery_survives_deletion_without_consumed_cancel_false_positive(self):
         from .founder_funnel import has_first_draft
         from .first_article_entitlement import _write
@@ -131,7 +133,6 @@ class JourneyFunnelTests(TransactionTestCase):
                     force_authenticate(request, user=user)
                 self.assertEqual(FounderFunnelView.as_view()(request).status_code, 403)
 
-    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True)
     def test_events_wait_for_commit_and_rollback_emits_nothing(self):
         with patch('content_factory.founder_funnel.logger.info') as log:
             with self.assertRaises(ValueError):
@@ -151,7 +152,6 @@ class JourneyFunnelTests(TransactionTestCase):
             emit_event('signed_up', user_id=user.pk, source='retry', at=timezone.now())
             self.assertEqual(log.call_args.kwargs['extra']['founder_journey_event']['event_id'], first_id)
 
-    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True)
     def test_real_run_and_package_saves_emit_required_stages_without_customer_text(self):
         with patch('content_factory.founder_funnel.logger.info') as log:
             _, org, run = self.founder(seconds=100)
@@ -159,7 +159,8 @@ class JourneyFunnelTests(TransactionTestCase):
             ContentFactoryRunStep.objects.create(run=run, step_key='package_content_delivery', status='completed', completed_at=timezone.now())
             WrittenArticle.objects.create(organization=org, title='Private customer text', slug='private',
                 publish_status='live', live_verified_at=timezone.now())
-            WebsiteConnection.objects.create(organization=org, github_repo='private/repo', last_verified_at=timezone.now())
+            connection = WebsiteConnection.objects.create(organization=org, github_repo='private/repo')
+            WebsiteJob.objects.create(connection=connection, kind=WebsiteJob.CONNECT, state=WebsiteJob.DONE, ended_at=timezone.now())
         events = [call.kwargs['extra']['founder_journey_event'] for call in log.call_args_list]
         self.assertTrue({'signed_up', 'startup_created', 'first_article_started', 'queued', 'draft_ready',
                          'research_done', 'published', 'github_upgraded'}.issubset({e['event'] for e in events}))

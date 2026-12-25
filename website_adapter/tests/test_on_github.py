@@ -6,13 +6,13 @@ from django.core.cache import cache
 from django.test import override_settings
 from django.utils import timezone
 
+from content_factory.github_webhook import process_github_event
 from content_factory.models import OrganizationContentConfig, WrittenArticle
 from content_factory.website_models import WebsiteConnection
-from content_factory.website_reconciliation import handle_website_github_event
 from integrations.models import GitHubInstallation
 from integrations.services import github_callback_reasons as github
 
-from .. import trips
+from .. import access, trips
 from ..models import WebsiteChange, WebsiteJob
 from .support import App, GitHub, founder, startup, website
 from .test_connecting import ON, _Founder
@@ -84,14 +84,16 @@ class AnOwnerSaysYes(_Founder):
         GitHubInstallation.objects.all().delete()
         self.github.also_in("456", "wattle-labs")
         self.assertEqual(self.app.connect(self.github, setup_action="request"), "owner_approval_requested")
-        self.assertIn("owner", self.app.website()["words"])
+        now = self.app.website()
+        self.assertEqual((now["state"], now["button"], now["other"]["does"]), ("not_connected", None, "connect"))
+        self.assertIn("has to approve", now["words"])
 
     def says_yes(self, *names, **about):
         """GitHub tells us about it, with little more than the names of what we may see."""
         for name in names:
             self.github.repository(name, at="456", **about)
         with self.github:
-            return handle_website_github_event("installation", {
+            return process_github_event("installation", {
                 "action": "created", "installation": {"id": 456, "account": self.github.accounts["456"]}, "requester": {"login": "Ada-Codes"},
                 "repositories": [{"id": each["id"], "full_name": each["full_name"]} for each in self.github.repositories]})
 
@@ -109,12 +111,12 @@ class AnOwnerSaysYes(_Founder):
     def test_a_list_that_does_not_have_it_yet_is_in_nobodys_way(self):
         with patch("website_adapter.access.listed", return_value=[]):
             self.says_yes("wattle-labs/www")
-        self.assertEqual(self.connection.github_repo, "wattle-labs/www")
+        self.assertEqual((self.connection.github_repo, self.connection.branch), ("wattle-labs/www", "main"), "an event doesn't say which branch, so GitHub is asked")
 
     def test_what_the_owner_let_in_for_somebody_else_does_not_count(self):
         self.github.repository("wattle-labs/of-a-colleague", at="456", homepage="https://www.banksia.example")
         with self.github:
-            handle_website_github_event("installation_repositories", {
+            process_github_event("installation_repositories", {
                 "action": "added", "installation": {"id": 456, "account": self.github.accounts["456"]}, "requester": {"login": "ada-codes"},
                 "repositories_added": [{"id": 7, "full_name": self.github.repository("wattle-labs/www", 7, at="456")["full_name"]}]})
         self.assertEqual(self.connection.github_repo, "wattle-labs/www")
@@ -215,16 +217,16 @@ class TheList(_Founder):
         website(founder("bo"), github_repo="ada/site", repository_id=9)
         self.assertIn("another startup", self.app.choose(self.github, "ada/site").json()["detail"])
         self.github.repository("ada/mine")
-        self.github.may["contents"] = "none"
+        self.github.may["contents"] = "read"
+        cache.clear()
         refused = self.app.choose(self.github, "ada/mine")
         self.assertEqual((refused.status_code, refused.json()["state"]), (409, "not_connected"))
-        self.assertIn("ontents", refused.json()["detail"], "the permission that is missing")
+        self.assertIn("MLAI may not change the code in ada/mine yet. Accept the new permissions", refused.json()["detail"])
         self.github.may["contents"] = "write"
-        with patch("website_adapter.repositories.bind_website", side_effect=github_says("github_repository_unavailable")):
-            self.assertIn("can't open ada/mine", self.app.choose(self.github, "ada/mine").json()["detail"])
-        with patch("website_adapter.repositories.bind_website", side_effect=github_says("github_repository_transient")):
-            self.assertIn("doesn't answer", self.app.choose(self.github, "ada/mine").json()["detail"])
-        self.assertEqual(self.jobs(), [])
+        for why, says in ((access.NoAccess("GitHub gave no key"), "can't open ada/mine"), (access.Unavailable("GitHub answered 502"), "doesn't answer")):
+            with patch("website_adapter.access.key_for", side_effect=why):
+                self.assertIn(says, self.app.choose(self.github, "ada/mine").json()["detail"])
+        self.assertEqual((self.jobs(), self.connection), ([], None))
         self.assertEqual(self.app.choose(self.github, "ada/mine", folder="apps/web").status_code, 202)
         self.assertEqual((self.connection.github_repo, self.connection.app_root), ("ada/mine", "apps/web"))
         self.assertEqual(self.app.say(repository=["ada/mine"]).status_code, 400)
@@ -320,9 +322,3 @@ class Trips(_Founder):
         self.app.choose(self.github, "ada/one")
         self.assertEqual(trips.last(self.company.organization), "")
         self.assertEqual(WebsiteChange.objects.count(), 0)
-
-
-def github_says(code):
-    from content_factory.website_contract import WebsiteAuthorityError
-
-    return WebsiteAuthorityError(code, "older words")

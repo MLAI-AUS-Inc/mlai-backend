@@ -10,7 +10,6 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
 from content_factory import vibe_marketing_views as views
-from content_factory.models import VibeMarketingComponentComment
 from content_factory.website_models import WebsiteConnection
 from tests.test_content_island_bootstrap import BOOTSTRAP_URL, ContentIslandBootstrapTestCase
 from workflow_runs.models import ContentFactoryRun
@@ -32,10 +31,9 @@ class BootstrapEndpointBudgetTests(ContentIslandBootstrapTestCase):
     def seed_runs(self, count):
         html = "<article>" + "large-review-sentinel " * 90_000 + "</article>"
         ContentFactoryRun.objects.bulk_create([ContentFactoryRun(run_id=f"budget-article-{index}",
-            organization=self.organization, domain=self.organization.domain, github_repo=self.website.github_repo,
+            organization=self.organization, domain=self.organization.domain,
             workflow="article_generation", status="completed", run_request={"keyword": f"fixture topic {index}",
-                "delivery_mode": "content_only", "website_connection_id": str(self.website.pk),
-                "connection_generation": self.website.generation},
+                "delivery_mode": "content_only", "delivery_mode_confirmed": True, "saved_article": True},
             result={"review_draft_html": html, "title": f"Fixture article {index}",
                 "diagnostics": {"logs": "raw-diagnostic-sentinel " * 10_000},
                 "article_body": "raw-body-sentinel " * 10_000}) for index in range(count)])
@@ -48,18 +46,18 @@ class BootstrapEndpointBudgetTests(ContentIslandBootstrapTestCase):
             side_effect=AssertionError("Bootstrap must not probe GitHub")))
         http = stack.enter_context(patch("requests.sessions.Session.request",
             side_effect=AssertionError("Bootstrap must not make HTTP requests")))
-        refresh = stack.enter_context(patch.object(views, "_refresh_pending_article_system_setup_pr_status",
-            side_effect=AssertionError("Bootstrap must not reconcile setup")))
-        publish = stack.enter_context(patch.object(views, "refresh_publish_statuses",
-            side_effect=AssertionError("Bootstrap must not reconcile publication")))
-        return mint, probe, http, refresh, publish
+        return mint, probe, http
+
+    def serialized(self, stack):
+        """Each run that is made ready for an answer. A saved answer makes none ready."""
+        return stack.enter_context(patch.object(views, "_serialize_run", wraps=views._serialize_run))
 
     def test_complete_twenty_four_run_endpoint_cold_and_warm_budget(self):
         self.seed_runs(24)
         samples = []
         with ExitStack() as stack:
             forbidden = self.read_boundaries(stack)
-            progress = stack.enter_context(patch.object(views, "_workflow_progress", wraps=views._workflow_progress))
+            serialized = self.serialized(stack)
             for index in range(5):
                 started = perf_counter()
                 with CaptureQueriesContext(connection) as queries:
@@ -81,7 +79,7 @@ class BootstrapEndpointBudgetTests(ContentIslandBootstrapTestCase):
                     "sql_count": len(queries), "elapsed_ms": round(elapsed_ms, 2)})
             for boundary in forbidden:
                 boundary.assert_not_called()
-            self.assertEqual(progress.call_count, 25)  # one cold root + 24 runs; warm requests reuse presentation
+            self.assertEqual(serialized.call_count, 24)  # once each for the cold request; warm ones reuse the answer
         print(json.dumps({"fixture": "complete bootstrap / 24 persisted large runs", "samples": samples}))
         # With five samples the nearest-rank p95 is the maximum. This CI fixture
         # is regression evidence, not a production latency/support claim.
@@ -94,22 +92,28 @@ class BootstrapEndpointBudgetTests(ContentIslandBootstrapTestCase):
             response = self.client.get(BOOTSTRAP_URL + "?view=full")
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response["X-MLAI-View"], "full")
-            self.assertIn("large-review-sentinel", response.data["latestRuns"][0]["reviewDraftHtml"])
+            self.assertIn("raw-diagnostic-sentinel", response.data["latestRuns"][0]["diagnostics"]["logs"])
+            # The article has a page of its own, so its copies on the run stay out here too.
+            self.assertNotIn(b"large-review-sentinel", response.content)
             for boundary in forbidden:
                 boundary.assert_not_called()
 
-    def test_warm_cached_payload_still_reads_current_revocation(self):
+    def test_warm_cached_payload_still_reads_the_current_website(self):
         with ExitStack() as stack:
             forbidden = self.read_boundaries(stack)
             first = self.client.get(BOOTSTRAP_URL)
             self.assertEqual(first.status_code, 200)
-            self.website.state = WebsiteConnection.State.REVOKED
-            self.website.save(update_fields=["state", "updated_at"])
+            self.assertEqual(first.data["websiteStatus"]["connectionGeneration"], self.website.generation)
+            serialized = self.serialized(stack)
+            WebsiteConnection.objects.filter(pk=self.website.pk).update(generation=self.website.generation + 1)
             second = self.client.get(BOOTSTRAP_URL)
             self.assertEqual(second.status_code, 200)
-            self.assertEqual(second.data["websiteConnection"]["status"], "revoked")
-            self.assertFalse(second.data["articleCapabilities"]["canGenerateArticle"])
-            self.assertFalse(second.data["articleCapabilities"]["canPublishArticle"])
+            self.assertEqual(second.data["websiteStatus"]["connectionGeneration"], self.website.generation + 1)
+            capabilities = stack.enter_context(patch.object(views, "_article_capabilities_for_context",
+                wraps=views._article_capabilities_for_context))
+            self.assertEqual(self.client.get(BOOTSTRAP_URL).status_code, 200)
+            capabilities.assert_called_once()  # what a founder may ask for is worked out each time
+            serialized.assert_not_called()
             for boundary in forbidden:
                 boundary.assert_not_called()
 
@@ -139,47 +143,20 @@ class BootstrapEndpointBudgetTests(ContentIslandBootstrapTestCase):
         finally:
             release_projection_runs(loaded)
 
-    def test_website_journey_get_also_observes_without_provider_calls(self):
-        with ExitStack() as stack:
-            forbidden = self.read_boundaries(stack)
-            response = self.client.get("/api/v1/my-startup/vibe-marketing/website-connection/", {"company_id": str(self.company.pk)})
-            self.assertEqual(response.status_code, 200)
-            self.assertIn("websiteJourney", response.data)
-            for boundary in forbidden:
-                boundary.assert_not_called()
-
-    def test_warm_progress_reuse_invalidates_after_comment_edit_and_run_update(self):
+    def test_a_saved_answer_is_used_until_a_run_ends(self):
         self.seed_runs(1)
         with ExitStack() as stack:
             forbidden = self.read_boundaries(stack)
-            progress = stack.enter_context(patch.object(views, "_workflow_progress", wraps=views._workflow_progress))
-            capabilities = stack.enter_context(patch.object(views, "_article_capabilities_for_context",
-                wraps=views._article_capabilities_for_context))
-            first = self.client.get(BOOTSTRAP_URL)
-            self.assertEqual(first.status_code, 200)
-            self.assertGreater(progress.call_count, 0)
-            progress.reset_mock()
-            capabilities.reset_mock()
-            second = self.client.get(BOOTSTRAP_URL)
-            self.assertEqual(second.status_code, 200)
-            progress.assert_not_called()
-            capabilities.assert_called_once()  # authority remains live on a presentation hit
+            serialized = self.serialized(stack)
+            for answers in range(2):
+                self.assertEqual(self.client.get(BOOTSTRAP_URL).status_code, 200)
+                self.assertEqual(serialized.call_count, 1)
             run = ContentFactoryRun.objects.get(run_id="budget-article-0")
-            comment = VibeMarketingComponentComment.objects.create(run=run, component_id="title", body="Clarify the title")
-            third = self.client.get(BOOTSTRAP_URL)
-            self.assertEqual(third.status_code, 200)
-            self.assertGreater(progress.call_count, 0)
-            progress.reset_mock()
-            comment.body = "Use the current product name"
-            comment.save(update_fields=["body", "updated_at"])
-            fourth = self.client.get(BOOTSTRAP_URL)
-            self.assertEqual(fourth.status_code, 200)
-            self.assertGreater(progress.call_count, 0)
-            progress.reset_mock()
             run.status = "failed"
             run.save(update_fields=["status", "updated_at"])
-            fifth = self.client.get(BOOTSTRAP_URL)
-            self.assertEqual(fifth.status_code, 200)
-            self.assertGreater(progress.call_count, 0)
+            answer = self.client.get(BOOTSTRAP_URL)
+            self.assertEqual(answer.status_code, 200)
+            self.assertEqual(answer.data["latestRuns"][0]["status"], "failed")
+            self.assertEqual(serialized.call_count, 2)
             for boundary in forbidden:
                 boundary.assert_not_called()

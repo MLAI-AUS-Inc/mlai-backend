@@ -25,7 +25,7 @@ from content_analytics.models import (
     SearchConsoleProperty,
     SearchConsolePropertyStatus,
 )
-from content_analytics.services.config import analytics_article_manifest, public_analytics_config
+from content_analytics.services.config import public_analytics_config
 from content_analytics.services.reporting import build_analytics_summary
 from content_analytics.services.locations import (
     location_for_day,
@@ -50,8 +50,6 @@ from content_factory.models import (
 )
 from content_factory.vibe_marketing_views import _persist_article_memory_from_run
 from content_factory.article_editorial import ArticleEditorialConflict
-from content_factory.website_connections import contract_for
-from content_factory.website_models import WebsiteConnection
 from core.models import User
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 from organizations.models import Organization
@@ -113,24 +111,6 @@ class ContentAnalyticsContractTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 
-    def _connected_website_request(self):
-        website = WebsiteConnection.objects.create(
-            organization=self.organization, authorized_by=self.user,
-            github_repo="example/analytics-site", repository_id=123,
-            installation_id="45", branch="main", site_url=self.organization.domain,
-        )
-        self.config.github_repo = website.github_repo
-        self.config.website_connection = website
-        self.config.github_token_encrypted = "synthetic-analytics-token"
-        self.config.save(update_fields=["github_repo", "website_connection", "github_token_encrypted", "updated_at"])
-        metadata = patch(
-            "content_factory.website_connections.read_repository_native_target",
-            return_value={"id": 123, "full_name": website.github_repo, "default_branch": "main"},
-        )
-        metadata.start()
-        self.addCleanup(metadata.stop)
-        return {**contract_for(website), "companyId": str(self.company.pk)}
-
     def test_public_config_contains_exact_apex_and_www_domains(self):
         payload = public_analytics_config(self.organization, analytics_article_id=self.article.analytics_id)
 
@@ -187,40 +167,6 @@ class ContentAnalyticsContractTests(TestCase):
         self.assertEqual(result.milestones["cta_click_count"], 1)
         self.assertEqual(result.milestones["outbound_click_count"], 0)
         self.assertFalse(result.source_attribution_complete)
-
-    def test_existing_article_manifest_uses_exact_ids_and_is_bounded(self):
-        written = WrittenArticle.objects.create(
-            organization=self.organization,
-            title="Known draft",
-            slug="known-draft",
-            category="featured",
-            primary_keyword="known draft",
-        )
-        qualified = WrittenArticle.objects.create(
-            organization=self.organization,
-            title="Qualified slug",
-            slug="guides/qualified-slug",
-            category="should-not-prefix",
-            primary_keyword="qualified slug",
-            publish_status=ArticlePublishStatus.MERGED,
-        )
-
-        manifest = analytics_article_manifest(self.organization, limit=3)
-
-        self.assertEqual(
-            manifest,
-            [
-                {
-                    "slug": f"featured/{self.article.slug}",
-                    "analytics_article_id": str(self.article.analytics_id),
-                },
-                {
-                    "slug": qualified.slug,
-                    "analytics_article_id": str(qualified.analytics_id),
-                },
-            ],
-        )
-        self.assertEqual(len(analytics_article_manifest(self.organization, limit=1)), 1)
 
     def test_status_exposes_frontend_contract_and_disable_semantics(self):
         payload = analytics_status_payload(self.organization)
@@ -684,53 +630,8 @@ class ContentAnalyticsContractTests(TestCase):
         )
 
     @patch("content_factory.vibe_marketing_views._queue_content_factory_run")
-    @patch("content_factory.vibe_marketing_views._require_roo_points_for_ai_agent")
-    def test_article_setup_payload_contains_existing_article_manifest(self, require_points, queue):
-        from tests.website_fixtures import completed_setup_inventory
-
-        request = self._connected_website_request()
-        scan = completed_setup_inventory(self.config.website_connection)
-        captured = {}
-        require_points.return_value = (None, 100)
-
-        def fake_queue(**kwargs):
-            captured.update(kwargs["payload"])
-            return ContentFactoryRun.objects.create(
-                run_id="analytics-setup-manifest",
-                workflow="article_system_setup",
-                domain=self.organization.domain,
-                status=ContentFactoryRunStatus.QUEUED,
-                run_request=kwargs["payload"],
-                result={},
-            )
-
-        queue.side_effect = fake_queue
-        response = self.client.post(
-            "/api/v1/vibe-marketing/article-system-setup/",
-            {
-                **request,
-                "articleSurfaceMode": "existing",
-                "articleSurfaceUrl": "https://www.example.com/articles",
-            },
-            format="json",
-        )
-
-        self.assertEqual(response.status_code, 202, response.data)
-        self.assertEqual((captured["scan_run_id"], captured["source_scan_run_id"]), (scan.run_id, scan.run_id))
-        self.assertEqual(
-            captured["analytics_article_manifest"],
-            [
-                {
-                    "slug": f"featured/{self.article.slug}",
-                    "analytics_article_id": str(self.article.analytics_id),
-                }
-            ],
-        )
-
-    @patch("content_factory.vibe_marketing_views._article_capabilities_for_context", return_value={"canGenerateArticle": True})
-    @patch("content_factory.vibe_marketing_views._queue_content_factory_run")
     @patch("content_factory.vibe_marketing_views._charge_roo_points_for_article")
-    def test_article_request_allocates_uuid_before_dispatch(self, charge, queue, capabilities):
+    def test_article_request_allocates_uuid_before_dispatch(self, charge, queue):
         captured = {}
 
         def fake_charge(request, *, context, payload):
@@ -744,7 +645,7 @@ class ContentAnalyticsContractTests(TestCase):
         queue.side_effect = fake_queue
         response = self.client.post(
             "/api/v1/vibe-marketing/article/",
-            {"expectedCostPoints": 12, **self._connected_website_request(), "customTitle": "A new tracked article", "targetKeyword": "new tracked keyword"},
+            {"expectedCostPoints": 12, "companyId": str(self.company.pk), "customTitle": "A new tracked article", "targetKeyword": "new tracked keyword"},
             format="json",
         )
 
@@ -756,7 +657,7 @@ class ContentAnalyticsContractTests(TestCase):
 
 @override_settings(**ANALYTICS_SETTINGS)
 class ArticleAnalyticsPersistenceTests(TestCase):
-    def test_completed_run_persists_exact_generated_identity_and_canonical_location(self):
+    def test_a_finished_article_keeps_the_identity_it_was_started_with(self):
         organization = Organization.objects.create(name="Persist Co", domain="persist.example")
         analytics_id = uuid.uuid4()
         run = ContentFactoryRun.objects.create(
@@ -764,7 +665,10 @@ class ArticleAnalyticsPersistenceTests(TestCase):
             workflow="article_generation",
             domain=organization.domain,
             status=ContentFactoryRunStatus.COMPLETED,
-            run_request={"analytics_article_id": str(analytics_id)},
+            run_request={
+                "delivery_mode": "content_only", "delivery_mode_confirmed": True, "saved_article": True,
+                "analytics_article_id": str(analytics_id),
+            },
             result={},
         )
         with patch(
@@ -774,18 +678,15 @@ class ArticleAnalyticsPersistenceTests(TestCase):
                 "title": "Persisted analytics",
                 "slug": "persisted-analytics",
                 "targetKeyword": "persisted analytics",
-                "canonicalUrl": "https://persist.example/articles/persisted-analytics",
             },
-        ), patch(
-            "content_factory.vibe_marketing_views._publish_evidence_from_run",
-            return_value={},
         ):
             article = _persist_article_memory_from_run(organization=organization, run=run)
 
         article.refresh_from_db()
         self.assertEqual(article.analytics_id, analytics_id)
-        self.assertEqual(article.canonical_url, "https://persist.example/articles/persisted-analytics")
-        self.assertEqual(article.canonical_path, "/articles/persisted-analytics")
+        # Its page is counted from the day it goes online (website_adapter.registry).
+        self.assertEqual((article.publish_status, article.canonical_url), (ArticlePublishStatus.WRITTEN, ""))
+        self.assertFalse(ArticleAnalyticsLocation.objects.filter(article=article).exists())
 
     def test_later_run_cannot_replace_an_existing_article_analytics_identity(self):
         organization = Organization.objects.create(name="Stable Co", domain="stable.example")
@@ -813,11 +714,7 @@ class ArticleAnalyticsPersistenceTests(TestCase):
                 "title": "Stable analytics revised",
                 "slug": "stable-analytics",
                 "targetKeyword": "stable analytics",
-                "canonicalUrl": "https://stable.example/articles/stable-analytics",
             },
-        ), patch(
-            "content_factory.vibe_marketing_views._publish_evidence_from_run",
-            return_value={},
         ):
             with self.assertRaisesRegex(ArticleEditorialConflict, "stable identity"):
                 _persist_article_memory_from_run(organization=organization, run=run)

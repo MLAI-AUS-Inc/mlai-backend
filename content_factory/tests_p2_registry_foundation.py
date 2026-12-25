@@ -1,6 +1,6 @@
-"""The P2 foundation (be-registry): settings, who P2 applies to and the stamp, private keys and the test helpers.
+"""The repair engine's foundation: settings, the stamp on every run, private keys and the test helpers.
 
-Covers the acceptance lines for Settings, IF-P2-26 (including M12 and L3),
+Covers the acceptance lines for Settings, IF-P2-26,
 IF-P2-28 and the IF-P2-24 seam helper.
 """
 from __future__ import annotations
@@ -10,29 +10,24 @@ import re
 import sys
 
 from django.conf import settings
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import SimpleTestCase, override_settings
+
+from organizations.models import Organization
 
 from . import p2_foundation
 from .self_heal_testing import (
-    ALL_FLAGS_ON, ALL_P1_FLAGS_ON, ALL_P2_FLAGS_ON, P2_FLAG_NAMES, P2_SETTING_DEFAULTS, RECEIPT_BUILDERS,
-    fake_member_context, fake_provider, make_named_legacy_org, make_p2_org, make_stamped_run, make_unstamped_run,
-    missing_provider, ops_alert_receipt,
+    ALL_FLAGS_ON, ALL_P2_FLAGS_ON, P2_FLAG_NAMES, P2_SETTING_DEFAULTS, RECEIPT_BUILDERS, fake_provider,
+    ops_alert_receipt,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-SETTINGS_BLOCK_MARKER = "# P2 founder journey (\"self-healing\")."
+SETTINGS_BLOCK_MARKER = "# The repair engine for runs that stopped (\"self-healing\"), for every startup."
 
 
 def _settings_block() -> str:
     text = (ROOT / "mlai/settings.py").read_text()
     index = text.index(SETTINGS_BLOCK_MARKER)
     return text[index:]
-
-
-def _user(email=None):
-    from uuid import uuid4
-    from core.models import User
-    return User.objects.create_user(email=email or f"p2-{uuid4().hex[:10]}@synthetic.example.test")
 
 
 class P2SettingsTests(SimpleTestCase):
@@ -50,7 +45,7 @@ class P2SettingsTests(SimpleTestCase):
         block = _settings_block()
         booleans = set(re.findall(r'^([A-Z][A-Z0-9_]+) = _env_is_true\("\1", False\)$', block, flags=re.M))
         self.assertEqual(booleans, set(ALL_P2_FLAGS_ON))
-        self.assertEqual(len(booleans), 21)
+        self.assertEqual(len(booleans), 10)
         others = set(re.findall(r'^([A-Z][A-Z0-9_]+) = (?:int\()?os\.getenv\("\1"', block, flags=re.M))
         self.assertEqual(booleans | others, set(P2_SETTING_DEFAULTS))
         self.assertTrue(all(value is True for value in ALL_P2_FLAGS_ON.values()))
@@ -73,181 +68,26 @@ class P2SettingsTests(SimpleTestCase):
                          ["idempotency-key"])
 
 
-class P2AppliesTests(TestCase):
-    """IF-P2-26: ``p2_applies``, the policy stamp and ``stamped``."""
-
-    @override_settings(**ALL_P1_FLAGS_ON)
-    def test_it_applies_to_every_startup(self):
-        for built in (make_p2_org(), make_named_legacy_org("la_vie")):
-            self.assertTrue(p2_foundation.p2_applies(built.organization))
-
-    def test_flags_off_it_applies_to_nobody(self):
-        self.assertFalse(p2_foundation.p2_applies(make_p2_org().organization))
-        self.assertFalse(p2_foundation.p2_applies(None))
+class P2StampTests(SimpleTestCase):
+    """IF-P2-26: ``stamp_run_request`` marks a run the engine may repair, and never changes an existing stamp."""
 
     @override_settings(**ALL_FLAGS_ON)
-    def test_policy_v2_and_the_stamp(self):
-        for built in (make_p2_org(), make_named_legacy_org("mlai")):
-            org = built.organization
-            self.assertEqual(p2_foundation.policy_stamp(org), {"version": 1, "cohort": "p2", "failure_policy": "v2"})
-            with override_settings(ARTICLES_FAILURE_POLICY_V2_ENABLED=False):
-                self.assertEqual(p2_foundation.policy_stamp(org), {"version": 1, "cohort": "p2", "failure_policy": "pre_p2"})
-            with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-                self.assertEqual(p2_foundation.policy_stamp(org), {"version": 1, "cohort": "legacy", "failure_policy": "pre_p2"})
-
-    @override_settings(**ALL_FLAGS_ON)
-    def test_stamped_asks_the_run_and_never_its_startup(self):
-        org = make_p2_org().organization
-        self.assertTrue(p2_foundation.stamped(make_stamped_run(org)))
-        self.assertFalse(p2_foundation.stamped(make_unstamped_run(org)))
-        self.assertFalse(p2_foundation.stamped(make_stamped_run(org, cohort="legacy", failure_policy="pre_p2")))
-        self.assertFalse(p2_foundation.stamped(make_unstamped_run(org, run_request={"self_heal_policy_v1": "p2"})))
-        self.assertFalse(p2_foundation.stamped(None))
-
-
-class P2StampTests(TestCase):
-    """IF-P2-26: ``stamp_run_request`` is idempotent and never changes an existing stamp."""
-
-    @override_settings(**ALL_FLAGS_ON)
-    def test_stamp_is_idempotent(self):
-        p2 = make_p2_org().organization
+    def test_every_startup_gets_the_stamp_once(self):
         payload = {"workflow": "article_generation"}
-        stamped = p2_foundation.stamp_run_request(payload, organization=p2)
-        self.assertIs(stamped, payload)
-        self.assertEqual(payload["self_heal_policy_v1"], {"version": 1, "cohort": "p2", "failure_policy": "v2"})
-        self.assertEqual(payload["merge_policy"], "backend_worker")
-        before = dict(payload)
-        legacy = make_named_legacy_org("pawshare").organization
-        self.assertEqual(p2_foundation.stamp_run_request(payload, organization=legacy), before)
+        for organization in (Organization(domain="a.example.test"), Organization(domain="b.example.test"), None):
+            self.assertIs(p2_foundation.stamp_run_request(payload, organization=organization), payload)
+            self.assertEqual(payload, {"workflow": "article_generation",
+                                       "self_heal_policy_v1": {"version": 1, "cohort": "p2", "failure_policy": "v2"}})
+        with override_settings(ARTICLES_FAILURE_POLICY_V2_ENABLED=False):
+            self.assertEqual(p2_foundation.policy_stamp(organization), {"version": 1, "cohort": "p2", "failure_policy": "pre_p2"})
 
     @override_settings(**ALL_FLAGS_ON)
-    def test_an_existing_stamp_or_merge_policy_is_never_changed(self):
-        p2 = make_p2_org().organization
-        payload = {"self_heal_policy_v1": {"version": 1, "cohort": "legacy", "failure_policy": "pre_p2"}}
-        before = dict(payload["self_heal_policy_v1"])
-        p2_foundation.stamp_run_request(payload, organization=p2)
-        self.assertEqual(payload["self_heal_policy_v1"], before)
-        self.assertEqual(payload["merge_policy"], "backend_worker")
-        payload = {"merge_policy": "something_else"}
-        p2_foundation.stamp_run_request(payload, organization=p2)
-        self.assertEqual(payload["merge_policy"], "something_else")
+    def test_an_existing_stamp_is_never_changed(self):
+        older = {"self_heal_policy_v1": {"version": 1, "cohort": "legacy", "failure_policy": "pre_p2"}, "merge_policy": "backend_worker"}
+        self.assertEqual(p2_foundation.stamp_run_request(dict(older), organization=Organization(domain="a.example.test")), older)
 
 
-class MergePolicyTests(TestCase):
-    """IF-P2-26 and IF-P2-15: ``merge_policy_for``, including M12 and L3."""
-
-    @override_settings(**ALL_FLAGS_ON)
-    def test_worker_flag_on_for_a_p2_org(self):
-        built = make_p2_org()
-        self.assertEqual(p2_foundation.merge_policy_for(built.organization, requester_user_id=built.owner.pk),
-                         "backend_worker")
-        with override_settings(ARTICLES_MERGE_WORKER_ENABLED=False):
-            self.assertIsNone(p2_foundation.merge_policy_for(built.organization, requester_user_id=built.owner.pk))
-
-    def test_m12_member_without_publish_rights_with_every_flag_off(self):
-        built = make_named_legacy_org("talathrive")
-        member, publisher = _user(), _user()
-        with fake_member_context(members={member.pk, publisher.pk}, publishers={publisher.pk}, owner_ids={built.owner.pk}):
-            self.assertEqual(p2_foundation.merge_policy_for(built.organization, requester_user_id=member.pk),
-                             "backend_worker")
-            self.assertEqual(p2_foundation.merge_policy_for(built.organization, requester_user_id=str(member.pk)),
-                             "backend_worker")
-            self.assertIsNone(p2_foundation.merge_policy_for(built.organization, requester_user_id=publisher.pk))
-            # L3: the owner (a founder with their own company row) is never stamped by this clause.
-            self.assertIsNone(p2_foundation.merge_policy_for(built.organization, requester_user_id=built.owner.pk))
-            self.assertIsNone(p2_foundation.merge_policy_for(built.organization, requester_user_id=None))
-            payload = p2_foundation.stamp_run_request({}, organization=built.organization, requester_user_id=member.pk)
-            self.assertEqual(payload["merge_policy"], "backend_worker")
-
-    def test_seam_provider_missing_means_no_members(self):
-        built = make_named_legacy_org("vyavos")
-        user = _user()
-        with missing_provider(p2_foundation.TEAM_MODULE):
-            self.assertIsNone(p2_foundation.merge_policy_for(built.organization, requester_user_id=user.pk))
-
-    def test_a_broken_provider_never_blocks_dispatch(self):
-        built = make_named_legacy_org("vyavos")
-        user = _user()
-
-        def boom(*args, **kwargs):
-            raise RuntimeError("provider failed")
-
-        with fake_provider(p2_foundation.TEAM_MODULE, viewer_role=boom, member_may_publish=boom):
-            with self.assertLogs("content_factory.p2_foundation", "WARNING") as logs:
-                self.assertEqual(p2_foundation.merge_policy_for(built.organization, requester_user_id=user.pk),
-                                 "backend_worker")
-        self.assertIn("p2_merge_policy_member_check_failed", logs.output[0])
-
-    def test_broken_provider_preserves_owner_and_guards_member(self):
-        built = make_named_legacy_org("vyavos")
-        user = _user()
-
-        def boom(*args, **kwargs):
-            raise RuntimeError("rights unavailable")
-
-        with fake_provider(p2_foundation.TEAM_MODULE, viewer_role=boom, member_may_publish=boom):
-            self.assertIsNone(p2_foundation.merge_policy_for(built.organization, requester_user_id=built.owner.pk))
-            self.assertEqual(p2_foundation.merge_policy_for(built.organization, requester_user_id=user.pk),
-                             "backend_worker")
-        with fake_provider(p2_foundation.TEAM_MODULE, viewer_role=lambda *a: "member", member_may_publish=boom):
-            self.assertEqual(p2_foundation.merge_policy_for(built.organization, requester_user_id=user.pk),
-                             "backend_worker")
-
-    def test_later_requester_adds_guard_without_replacing_stamp(self):
-        built = make_named_legacy_org("vyavos")
-        member = _user()
-        payload = p2_foundation.stamp_run_request({}, organization=built.organization)
-        original_stamp = dict(payload["self_heal_policy_v1"])
-        self.assertNotIn("merge_policy", payload)
-        with fake_member_context(members={member.pk}, owner_ids={built.owner.pk}):
-            p2_foundation.stamp_run_request(payload, organization=built.organization, requester_user_id=member.pk)
-        self.assertEqual(payload["self_heal_policy_v1"], original_stamp)
-        self.assertEqual(payload["merge_policy"], "backend_worker")
-
-    def test_fake_member_provider_has_real_signatures_and_recipient_rules(self):
-        built = make_named_legacy_org("vyavos")
-        member, publisher = _user(), _user()
-        article = make_unstamped_run(built.organization, workflow="article_generation")
-        setup = make_unstamped_run(built.organization, workflow="article_system_setup")
-        with fake_member_context(members={member.pk, publisher.pk}, publishers={publisher.pk},
-                                 owner_ids={built.owner.pk}) as fake:
-            self.assertTrue(fake.member_may_use_run(member, article))
-            self.assertFalse(fake.member_may_use_run(member, setup))
-            context = fake.member_context(member, built.company.pk, need="write_articles")
-            self.assertIsNotNone(context)
-            self.assertEqual(context.profile.user_id, member.pk)
-            self.assertIsNone(fake.member_context(member, built.company.pk, need="publish"))
-            self.assertIsNotNone(fake.member_context(publisher, built.company.pk, need="publish"))
-            for ask, expected in ((None, {built.owner.pk, member.pk, publisher.pk}),
-                                  ("approve_on_github", {built.owner.pk, publisher.pk}),
-                                  ("approve_setup", {built.owner.pk})):
-                self.assertEqual({u.pk for u in fake.notification_recipients(built.organization, item="article:1", ask=ask)},
-                                 expected)
-            self.assertEqual(fake.notification_recipients(built.organization, item="website"), [built.owner])
-            self.assertRegex(fake.issue_join_reference(user=member, organization=built.organization), r"^[0-9a-f]{32}$")
-
-
-class RunMergePolicyTests(TestCase):
-    """IF-P2-26: ``run_merge_policy`` falls back to the parent's request, then the source run's."""
-
-    def test_own_parent_then_source(self):
-        org = make_p2_org().organization
-        parent = make_stamped_run(org, merge_policy="backend_worker")
-        source = make_stamped_run(org, merge_policy="backend_worker")
-        plain = make_unstamped_run(org)
-        own = make_stamped_run(org, merge_policy="backend_worker")
-        self.assertEqual(p2_foundation.run_merge_policy(own), "backend_worker")
-        child = make_unstamped_run(org, run_request={"parent_run_id": parent.run_id})
-        self.assertEqual(p2_foundation.run_merge_policy(child), "backend_worker")
-        publish = make_unstamped_run(org, run_request={"parent_run_id": plain.run_id, "source_run_id": source.run_id})
-        self.assertEqual(p2_foundation.run_merge_policy(publish), "backend_worker")
-        self.assertIsNone(p2_foundation.run_merge_policy(make_unstamped_run(org, run_request={"parent_run_id": plain.run_id})))
-        self.assertIsNone(p2_foundation.run_merge_policy(plain))
-        forged = make_unstamped_run(org, run_request={"merge_policy": "cf_may_merge"})
-        self.assertIsNone(p2_foundation.run_merge_policy(forged))
-
-
-class PrivateStrategyKeyTests(TestCase):
+class PrivateStrategyKeyTests(SimpleTestCase):
     """IF-P2-28: private bookkeeping never leaves the backend or requests a refresh."""
 
     KEYS = (
@@ -261,21 +101,10 @@ class PrivateStrategyKeyTests(TestCase):
         return {"pillars": [{"slug": "p"}], "ops_alerts": {"a": {"state": "sent"}},
                 **{key: {"kept": key} for key in self.KEYS}}
 
-    def test_constants(self):
-        from .founder_journey_cohort import PRIVATE_STRATEGY_KEYS
+    def test_workers_never_see_them(self):
+        from .editorial_catalog import public_strategy
         self.assertEqual(p2_foundation.P2_PRIVATE_STRATEGY_KEYS, self.KEYS)
-        self.assertTrue(set(self.KEYS) <= set(PRIVATE_STRATEGY_KEYS))
-        self.assertNotIn("ops_alerts", PRIVATE_STRATEGY_KEYS)
-
-    def test_scan_merge_keeps_them_and_workers_never_see_them(self):
-        from . import editorial_catalog
-        merged = editorial_catalog.merge_strategy(self._strategy(), {"pillars": [{"slug": "new"}], "self_heal": {"forged": 1}})
-        for key in self.KEYS:
-            self.assertEqual(merged[key], {"kept": key})
-        self.assertEqual(merged["pillars"], [{"slug": "new"}])
-        self.assertNotIn("self_heal", editorial_catalog.merge_strategy({}, {"self_heal": {"forged": 1}}))
-        public = editorial_catalog.public_strategy(merged)
-        self.assertEqual(set(public), {"pillars"})
+        self.assertEqual(public_strategy(self._strategy()), {"pillars": [{"slug": "p"}]})
 
     def test_only_p2_keys_is_not_refresh_eligible(self):
         from .models import OrganizationContentConfig
@@ -290,6 +119,15 @@ class PrivateStrategyKeyTests(TestCase):
     def test_result_and_request_keys(self):
         self.assertEqual(p2_foundation.P2_BACKEND_RESULT_KEYS, frozenset(RECEIPT_BUILDERS))
         self.assertEqual(p2_foundation.P2_BACKEND_REQUEST_KEYS, frozenset({"self_heal_policy_v1", "merge_policy", "saved_article"}))
+
+    def test_a_snapshot_cannot_introduce_remove_or_change_the_receipts(self):
+        from .service_views import _merge_django_owned_run_result
+        from .vibe_marketing_views import _merge_django_owned_article_result
+        stored = {key: {"original": key} for key in p2_foundation.P2_BACKEND_RESULT_KEYS}
+        forged = {key: {"forged": True} for key in p2_foundation.P2_BACKEND_RESULT_KEYS}
+        for merge in (_merge_django_owned_article_result, _merge_django_owned_run_result):
+            with self.subTest(merge.__name__):
+                self.assertEqual((merge(stored, {}), merge(stored, forged), merge({}, forged)), (stored, stored, {}))
 
 
 class SeamHelperTests(SimpleTestCase):
@@ -320,18 +158,13 @@ class SeamHelperTests(SimpleTestCase):
 
 
 class P2ReceiptBuilderTests(SimpleTestCase):
-    """The section 10 receipt builders every package uses."""
-
-    def test_every_section_10_receipt_has_a_builder(self):
+    def test_every_receipt_has_a_builder(self):
         self.assertEqual(set(RECEIPT_BUILDERS), set(p2_foundation.P2_BACKEND_RESULT_KEYS))
         for key, builder in RECEIPT_BUILDERS.items():
             with self.subTest(key=key):
                 receipt = builder()
                 self.assertIsInstance(receipt, (dict, list))
         self.assertEqual(RECEIPT_BUILDERS["self_heal_v1"]()["version"], 1)
-        self.assertEqual(set(RECEIPT_BUILDERS["merge_v1"]()),
-                         {"merged_at", "merge_sha", "head_sha", "method", "consent", "approved_by_user_id"})
-        self.assertEqual(set(RECEIPT_BUILDERS["deploy_v1"]()), {"live_at", "url", "provider"})
         self.assertEqual(len(RECEIPT_BUILDERS["staff_actions_v1"](actions=[("retry_now", "done")] * 25)), 20)
         alert = ops_alert_receipt(acknowledged_at="2026-10-31T00:00:00+00:00", acknowledged_by_user_id=3)
         self.assertEqual((alert["acknowledged_at"], alert["acknowledged_by_user_id"]), ("2026-10-31T00:00:00+00:00", 3))

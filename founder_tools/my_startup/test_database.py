@@ -142,7 +142,7 @@ class StartupDatabaseTests(TestCase):
         self.assertEqual(self.foreign.organization.name, "Other")
         self.assertFalse(OrganizationContentConfig.objects.filter(organization=self.foreign.organization).exists())
 
-    @override_settings(MY_STARTUP_ONE_FIELD_START_ENABLED=True, MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True)
+    @override_settings(MY_STARTUP_ONE_FIELD_START_ENABLED=True)
     def test_staff_and_superusers_cannot_create_against_a_foreign_domain(self):
         from content_factory.models import OrganizationContentConfig
         for superuser in (False, True):
@@ -218,18 +218,6 @@ class StartupDatabaseTests(TestCase):
         )
         self.foreign.refresh_from_db()
         self.assertEqual(self.foreign.name, "Other")
-
-    def test_private_preview_denies_foreign_run_and_conflicting_company(self):
-        base = PREFIX + f"companies/{self.company.pk}/vibe-marketing/runs/"
-        response = self.client.get(
-            base + self.foreign_run.run_id + "/live-preview/proxy/"
-        )
-        self.assertEqual(response.status_code, 404)
-        response = self.client.get(
-            base + self.run.run_id + "/live-preview/proxy/",
-            {"company_id": str(self.foreign.pk)},
-        )
-        self.assertEqual(response.status_code, 400)
 
     @patch(
         "founder_tools.my_startup.purchases.PointsPurchaseService.create_checkout_session"

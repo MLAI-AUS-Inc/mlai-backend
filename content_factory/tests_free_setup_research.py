@@ -18,7 +18,6 @@ from organizations.models import Organization
 
 from . import vibe_marketing_views as views
 from .billing import (
-    FREE_SETUP_ACTIONS,
     build_roo_points_payload,
     check_free_setup_daily_cap,
     free_setup_actions,
@@ -33,9 +32,9 @@ FREE_ON = {"ARTICLES_FREE_SETUP_RESEARCH_ENABLED": True,
 class FreeSetupActionsTests(SimpleTestCase):
     def test_flag_adds_only_autofill_and_baseline(self):
         with override_settings(ARTICLES_FREE_SETUP_RESEARCH_ENABLED=False):
-            self.assertEqual(free_setup_actions(), FREE_SETUP_ACTIONS)
+            self.assertEqual(free_setup_actions(), frozenset())
         with override_settings(ARTICLES_FREE_SETUP_RESEARCH_ENABLED=True):
-            self.assertEqual(free_setup_actions() - FREE_SETUP_ACTIONS, {"startup_autofill", "website_baseline"})
+            self.assertEqual(free_setup_actions(), {"startup_autofill", "website_baseline"})
 
 
 @override_settings(**FREE_ON)
@@ -60,7 +59,7 @@ class FreeSetupGateTests(SimpleTestCase):
     def test_other_ai_actions_keep_the_six_point_floor(self):
         # Every gated action quotes 0 today; a cost-0 bypass would have removed
         # the floor everywhere. Only the named actions are free.
-        for action in ("article_system_revision", "article_revision", "topic_discovery"):
+        for action in ("topic_discovery", "an_action_of_tomorrow"):
             with self.subTest(action=action):
                 response, balance = views._require_roo_points_for_ai_agent(self.user, domain="new.test", action=action)
                 self.assertEqual((response.status_code, balance), (402, 0))
@@ -131,9 +130,6 @@ class FreeSetupDailyCapTests(SimpleTestCase):
                 run=SimpleNamespace(status="failed"))
             with self.assertRaises(Throttled):
                 views._require_roo_points_for_ai_agent(user, domain="new.test", action="website_baseline")
-            # Setup work that was already free is never capped.
-            for _ in range(10):
-                self.assertEqual(views._require_roo_points_for_ai_agent(user, domain="new.test", action="repo_scan"), (None, None))
         # A founder with points keeps today's uncapped path and is never counted.
         with patch.object(views, "_roo_points_balance_for_user", return_value=500):
             for _ in range(10):
@@ -150,7 +146,7 @@ class InsufficientPointsCopyTests(SimpleTestCase):
             ({"action": "article_generation", "cost_points": 12, "required_points": 12}, "This article uses 12 points. You have 4."),
             ({"action": "content_island_topic_generation", "cost_points": 4, "required_points": 4}, "Finding topics uses 4 points. You have 4."),
             ({"action": "content_island_topic_generation", "cost_points": 1, "required_points": 1}, "Finding topics uses 1 point. You have 4."),
-            ({"action": "article_system_revision", "cost_points": 0, "required_points": 6}, "This needs 6 points. You have 4."),
+            ({"action": "website_baseline", "cost_points": 0, "required_points": 6}, "This needs 6 points. You have 4."),
         )
         for fields, sentence in cases:
             with self.subTest(sentence=sentence):

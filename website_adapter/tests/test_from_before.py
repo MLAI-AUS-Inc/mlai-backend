@@ -4,20 +4,17 @@ import uuid
 
 from django.test import override_settings
 
-from content_factory import founder_journey, founder_journey_alerts, founder_setup_state
-from content_factory.models import OrganizationContentConfig, WrittenArticle
-from content_factory.website_connections import contract_for, transition_connection
+from content_factory import founder_journey, founder_setup_state
+from content_factory.article_placements import current_articles, retained_placements
+from content_factory.models import ComponentMapping, GeneratedComponent, OrganizationContentConfig, WebsiteDesignSnapshot, WrittenArticle
 from content_factory.website_models import WebsiteConnection, WebsiteConnectionOperation, WebsiteConnectionTarget
-from founder_articles.website import writes_on_new_path
 from integrations.models import GitHubInstallation
 from workflow_runs.models import ContentFactoryRun
 
-from .. import connecting, on_new_path, publishing
+from .. import on_new_path, publishing
 from ..models import WebsiteJob, WebsiteSetup
-from .support import App, GitHub, Written, change, founder, startup
+from .support import App, GitHub, Written, change, founder, startup, website
 from .test_connecting import FOUND, ON, _Founder
-
-ACTIONS = "/api/v1/my-startup/vibe-marketing/website-connection"
 
 
 class _Before(_Founder):
@@ -44,67 +41,38 @@ class _Before(_Founder):
             organization=self.company.organization, title=title, slug=slug, category="guides", primary_keyword=title, publish_status=status, canonical_path=f"/articles/{slug}",
             pr_number=number, pr_url=f"https://github.com/ada/site/pull/{number}" if number else None)
 
-    def run_(self, name, status, workflow="article_system_setup"):
-        return ContentFactoryRun.objects.create(run_id=name, organization=self.company.organization, workflow=workflow, status=status, github_repo="ada/site",
-                                                run_request={"website_connection_id": str(self.site.pk), "connection_generation": 1})
-
     def begun(self):
         """The one job that a founder's press asks for."""
         self.assertEqual((self.jobs(), self.app.website()["state"]), ([("connect", "queued")], "getting_ready"))
         return self.connection
 
-    def older_press(self, action):
-        """A button in an app that doesn't have our screens yet."""
-        with self.github:
-            return self.app.http.post(f"{ACTIONS}/{action}", {"company_id": str(self.company.pk), "website_connection_id": str(self.site.pk),
-                                                              "connection_generation": self.connection.generation}, format="json")
-
 
 @override_settings(**ON)
 class NeverReady(_Before):
-    """Its setup is still on its way."""
+    """Its setup never came to an end."""
 
     def test_one_press_gets_it_ready(self):
-        run = self.run_("run-1", "running")
-        goal = WebsiteConnectionOperation.objects.create(connection=self.site, generation=1, idempotency_key="goal", action="prepare", state="pending")
         now = self.app.website()
         self.assertEqual((now["newPath"], now["state"], now["title"]), (True, "not_connected", "Let's get your website ready"))
         self.assertEqual((now["button"]["text"], now["button"]["does"], now["other"]["does"]), ("Get it ready", "try_again", "choose_repository"))
         self.assertEqual((now["website"]["repository"], now["website"]["address"], now["canStartOver"]), ("ada/site", "banksia.example", False))
-        self.assertEqual((self.jobs(), run.status, on_new_path(self.site)), ([], "running", False), "looking changes nothing")
+        self.assertEqual((self.jobs(), on_new_path(self.site)), ([], False), "looking changes nothing")
 
         self.assertEqual(self.app.say().status_code, 202)
         connection = self.begun()
-        for each in (run, goal):
-            each.refresh_from_db()
         self.assertEqual((connection.pk, connection.state, connection.generation, on_new_path(connection)), (self.site.pk, "connected", 2, True))
-        self.assertEqual((run.status, goal.state), ("cancelled", "cancelled"), "two of us never work on one website")
         job = self.worker.claim("connect")
         self.assertEqual((job["website"]["repository"], job["website"]["address"], job["author"]["login"]), ("ada/site", "https://banksia.example", "ada"))
         self.app.say()
         self.assertEqual(len(self.jobs()), 1, "a second press is no second job")
 
-    def test_our_staff_hears_of_no_incident_when_older_work_makes_way(self):
-        def heard(each):
-            each.refresh_from_db()
-            for reason in ("run_terminal", "codeless_terminal"):
-                founder_journey_alerts.queue_founder_journey_alert(organization=self.company.organization, alert_reason=reason, run=each)
-            each.refresh_from_db()
-            return sorted((each.result or {}).get(founder_journey_alerts.RECEIPTS_KEY, {}))
-
-        failed, going = self.run_("run-1", "failed"), self.run_("run-2", "running")
-        self.assertEqual(self.app.say().status_code, 202)
-        self.begun()
-        self.assertEqual((heard(failed), heard(going)), (["codeless_terminal", "run_terminal"], []))
-
     def test_home_speaks_of_no_setup_that_failed_the_older_way(self):
         """One press begins anew, so nothing of that is left for our team to fix."""
-        def says():
-            return founder_journey.project_founder_journey(self.company.organization, user=self.user, company=self.company)["headline"]
-
-        self.run_("run-1", "failed")
-        with override_settings(ARTICLES_FAILURE_POLICY_V2_ENABLED=True, MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True):
-            self.assertNotEqual(says(), "We're fixing this")
+        ContentFactoryRun.objects.create(run_id="run-1", organization=self.company.organization, workflow="article_system_setup", status="failed", github_repo="ada/site",
+                                         run_request={"website_connection_id": str(self.site.pk), "connection_generation": 1})
+        with override_settings(ARTICLES_FAILURE_POLICY_V2_ENABLED=True):
+            says = founder_journey.project_founder_journey(self.company.organization, user=self.user, company=self.company)["headline"]
+        self.assertNotEqual(says, "We're fixing this")
 
     def test_what_they_correct_with_the_first_press_counts(self):
         self.assertEqual(self.app.say(address="www.banksia.example/shop").status_code, 202)
@@ -132,29 +100,10 @@ class NeverReady(_Before):
         self.assertEqual(answer.status_code, 202, answer.content)
         self.assertEqual((self.begun().github_repo, WebsiteConnection.objects.get(pk=self.site.pk).state), ("ada/second", "disconnected"))
 
-    def test_an_older_app_has_a_button_for_it_too(self):
-        self.older_press("verify-access")               # One that such an app sends without a press.
-        self.older_press("pause")
-        self.assertEqual((self.connection.state, self.jobs()), ("paused", []), "only another go begins here")
-        for state in ("paused", "connected"):
-            for action in ("prepare", "reconnect"):
-                with self.subTest(action, state=state):
-                    WebsiteJob.objects.all().delete()
-                    WebsiteSetup.objects.all().delete()
-                    WebsiteConnection.objects.update(state=state)
-                    self.assertLess(self.older_press(action).status_code, 300)
-                    self.assertEqual(self.begun().state, "connected")
-
-    def test_the_older_list_of_steps_and_new_articles_agree(self):
-        def seen():
-            config = OrganizationContentConfig.objects.get(organization=self.company.organization)
-            said = founder_setup_state._articles_page_facts(self.company.organization, company=self.company, config=config, user=self.user, marker={},
-                                                            connection=self.connection, setup_run=None)
-            return said, writes_on_new_path(self.company.organization)
-
-        self.assertEqual(seen(), ({"articlesPage": "not_started"}, True))
+    def test_the_list_of_steps_in_older_apps_agrees(self):
+        self.assertEqual(founder_setup_state._articles_page_facts(self.connection), {"articlesPage": "not_started"})
         self.app.say()
-        self.assertEqual(seen(), ({"articlesPage": "working"}, True))
+        self.assertEqual(founder_setup_state._articles_page_facts(self.connection), {"articlesPage": "working"})
 
     def test_two_startups_with_one_repository(self):
         ben = founder("ben-codes")
@@ -172,7 +121,7 @@ class NeverReady(_Before):
         self.assertEqual(WebsiteConnection.objects.get(organization=company.organization).generation, 1, "nothing of theirs has changed")
 
     def test_after_a_disconnect_the_older_way(self):
-        transition_connection(OrganizationContentConfig.objects.get(), action="disconnect", expected=contract_for(self.site))
+        WebsiteConnection.objects.filter(pk=self.site.pk).update(state="disconnected")
         self.assertEqual((self.app.website()["title"], self.app.website()["website"]), ("Connect your website", None))
         self.assertEqual(self.app.connect(self.github), "connected")
         self.assertEqual(self.begun().pk, self.site.pk)
@@ -207,18 +156,13 @@ class ThatWasReady(_Before):
         return [row("setup", 7, "/articles"), *(row("article", article.pr_number, article.canonical_path, str(article.pk)) for article in articles)]
 
     def test_one_press_and_what_they_had_stays(self):
-        waits, works = self.run_("run-1", "approval_required", "confirmed_topic"), self.run_("run-2", "running", "direct_generate")
         now = self.app.website()
         self.assertEqual((now["newPath"], now["state"], now["title"], now["button"]["does"]), (True, "not_connected", "Let's get your website ready", "try_again"))
         self.assertEqual((self.jobs(), on_new_path(self.site)), ([], False), "looking changes nothing")
         self.assertEqual(self.app.say().status_code, 202)
         self.assertEqual((self.begun().pk, self.connection.generation), (self.site.pk, 2))
-        for run in (waits, works):
-            run.refresh_from_db()
-        self.assertEqual((waits.status, works.status), ("approval_required", "cancelled"), "a draft that waits for them is nobody's work now")
         self.assertTrue(OrganizationContentConfig.objects.get().daily_discovery_enabled)
         self.assertEqual({article.publish_status for article in WrittenArticle.objects.all()}, {"live", "merged"})
-        self.assertTrue(writes_on_new_path(self.company.organization))
         job = self.worker.claim("connect")
         known = job["request"]["look_back"]
         self.assertEqual((known["articles_at"], {each["title"] for each in known["articles"]}, known["pull_requests"]), ("/articles", {"How to pitch", "How to hire"}, [11, 12]))
@@ -272,22 +216,42 @@ class ThatWasReady(_Before):
     def test_who_is_leaving_leaves(self):
         self.app.leave("disconnect_keep")
         self.assertEqual(self.app.website()["title"], "Your website is being disconnected")
-        for press in (lambda: self.app.say(), lambda: self.app.choose(self.github, "ada/site"), lambda: self.older_press("prepare")):
+        for press in (lambda: self.app.say(), lambda: self.app.choose(self.github, "ada/site")):
             answer = press()
             self.assertEqual((answer.status_code, answer.json()["detail"]), (409, "Your website is being disconnected. You can connect it again after that."))
         self.assertEqual((WebsiteJob.objects.exclude(state="cancelled").get().kind, on_new_path(self.site), self.connection.generation), ("disconnect", False, 1))
 
-    def test_what_the_older_code_takes_off_ends_there(self):
-        removal = WebsiteConnectionOperation.objects.create(connection=self.site, generation=1, idempotency_key="off", action="remove-articles", state="awaiting_merge")
-        self.assertEqual(self.app.website(), {"newPath": False})
-        way = self.app.http.post("/api/v1/my-startup/website/github", {"company_id": str(self.company.pk)}, format="json")
-        with self.assertRaises(connecting.CantConnect) as again:
-            connecting.linked_again(self.connection, self.user, branch="main")
-        self.assertEqual([self.app.say().json()["detail"], self.app.choose(self.github, "ada/site").json()["detail"], way.json()["detail"], again.exception.words], [connecting.TAKING_OFF] * 4)
-        self.older_press("prepare")
-        self.assertEqual((self.jobs(), on_new_path(self.site), way.status_code), ([], False, 404))
-        removal.delete()
+    def test_what_the_older_setup_saved_about_the_code_goes(self):
+        """The writer still reads it, and would go by code that isn't there any more."""
+        def saved():
+            config = OrganizationContentConfig.objects.get(organization=organization)
+            return ([name for name in ("article_system", "scan_summary", "publish_targets", "articles_scaffolded", "default_publish_target_id", "article_path_pattern", "registry_path")
+                     if getattr(config, name)], GeneratedComponent.objects.count(), ComponentMapping.objects.count(), WebsiteDesignSnapshot.objects.filter(is_active=True).count())
+
+        there, organization = {"path": "app/articles"}, self.company.organization
+        OrganizationContentConfig.objects.update(article_system=there, scan_summary="Next.js", publish_targets=[there], articles_scaffolded=True, article_path_pattern="app/articles/{slug}",
+                                                 registry_path="app/articles/registry.ts")
+        GeneratedComponent.objects.create(organization=organization, name="ArticleHeroHeader", content="<div/>", source="generated")
+        ComponentMapping.objects.create(organization=organization)
+        WebsiteDesignSnapshot.objects.create(organization=organization, is_active=True)
+        everything = saved()
+        self.assertEqual((len(everything[0]), everything[1:]), (7, (1, 1, 1)))
+        theirs = website(founder("ben-codes"), github_repo="ada/site")
+        self.assertEqual((self.app.say().status_code, saved()), (409, everything), "a press that is refused changes nothing")
+        theirs.delete()
         self.assertEqual(self.app.say().status_code, 202)
+        self.assertEqual(saved(), ([], 0, 0, 0))
+
+    def test_whoever_kept_the_articles_and_chooses_another_website(self):
+        """They are in the code of the one they left. So the lists of the new one don't have them."""
+        self.github.repository("ada/second", 88)
+        organization = self.company.organization
+        WebsiteConnection.objects.filter(pk=self.site.pk).update(state="disconnected")
+        self.assertEqual(set(current_articles(organization)), {self.pitch, self.hire})
+        self.assertEqual(self.app.choose(self.github, "ada/second").status_code, 202)
+        self.assertEqual({each: there["repositoryId"] for each, there in retained_placements(organization).items()}, {str(self.pitch.pk): "42", str(self.hire.pk): "42"})
+        self.assertEqual((set(current_articles(organization)), self.connection.github_repo), (set(), "ada/second"))
+        self.assertEqual({article.publish_status for article in WrittenArticle.objects.all()}, {"live", "merged"}, "they are on that website all the same")
 
     def test_articles_that_went_to_another_website_of_theirs(self):
         """Nothing of ours is in the one they have now. So nobody has to look, and they may choose another one."""

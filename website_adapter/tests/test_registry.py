@@ -8,11 +8,10 @@ from community_chat.volunteer.badges.rules.founder import FirstLiveArticle
 from content_analytics.models import ArticleAnalyticsLocation
 from content_analytics.services.reports import build_article_performance_payload
 from content_factory.article_editorial import upsert_written_article
-from content_factory.article_publish_status import refresh_publish_statuses
+from content_factory.article_placements import current_articles
 from content_factory.founder_journey_alerts import alerts_since
 from content_factory.models import WrittenArticle
 from content_factory.vibe_marketing_views import _baseline_published_articles, _serialize_written_article
-from content_factory.website_removal_manifest import current_articles
 from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun
 
@@ -215,16 +214,13 @@ class Registry(_Registry, TestCase):
         self.turn("done", changes=[{**self.gone(self.one, self.two, page=True)}], result=self.told(self.one, self.two))
         self.assertEqual(list(WrittenArticle.objects.filter(pk__in=(older.pk, other.pk, self.row(three).pk)).order_by("pk").values()), before)
 
-    def test_older_code_leaves_it_as_it_is(self):
-        """The writer's own report can come late or twice, and older screens look at every article now and then."""
+    def test_a_late_report_of_the_writer_leaves_it_as_it_is(self):
+        """The writer's own report can come late or twice."""
         registry.follow(self.website.pk)
         before = self.says(self.one)
         upsert_written_article(organization=self.startup, slug="how-to-pitch", source_run_id=self.one.run, defaults={
             "title": "How to pitch", "category": "featured", "primary_keyword": "how to pitch", "published_at": SEEN, "publish_status": "written"})
-        for addresses in ([], ["https://example.test/blog/how-to-pitch"]):
-            with patch("content_factory.article_publish_status._site_article_urls", return_value=addresses):
-                refresh_publish_statuses(self.startup, force=True)
-            self.assertEqual(self.says(self.one), before)
+        self.assertEqual(self.says(self.one), before)
 
     def test_nothing_on_a_website_goes_by_it(self):
         """A turn is saved whatever happens there, and the minute after a job ended it is caught up with."""

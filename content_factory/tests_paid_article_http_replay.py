@@ -10,9 +10,6 @@ from threading import Event
 from types import SimpleNamespace
 from uuid import uuid4
 import hashlib
-import json
-import os
-from pathlib import Path
 from unittest.mock import patch
 
 import requests
@@ -28,10 +25,8 @@ from roo.services import PointsService
 from workflow_runs.models import ContentFactoryRun
 from . import billing, content_first_article as cards, paid_article_commands as commands, vibe_marketing_views as views
 from .dispatch_models import ContentFactoryDispatchOutbox
-from .run_event_authority import receive_authoritative_run_events
-from .run_ownership import OWNER_RESULT_KEY
+from .self_heal_testing import ALL_FLAGS_ON
 from .tests_content_first_article import CardFixture
-from .tests_run_event_authority import FLAGS, batch
 
 
 actual_admission = views._validate_article_start_admission
@@ -51,7 +46,7 @@ def authenticated_client(user):
     return client
 
 
-@override_settings(**FLAGS, ARTICLES_RUN_CONTROL_MODEL_USD='5', ARTICLES_RUN_CONTROL_MODEL_TOKENS=100000)
+@override_settings(**ALL_FLAGS_ON)
 class PaidArticleHttpReplayTests(CardFixture, TransactionTestCase):
     def setUp(self):
         super().setUp()
@@ -75,7 +70,7 @@ class PaidArticleHttpReplayTests(CardFixture, TransactionTestCase):
         def worker(url, *, json, **kwargs):
             self.assertFalse(connection.in_atomic_block)
             self.sent.append(deepcopy(json))
-            self.assertIn('backend_run_admission_v1', json)
+            self.assertIs(json['saved_article'], True)
             response = requests.Response()
             response.status_code = 202
             response._content = b'{"run_id":"generic-paid-worker","status":"queued"}'
@@ -105,7 +100,6 @@ class PaidArticleHttpReplayTests(CardFixture, TransactionTestCase):
         response = self.post()
         self.assertEqual(response.status_code, 202, response.data)
         run = ContentFactoryRun.objects.get(run_id=response.data['runId'])
-        self.assertIn(OWNER_RESULT_KEY, run.result)
         self.assertEqual(run.run_request['client_request_id'], self.body['client_request_id'])
         self.assertEqual(Ledger.objects.filter(kind='SPEND').count(), 1)
         self.assertEqual(ContentFactoryDispatchOutbox.objects.count(), 1)
@@ -125,15 +119,6 @@ class PaidArticleHttpReplayTests(CardFixture, TransactionTestCase):
         self.assertEqual(replay.status_code, 202, replay.data)
         self.assertEqual(replay.data['runId'], run.run_id)
         self.assertEqual(self.financial_dispatch_state(), before)
-        target = os.environ.get('FOUNDER_PAID_WIRE_EXPORT')
-        if target:
-            Path(target).write_text(json.dumps({'schema_version': 1,
-                'provenance': 'Real account bearer authentication and exact generic My startup facade; worker transport isolated.',
-                'company_id': str(self.company.pk), 'user_id': self.owner.pk,
-                'request': {'method': 'POST', 'path': self.url,
-                    'headers': {'Idempotency-Key': 'generic-paid-caller-key'}, 'body': self.body},
-                'response': {'status': replay.status_code, 'body': replay.json()},
-                'replay': {'run_id': run.run_id, 'spends': 1, 'outboxes': 1, 'worker_posts': 1}}, indent=2) + '\n')
 
     def test_actual_full_client_shape_with_saved_author_replays_unchanged(self):
         from .authors import normalize_authors
@@ -161,21 +146,12 @@ class PaidArticleHttpReplayTests(CardFixture, TransactionTestCase):
         self.assertEqual(self.financial_dispatch_state(), before)
         self.assertEqual((Ledger.objects.filter(kind='SPEND').count(), ContentFactoryDispatchOutbox.objects.count(),
             len(self.sent)), (1, 1, 1))
-        target = os.environ.get('FOUNDER_PAID_CLIENT_WIRE_EXPORT')
-        if target:
-            Path(target).write_text(json.dumps({'schema_version': 1,
-                'provenance': 'Actual account bearer + exact My startup facade; saved owner-approved author and catalogue brief; isolated worker HTTP.',
-                'company_id': str(self.company.pk), 'author_id': author_id, 'user_id': self.owner.pk,
-                'request': {'method': 'POST', 'path': self.url, 'headers': {'Idempotency-Key': key}, 'body': body},
-                'response': {'status': first.status_code, 'body': first.json()},
-                'replay_response': {'status': replay.status_code, 'body': replay.json()},
-                'effects': {'run_id': run.run_id, 'spends': 1, 'outboxes': 1, 'worker_posts': 1}}, indent=2) + '\n')
 
     def test_completed_original_replays_even_when_its_topic_is_now_covered(self):
         from .models import WrittenArticle
         run = self.start()
-        response = receive_authoritative_run_events(batch(run, [{'status': 'completed'}]))
-        self.assertEqual(response.status_code, 200, response.data)
+        # The writer's first report gives the run its own name.
+        ContentFactoryRun.objects.filter(pk=run.pk).update(workflow='direct_generate', status='completed')
         WrittenArticle.objects.create(organization=self.org, title=self.body['topic'],
             primary_keyword=self.body['target_keyword'], slug='original-completed-topic', source_run_id=run.run_id)
         before = self.financial_dispatch_state()
@@ -233,16 +209,17 @@ class PaidArticleHttpReplayTests(CardFixture, TransactionTestCase):
         self.assertEqual((replay.status_code, replay.data['runId']), (202, run.run_id))
         self.assertEqual(self.financial_dispatch_state(), before)
 
-    def test_crash_after_real_debit_and_outbox_before_transport_replays_owned_pending_run(self):
+    def test_a_start_that_broke_after_the_points_were_taken_is_answered_by_its_waiting_dispatch(self):
         with patch.object(views, '_queue_content_factory_run', side_effect=ConnectionError('Synthetic crash after commit')):
             with self.assertRaises(ConnectionError):
                 self.post()
-        run = ContentFactoryRun.objects.get()
         self.assertEqual((Ledger.objects.filter(kind='SPEND').count(), ContentFactoryDispatchOutbox.objects.count(),
-            len(self.sent)), (1, 1, 0))
+            ContentFactoryRun.objects.count(), len(self.sent)), (1, 1, 0, 0))
         before = self.financial_dispatch_state()
+        # The minute sweep sends what waits. Until then the start goes by its own key.
         replay = self.post()
-        self.assertEqual((replay.status_code, replay.data['runId']), (202, run.run_id))
+        self.assertEqual((replay.status_code, replay.data['runId'], replay.data['status']),
+            (202, self.body['client_request_id'], 'queued'))
         self.assertEqual(self.financial_dispatch_state(), before)
 
     def test_concurrent_same_key_has_one_debit_and_worker_without_cache_authority(self):
@@ -330,15 +307,13 @@ class PaidArticleHttpReplayTests(CardFixture, TransactionTestCase):
             self.assertEqual(response.data['reason'], 'operation_conflict')
             self.assertEqual(self.financial_dispatch_state(), before)
 
-    def test_no_key_or_legacy_cohort_does_not_create_a_paid_http_receipt(self):
+    def test_a_start_without_a_key_leaves_no_receipt(self):
         context = SimpleNamespace(organization=self.org, company=self.company, profile=self.company.profile)
-        for body, overrides in [({key: value for key, value in self.body.items() if key != 'client_request_id'}, {}),
-                (self.body, {'MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED': False})]:
-            with override_settings(**overrides):
-                sentinel = Response({'legacy': True}, status=202)
-                response = commands.execute(context=context, user=self.owner, data=body,
-                    header='generic-paid-caller-key', start=lambda: sentinel)
-            self.assertIs(response, sentinel)
+        body = {key: value for key, value in self.body.items() if key != 'client_request_id'}
+        started = Response({'started': True}, status=202)
+        response = commands.execute(context=context, user=self.owner, data=body,
+            header='generic-paid-caller-key', start=lambda: started)
+        self.assertIs(response, started)
         self.config.refresh_from_db()
         self.assertNotIn(commands.KEY, self.config.pillar_strategy)
 
@@ -419,7 +394,7 @@ class PaidArticleHttpReplayTests(CardFixture, TransactionTestCase):
                 article_request={**payload, commands.KEY: {'user_id': member.pk}})
         context = SimpleNamespace(organization=self.org, company=self.company,
             profile=get_or_create_founder_profile(member))
-        claim, replay = commands._claim(context, member, self.body, 'generic-paid-caller-key', allow_new=True)
+        claim, replay = commands._claim(context, member, self.body, 'generic-paid-caller-key')
         self.assertIsNone(replay)
         token = commands._active_claim.set((context, member, claim))
         try:
@@ -435,11 +410,8 @@ class PaidArticleHttpReplayTests(CardFixture, TransactionTestCase):
             with self.assertRaises(commands.PaidArticleCommandRefusal):
                 commands.portable_member_context(user=member, actor_id=actor,
                     domain='foreign.example.test', article_request=payload)
-            with self.assertRaises(generation.ArticleGenerationError):
-                generation.require_article_activation(domain=self.org.domain, actor_id=actor, user=member,
-                    expected_repo='owner/website', article_request=payload)
-            # The global context used by setup/publish/credential callers stays
-            # owner-only even while this narrow portable member claim is active.
+            # The global context stays owner-only even while this narrow
+            # portable member claim is active.
             with self.assertRaises(PermissionError):
                 founder_context_for_domain(member, self.org.domain)
         finally:
@@ -488,35 +460,8 @@ class PaidArticleHttpReplayTests(CardFixture, TransactionTestCase):
             self.assertFalse(ContentFactoryDispatchOutbox.objects.exists())
             self.assertFalse(ContentFactoryRun.objects.exists())
             self.assertEqual(self.sent, [])
-    def test_retained_command_replays_after_admission_flag_off_without_legacy_dispatch(self):
-        run = self.start()
-        context = SimpleNamespace(organization=self.org, company=self.company, profile=self.company.profile)
-        before = self.financial_dispatch_state()
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-            response = commands.execute(context=context, user=self.owner, data=self.body,
-                header='generic-paid-caller-key', start=lambda: self.fail('A retained command cannot dispatch again'))
-        self.assertEqual((response.status_code, response.data['runId']), (202, run.run_id))
-        self.assertEqual(self.financial_dispatch_state(), before)
 
-    def test_enrolled_namespace_refuses_unseen_http_keys_after_admission_flag_off(self):
-        run = self.start()
-        self.client.raise_request_exception = False
-        key = str(uuid4())
-        body = {**deepcopy(self.body), 'client_request_id': key,
-            'topic': 'A different clinic workflow', 'target_keyword': 'A different clinic workflow'}
-        before = self.financial_dispatch_state()
-        self.config.refresh_from_db()
-        strategy_before = deepcopy(self.config.pillar_strategy)
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-            response = self.client.post(self.url, body, format='json', HTTP_IDEMPOTENCY_KEY=key)
-            retained = self.post()
-        self.assertEqual(response.status_code, 409, getattr(response, 'data', response.content))
-        self.assertEqual((retained.status_code, retained.data['runId']), (202, run.run_id))
-        self.assertEqual(self.financial_dispatch_state(), before)
-        self.config.refresh_from_db()
-        self.assertEqual(self.config.pillar_strategy, strategy_before)
-
-    def test_flag_off_retains_no_outbox_command_without_entering_legacy_start(self):
+    def test_a_press_that_broke_before_the_points_were_taken_can_be_pressed_again(self):
         self.client.raise_request_exception = False
         with patch.object(views, '_charge_roo_points_for_article',
                 side_effect=ConnectionError('Synthetic pre-debit process interruption')):
@@ -527,101 +472,47 @@ class PaidArticleHttpReplayTests(CardFixture, TransactionTestCase):
         self.assertFalse(ContentFactoryDispatchOutbox.objects.exists())
         before = self.financial_dispatch_state()
         strategy_before = deepcopy(self.config.pillar_strategy)
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False), patch.object(
-                views, 'start_article_generation', side_effect=AssertionError('No legacy fallthrough')):
-            response = self.post()
-        self.assertEqual(response.status_code, 409, response.data)
-        self.assertEqual(self.financial_dispatch_state(), before)
-        self.config.refresh_from_db()
-        self.assertEqual(self.config.pillar_strategy, strategy_before)
-
-        missing_key = deepcopy(self.body)
-        missing_key.pop('client_request_id')
-        for enabled in (True, False):
-            with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=enabled), patch.object(
-                    views, 'start_article_generation', side_effect=AssertionError('No known-header legacy fallthrough')):
-                response = self.post(body=missing_key)
-            self.assertEqual(response.status_code, 409, getattr(response, 'data', response.content))
-            self.assertEqual(self.financial_dispatch_state(), before)
-            self.config.refresh_from_db()
-            self.assertEqual(self.config.pillar_strategy, strategy_before)
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False), patch.object(
-                views, 'start_article_generation', side_effect=AssertionError('No enrolled keyed legacy fallthrough')):
-            response = self.client.post(self.url, missing_key, format='json',
-                HTTP_IDEMPOTENCY_KEY='unseen-header-with-original-no-outbox-claim')
+        missing_key = {key: value for key, value in self.body.items() if key != 'client_request_id'}
+        with patch.object(views, 'start_article_generation', side_effect=AssertionError('This key is known')):
+            response = self.post(body=missing_key)
         self.assertEqual(response.status_code, 409, getattr(response, 'data', response.content))
         self.assertEqual(self.financial_dispatch_state(), before)
         self.config.refresh_from_db()
         self.assertEqual(self.config.pillar_strategy, strategy_before)
+        self.start()
 
-    def test_retained_header_cannot_drop_or_change_original_body_key_on_or_off(self):
+    def test_retained_header_cannot_drop_or_change_original_body_key(self):
         self.start()
         self.client.raise_request_exception = False
         before = self.financial_dispatch_state()
         self.config.refresh_from_db()
         strategy_before = deepcopy(self.config.pillar_strategy)
-        for enabled in (True, False):
-            for mode in ('missing', 'empty', 'changed'):
-                with self.subTest(enabled=enabled, mode=mode):
-                    body = deepcopy(self.body)
-                    body.pop('client_request_id')
-                    if mode != 'missing':
-                        body['client_request_id'] = '' if mode == 'empty' else str(uuid4())
-                    with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=enabled):
-                        response = self.post(body=body)
-                    self.assertEqual(response.status_code, 409, getattr(response, 'data', response.content))
-                    self.assertEqual(self.financial_dispatch_state(), before)
+        for mode in ('missing', 'empty', 'changed'):
+            with self.subTest(mode=mode):
+                body = deepcopy(self.body)
+                body.pop('client_request_id')
+                if mode != 'missing':
+                    body['client_request_id'] = '' if mode == 'empty' else str(uuid4())
+                response = self.post(body=body)
+                self.assertEqual(response.status_code, 409, getattr(response, 'data', response.content))
+                self.assertEqual(self.financial_dispatch_state(), before)
         self.config.refresh_from_db()
         self.assertEqual(self.config.pillar_strategy, strategy_before)
 
-    def test_unseen_header_without_body_key_keeps_legacy_delegation_with_an_enrolled_namespace(self):
-        from rest_framework.response import Response
+    def test_a_start_without_a_key_in_its_body_goes_on_beside_a_kept_receipt(self):
         self.start()
         body = deepcopy(self.body)
         body.pop('client_request_id')
         before = self.financial_dispatch_state()
-        for enabled, header in ((True, 'genuinely-unseen-header-only-legacy'), (False, None)):
-            with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=enabled), patch.object(
-                    views, 'start_article_generation', return_value=Response({'legacy': True}, status=202)) as legacy:
-                headers = {'HTTP_IDEMPOTENCY_KEY': header} if header is not None else {}
+        for headers in ({'HTTP_IDEMPOTENCY_KEY': 'a-header-nobody-has-seen'}, {}):
+            with patch.object(views, 'start_article_generation',
+                    return_value=Response({'started': True}, status=202)) as start:
                 response = self.client.post(self.url, body, format='json', **headers)
-            self.assertEqual((response.status_code, response.json()), (202, {'legacy': True}))
-            legacy.assert_called_once()
+            self.assertEqual((response.status_code, response.json()), (202, {'started': True}))
+            start.assert_called_once()
             self.assertEqual(self.financial_dispatch_state(), before)
 
-    def test_enrolled_flag_off_refuses_unseen_header_when_body_key_is_missing(self):
-        self.start()
-        self.client.raise_request_exception = False
-        body = deepcopy(self.body)
-        body.pop('client_request_id')
-        before = self.financial_dispatch_state()
-        self.config.refresh_from_db()
-        strategy_before = deepcopy(self.config.pillar_strategy)
-        config_before = type(self.config).objects.values().get(pk=self.config.pk)
-        for header in ('unseen-paid-header-while-disabled', ''):
-            with self.subTest(header=header), override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-                response = self.client.post(self.url, body, format='json', HTTP_IDEMPOTENCY_KEY=header)
-                self.assertEqual(response.status_code, 409, getattr(response, 'data', response.content))
-                self.assertEqual(self.financial_dispatch_state(), before)
-                self.config.refresh_from_db()
-                self.assertEqual(self.config.pillar_strategy, strategy_before)
-                self.assertEqual(type(self.config).objects.values().get(pk=self.config.pk), config_before)
-
-    def test_unenrolled_flag_off_header_only_http_keeps_legacy_delegation(self):
-        from rest_framework.response import Response
-        body = deepcopy(self.body)
-        body.pop('client_request_id')
-        before = self.financial_dispatch_state()
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False), patch.object(
-                views, 'start_article_generation', return_value=Response({'legacy': True}, status=202)) as legacy:
-            response = self.client.post(self.url, body, format='json', HTTP_IDEMPOTENCY_KEY='legacy-only-header')
-        self.assertEqual((response.status_code, response.json()), (202, {'legacy': True}))
-        legacy.assert_called_once()
-        self.assertEqual(self.financial_dispatch_state(), before)
-        self.config.refresh_from_db()
-        self.assertNotIn(commands.KEY, self.config.pillar_strategy)
-
-    def test_protected_outbox_or_malformed_namespace_keeps_known_header_out_of_legacy(self):
+    def test_protected_outbox_or_malformed_namespace_holds_a_known_header(self):
         self.start()
         self.config.refresh_from_db()
         original = deepcopy(self.config.pillar_strategy)
@@ -636,8 +527,7 @@ class PaidArticleHttpReplayTests(CardFixture, TransactionTestCase):
             self.config.pillar_strategy = strategy
             self.config.save(update_fields=['pillar_strategy'])
             before = self.financial_dispatch_state()
-            with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False), patch.object(
-                    views, 'start_article_generation', side_effect=AssertionError('Retained marker forbids legacy')):
+            with patch.object(views, 'start_article_generation', side_effect=AssertionError('This key is known')):
                 response = self.post(body=body)
             self.assertEqual(response.status_code, 409, response.data)
             self.assertEqual(self.financial_dispatch_state(), before)

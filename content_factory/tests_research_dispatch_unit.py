@@ -96,7 +96,7 @@ class ResearchDispatchTests(SimpleTestCase):
             payload={"request": request, "endpoint": "discovery", "workflow": "auto_discovery",
                      "billing_user_id": "7", "actor_id": "mlai_user:7"})
 
-    def test_research_delivery_uses_discovery_and_never_article_repository_gates(self):
+    def test_research_delivery_uses_discovery_and_never_article_gates(self):
         from django.contrib.auth import get_user_model
         from founder_tools import membership
         from integrations import http_client
@@ -110,7 +110,6 @@ class ResearchDispatchTests(SimpleTestCase):
              patch.object(views, "_get_config", return_value=Obj(pillar_strategy={})), \
              patch.object(views, "_refresh_article_editorial_payload") as article_policy, \
              patch.object(billing, "require_article_activation") as article_activation, \
-             patch("content_factory.website_connections.authority_guard") as repo, \
              patch.object(http_client, "post", return_value=response) as post, \
              patch.object(outbox, "_accept_delivery", return_value=("delivered", "", "research-1")):
             companies.return_value.filter.return_value.exists.return_value = True
@@ -120,7 +119,6 @@ class ResearchDispatchTests(SimpleTestCase):
         self.assertEqual(companies.return_value.filter.call_args.kwargs["pk"], "company-1")
         article_policy.assert_not_called()
         article_activation.assert_not_called()
-        repo.assert_not_called()
 
     def test_changed_research_owner_or_domain_cannot_dispatch(self):
         from django.contrib.auth import get_user_model

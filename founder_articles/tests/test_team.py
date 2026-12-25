@@ -3,7 +3,6 @@
 Two kinds of team exist. In a shared startup everybody has the same rights, whoever made it. In an older one the
 founder who made it invites people, and says who may spend the startup's points.
 """
-from contextlib import contextmanager
 from datetime import timedelta
 from functools import partial
 from itertools import count
@@ -33,11 +32,8 @@ from founder_tools import membership, startup_team
 from founder_tools.models import StartupMembership
 from founder_tools.services import FounderCompanyContext
 from integrations import http_client
-from integrations.services.article_generation import quote_content_factory_article
 from roo.models import Ledger
 from roo.services import PointsService
-
-GROUPS = {"a startup from before": False, "a new founder": True}
 
 
 @override_settings(**ALL_FLAGS_ON, ARTICLES_FREE_FIRST_ARTICLE_ENABLED=False, CONTENT_FACTORY_URL="https://writer.invalid",
@@ -86,11 +82,6 @@ class _Pressed(_OnNewPath):
                                                     "expectedCostPoints": self.price, "costConfirmed": True,
                                                     "client_request_id": f"press-{uuid4().hex}", **data})
 
-    @contextmanager
-    def group(self, name):
-        with self.subTest(name), override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=GROUPS[name]):
-            yield
-
 
 class TeamArticleTests(_Pressed):
     def writer_asks(self, request):
@@ -122,30 +113,26 @@ class TeamArticleTests(_Pressed):
 
     def test_everybody_in_a_shared_startup_writes_whoever_made_it(self):
         self.shared()
-        for name in GROUPS:
-            with self.group(name):
-                self.assertEqual(self.written()["roo_points_billing_user_id"], self.guest.pk)
-                self.assertEqual(quote_content_factory_article(actor_id=f"mlai_user:{self.guest.pk}", domain=self.organization.domain), self.price)
-                self.written_later()
+        self.assertEqual(self.written()["roo_points_billing_user_id"], self.guest.pk)
+        self.written_later()
         last = self.sent[-1]
         StartupMembership.objects.filter(user=self.guest).update(removed_at=timezone.now())
         self.assertEqual(self.writer_asks(last).status_code, 403, "who left the startup has nothing written for it any more")
         self.assertEqual(self.press().status_code, 404)
 
-    def test_the_apps_hear_that_a_startup_of_the_team_is_on_the_new_way(self):
-        """The apps choose the page of an article by this list. Without the startup in it they sent a member of the team
+    def test_the_apps_hear_which_startups_somebody_works_on(self):
+        """Older apps choose the page of an article by this list. Without the startup in it they sent a member of the team
         back and forth between two pages."""
         own = {str(self.company.pk): "new_journey"}
         self.client_.force_authenticate(self.guest)
         profile = lambda: self.client_.get("/api/v1/my-startup/founder-tools/profile/").data["founderJourney"]
-        with self.group("a new founder"):
-            self.assertEqual(profile()["companies"], {}, "not on the team yet")
-            self.invited(spends=False)
-            self.assertEqual((profile()["companies"], profile()["contractVersion"]), (own, 2))
-            self.shared()
-            self.assertEqual((profile()["companies"], profile()["contractVersion"]), (own, 2))
-            StartupMembership.objects.filter(user=self.guest).update(removed_at=timezone.now())
-            self.assertEqual(profile()["companies"], {})
+        self.assertEqual(profile()["companies"], {}, "not on the team yet")
+        self.invited(spends=False)
+        self.assertEqual((profile()["companies"], profile()["contractVersion"]), (own, 2))
+        self.shared()
+        self.assertEqual((profile()["companies"], profile()["contractVersion"]), (own, 2))
+        StartupMembership.objects.filter(user=self.guest).update(removed_at=timezone.now())
+        self.assertEqual(profile()["companies"], {})
 
     @override_settings(ARTICLES_FREE_FIRST_ARTICLE_ENABLED=True)
     def test_the_free_first_article_of_a_shared_startup_is_for_whoever_presses(self):
@@ -154,16 +141,12 @@ class TeamArticleTests(_Pressed):
 
     def test_someone_who_was_invited_to_an_older_startup_writes_from_its_points(self):
         self.invited()
-        for name in GROUPS:
-            with self.group(name):
-                self.assertEqual(self.written()["roo_points_billing_user_id"], self.user.pk)
-                self.written_later()
+        self.assertEqual(self.written()["roo_points_billing_user_id"], self.user.pk)
+        self.written_later()
         self.assertEqual(set(Ledger.objects.filter(kind="SPEND").values_list("user_id", flat=True)), {self.user.pk})
         self.invited(spends=False)
-        for name in GROUPS:
-            with self.group(name):
-                refused = self.press()
-                self.assertEqual(refused.status_code, 403, "only who may spend the startup's points starts an article")
+        refused = self.press()
+        self.assertEqual(refused.status_code, 403, "only who may spend the startup's points starts an article")
         self.assertIn("The founder can let you use them", refused.data["articleError"]["failure"]["copy"]["body"])
         self.assertEqual(self.writer_asks(self.sent[-1]).status_code, 200, "what was paid for is still written")
         self.made.config.refresh_from_db()
@@ -195,33 +178,29 @@ class DescribedCustomerTests(_Pressed):
         return next(each["description"] for each in self.made.config.pillar_strategy[CATALOG_KEY]["audience_options"] if each["id"] == brief["audience_id"])
 
     def test_one_press_saves_the_customer_and_has_the_article_written(self):
-        for name in GROUPS:
-            with self.group(name):
-                self.made.config.pillar_strategy = {key: value for key, value in self.made.config.pillar_strategy.items() if key != CATALOG_KEY}
-                self.made.config.save(update_fields=["pillar_strategy"])
-                planners = [("People who plan streets", "approved")]
-                press = {"client_request_id": f"press-{uuid4().hex}", "customTitle": f"How to water {name}"}
-                before = PointsService.get_balance(self.user)["balance"]
-                for again in range(2):
-                    answer = self.press("People who plan streets", **press)
-                    self.assertEqual(answer.status_code, 202, answer.data)
-                    # The writer starts one run for one press, however often it hears of it.
-                    self.assertEqual(self.sent[-1]["client_request_id"], press["client_request_id"])
-                    self.assertEqual((PointsService.get_balance(self.user)["balance"], self.customers()), (before - self.price, planners))
-                self.assertEqual(self.written_for(), "People who plan streets")
-                self.assertEqual(self.press("  people who plan streets.  ").status_code, 202)
-                self.assertEqual((self.written_for(), self.customers()), ("People who plan streets", planners), "somebody we know already")
-                self.assertEqual(self.press("Schools with a garden").status_code, 202)
-                self.assertEqual(self.customers(), [*planners, ("Schools with a garden", "approved")])
-                self.assertEqual(self.written_for(), "Schools with a garden", "the one who was typed, not the first one")
+        self.made.config.pillar_strategy = {key: value for key, value in self.made.config.pillar_strategy.items() if key != CATALOG_KEY}
+        self.made.config.save(update_fields=["pillar_strategy"])
+        planners = [("People who plan streets", "approved")]
+        press = {"client_request_id": f"press-{uuid4().hex}", "customTitle": "How to water a street tree"}
+        before = PointsService.get_balance(self.user)["balance"]
+        for again in range(2):
+            answer = self.press("People who plan streets", **press)
+            self.assertEqual(answer.status_code, 202, answer.data)
+            # The writer starts one run for one press, however often it hears of it.
+            self.assertEqual(self.sent[-1]["client_request_id"], press["client_request_id"])
+            self.assertEqual((PointsService.get_balance(self.user)["balance"], self.customers()), (before - self.price, planners))
+        self.assertEqual(self.written_for(), "People who plan streets")
+        self.assertEqual(self.press("  people who plan streets.  ").status_code, 202)
+        self.assertEqual((self.written_for(), self.customers()), ("People who plan streets", planners), "somebody we know already")
+        self.assertEqual(self.press("Schools with a garden").status_code, 202)
+        self.assertEqual(self.customers(), [*planners, ("Schools with a garden", "approved")])
+        self.assertEqual(self.written_for(), "Schools with a garden", "the one who was typed, not the first one")
 
     def test_a_sentence_that_says_nothing_is_asked_for_again(self):
-        for name in GROUPS:
-            with self.group(name):
-                for sentence in ("x", "  ", "a" * 281, None, 7):
-                    refused = self.press(sentence)
-                    self.assertEqual((refused.status_code, refused.data["reason"]), (400, "invalid_audience"))
-                self.assertEqual((self.sent, self.customers()), ([], []))
+        for sentence in ("x", "  ", "a" * 281, None, 7):
+            refused = self.press(sentence)
+            self.assertEqual((refused.status_code, refused.data["reason"]), (400, "invalid_audience"))
+        self.assertEqual((self.sent, self.customers()), ([], []))
         self.assertEqual(refused.data["articleError"]["failure"]["copy"]["headline"], "Check your audience")
 
     def test_two_people_who_add_a_customer_at_the_same_moment_both_get_their_article(self):
@@ -244,13 +223,11 @@ class DescribedCustomerTests(_Pressed):
 
     def test_who_was_invited_to_an_older_startup_writes_for_the_customers_it_has(self):
         self.invited()
-        for name in GROUPS:
-            with self.group(name):
-                self.assertEqual(self.press("People who plan streets").status_code, 202)
-                number = len(self.sent)
-                refused = self.press("Schools with a garden", self.guest)
-                self.assertEqual((refused.status_code, refused.data["reason"], len(self.sent)), (403, "audience_by_owner", number))
-                self.assertEqual(self.press("People who plan streets", self.guest).status_code, 202)
+        self.assertEqual(self.press("People who plan streets").status_code, 202)
+        number = len(self.sent)
+        refused = self.press("Schools with a garden", self.guest)
+        self.assertEqual((refused.status_code, refused.data["reason"], len(self.sent)), (403, "audience_by_owner", number))
+        self.assertEqual(self.press("People who plan streets", self.guest).status_code, 202)
         self.assertEqual(self.customers(), [("People who plan streets", "approved")])
         self.assertIn("Choose one of the saved ones", refused.data["articleError"]["failure"]["copy"]["body"])
 
@@ -310,16 +287,14 @@ class SavedCustomerTests(_Pressed):
 
     def test_a_customer_without_a_next_step_gets_helpful_advice(self):
         """The page says so, and the press is the founder's word for it. It used to end in a refusal with no way on."""
-        for name in GROUPS:
-            with self.group(name):
-                customer = self.customer(allow_no_offer=False)
-                plan = self.plan(customer)
-                for number in range(1, 3):  # The second press comes from a page that was opened before the first one.
-                    self.assertEqual(self.press(plan).status_code, 202)
-                    self.assertEqual(self.sent[-1]["editorial_brief"], {**plan, "audience_version": customer["version"] + 1})
-                now = self.catalog()["audience_options"]
-                self.assertEqual([(each["status"], each["allow_no_offer"], each["version"], each["description"]) for each in now],
-                                 [("approved", True, customer["version"] + 1, "People who plan streets")])
+        customer = self.customer(allow_no_offer=False)
+        plan = self.plan(customer)
+        for number in range(1, 3):  # The second press comes from a page that was opened before the first one.
+            self.assertEqual(self.press(plan).status_code, 202)
+            self.assertEqual(self.sent[-1]["editorial_brief"], {**plan, "audience_version": customer["version"] + 1})
+        now = self.catalog()["audience_options"]
+        self.assertEqual([(each["status"], each["allow_no_offer"], each["version"], each["description"]) for each in now],
+                         [("approved", True, customer["version"] + 1, "People who plan streets")])
 
     def test_what_is_offered_elsewhere_stays_as_it_is(self):
         customer = self.customer()

@@ -2,7 +2,7 @@
 from datetime import timedelta
 from uuid import uuid4
 from unittest.mock import patch
-from django.test import TransactionTestCase, override_settings
+from django.test import TransactionTestCase
 from workflow_runs.models import ContentFactoryRun
 from .tests_founder_funnel_journey import JourneyFunnelTests, START
 from .models import OrganizationContentConfig
@@ -26,7 +26,6 @@ class FirstDraftSourceReviewTests(TransactionTestCase):
         self.assertEqual(report['timeToFirstDraft'], {'p50Seconds': None, 'p90Seconds': None,
             'sampleSize': 0, 'unknownTimingUsers': 1})
 
-    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True)
     def test_later_revision_cannot_retime_sticky_unknown_source(self):
         with patch('django.utils.timezone.now', return_value=START+timedelta(seconds=30)):
             _, org, source = self.founder(untimed=True)
@@ -38,8 +37,6 @@ class FirstDraftSourceReviewTests(TransactionTestCase):
         self.assertEqual(saved['runId'], original['runId'])
         self.assertIsNone(saved['at'])
 
-
-    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True)
     def test_same_run_source_proof_fills_unknown_time_without_mutating_clocks(self):
         from .founder_funnel import remember_first_draft
         with patch('django.utils.timezone.now', return_value=START+timedelta(seconds=30)):
@@ -57,7 +54,6 @@ class FirstDraftSourceReviewTests(TransactionTestCase):
             ContentFactoryRun.objects.create(run_id=uuid4().hex, organization=org, workflow='confirmed_topic', status='completed')
         self.assertEqual(self.report()['timeToFirstDraft']['p50Seconds'], 60)
 
-    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True)
     def test_unknown_source_remains_uncertain_after_its_normal_deletion(self):
         from .founder_funnel import has_first_draft
         with patch('django.utils.timezone.now', return_value=START+timedelta(seconds=30)):
@@ -68,7 +64,6 @@ class FirstDraftSourceReviewTests(TransactionTestCase):
         self.assertEqual(self.report()['timeToFirstDraft']['unknownTimingUsers'], 1)
         self.assertEqual(self.report()['timeToFirstDraft']['sampleSize'], 0)
 
-    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True)
     def test_resolving_one_source_keeps_another_possibly_earlier_unknown(self):
         from .founder_funnel import remember_first_draft
         with patch('django.utils.timezone.now', return_value=START+timedelta(seconds=30)):

@@ -4,7 +4,6 @@ Run with scripts/test_without_database.py, not manage.py test. Django model
 metadata is initialized while database and network operations remain forbidden.
 These in-memory seams do not prove SQL locking or JWT validation.
 """
-import ast
 from contextlib import contextmanager
 from copy import deepcopy
 import importlib.util
@@ -23,10 +22,7 @@ if not settings.configured:
                        DATABASES={"default": {"ENGINE": "django.db.backends.dummy"}},
                        REST_FRAMEWORK={"UNAUTHENTICATED_USER": None, "DEFAULT_AUTHENTICATION_CLASSES": []})
 
-from rest_framework import status
-from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory, force_authenticate
-from .editorial_catalog import EDIT_FIELDS
 from .tests_editorial_catalog_unit import approved_catalog, draft_catalog, edit_payload, approval_payload
 
 
@@ -235,17 +231,18 @@ class EditorialCatalogAPIUnitTests(unittest.TestCase):
         self.assertEqual(self.request("post", payload, approving=True).status_code, 409)
         self.config_model.objects.update_or_create.assert_not_called()
 
-    def test_service_can_edit_drafts_but_not_approve_or_create_unknown_organisations(self):
+    def test_what_we_save_ourselves_is_a_draft_and_never_an_approval(self):
+        """The first customer we write down for a new startup is saved without a founder's press."""
         edit = edit_payload(self.state)
         edit["cta_options"][0].update(version=2, body="Changed promise")
-        response = self.views.service_catalog_update("example.com", {"domain": "example.com", **edit})
+        response = self.views.mutate_catalog_response({"pk": "org-1"}, edit)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["cta_options"][0]["status"], "draft")
         self.config_model.objects.update_or_create.reset_mock()
-        self.assertEqual(self.views.service_catalog_update("unknown.example", {"domain": "unknown.example", **edit_payload(self.state)}).status_code, 404)
+        self.assertEqual(self.views.mutate_catalog_response({"pk": "org-2"}, edit_payload(self.state)).status_code, 404)
         bad = edit_payload(self.state)
         bad["cta_options"][0].update(status="approved", version=3, approved_by="service", approved_at="2026-09-10")
-        self.assertEqual(self.views.service_catalog_update("example.com", bad).status_code, 400)
+        self.assertEqual(self.views.mutate_catalog_response({"pk": "org-1"}, bad).status_code, 400)
         self.config_model.objects.update_or_create.assert_not_called()
         self.org_model.objects.get_or_create.assert_not_called()
         self.profile_model.objects.select_for_update.assert_not_called()
@@ -287,8 +284,7 @@ class EditorialCatalogAPIUnitTests(unittest.TestCase):
         self.org.pk = self.company.organization_id = 1
         edit = edit_payload(self.state)
         edit["activate_entries"] = [{"kind": "audience", "id": "BUILDER", "version": 1}]
-        with patch("content_factory.p2_foundation.p2_applies", return_value=True):
-            saved = self.request("put", edit, company=self.company.pk, key="save-audience")
+        saved = self.request("put", edit, company=self.company.pk, key="save-audience")
         self.assertEqual(saved.status_code, 200, saved.data)
         refreshed = self.request("get", company=self.company.pk)
         audience = refreshed.data["audience_options"][0]
@@ -368,26 +364,6 @@ class EditorialCatalogAPIUnitTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn(("lock_company", {"pk": "company-1", "profile_id": "profile-1"}), self.calls)
         self.assertEqual(response.data["cta_options"][0]["approved_by"], "user:owner-1")
-
-    def test_service_put_routes_catalog_before_any_general_metadata_write(self):
-        # Execute the actual PUT function without importing its unrelated model,
-        # billing and network dependencies. This is not a substitute for an
-        # approved full Django integration test of permissions or transactions.
-        source = Path(__file__).with_name("service_views.py").read_text()
-        tree = ast.parse(source)
-        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "ContentFactoryOrgConfigView")
-        method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "put")
-        namespace = {"sanitize_json_for_postgres": lambda value: value, "EDIT_FIELDS": EDIT_FIELDS,
-                     "guarded_service_write": lambda *args, **kwargs: lambda method: method,
-                     "service_catalog_update": self.views.service_catalog_update, "Response": Response,
-                     "status": status, "Organization": self.org_model}
-        exec(compile(ast.Module(body=[method], type_ignores=[]), "service_views.py", "exec"), namespace)
-        owner = SimpleNamespace(_normalize_domain=lambda value: value)
-        for extra in ({"name": "Must not be saved"}, {"pillar_strategy": {"editorial_catalog": {}}}, {}):
-            payload = {"domain": "example.com", "audience_options": [], **extra}
-            self.assertEqual(namespace["put"](owner, SimpleNamespace(data=payload)).status_code, 400)
-        self.config_model.objects.update_or_create.assert_not_called()
-        self.org_model.objects.get_or_create.assert_not_called()
 
     def test_exact_noop_does_not_write_and_approval_route_cannot_edit(self):
         self.state = approved_catalog()
@@ -538,9 +514,8 @@ class EditorialCatalogAPIUnitTests(unittest.TestCase):
                 self.assertEqual(self.state, original)
         self.config_model.objects.update_or_create.assert_not_called()
 
-    def test_service_and_unowned_calls_cannot_activate_saved_entries(self):
+    def test_unowned_calls_cannot_activate_saved_entries(self):
         edit = {**edit_payload(self.state), 'activate_entries': [{'kind': 'audience', 'id': 'BUILDER', 'version': 1}]}
-        self.assertEqual(self.views.service_catalog_update('example.com', {'domain': 'example.com', **edit}).status_code, 400)
         self.assertEqual(self.views.mutate_catalog_response({'pk': 'org-1'}, edit).status_code, 400)
         self.before_transaction = lambda: setattr(self.profile, 'role', 'mentor')
         self.assertEqual(self.request('put', edit).status_code, 403)

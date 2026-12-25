@@ -83,7 +83,7 @@ class ArticlePersistenceLogicTests(unittest.TestCase):
             'workflow_runs.models':{'ContentFactoryRun':SimpleNamespace(objects=Query(self.runs))},
             'content_factory.models':{'WrittenArticle':Article,'OrganizationContentConfig':SimpleNamespace(objects=Query([SimpleNamespace(organization=self.org,**self.config.__dict__)]))},
             'content_factory.article_publish_status':{'advance_publish_status':lambda a,s,**kw:setattr(a,'publish_status',s)},
-            'content_factory.website_removal_manifest':{
+            'content_factory.article_placements':{
                 'inactive_placements':lambda organization:self.inactive_placements if organization is self.org else {},
             },
         }.items():

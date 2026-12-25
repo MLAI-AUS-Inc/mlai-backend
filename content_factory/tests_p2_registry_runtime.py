@@ -22,10 +22,6 @@ from .lazy_views import NOT_FOUND, lazy_view
 from .self_heal_testing import ALL_FLAGS_ON, fake_provider, missing_provider
 
 LAZY_ROUTES = (
-    ("/api/content-factory/runs/run-1/repin", ("content_factory.source_repin_views", "SourceRepinView")),
-    ("/api/content-factory/runs/run-1/repin/", ("content_factory.source_repin_views", "SourceRepinView")),
-    ("/api/v1/my-startup/runs/run-1/publish-reviewed/",
-     ("content_factory.publish_reviewed_draft_views", "PublishReviewedDraftView")),
     ("/api/v1/my-startup/team/", ("founder_tools.startup_team_views", "TeamView")),
     ("/api/v1/my-startup/team/requests/", ("founder_tools.startup_team_views", "JoinRequestView")),
     ("/api/v1/my-startup/team/requests/3f8e2d7a-1b2c-4d5e-8f90-123456789abc/decision/",
@@ -37,8 +33,6 @@ LAZY_ROUTES = (
     ("/api/v1/community-chat/admin/startups/", ("community_chat.staff_console_views", "StartupListView")),
     ("/api/v1/community-chat/admin/startups/12/", ("community_chat.staff_console_views", "StartupDetailView")),
     ("/api/v1/community-chat/admin/startups/12/actions/", ("community_chat.staff_console_views", "StartupActionView")),
-    ("/api/v1/community-chat/admin/startups/12/runs/run-1/safety/",
-     ("community_chat.staff_console_views", "StartupSafetyStateView")),
     ("/api/v1/community-chat/admin/alerts/", ("community_chat.staff_console_views", "AlertListView")),
     ("/api/v1/community-chat/admin/alerts/abc-1/ack/", ("community_chat.staff_console_views", "AlertAckView")),
 )
@@ -49,9 +43,8 @@ class SweepRunnerTests(SimpleTestCase):
 
     def test_the_sweep_table(self):
         self.assertEqual([name for name, _, _ in self_heal_sweeps.SWEEPS], [
-            "failure_policy", "no_delivery_refunds", "merge_worker", "deployment_watch",
-            "staff_fixing", "article_roo", "capability_record", "readiness_weekly_look", "readiness_nightly_compare", "founder_transitions", "website_lead_reminders", "team_requests", "staff_alert_rules", "background_job_digest",
-            "founder_health_report"])
+            "failure_policy", "founder_transitions", "website_lead_reminders", "team_requests",
+            "staff_alert_rules", "background_job_digest", "founder_health_report"])
 
     def test_missing_raising_and_flag_off_runners_are_isolated_in_order(self):
         calls = []
@@ -116,7 +109,7 @@ class SweepRunnerTests(SimpleTestCase):
 
 
 class SchedulerWiringTests(TestCase):
-    """IF-P2-08: one call per tick, after the outbox step, whatever the P1 V2 switch says."""
+    """IF-P2-08: one call per tick, after the outbox step, whatever the switches say."""
 
     def _runner_names(self):
         captured = []
@@ -132,9 +125,8 @@ class SchedulerWiringTests(TestCase):
         return captured[0]
 
     def test_called_once_after_the_outbox(self):
-        for flags in ({"MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED": False}, {"MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED": True},
-                      ALL_FLAGS_ON):
-            with self.subTest(v2=flags.get("MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED")), override_settings(**flags):
+        for flags in ({}, ALL_FLAGS_ON):
+            with self.subTest(flags=len(flags)), override_settings(**flags):
                 names = self._runner_names()
                 self.assertEqual(names.count("self_heal_sweeps"), 1)
                 self.assertEqual(names.index("self_heal_sweeps"), names.index("article_dispatch_outbox") + 1)
@@ -162,14 +154,6 @@ class LazyRouteTests(TestCase):
         for path, target in LAZY_ROUTES:
             with self.subTest(path=path):
                 self.assertEqual(getattr(resolve(path).func, "lazy_target", None), target)
-
-    def test_repin_is_not_caught_by_the_run_control_route(self):
-        for suffix in ("", "/"):
-            match = resolve(f"/api/content-factory/runs/abc123/repin{suffix}")
-            self.assertEqual(match.func.lazy_target, ("content_factory.source_repin_views", "SourceRepinView"))
-            self.assertEqual(match.kwargs, {"run_id": "abc123"})
-        other = resolve("/api/content-factory/runs/abc123/cancel/")
-        self.assertIsNone(getattr(other.func, "lazy_target", None))
 
     def test_missing_views_answer_the_not_found_body(self):
         for path, (module, _) in LAZY_ROUTES:

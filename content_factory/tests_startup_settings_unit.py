@@ -1,5 +1,4 @@
-"""Settings, repository, and logo effects with explicit fake I/O boundaries."""
-from contextlib import contextmanager
+"""Settings and logo effects with explicit fake I/O boundaries."""
 from io import BytesIO
 from types import SimpleNamespace as Obj
 from unittest.mock import Mock, patch
@@ -9,178 +8,7 @@ from django.test import SimpleTestCase
 from PIL import Image
 from rest_framework.exceptions import ValidationError
 
-from content_factory import github_repository_views as repositories
 from content_factory import vibe_marketing_views as views
-
-
-class RepositorySelectionTests(SimpleTestCase):
-    def setUp(self):
-        self.config = Obj()
-        self.config.pk = 1
-        self.config.organization_id = 2
-        self.config.website_connection_id = None
-        self.config.website_connection = None
-        self.config.github_installation_id = ''
-        self.config.github_repo = "old/site"
-        self.config.article_system = {"scan": {"ready": True}}
-        self.config.daily_discovery_enabled = True
-        self.config.save = Mock()
-        self.config._meta = Mock()
-        self.config._meta.get_field.return_value.get_default.return_value = None
-        self.context = Obj(organization=Obj(pk=2, domain="site.example"))
-        model = self.enterContext(patch.object(repositories, "OrganizationContentConfig"))
-        model.objects.select_related.return_value.filter.return_value.first.return_value = self.config
-        model.objects.select_for_update.return_value.get.return_value = self.config
-        patcher = patch.object(repositories.Organization.objects, "select_for_update")
-        self.organization_lock = patcher.start()
-        self.addCleanup(patcher.stop)
-        self.organization_lock.return_value.filter.return_value.first.return_value = self.context.organization
-        for name in ("prepare_website_binding", "bind_verified_website", "transition_connection", "contract_for"):
-            patcher = patch.object(repositories, name)
-            setattr(self, name, patcher.start())
-            self.addCleanup(patcher.stop)
-        for name, value in (("_resolve_context_or_response", (self.context, None)),
-                            ("_get_config", self.config), ("_github_repo_company_conflict_response", None),
-                            ("_verify_github_repository_access", {"verified": True})):
-            patcher = patch.object(views, name, return_value=value)
-            setattr(self, name, patcher.start())
-            self.addCleanup(patcher.stop)
-        patcher = patch.object(repositories, "reset_article_setup_config")
-        self.reset = patcher.start()
-        self.addCleanup(patcher.stop)
-        patcher = patch.object(repositories.ResearchAutomation.objects, "filter")
-        self.automation = patcher.start()
-        self.addCleanup(patcher.stop)
-        self.atomic_blocks = []
-        self.enterContext(patch.object(repositories.transaction, "get_connection",
-            return_value=Obj(atomic_blocks=self.atomic_blocks)))
-        self.enterContext(patch.object(repositories.transaction, "atomic", self.atomic))
-
-    @contextmanager
-    def atomic(self):
-        self.atomic_blocks.append(object())
-        try:
-            yield
-        finally:
-            self.atomic_blocks.pop()
-
-    def call(self, repo, *, company=True):
-        request = Obj(user=Obj(id=7), data={"githubRepo": repo, **({"companyId": "company"} if company else {})}, query_params={})
-        return repositories.VibeMarketingGitHubRepositoryView().put(request)
-
-    def test_new_selection_binds_through_founder_installations_and_invalidates_readiness(self):
-        response = self.call("new/site")
-        self.assertEqual(response.status_code, 200)
-        # The connection-scoped probe cannot mint before a connection exists, so
-        # bind_website's installation check is the only access proof.
-        self._verify_github_repository_access.assert_not_called()
-        self.assertEqual(self.config.github_repo, "new/site")
-        self.assertNotIn("scan", self.config.article_system)
-        self.assertFalse(self.config.daily_discovery_enabled)
-        self.reset.assert_called_once_with(self.config, github_repo="new/site")
-        self.prepare_website_binding.assert_called_once_with(self.config,
-            user=self.bind_verified_website.call_args.kwargs["user"], repo="new/site")
-        self.bind_verified_website.assert_called_once_with(self.config, self.prepare_website_binding.return_value,
-            user=self.prepare_website_binding.call_args.kwargs["user"],
-            expected={"githubRepo": "new/site", "companyId": "company"})
-        self.assertTrue(response.data["requiresVerification"])
-        self.automation.return_value.update.assert_called_once_with(status=repositories.ResearchAutomationStatus.PAUSED)
-
-    def test_changed_repo_on_connected_website_binds_without_old_connection_probe(self):
-        self.config.website_connection_id = 42
-        self.assertEqual(self.call("new/site").status_code, 200)
-        self._verify_github_repository_access.assert_not_called()
-        self.bind_verified_website.assert_called_once()
-
-    def test_inaccessible_or_malformed_repo_never_changes_selection(self):
-        self.prepare_website_binding.side_effect = repositories.WebsiteAuthorityError(
-            "github_authorization_required", "Authorize the GitHub App for this repository first.")
-        with self.assertLogs(repositories.logger, level="WARNING") as logs:
-            response = self.call("new/site")
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.data["code"], "github_authorization_required")
-        self.assertEqual(response.data["detail"], "Authorize the GitHub App for this repository first.")
-        self.organization_lock.assert_not_called()
-        self.assertIn("repo=new/site stage=bind code=github_authorization_required", logs.output[0])
-        self.assertEqual(self.call("https://github.com/new/site").status_code, 400)
-        self.assertEqual(self.call("new/site", company=False).status_code, 400)
-        self.assertEqual(self.config.github_repo, "old/site")
-        self.config.save.assert_not_called()
-        self.reset.assert_not_called()
-
-    def test_unlink_does_not_require_oauth_and_invalidates_old_ready_state(self):
-        response = self.call("")
-        self.assertEqual(response.data["githubRepo"], "")
-        self._verify_github_repository_access.assert_not_called()
-        self.reset.assert_called_once()
-        self.assertFalse(response.data["requiresVerification"])
-
-    def test_reselect_same_repo_keeps_existing_setup(self):
-        self.config.website_connection_id = 42
-        response = self.call("old/site")
-        self.assertFalse(response.data["repositoryChanged"])
-        self.reset.assert_not_called()
-        self.config.save.assert_not_called()
-
-    def test_legacy_repository_without_connection_binds_before_reverification(self):
-        # A GitHub callback can save the repo without a connection; saving it again must bind.
-        response = self.call("old/site")
-        self._verify_github_repository_access.assert_not_called()
-        self.bind_verified_website.assert_called_once()
-        self.organization_lock.return_value.filter.assert_called_once_with(pk=2)
-        self.assertTrue(response.data["requiresVerification"])
-
-    def test_unlink_revokes_existing_connection_generation(self):
-        self.config.website_connection_id = 42
-        self.config.website_connection = Obj(pk=42)
-        self.call("")
-        self.contract_for.assert_called_once_with(self.config.website_connection)
-        self.transition_connection.assert_called_once_with(self.config, action="disconnect",
-            expected=self.contract_for.return_value)
-        self.bind_verified_website.assert_not_called()
-
-    def test_stale_connection_rejection_rolls_back_without_resetting_setup(self):
-        self.bind_verified_website.side_effect = repositories.WebsiteAuthorityError("website_connection_changed", "Refresh and retry.")
-        with self.assertLogs(repositories.logger, level="WARNING"):
-            response = self.call("new/site")
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.data["code"], "website_connection_changed")
-        self.reset.assert_not_called()
-        self.config.save.assert_not_called()
-
-
-    def test_provider_checks_precede_the_write_transaction(self):
-        from content_factory.website_connections import require_unlocked_remote_call
-
-        def verify_new(*args, **kwargs):
-            require_unlocked_remote_call()
-            return Obj()
-
-        def persist(*args, **kwargs):
-            self.assertTrue(self.atomic_blocks)
-
-        self.prepare_website_binding.side_effect = verify_new
-        self.bind_verified_website.side_effect = persist
-        self.assertEqual(self.call("new/site").status_code, 200)
-        self.config.website_connection_id = 42
-        self.assertEqual(self.call("new/site").status_code, 200, "the same one, chosen again")
-        self.assertEqual(self.bind_verified_website.call_count, 2)
-
-    def test_concurrent_disconnect_refuses_to_use_old_verification(self):
-        self.config.website_connection_id = 42
-        self.config.website_connection = Obj(pk=42, state="connected", generation=1)
-
-        def verify(*args, **kwargs):
-            self.config.website_connection.state = "disconnected"
-            self.config.website_connection.generation += 1
-
-        self.prepare_website_binding.side_effect = verify
-        with self.assertLogs(repositories.logger, level="WARNING"):
-            response = self.call("old/site")
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.data["code"], "website_connection_changed")
-        self.reset.assert_not_called()
-        self.config.save.assert_not_called()
 
 
 class LogoAndBootstrapTests(SimpleTestCase):
@@ -233,11 +61,10 @@ class LogoAndBootstrapTests(SimpleTestCase):
                 self.assertIn("Please try again", response.data["detail"])
         self.assertEqual(self.company.avatar_url, "old")
 
-    def test_a_startup_without_a_website_gets_the_same_answer_and_nothing_is_verified(self):
+    def test_a_startup_without_a_website_gets_the_same_answer(self):
         request, context = Obj(query_params={"companyId": "selected"}), Obj()
         with patch.object(views, "_resolve_profile_company_or_response", return_value=(Obj(), Obj(domain=""), None)) as resolve, \
              patch.object(views, "_resolve_context_or_response", return_value=(context, None)) as founder, \
-             patch.object(views, "_refresh_website_verification_for_page") as verify, \
              patch.object(views, "_serialize_bootstrap", return_value={"selected": True}) as serialize, \
              patch.object(views, "_timed_vibe_response", side_effect=lambda payload, **kw: payload):
             result = views.VibeMarketingBootstrapView().get(request)
@@ -245,7 +72,6 @@ class LogoAndBootstrapTests(SimpleTestCase):
         resolve.assert_called_once()
         founder.assert_called_once_with(request, require_domain=False)
         serialize.assert_called_once_with(context, request=request, view="summary")
-        verify.assert_not_called()
 
     def test_invalid_timezone_fails_before_company_or_settings_mutation(self):
         with patch.object(views, "_resolve_profile_company_or_response") as resolve, self.assertRaises(ValidationError):

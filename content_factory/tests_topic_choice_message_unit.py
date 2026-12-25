@@ -86,17 +86,3 @@ class RenderTests(SimpleTestCase):
         self.assertIn("Pick 2: https://pick.example.test/1", text)
         markdown = message.render_text(self.cards, intro="Pick one", markdown=True)
         self.assertIn("[Write this one](https://pick.example.test/0)", markdown)
-
-
-class ScreenshotTests(SimpleTestCase):
-    def test_first_https_preview_screenshot_wins_from_any_result_surface(self):
-        result = {"result": {"preview_screenshot_urls": ["javascript:x", "https://shots.example.test/a.png"]}}
-        self.assertEqual(message.article_screenshot_url(result), "https://shots.example.test/a.png")
-        self.assertEqual(message.article_screenshot_url({}), "")
-        self.assertEqual(message.article_screenshot_url(None), "")
-
-    def test_screenshot_html_links_to_the_draft(self):
-        body = message.screenshot_email_html("https://shots.example.test/a.png", title="My <post>", link="https://chat/x")
-        self.assertIn('href="https://chat/x"', body)
-        self.assertIn("Screenshot of My &lt;post&gt;", body)
-        self.assertEqual(message.screenshot_email_html("http://insecure/a.png", title="x"), "")

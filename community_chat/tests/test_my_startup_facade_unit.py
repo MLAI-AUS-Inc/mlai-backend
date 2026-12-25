@@ -9,8 +9,6 @@ from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from community_chat import my_startup_views as views
-from content_factory.website_contract import WebsiteAuthorityError
-from workflow_runs.models import ContentFactoryRun
 from founder_tools.my_startup.api import MyStartupAuthentication
 from community_chat.throttles import StartupScopedThrottle
 
@@ -50,19 +48,6 @@ class MyStartupFacadeTests(SimpleTestCase):
         self.company_scope.assert_called_with(self.user)
         self.get_object_or_404.assert_called_with(self.company_scope.return_value, pk=COMPANY)
         self.assertEqual(views.BootstrapView.authentication_classes, (MyStartupAuthentication,))
-
-    def test_usage_detail_inherits_chat_auth_company_scope_and_literal_route(self):
-        with patch.object(views.websites.WebsiteCostUsageView, "get", return_value=Response({"usage": {}})) as read:
-            response = self.call(views.WebsiteCostUsageView)
-            self.assertEqual(response.status_code, 200)
-            self.assertEqual(response["Cache-Control"], "private, no-store")
-            self.company_scope.assert_called_with(self.user)
-            self.get_object_or_404.assert_called_with(self.company_scope.return_value, pk=COMPANY)
-            self.assertEqual(self.call(views.WebsiteCostUsageView, authenticated=False).status_code, 401)
-            self.assertEqual(read.call_count, 1)
-        for suffix in ("", "/"):
-            match = resolve("/api/v1/my-startup/vibe-marketing/website-connection/usage" + suffix)
-            self.assertEqual(match.func.view_class, views.WebsiteCostUsageView)
 
     def test_missing_auth_or_company_and_conflicting_body_scope_fail_closed(self):
         with patch.object(views.marketing.VibeMarketingSettingsView, "put") as save:
@@ -122,71 +107,44 @@ class MyStartupFacadeTests(SimpleTestCase):
 
     def test_profile_and_preferences_cannot_bypass_repository_selection(self):
         with patch.object(views.founder.FounderToolsCompanyView, "post") as save:
-            self.assertEqual(self.call(views.CompaniesView, method="post", data={"name": "Acme", "githubRepo": "x/y"}).status_code, 400)
+            for field in ({"githubRepo": "x/y"}, {"articleDeliveryMode": "publish_code"}, {"dailyDiscoveryEnabled": True}):
+                self.assertEqual(self.call(views.CompaniesView, method="post", data={"name": "Acme", **field}).status_code, 400)
             save.assert_not_called()
         with patch.object(views.marketing.VibeMarketingSettingsView, "put") as save:
             self.assertEqual(self.call(views.SettingsView, method="put", data={"githubRepo": "x/y"}).status_code, 400)
             save.assert_not_called()
 
-    def test_cancel_only_delegates_cancellation_and_keeps_shared_scope_checks(self):
-        with patch.object(views.marketing.VibeMarketingRunControlView, "post", return_value=Response({"status": "cancelling"})) as control:
-            response = self.call(views.CancelRunView, method="post", run_id="run-1")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(control.call_args.kwargs, {"run_id": "run-1", "action": "cancel"})
-
-    def test_cancel_failed_setup_after_source_change_retains_run_ownership(self):
+    def test_a_run_is_stopped_only_for_the_startup_it_belongs_to(self):
         context = Obj(organization=self.company.organization, company=self.company)
-        run = Obj(pk=9, run_id="failed-setup", workflow="article_system_setup")
-        for owned, published, expected in ((True, False, 202), (False, False, 404), (True, True, 409)):
-            with self.subTest(owned=owned, published=published), \
-                    patch.object(views.websites, "_context", return_value=(context, None, None)), \
-                    patch.object(views.websites, "authority_guard", side_effect=WebsiteAuthorityError(
-                        "website_source_changed", "The repository changed since this verification.")) as source_guard, \
-                    patch.object(ContentFactoryRun.objects, "filter") as runs, \
-                    patch.object(ContentFactoryRun.objects, "prefetch_related") as refreshed, \
+        run = Obj(pk=9, run_id="run-1", workflow="article_generation")
+        for owned, expected in ((True, 202), (False, 404)):
+            with self.subTest(owned=owned), \
                     patch.object(views.marketing, "_resolve_context_or_response", return_value=(context, None)), \
                     patch.object(views.marketing, "get_object_or_404", return_value=run), \
                     patch.object(views.marketing, "_run_belongs_to_context", return_value=owned), \
-                    patch.object(views.marketing, "founder_actor_id_for_user", return_value="founder"), \
-                    patch.object(views.marketing, "_run_has_external_publish_evidence", return_value=published), \
-                    patch.object(views.marketing, "_call_content_factory_run_action", return_value={"status": "cancelled"}) as dispatch, \
-                    patch.object(views.marketing, "_cancel_local_article_system_setup_run", return_value=run) as cancel, \
-                    patch.object(views.marketing, "_serialize_run", return_value={"status": "cancelled"}):
-                runs.return_value.first.return_value = run
-                refreshed.return_value.get.return_value = run
-                response = self.call(views.CancelRunView, method="post", run_id=run.run_id)
-                self.assertEqual(response.status_code, expected)
-                source_guard.assert_not_called()
-                if expected == 202:
-                    self.assertEqual(dispatch.call_args.kwargs["action"], "cancel")
-                    cancel.assert_called_once()
+                    patch.object(views.marketing, "cancel_run", return_value=Response({"status": "cancelled"}, status=202)) as cancel:
+                self.assertEqual(self.call(views.CancelRunView, method="post", run_id=run.run_id).status_code, expected)
+                if owned:
+                    cancel.assert_called_once_with(user=self.user, context=context, run=run, data={})
                 else:
-                    dispatch.assert_not_called()
                     cancel.assert_not_called()
 
-    def test_github_reuses_account_and_replaces_raw_oauth_with_chat_handoff(self):
-        with patch.object(views.marketing.VibeMarketingGitHubConnectView, "post", return_value=Response({"status": "auth_required", "auth_url": "raw-oauth"})), \
-             patch("community_chat.startups.connections.ConnectView.post", return_value=Response({"authorizationUrl": "signed-handoff"})):
-            response = self.call(views.GitHubConnectView, method="post")
-        self.assertEqual(response.data["auth_url"], "signed-handoff")
-        self.assertEqual(response.data["authorizationUrl"], "signed-handoff")
-
-    def test_existing_installation_uses_signed_connect_ticket_without_binding(self):
+    def test_the_way_to_github_is_a_signed_ticket_for_this_founder_and_startup(self):
         from urllib.parse import parse_qs, urlsplit
         from django.core import signing
         from community_chat.startups import connections
-        with patch.object(views.marketing.VibeMarketingGitHubConnectView, "post") as legacy, \
-             patch.object(connections, "_new_journey_github_refusal", return_value=None):
-            response = self.call(views.GitHubConnectView, method="post", data={"existing_installation": True})
-            self.assertEqual(response.status_code, 200)
-            ticket = parse_qs(urlsplit(response.data["auth_url"]).query)["ticket"][0]
-            data = signing.loads(ticket, salt=connections.SALT)
-            self.assertEqual((data["uid"], data["company"], data["session"]), (7, COMPANY, "chat-session"))
-            self.assertIs(data["existing_installation"], True)
-            rejected = self.call(views.GitHubConnectView, method="post",
-                                 data={"githubRepo": "other/unrelated", "existing_installation": True})
-            self.assertEqual(rejected.status_code, 400)
-            legacy.assert_not_called()
+        from website_adapter import founder_views as website
+        with patch.object(website.trips, "begins") as begins:
+            for asked, existing in (({}, False), ({"existing_installation": True, "githubRepo": "other/unrelated"}, True)):
+                response = self.call(website.GitHubView, method="post", data=asked)
+                self.assertEqual(response.status_code, 200)
+                ticket = parse_qs(urlsplit(response.data["authorizationUrl"]).query)["ticket"][0]
+                data = signing.loads(ticket, salt=connections.SALT)
+                self.assertEqual((data["uid"], data["company"], data["session"], data["provider"]),
+                                 (7, COMPANY, "chat-session", "github"))
+                self.assertIs(data.get("existing_installation", False), existing)
+                self.assertNotIn("unrelated", str(data))  # Which repository it is comes from GitHub, never from the app.
+                begins.assert_called_with(self.company.organization)
 
     def test_existing_installation_uses_the_same_chat_state_and_default_callback(self):
         from urllib.parse import parse_qs, urlsplit
@@ -200,11 +158,8 @@ class MyStartupFacadeTests(SimpleTestCase):
              patch.object(connections.CommunityChatAccountSession.objects, "select_related") as sessions, \
              patch.object(connections, "_valid_session", return_value=True), \
              patch.object(connections, "companies_for_user") as companies, \
-             patch.object(connections, "_new_journey_organization", return_value=None), \
-             patch.object(connections, "_on_new_website_path", return_value=False), \
              patch("founder_tools.services.ensure_company_organization", return_value=self.company.organization), \
              patch("founder_tools.services.founder_actor_id_for_user", return_value="user:7"), \
-             patch("integrations.services.github_callback_reasons.chat_return_open", return_value=True), \
              patch.object(github, "build_github_oauth_state", return_value=Obj(raw="signed+/=state")) as state:
             sessions.return_value.filter.return_value.first.return_value = Obj(pk="chat-session", user=self.user)
             companies.return_value.get.return_value = self.company
@@ -221,10 +176,12 @@ class MyStartupFacadeTests(SimpleTestCase):
                 context = state.call_args.kwargs["chat_context"]
                 self.assertEqual(context["chat_company_id"], COMPANY)
                 self.assertEqual(context.get("existing_installation") is True, existing)
+                self.assertEqual(state.call_args.kwargs["return_url"],
+                                 f"https://chat.example.test/my-startup/website?company_id={COMPANY}")
                 self.assertEqual(response["Referrer-Policy"], "no-referrer")
 
     def test_narrow_url_allowlist_excludes_admin_worker_and_arbitrary_actions(self):
-        for suffix in ("vibe-marketing/company/avatar/", "vibe-marketing/github/repository/",
+        for suffix in ("vibe-marketing/company/avatar/", "website/repositories",
                        "founder-tools/profile/", "vibe-marketing/runs/run-1/cancel/"):
             match = resolve("/api/v1/my-startup/" + suffix)
             self.assertTrue(issubclass(match.func.view_class, views.MyStartupAccess))
@@ -235,11 +192,9 @@ class MyStartupFacadeTests(SimpleTestCase):
     def test_article_preferences_and_sources_routes_resolve_to_scoped_facades(self):
         routes = {
             "vibe-marketing/notifications/channels": views.NotificationChannelsView,
-            "vibe-marketing/notifications/channels/delivery": views.NotificationDeliveryView,
             f"vibe-marketing/notifications/channels/{OTHER}": views.NotificationChannelView,
             f"vibe-marketing/notifications/channels/{OTHER}/verify": views.VerifyNotificationChannelView,
             f"vibe-marketing/notifications/channels/{OTHER}/resend": views.ResendNotificationChannelView,
-            "vibe-marketing/notifications/automation": views.AutomationStatusView,
             "vibe-marketing/learned-rules": views.LearnedRulesView,
             "vibe-marketing/learned-rules/42": views.LearnedRuleView,
             "integrations/sources/status": views.SourcesStatusView,
@@ -251,99 +206,6 @@ class MyStartupFacadeTests(SimpleTestCase):
                     self.assertIs(actual, expected)
                     self.assertEqual(actual.authentication_classes, (MyStartupAuthentication,))
                     self.assertTrue(actual.requires_company)
-
-    def test_website_lifecycle_routes_resolve_to_chat_company_facades(self):
-        routes = {"vibe-marketing/website-connection": views.WebsiteConnectionView}
-        routes.update({f"vibe-marketing/website-connection/{action}": views.WebsiteConnectionActionView
-                       for action in ("pause", "disconnect", "reconnect", "reset", "cleanup")})
-        for route, expected in routes.items():
-            for slash in ("", "/"):
-                with self.subTest(route=route, slash=slash):
-                    actual = resolve("/api/v1/my-startup/" + route + slash).func.view_class
-                    self.assertIs(actual, expected)
-                    self.assertEqual(actual.authentication_classes, (MyStartupAuthentication,))
-                    self.assertIn(StartupScopedThrottle, [type(item) for item in actual().get_throttles()])
-                    self.assertTrue(actual.requires_company)
-        self.assertIs(resolve("/api/v1/vibe-marketing/website-connection/reset").func.view_class,
-                      views.websites.WebsiteConnectionActionView)
-
-    def test_website_actions_require_auth_and_unambiguous_owned_company_before_transition(self):
-        with patch.object(views.websites, "transition_connection") as transition:
-            self.assertEqual(self.call(views.WebsiteConnectionActionView, method="post", action="reset", authenticated=False).status_code, 401)
-            self.assertEqual(self.call(views.WebsiteConnectionActionView, method="post", action="reset", data={"companyId": OTHER}).status_code, 400)
-            request = self.factory.post("/", {}, format="json")
-            force_authenticate(request, self.user)
-            self.assertEqual(views.WebsiteConnectionActionView.as_view()(request, action="reset").status_code, 400)
-            self.get_object_or_404.side_effect = Http404
-            self.assertEqual(self.call(views.WebsiteConnectionActionView, method="post", action="reset").status_code, 404)
-            self.get_object_or_404.side_effect = None
-            self.user_may_use_organization.return_value = False
-            self.assertEqual(self.call(views.WebsiteConnectionActionView, method="post", action="disconnect").status_code, 404)
-        transition.assert_not_called()
-
-    def test_website_reset_dispatches_exact_reviewed_tuple_and_idempotency_key(self):
-        binding = {"website_connection_id": OTHER, "connection_generation": 1, "repository_id": 123}
-        operation = Obj(pk="reset-receipt", state="pending", receipt={"repository_modified": False,
-                        "retained": ["company_details", "editorial_policy", "history"]})
-        config = Obj(refresh_from_db=MagicMock())
-        request = self.factory.post(f"/?company_id={COMPANY}", binding, format="json",
-                                    HTTP_IDEMPOTENCY_KEY="reviewed-reset")
-        force_authenticate(request, self.user)
-        with patch.object(views.websites, "_context", return_value=(Obj(company=self.company), config, None)), \
-             patch.object(views.websites, "transition_connection", return_value=operation) as transition, \
-             patch("content_factory.website_journey.journey_for_context", return_value={"version": 2}), \
-             patch("content_factory.website_operations.operation_summary", return_value={"receipt": operation.receipt}), \
-             patch.object(views.websites, "summary_for", return_value={"connectionGeneration": 2}) as summary:
-            match = resolve("/api/v1/my-startup/vibe-marketing/website-connection/reset")
-            response = match.func(request, **match.kwargs)
-        self.assertEqual(response.status_code, 200)
-        transition.assert_called_once_with(config, action="reset", expected=binding, idempotency_key="reviewed-reset")
-        config.refresh_from_db.assert_called_once_with()
-        summary.assert_called_once_with(config, company_id=COMPANY)
-        self.assertEqual(response.data["websiteConnection"]["connectionGeneration"], 2)
-        self.assertEqual(response.data["operation"]["receipt"], operation.receipt)
-        self.assertEqual(response["Cache-Control"], "private, no-store")
-
-    def test_website_reset_preserves_stale_tuple_conflict_without_remote_calls(self):
-        binding = {"website_connection_id": OTHER, "connection_generation": 1}
-        config = Obj(refresh_from_db=MagicMock())
-        with patch.object(views.websites, "_context", return_value=(Obj(company=self.company), config, None)), \
-             patch.object(views.websites, "transition_connection", side_effect=WebsiteAuthorityError(
-                 "website_connection_changed", "Refresh and retry.")) as transition, \
-             patch.object(views.websites, "bind_website") as bind, \
-             patch("content_factory.website_reconciliation.approve_cleanup_proposal") as cleanup:
-            response = self.call(views.WebsiteConnectionActionView, method="post", action="reset", data=binding)
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.data["code"], "website_connection_changed")
-        self.assertEqual(transition.call_args.kwargs["expected"], binding)
-        config.refresh_from_db.assert_not_called()
-        bind.assert_not_called()
-        cleanup.assert_not_called()
-
-    def test_website_cleanup_still_requires_explicit_reviewed_approval(self):
-        config = Obj(refresh_from_db=MagicMock())
-        operation = Obj(pk="cleanup-receipt", state="pending", receipt={"requires_review": True})
-        binding = {"website_connection_id": OTHER, "connection_generation": 2}
-        reviewed = {**binding, "approve_cleanup": True, "operation_id": "proposal-1",
-                    "source_sha": "a" * 40, "proposal_digest": "b" * 64}
-        with patch.object(views.websites, "_context", return_value=(Obj(company=self.company), config, None)), \
-             patch.object(views.websites, "summary_for", return_value={}), \
-             patch("content_factory.website_journey.journey_for_context", return_value={"version": 2}), \
-             patch("content_factory.website_operations.operation_summary", return_value={"receipt": operation.receipt}), \
-             patch.object(views.websites, "transition_connection", return_value=operation) as transition, \
-             patch("content_factory.website_reconciliation.approve_cleanup_proposal", return_value=operation) as cleanup:
-            self.assertEqual(self.call(views.WebsiteConnectionActionView, method="post", action="cleanup", data=binding).status_code, 200)
-            cleanup.assert_not_called()
-            self.assertEqual(self.call(views.WebsiteConnectionActionView, method="post", action="cleanup", data=reviewed).status_code, 200)
-        transition.assert_called_once()
-        cleanup.assert_called_once_with(config, user=self.user, data=reviewed)
-
-    def test_website_action_route_cannot_invoke_worker_authorization(self):
-        with patch.object(views.websites, "_context") as context:
-            response = self.call(views.WebsiteConnectionActionView, method="post", action="authorize")
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.data["code"], "invalid_connection_action")
-        context.assert_not_called()
 
     def test_foreign_notification_channel_cannot_be_verified_removed_or_toggled(self):
         context = Obj(organization=self.company.organization)
@@ -377,13 +239,11 @@ class MyStartupFacadeTests(SimpleTestCase):
 
     def test_learned_rule_retraction_is_selected_organization_scoped(self):
         with patch.object(views.marketing, "_resolve_context_or_response", return_value=(Obj(organization=self.company.organization), None)), \
-             patch.object(views.marketing.ContentFactoryHealingRecord.objects, "filter") as records, \
-             patch.object(views.marketing, "_request_editorial_learnings_fold") as fold:
+             patch.object(views.marketing.ContentFactoryHealingRecord.objects, "filter") as records:
             records.return_value.first.return_value = None
             response = self.call(views.LearnedRuleView, method="delete", rule_id=42)
         self.assertEqual(response.status_code, 404)
         records.assert_called_once_with(domain="owned.test", failure_kind="article_component_feedback", pk=42)
-        fold.assert_not_called()
 
     def test_sources_alias_uses_same_selected_company_projection_as_connections(self):
         with patch("community_chat.startups.views.SourcesView.get", autospec=True,
@@ -392,12 +252,6 @@ class MyStartupFacadeTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIs(sources.call_args.args[0].company, self.company)
         self.assertEqual(response.data["sources"][0]["provider"], "github")
-
-    def test_automation_write_cannot_bypass_settings_price_and_prerequisite_gate(self):
-        with patch.object(views.notifications.VibeMarketingResearchAutomationView, "post") as write:
-            response = self.call(views.AutomationStatusView, method="post", data={"enabled": True})
-        self.assertEqual(response.status_code, 405)
-        write.assert_not_called()
 
 
 class ExistingInstallationChoiceTests(SimpleTestCase):
@@ -432,20 +286,3 @@ class ExistingInstallationChoiceTests(SimpleTestCase):
         for sequence, expected in cases:
             with self.subTest(expected=expected), patch("integrations.http_client.get", side_effect=sequence):
                 self.assertEqual(reasons.installation_choice("user-grant", "banksia.studio"), expected)
-
-
-class GitHubSettingsReturnTests(SimpleTestCase):
-    def test_return_uses_fixed_editor_path_and_owned_setup_context(self):
-        from urllib.parse import parse_qs, urlencode, urlsplit
-        from community_chat.startups.connections import github_settings_return
-        setup = f"/my-startup/onboarding?step=repository&company_id={COMPANY}"
-        result = github_settings_return("https://foreign.example/my-startup/connections/github?" + urlencode({"company_id": COMPANY, "return_to": setup}), COMPANY)
-        self.assertEqual(urlsplit(result).path, "/my-startup/connections/github")
-        self.assertEqual(parse_qs(urlsplit(result).query)["return_to"], [setup])
-
-    def test_foreign_company_and_external_nested_return_are_discarded(self):
-        from urllib.parse import parse_qs, urlencode, urlsplit
-        from community_chat.startups.connections import github_settings_return
-        self.assertIsNone(github_settings_return(f"/my-startup/connections/github?company_id={OTHER}", COMPANY))
-        result = github_settings_return("/my-startup/connections/github?" + urlencode({"company_id": COMPANY, "return_to": "https://other.example/my-startup/onboarding"}), COMPANY)
-        self.assertNotIn("return_to", parse_qs(urlsplit(result).query))

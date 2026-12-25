@@ -90,7 +90,7 @@ class UnifiedOAuthTests(SimpleTestCase):
         with self.settings(MLAI_MCP_CATCH_UP_ENABLED=True), patch("startup_updates.mcp.native_agents.available_tools") as native:
             self.assertEqual({tool["name"] for tool in registry.catalogue(value)}, private_drafts.TOOLS)
             native.assert_not_called()
-            for name in ("add_me_to_mlai_chat", "publish_article", "get_article_run", "get_agent_account"):
+            for name in ("add_me_to_mlai_chat", "prepare_article_publication", "get_article_run", "get_agent_account"):
                 with self.assertRaises(ValidationError):
                     registry.call(value, name, {})
                 self.assertEqual(registry.required_scopes(config.mlai_url(), name, private=True), [])
@@ -246,8 +246,8 @@ class UnifiedOAuthTests(SimpleTestCase):
     def test_real_unified_catalogue_has_explicit_permissions_and_annotations(self):
         value = oauth.Principal(Obj(pk=7), grant(resource=config.mlai_url(), scopes=sorted(config.ALL_SCOPES)))
         definitions = registry.catalogue(value)
-        self.assertEqual(len(definitions), 20)
-        self.assertEqual(len({item["name"] for item in definitions}), 20)
+        self.assertEqual(len(definitions), 19)
+        self.assertEqual(len({item["name"] for item in definitions}), 19)
         for item in definitions:
             with self.subTest(tool=item["name"]):
                 self.assertTrue(set(item["securitySchemes"][0]["scopes"]) <= config.ALL_SCOPES)

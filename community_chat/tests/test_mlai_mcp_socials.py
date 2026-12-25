@@ -175,7 +175,7 @@ class SocialsMcpTests(SimpleTestCase):
                 info = json.loads(views.SocialsMcpView.as_view()(request).content)["result"]
                 self.assertEqual(info["serverInfo"]["name"], "MLAI Socials")
                 self.assertNotIn("Pulse", info["instructions"])
-                for blocked in ("list_startups", "save_narrative_draft", "publish_article", "list_channels"):
+                for blocked in ("list_startups", "save_narrative_draft", "generate_article", "list_channels"):
                     self.assertTrue(self.rpc(blocked, {})["isError"])
                 self.assertTrue(self.rpc(WRITE, dict(self.body, accountId="private"))["isError"])
                 self.assertTrue(self.rpc(WRITE, dict(self.body, confirmed=False))["isError"])

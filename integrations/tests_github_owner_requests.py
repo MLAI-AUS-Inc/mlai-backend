@@ -8,13 +8,13 @@ from django.utils import timezone
 
 from content_factory.founder_journey_cohort import read_marker
 from content_factory.founder_journey_testing import make_named_legacy_org, make_new_journey_org
-from content_factory.website_reconciliation import handle_website_github_event
+from content_factory.github_webhook import process_github_event
 from integrations.models import GitHubInstallation
 from integrations.services import github_callback_reasons as reasons
 from integrations.services import github_owner_requests as owner_requests
 from integrations.tests_github_callback_reasons import CallbackReasonTestBase
+from website_adapter import access
 from website_adapter.models import WebsiteJob
-
 
 FOUNDER_LOGIN = "Founder-Login"
 
@@ -32,17 +32,16 @@ class OwnerApprovalTests(CallbackReasonTestBase):
     def setUp(self):
         super().setUp()
         patches = [
-            patch("content_factory.website_connections.verify_repository_access",
-                  side_effect=lambda *, user, repo, **kw: {"repository_id": 4242, "github_repo": repo,
-                                                           "installation_id": "555", "branch": "main"}),
-            patch("content_factory.website_prepare.start_prepare", return_value=Obj(pk=1)),
+            # Our own key to the repository, and the branch their website is built from.
+            patch("website_adapter.access.key_for", return_value=access.Key("a-key", 3600)),
+            patch("website_adapter.access.first_branch", return_value="main"),
             # What GitHub says about the repositories beside the event, and whether the founder may change them.
             patch("website_adapter.access.list_key", return_value="synthetic-key"),
             patch("website_adapter.access.listed", return_value=[]),
             patch("website_adapter.access.may_change", return_value=True),
             patch("website_adapter.back_from_github.host_config_hints", return_value={}),
         ]
-        self.verify, self.prepare, *_ = [item.start() for item in patches]
+        self.our_key, *_ = [item.start() for item in patches]
         for item in patches:
             self.addCleanup(item.stop)
 
@@ -83,8 +82,7 @@ class OwnerApprovalTests(CallbackReasonTestBase):
 
     def test_approved_install_connects_the_founder_and_moves_their_card_on(self):
         self.request(self.new)
-        result = handle_website_github_event("installation",
-                                             installation_created("agency/banksia-studio", "agency/other"))
+        result = process_github_event("installation", installation_created("agency/banksia-studio", "agency/other"))
         self.assertEqual(result["owner_requests_connected"], 1)
         self.new.config.refresh_from_db()
         connection = self.new.config.website_connection
@@ -93,22 +91,22 @@ class OwnerApprovalTests(CallbackReasonTestBase):
                                                           account_login="agency").exists())
         self.assertNotIn(owner_requests.KEY, self.new.config.article_system)
         self.assertEqual(read_marker(self.new.organization)["githubReturn"]["reason"], reasons.CONNECTED)
+        self.assertEqual((connection.installation_id, connection.branch, connection.authorized_by_id), ("555", "main", self.new.owner.pk))
         self.assertEqual(list(WebsiteJob.objects.values_list("connection", "kind", "state")), [(connection.pk, "connect", "queued")])
-        self.prepare.assert_not_called()
 
     def test_repositories_added_later_also_connects(self):
         self.request(self.new)
         payload = {"action": "added", "installation": {"id": 556, "account": {"login": "agency"}},
                    "requester": {"login": "founder-login"},
                    "repositories_added": [{"id": 9, "full_name": "agency/banksia-studio"}]}
-        self.assertEqual(handle_website_github_event("installation_repositories", payload)["owner_requests_connected"], 1)
+        self.assertEqual(process_github_event("installation_repositories", payload)["owner_requests_connected"], 1)
 
     def test_a_startup_from_before_is_connected_too(self):
         older = make_named_legacy_org("mlai", domain="older-banksia.studio")
         older.config.website_connection = None
         older.config.save(update_fields=["website_connection"])
         self.request(older)
-        handle_website_github_event("installation", installation_created("agency/older-banksia-studio"))
+        process_github_event("installation", installation_created("agency/older-banksia-studio"))
         older.config.refresh_from_db()
         self.assertEqual(older.config.website_connection.github_repo, "agency/older-banksia-studio")
 
@@ -117,26 +115,26 @@ class OwnerApprovalTests(CallbackReasonTestBase):
         self.request(self.new)
         self.request(twin)
         with self.subTest("two startups claim one repository"):
-            result = handle_website_github_event("installation", installation_created("agency/banksia-studio"))
+            result = process_github_event("installation", installation_created("agency/banksia-studio"))
             self.assertEqual(result["owner_requests_connected"], 0)
         twin.config.article_system = {}
         twin.config.save(update_fields=["article_system"])
         with self.subTest("none of several belongs to the domain"):
-            result = handle_website_github_event("installation", installation_created("agency/unrelated", "agency/other"))
+            result = process_github_event("installation", installation_created("agency/unrelated", "agency/other"))
             self.assertEqual(result["owner_requests_connected"], 0)
         with self.subTest("request older than the window"):
             self.request(self.new, days_ago=owner_requests.REQUEST_DAYS + 1)
-            result = handle_website_github_event("installation", installation_created("agency/banksia-studio"))
+            result = process_github_event("installation", installation_created("agency/banksia-studio"))
             self.assertEqual(result["owner_requests_connected"], 0)
-        self.verify.assert_not_called()
+        self.our_key.assert_not_called()
         self.new.config.refresh_from_db()
         self.assertIsNone(self.new.config.website_connection)
 
-    def test_an_already_connected_startup_is_never_rebound(self):
+    def test_an_already_connected_startup_keeps_its_website(self):
         older = make_named_legacy_org("talathrive", domain="connected-banksia.studio")
         before = older.config.website_connection_id
         self.request(older)
-        result = handle_website_github_event("installation", installation_created("agency/connected-banksia-studio"))
+        result = process_github_event("installation", installation_created("agency/connected-banksia-studio"))
         self.assertEqual(result["owner_requests_connected"], 0)
         older.config.refresh_from_db()
         self.assertEqual(older.config.website_connection_id, before)
@@ -146,48 +144,46 @@ class OwnerApprovalTests(CallbackReasonTestBase):
         self.request(self.new)
         self.new.config.refresh_from_db()
         self.assertNotIn(owner_requests.KEY, self.new.config.article_system or {})
-        result = handle_website_github_event("installation", installation_created("agency/banksia-studio"))
+        result = process_github_event("installation", installation_created("agency/banksia-studio"))
         self.assertEqual(result["owner_requests_connected"], 0)
 
     def test_another_accounts_installation_never_attaches_to_a_pending_founder(self):
         self.request(self.new)
         with self.subTest("installed directly, with no request behind it"):
-            result = handle_website_github_event("installation", installation_created(
+            result = process_github_event("installation", installation_created(
                 "stranger/banksia-studio", requester=None, account="stranger", installation_id=777))
             self.assertEqual(result["owner_requests_connected"], 0)
         with self.subTest("requested by someone else"):
-            result = handle_website_github_event("installation", installation_created(
+            result = process_github_event("installation", installation_created(
                 "stranger/banksia-studio", requester="stranger", account="stranger", installation_id=778))
             self.assertEqual(result["owner_requests_connected"], 0)
-        self.verify.assert_not_called()
+        self.our_key.assert_not_called()
         self.assertFalse(GitHubInstallation.objects.filter(user=self.new.owner).exists())
         self.new.config.refresh_from_db()
         self.assertIsNone(self.new.config.website_connection)
 
     def test_a_request_without_a_known_founder_login_is_never_picked_up(self):
         self.request(self.new, logins=())
-        result = handle_website_github_event("installation", installation_created("agency/banksia-studio"))
+        result = process_github_event("installation", installation_created("agency/banksia-studio"))
         self.assertEqual(result["owner_requests_connected"], 0)
-        self.verify.assert_not_called()
+        self.our_key.assert_not_called()
 
-    def test_a_refused_bind_removes_the_installation_it_registered(self):
-        from content_factory.website_contract import WebsiteAuthorityError
+    def test_a_repository_we_get_no_key_for_leaves_no_installation_behind(self):
         self.request(self.new)
-        self.verify.side_effect = WebsiteAuthorityError("github_repository_unavailable", "no")
-        result = handle_website_github_event("installation", installation_created("agency/banksia-studio"))
+        self.our_key.side_effect = access.NoAccess("no")
+        result = process_github_event("installation", installation_created("agency/banksia-studio"))
         self.assertEqual(result["owner_requests_connected"], 0)
         self.assertFalse(GitHubInstallation.objects.filter(user=self.new.owner, installation_id="555").exists())
         self.new.config.refresh_from_db()
+        self.assertIsNone(self.new.config.website_connection)
         self.assertIn(owner_requests.KEY, self.new.config.article_system)
 
-    def test_a_refused_bind_keeps_an_installation_the_founder_already_had(self):
-        from content_factory.website_contract import WebsiteAuthorityError
+    def test_without_a_key_an_installation_the_founder_already_had_stays(self):
         GitHubInstallation.objects.create(user=self.new.owner, installation_id="555", account_login="agency")
         self.request(self.new)
-        self.verify.side_effect = WebsiteAuthorityError("github_repository_unavailable", "no")
-        handle_website_github_event("installation", installation_created("agency/banksia-studio"))
+        self.our_key.side_effect = access.NoAccess("no")
+        process_github_event("installation", installation_created("agency/banksia-studio"))
         self.assertTrue(GitHubInstallation.objects.filter(user=self.new.owner, installation_id="555").exists())
-
 
     # --- Plan E13: an ambiguous or expired pickup falls back to the picker ---
 
@@ -208,10 +204,10 @@ class OwnerApprovalTests(CallbackReasonTestBase):
 
     def test_an_ambiguous_match_shows_the_repository_picker(self):
         self.request(self.new)
-        result = handle_website_github_event("installation", installation_created(
+        result = process_github_event("installation", installation_created(
             "agency/banksia-site", "agency/banksia-web"))
         self.assertEqual(result["owner_requests_connected"], 0)
-        self.verify.assert_not_called()
+        self.our_key.assert_not_called()
         self.new.config.refresh_from_db()
         self.assertIsNone(self.new.config.website_connection)
         self.assertEqual(self.new.config.article_system[owner_requests.KEY]["pickup"]["state"], "ambiguous")
@@ -226,14 +222,14 @@ class OwnerApprovalTests(CallbackReasonTestBase):
         twin = make_new_journey_org(domain="banksia-studio.com")
         self.request(self.new)
         self.request(twin)
-        handle_website_github_event("installation", installation_created("agency/banksia-studio"))
+        process_github_event("installation", installation_created("agency/banksia-studio"))
         for built in (self.new, twin):
             built.config.refresh_from_db()
             self.assertEqual(owner_requests.wait_status(built.config)["state"], "ambiguous")
 
     def test_someone_elses_approval_never_marks_the_founders_request(self):
         self.request(self.new)
-        handle_website_github_event("installation", installation_created(
+        process_github_event("installation", installation_created(
             "stranger/other", requester="stranger", account="stranger", installation_id=778))
         self.new.config.refresh_from_db()
         self.assertNotIn("pickup", self.new.config.article_system[owner_requests.KEY])
@@ -247,7 +243,7 @@ class OwnerApprovalTests(CallbackReasonTestBase):
 
     def test_a_connected_startup_has_no_owner_wait(self):
         self.request(self.new)
-        handle_website_github_event("installation", installation_created("agency/banksia-studio"))
+        process_github_event("installation", installation_created("agency/banksia-studio"))
         self.new.config.refresh_from_db()
         self.assertIsNone(owner_requests.wait_status(self.new.config))
 

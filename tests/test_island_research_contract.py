@@ -2,6 +2,7 @@
 from unittest.mock import patch
 
 from django.test import override_settings
+from rest_framework.test import APIClient
 from content_factory.island_research import refund_empty_or_failed_research
 from content_factory.models import ContentIsland, ContentIslandKeyword, ContentIslandSnapshot
 from content_factory.vibe_marketing_views import _serialize_run, _topic_pillars_for_bootstrap
@@ -224,8 +225,7 @@ class TopicResearchThatFailsTests(ContentIslandBootstrapTestCase):
         return Ledger.objects.filter(user=self.user, kind="REFUND").count()
 
     def worker(self):
-        from tests.website_fixtures import CallbackFixtureClient
-        client = CallbackFixtureClient()
+        client = APIClient()
         client.credentials(HTTP_X_API_KEY="synthetic-test-key")
         return client
 
@@ -309,7 +309,7 @@ class TopicResearchThatFailsTests(ContentIslandBootstrapTestCase):
 
     @override_settings(ROO_API_KEY="synthetic-test-key", INTERNAL_API_KEY="synthetic-test-key")
     def test_slack_never_gets_the_worker_s_own_words(self):
-        said = self.message(self.start(), error_code="INTERNAL_ERROR", error="list index out of range")
+        said = self.message(self.start(), requested_by_slack_user_id="U123", error_code="INTERNAL_ERROR", error="list index out of range")
         self.assertIn("Something went wrong on our side", said)
         self.assertIn("Your 4 Roo points were refunded automatically", said)
         self.assertNotIn("list index", said)

@@ -1,11 +1,10 @@
-"""Plan F1: one test-organisation marker, honoured by every founder report, alert, sweep and revenue number.
+"""Plan F1: one test-organisation marker, honoured by every founder report, alert and sweep.
 
 Acceptance: a marked organisation appears in no founder report or alert. One
 test per surface: the funnel (both tables), the stuck alert, the founder-journey
-alert queue and its Slack delivery, the goal-scoped operational (staff Slack)
-alerts, the self-heal sweep, the background-job digest, the re-engagement report
-and the revenue numbers. The marker and the command keep every guard: nothing
-here changes a charge, a refund or a consent.
+alert queue and its Slack delivery, the self-heal sweep, the background-job
+digest and the re-engagement report. The marker and the command keep every
+guard: nothing here changes a charge, a refund or a consent.
 """
 import json
 from datetime import timedelta
@@ -20,14 +19,13 @@ from django.utils import timezone
 
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 from organizations.models import Organization
-from roo.models import Ledger
 from workflow_runs.models import ContentFactoryRun
 
 from . import founder_journey_alerts as alerts
 from . import founder_test_orgs
-from .editorial_catalog import merge_strategy, public_strategy
-from .models import OrganizationContentConfig, WrittenArticle
-from .website_models import WebsiteConnection, WebsiteConnectionOperation
+from .editorial_catalog import public_strategy
+from .models import OrganizationContentConfig
+
 
 class Fixture(TestCase):
     def setUp(self):
@@ -44,8 +42,9 @@ class Fixture(TestCase):
 
     def make_run(self, org, *, workflow="confirmed_topic", status="failed", code="SOME_STOP", age=timedelta(hours=8),
             request=None):
+        kept = {"saved_article": True} if workflow in alerts.ARTICLE_WORKFLOWS else {}
         run = ContentFactoryRun.objects.create(run_id=uuid4().hex, organization=org, domain=org.domain,
-                                               workflow=workflow, status=status, run_request=request or {},
+                                               workflow=workflow, status=status, run_request={**kept, **(request or {})},
                                                result={"error_code": code} if code else {})
         ContentFactoryRun.objects.filter(pk=run.pk).update(created_at=self.now - age, updated_at=self.now - age)
         run.refresh_from_db()
@@ -72,13 +71,12 @@ class MarkerTests(Fixture):
         founder_test_orgs.set_marker(test, marked=False)
         self.assertFalse(founder_test_orgs.is_test_org(test))
 
-    def test_the_marker_survives_a_scan_and_is_hidden_from_workers(self):
+    def test_the_marker_is_hidden_from_workers(self):
         _, org = self.founder("xyz startup")
         self.mark(org)
         strategy = OrganizationContentConfig.objects.get(organization=org).pillar_strategy
-        merged = merge_strategy(strategy, {"pillars": ["scan output"]})
-        self.assertEqual(merged["test_organization"], strategy["test_organization"])
-        self.assertNotIn("test_organization", public_strategy(merged))
+        self.assertIn("test_organization", strategy)
+        self.assertNotIn("test_organization", public_strategy(strategy))
 
     def test_a_malformed_marker_marks_nothing(self):
         _, org = self.founder("Real startup")
@@ -178,23 +176,9 @@ class AlertTests(Fixture):
         _, test = self.founder("xyz startup")
         self.make_run(real, workflow="confirmed_topic")
         self.make_run(test, workflow="confirmed_topic")
-        connection = WebsiteConnection.objects.create(organization=test, github_repo="synthetic/test")
-        WebsiteConnectionOperation.objects.create(connection=connection, generation=connection.generation,
-                                                  idempotency_key=uuid4().hex, action="prepare",
-                                                  state="needs_attention", receipt={"reason_code": "SOME_STOP"})
         self.assertEqual({c.organization_id for c in find_stuck_conditions(now=self.now)}, {real.pk, test.pk})
         self.mark(test)
         self.assertEqual({c.organization_id for c in find_stuck_conditions(now=self.now)}, {real.pk})
-
-    @override_settings(ARTICLES_OPERATIONAL_ALERTS_ENABLED=True)
-    def test_operational_staff_slack_alerts_are_off_for_a_marked_org(self):
-        from . import website_operational_alert_delivery as delivery
-        _, org = self.founder("xyz startup")
-        connection = WebsiteConnection.objects.create(organization=org, github_repo="synthetic/test")
-        with patch("content_factory.website_goal.enrolled", return_value=True):
-            self.assertTrue(delivery._delivers(connection))
-            self.mark(org)
-            self.assertFalse(delivery._delivers(connection))
 
     @override_settings(ARTICLES_STAFF_ALERT_RULES_ENABLED=True, ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE="2026-01-01")
     def test_staff_alert_rules_neither_alert_nor_count_a_marked_org(self):
@@ -246,19 +230,3 @@ class SweepAndReportTests(Fixture):
         self.mark(test)
         report = founder_reengagement.build_report(now=self.now)
         self.assertEqual({row["organizationId"] for row in report["organizations"]}, {real.pk})
-
-    def test_revenue_numbers_leave_out_a_marked_org(self):
-        from . import admin_metrics
-        real_user, real = self.founder("Real startup")
-        test_user, test = self.founder("xyz startup")
-        for user, org in ((real_user, real), (test_user, test)):
-            ledger = Ledger.objects.create(user=user, delta=-10, kind="SPEND", source="CONTENT_FACTORY")
-            self.make_run(org, status="completed", code=None, age=timedelta(hours=1),
-                     request={"roo_points_ledger_id": ledger.pk})
-            WrittenArticle.objects.create(organization=org, title=org.name, slug=uuid4().hex[:8])
-        start, end = self.now - timedelta(days=1), self.now + timedelta(minutes=1)
-        before, _ = admin_metrics._summary_for_period(start, end)
-        self.assertEqual((before["activeStartups"], before["articlesCreated"], before["grossPointsSpent"]), (2, 2, 20))
-        self.mark(test)
-        after, _ = admin_metrics._summary_for_period(start, end)
-        self.assertEqual((after["activeStartups"], after["articlesCreated"], after["grossPointsSpent"]), (1, 1, 10))

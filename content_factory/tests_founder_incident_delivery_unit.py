@@ -5,8 +5,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
 
-from content_factory import founder_journey_alerts as alerts, founder_stuck_alerts, staff_alert_rules
-from content_factory.service_views import ContentFactoryCallbackView, _sync_article_system_setup_callback_to_run
+from content_factory import founder_journey_alerts as alerts, staff_alert_rules
 
 
 class FounderIncidentDeliveryTests(SimpleTestCase):
@@ -15,8 +14,8 @@ class FounderIncidentDeliveryTests(SimpleTestCase):
     def setUp(self):
         self.context = {
             "org_id": 88, "domain": "founder.example", "company_id": None, "run_id": "run",
-            "workflow": "article_system_setup", "run_status": "failed", "owner_cancel": False,
-            "stop_code": "APPLICATION_ROOT_VERIFICATION_REQUIRED", "lead_code": "", "step_attempts": 0,
+            "workflow": "article_generation", "run_status": "failed", "owner_cancel": False,
+            "stop_code": "IMAGE_GENERATION_FAILED", "lead_code": "", "step_attempts": 0,
             "staff_link": "",
         }
 
@@ -64,7 +63,7 @@ class FounderIncidentDeliveryTests(SimpleTestCase):
         self.context.update(incident_generation=1, current_staff_rule=False)
         self.assertEqual(self.delivery(staff)[0], "superseded")
 
-        run = SimpleNamespace(run_id="run", organization_id=88, workflow="article_system_setup", result={})
+        run = SimpleNamespace(run_id="run", organization_id=88, workflow="article_generation", result={})
         for reason in ("run_terminal", "codeless_terminal", "our_team_item"):
             run.result = {"resume_generation": 1}
             previous_id = alerts.run_alert_id(run, reason)
@@ -72,10 +71,11 @@ class FounderIncidentDeliveryTests(SimpleTestCase):
             self.assertNotEqual(previous_id, alerts.run_alert_id(run, reason))
 
     def test_alert_readers_agree_on_old_failure_code_and_update_workflow(self):
-        run = SimpleNamespace(result={"failure_code": "APPLICATION_ROOT_VERIFICATION_REQUIRED"},
+        run = SimpleNamespace(result={"failure_code": "IMAGE_GENERATION_FAILED"},
                               run_request={}, run_id="run", workflow="startup_monthly_update")
         details = staff_alert_rules.enrich_alert_details({}, organization=SimpleNamespace(billing_user_id=None), run=run)
-        self.assertEqual(details["code"], alerts.alert_stop_code(run.result))
+        self.assertEqual(details["code"], "IMAGE_GENERATION_FAILED")
+        self.assertEqual(details["code"], alerts.run_stop_code(run.result))
         self.assertEqual(details["item"], "monthly_update")
         self.assertNotIn("self_heal_attempts", details)
 
@@ -92,19 +92,6 @@ class FounderIncidentDeliveryTests(SimpleTestCase):
         run.result = {"error_code": "INTERNAL_ERROR"}
         details = staff_alert_rules.enrich_alert_details({}, organization=SimpleNamespace(billing_user_id=None), run=run)
         self.assertFalse({"provider", "provider_code"} & set(details))
-
-    @patch.object(founder_stuck_alerts, "_names", return_value=("Startup", "Founder"))
-    def test_prepare_notice_distinguishes_worker_claims_from_actual_dispatches(self, _names):
-        condition = founder_stuck_alerts._operation_condition({
-            "id": "op", "connection__organization_id": 88, "action": "prepare", "state": "needs_attention",
-            "attempts": 25, "receipt__scan_dispatches": 1, "receipt__setup_dispatch_run_ids": ["one"],
-            "receipt__deployment_attempts": 0,
-        }, kind="stopped", stuck_since=self.now)
-        details = {**condition.details, "step": condition.step, "kind": condition.kind}
-        text = founder_stuck_alerts.stuck_alert_text({"details": details, "attempts": 1}, self.context)
-        for expected in ("Worker claims 25.", "Scan dispatches 1.", "Setup dispatches 1.",
-                         "Deployment attempts 0.", "Alert delivery attempt 1 of 3."):
-            self.assertIn(expected, text)
 
     @override_settings(CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID="C000000001")
     def test_sweep_racing_delivery_defers_duplicate_and_threads_staff_handoff(self):
@@ -151,91 +138,3 @@ class FounderIncidentDeliveryTests(SimpleTestCase):
         self.assertEqual(messages[0][3], {})
         self.assertEqual(messages[1][3], {"thread_ts": "1.1"})
         self.assertIn("Staff action", messages[1][1])
-
-
-class SetupCallbackNoticeTests(SimpleTestCase):
-    @override_settings(FOUNDER_TOOLS_URL="https://founder.example", MY_STARTUP_DELIVERY_LINKS_ENABLED=False)
-    @patch("integrations.services.slack.SlackService.send_dm")
-    @patch("organizations.models.Organization.objects.get")
-    @patch("content_factory.models.ContentFactoryJob.objects")
-    @patch("content_factory.service_views.OrganizationContentConfig.objects")
-    def test_scaffold_with_no_pr_links_to_founder_review(self, configs, jobs, get_org, send_dm):
-        jobs.filter.return_value.first.return_value = None
-        config = configs.select_for_update.return_value.get.return_value
-        config.article_system = {}
-        result = ContentFactoryCallbackView()._dispatch_callback_event({
-            "job_id": "setup-run", "domain": "example.test", "slack_user_id": "U123",
-            "setup_status": "preview_ready", "preview_url": "https://preview.example/articles",
-        }, event_type="scaffold_complete", job_id="setup-run")
-        self.assertEqual(result.status_code, 200)
-        self.assertEqual(config.article_system["pending_article_system_setup"]["status"], "preview_ready")
-        text = send_dm.call_args.args[1]
-        self.assertIn("ready for review", text)
-        self.assertIn("https://founder.example/founder-tools/marketing/runs/setup-run", text)
-        self.assertNotIn("the PR could not be created", text)
-
-    @patch("integrations.services.slack.SlackService.send_dm")
-    @patch("organizations.models.Organization.objects.get")
-    @patch("content_factory.models.ContentFactoryJob.objects")
-    @patch("content_factory.service_views.OrganizationContentConfig.objects")
-    @patch("content_factory.service_views.ContentFactoryRun.objects")
-    def test_old_scaffold_callback_cannot_clear_a_newer_selected_review(self, runs, configs, jobs, _get_org, send_dm):
-        runs.filter.return_value.values_list.return_value = []
-        jobs.filter.return_value.first.return_value = None
-        config = configs.select_for_update.return_value.get.return_value
-        selected = {"setup_run_id": "new", "status": "preview_ready", "updated_at": "2026-12-02T02:01:00Z"}
-        config.article_system = {"pending_article_system_setup": selected}
-        result = ContentFactoryCallbackView()._dispatch_callback_event({
-            "job_id": "old", "domain": "example.test", "slack_user_id": "U123", "already_exists": True,
-            "emitted_at": "2026-12-02T02:00:00Z",
-        }, event_type="scaffold_complete", job_id="old")
-        self.assertEqual(result.data["status"], "ignored_stale_setup")
-        self.assertEqual(config.article_system["pending_article_system_setup"], selected)
-        send_dm.assert_not_called()
-
-    @patch("content_factory.service_views._sync_article_system_setup_callback_to_run")
-    def test_pr_creation_failure_reaches_setup_reconciler(self, sync):
-        data = {"run_id": "setup-run", "provider_status": 422}
-        event = "article_system_setup_pr_create_failed"
-        result = ContentFactoryCallbackView()._dispatch_callback_event(data, event_type=event, job_id="setup-run")
-        self.assertEqual(result.data["status"], "received")
-        sync.assert_called_once_with(data=data, event_type=event)
-
-    @patch("content_factory.service_views.bind_dispatch_token_run")
-    @patch("content_factory.service_views._update_pending_article_system_setup_for_domain")
-    @patch("content_factory.service_views.ContentFactoryRun.objects")
-    def test_pr_failure_preserves_the_approved_preview_and_ignores_late_failure_after_success(
-        self, runs, update_pending, _bind
-    ):
-        run = SimpleNamespace(
-            workflow="article_system_setup", domain="example.test", github_repo="team/site",
-            result={"preview_url": "https://preview.example/articles",
-                    "article_system_setup": {"branch_name": "review/approved"}},
-            status="approval_required", approval_state="approval_required",
-            last_event_emitted_at=None, current_step="await_review",
-            slack_user_id="", artifact_root="", step_order=[], acceptance_summary={},
-            verification_summary={}, run_request={}, resume_available=True,
-        )
-        runs.filter.return_value.first.return_value = run
-        runs.update_or_create.return_value = (run, False)
-        data = {"run_id": "setup-run", "provider_status": 422, "error": "untrusted provider output"}
-        event = "article_system_setup_pr_create_failed"
-        _sync_article_system_setup_callback_to_run(data=data, event_type=event)
-        saved = runs.update_or_create.call_args.kwargs["defaults"]
-        self.assertEqual(saved["status"], "blocked")
-        self.assertEqual(saved["approval_state"], "approved")
-        self.assertEqual(saved["current_step"], "create_pull_request")
-        self.assertFalse(saved["resume_available"])
-        self.assertEqual(saved["result"]["preview_url"], "https://preview.example/articles")
-        self.assertEqual(saved["result"]["pr_creation_failure"]["provider_status"], 422)
-        self.assertEqual(saved["result"]["pr_creation_failure"]["branch_name"], "review/approved")
-        self.assertNotIn("untrusted provider output", str(saved))
-        self.assertEqual(update_pending.call_args.kwargs["status"], "setup_pr_create_failed")
-
-        run.status, run.approval_state = "denied", "denied"
-        _sync_article_system_setup_callback_to_run(data=data, event_type=event)
-        self.assertEqual(runs.update_or_create.call_count, 1)
-        run.status = "completed"
-        run.result["pr_url"] = "https://github.com/team/site/pull/23"
-        _sync_article_system_setup_callback_to_run(data=data, event_type=event)
-        self.assertEqual(runs.update_or_create.call_count, 1)

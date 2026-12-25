@@ -81,7 +81,6 @@ class DeploymentRuntimeChecksTests(unittest.TestCase):
                 else:
                     self.assertEqual(result.stdout, f"changed:GUNICORN_TIMEOUT={expected}\n")
 
-
     def test_migration_free_release_keeps_runtime_online_during_checks(self):
         # Execute the deployment's actual decision block with stubbed Django
         # commands. No database or production service is involved.
@@ -386,10 +385,6 @@ class DeploymentRuntimeChecksTests(unittest.TestCase):
                 self.assertEqual(result.stdout.strip(), "recovered")
 
 
-
-
-
-
 class WebsiteDeploymentConfigTests(unittest.TestCase):
     def test_plan_canonicalization_retains_every_operation_and_rejects_ambiguous_output(self):
         plan = "Planned operations:\ncontent_factory.0042_website_connection_lifecycle\n    Create model WebsiteConnection"
@@ -400,41 +395,27 @@ class WebsiteDeploymentConfigTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 canonical_migration_plan(invalid)
 
-    def test_paused_default_and_each_rollout_mode_are_explicit(self):
+    def test_an_approval_is_optional_and_one_exact_hash(self):
         validate_website({})
-        validate_website({"WEBSITE_CONNECTION_WRITE_MODE": "disabled"})
-        validate_website({"WEBSITE_CONNECTION_WRITE_MODE": "enabled"})
-        validate_website({"WEBSITE_CONNECTION_WRITE_MODE": "canary", "WEBSITE_CONNECTION_CANARY_DOMAINS": "talathrive.com,site.example.test"})
-        for mode in ("", "true", "DISABLED", "typo", "disabled\nenabled"):
-            with self.subTest(mode=mode), self.assertRaises(ValueError):
-                validate_website({"WEBSITE_CONNECTION_WRITE_MODE": mode})
-        with self.assertRaises(ValueError):
-            validate_website({"WEBSITE_CONNECTION_WRITE_MODE": "canary"})
-
-    def test_canary_domains_reject_noncanonical_or_ambiguous_authority(self):
-        for domains in ("https://site.test", "*.site.test", "site.test.", "SITE.TEST", "site.test, site2.test", "site.test,site.test", "site.test,", "127.0.0.1", "localhost", "-bad.site.test", "site.test\nother.test", "site.test/path"):
-            with self.subTest(domains=domains), self.assertRaises(ValueError):
-                validate_single("WEBSITE_CONNECTION_CANARY_DOMAINS", domains)
+        validate_website({"APPROVED_MIGRATION_PLAN_SHA256": "a" * 64})
         for value in ("a" * 63, "A" * 64, "a" * 65, "a" * 64 + "\n", "not-a-hash"):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                validate_single("APPROVED_MIGRATION_PLAN_SHA256", value)
+                validate_website({"APPROVED_MIGRATION_PLAN_SHA256": value})
+        with self.assertRaises(ValueError):
+            validate_single("REDIS_URL", "")
 
-    def test_workflow_and_remote_writer_install_approved_values_before_runtime_mutation(self):
+    def test_workflow_and_remote_writer_install_the_approval_before_runtime_mutation(self):
         root = Path(__file__).resolve().parents[1]
         workflow = (root / ".github/workflows/deploy.yml").read_text()
-        for key, default in (("WEBSITE_CONNECTION_WRITE_MODE", "disabled"), ("WEBSITE_CONNECTION_CANARY_DOMAINS", ""), ("APPROVED_MIGRATION_PLAN_SHA256", "")):
-            self.assertIn(key + ": ${{ vars." + key + " || '" + default + "' }}", workflow)
-            self.assertIn('install_remote_env_value ' + key + ' "$' + key + '"', DEPLOY_SCRIPT)
-            self.assertLess(DEPLOY_SCRIPT.index('install_remote_env_value ' + key), DEPLOY_SCRIPT.index('    migrations_pending=1'))
+        key = "APPROVED_MIGRATION_PLAN_SHA256"
+        self.assertIn(key + ": ${{ vars." + key + " || '' }}", workflow)
+        self.assertIn('install_remote_env_value ' + key + ' "$' + key + '"', DEPLOY_SCRIPT)
+        self.assertLess(DEPLOY_SCRIPT.index('install_remote_env_value ' + key), DEPLOY_SCRIPT.index('    migrations_pending=1'))
         self.assertLess(DEPLOY_SCRIPT.index('python3 scripts/validate_website_deploy_config.py'), DEPLOY_SCRIPT.index('rsync -avz'))
 
-    def test_stdin_writer_clears_old_approval_and_canary_without_touching_other_environment(self):
+    def test_stdin_writer_clears_an_old_approval_without_touching_other_environment(self):
         root = Path(__file__).resolve().parents[1]
-        values = {
-            "WEBSITE_CONNECTION_WRITE_MODE": ("disabled", "canary", "enabled", "", "true", "disabled\nenabled"),
-            "WEBSITE_CONNECTION_CANARY_DOMAINS": ("site.example.test", "", "https://site.test", "*.site.test"),
-            "APPROVED_MIGRATION_PLAN_SHA256": ("a" * 64, "", "A" * 64, "a" * 63, "a" * 64 + "\nnot-a-hash"),
-        }
+        values = {"APPROVED_MIGRATION_PLAN_SHA256": ("a" * 64, "", "A" * 64, "a" * 63, "a" * 64 + "\nnot-a-hash")}
         with tempfile.TemporaryDirectory() as directory:
             sandbox = Path(directory)
             (sandbox / "scripts").mkdir()

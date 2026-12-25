@@ -6,14 +6,16 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStep
 from . import founder_journey_alerts as alerts
-from .editorial_catalog import merge_strategy, public_strategy
+from .editorial_catalog import public_strategy
 from .models import OrganizationContentConfig
 from .service_views import _merge_django_owned_run_result
 from .services import island_refresh_scheduler
@@ -21,6 +23,9 @@ from .website_models import WebsiteConnection
 
 CHANNEL = "C0000000000"
 SLACK = "integrations.services.slack.SlackService.get_client"
+FOUNDER_STEP = "content_factory.founder_alert_summary.founder_step"
+# How the server asks for an article: written for MLAI Chat and kept there.
+KEPT = {"delivery_mode": "content_only", "delivery_mode_confirmed": True, "saved_article": True}
 
 
 def acknowledged(**kwargs):
@@ -28,22 +33,14 @@ def acknowledged(**kwargs):
 
 
 class PulseStructuredOutputAlertTests(SimpleTestCase):
-    @override_settings(ARTICLES_NO_CODELESS_TERMINAL_ENABLED=True)
     def test_alert_reports_code_and_failed_step_without_private_diagnostics(self):
-        from .service_views import _guard_p2_terminal_snapshot
-
         failure = {"code": "LLM_INVALID_STRUCTURED_OUTPUT", "stage": "event_extraction",
                    "message": "private provider details", "response_id": "private-response-id"}
-        snapshot = {"status": "failed", "workflow": "startup_monthly_update", "result": {"failure": failure}}
-        _guard_p2_terminal_snapshot(snapshot)
-        self.assertEqual(snapshot["result"], {"failure": failure})
-
         steps = Mock()
         steps.filter.return_value.values_list.return_value.first.return_value = 13
         run = SimpleNamespace(
             pk=5873, run_id="synthetic-pulse", workflow="startup_monthly_update", status="failed",
-            current_step="event_extraction", steps=steps,
-            result=snapshot["result"],
+            current_step="event_extraction", steps=steps, result={"failure": failure},
         )
         receipt = {"run_pk": run.pk, "alert_reason": "run_terminal", "attempts": 1,
                    "details": {"item": "article", "attempts": ""}}
@@ -60,18 +57,10 @@ class PulseStructuredOutputAlertTests(SimpleTestCase):
         self.assertNotIn("item=article", text)
         self.assertNotIn("private", text)
 
-    @override_settings(ARTICLES_NO_CODELESS_TERMINAL_ENABLED=True)
-    def test_pulse_failure_code_does_not_bypass_article_registry(self):
-        from .service_views import _guard_p2_terminal_snapshot
-
-        snapshot = {"status": "failed", "workflow": "article_generation",
-                    "result": {"failure": {"code": "LLM_INVALID_STRUCTURED_OUTPUT"}}}
-        _guard_p2_terminal_snapshot(snapshot)
-        self.assertEqual(snapshot["result"]["failure"]["code"], "TERMINAL_CODE_MISSING")
-
 
 class FounderJourneyFixture(TestCase):
     def setUp(self):
+        cache.clear()  # Whether a founder has a step of their own is remembered for an hour.
         self.now = timezone.now()
         rollout = override_settings(
             ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED=True,
@@ -91,6 +80,8 @@ class FounderJourneyFixture(TestCase):
 
     def make_run(self, *, workflow="confirmed_topic", status="cancelled", error="", result=None, run_request=None,
                  step_message="", age=timedelta(hours=1), touched=None):
+        if workflow in alerts.ARTICLE_WORKFLOWS:
+            run_request = {**KEPT, **(run_request or {})}
         run = ContentFactoryRun.objects.create(
             run_id=f"run-{uuid4().hex[:12]}", workflow=workflow, domain=self.org.domain, organization=self.org,
             status=status, error=error, result=result or {}, run_request=run_request or {})
@@ -126,7 +117,8 @@ class FounderJourneyAlertTests(FounderJourneyFixture):
                                  result={"error_code": "PROFILE_DRAFT_UNAVAILABLE"})
         self.assertFalse(WebsiteConnection.objects.filter(organization=self.org).exists())
 
-        outcome, calls = self.sweep()
+        with patch(FOUNDER_STEP, return_value=None):
+            outcome, calls = self.sweep()
 
         self.assertEqual(outcome["status"], "completed")
         self.assertEqual(outcome["sent"], 3)
@@ -206,10 +198,10 @@ class FounderJourneyAlertTests(FounderJourneyFixture):
             self.assertEqual(self.receipts(run), {})
 
     def test_failed_denied_and_blocked_runs_in_any_workflow_alert(self):
-        failed = self.make_run(workflow="article_system_setup", status="failed",
-                               result={"failure": {"code": "DIRECTORY_STYLE_REVIEW_FAILED"}})
-        denied = self.make_run(workflow="repo_scan", status="denied")
-        blocked = self.make_run(workflow="article_system_setup", status="blocked")
+        failed = self.make_run(workflow="auto_discovery", status="failed",
+                               result={"failure": {"code": "INSUFFICIENT_SOURCE_SUPPORT"}})
+        denied = self.make_run(workflow="website_baseline", status="denied")
+        blocked = self.make_run(workflow="auto_discovery", status="blocked")
 
         _, calls = self.sweep()
 
@@ -217,8 +209,23 @@ class FounderJourneyAlertTests(FounderJourneyFixture):
         self.assertEqual(set(self.receipts(denied)), {"run_terminal"})
         self.assertEqual(set(self.receipts(blocked)), {"run_blocked"})
         failed_text = next(call.kwargs["text"] for call in calls if failed.run_id in call.kwargs["text"])
-        self.assertIn("Code DIRECTORY_STYLE_REVIEW_FAILED.", failed_text)
-        self.assertIn("Workflow article_system_setup.", failed_text)
+        self.assertIn("Code INSUFFICIENT_SOURCE_SUPPORT.", failed_text)
+        self.assertIn("Workflow auto_discovery.", failed_text)
+
+    def test_what_the_older_website_setup_left_is_history(self):
+        stale = self.now - timedelta(hours=73)
+        left = [self.make_run(workflow="article_system_setup", status="failed"),
+                self.make_run(workflow="repo_scan", status="blocked", age=timedelta(hours=80), touched=stale,
+                              result={"failure": {"action": {"id": "approve_setup"}}}),
+                self.make_run(workflow="confirmed_topic", status="failed")]
+        # An article from before was not kept in MLAI Chat.
+        ContentFactoryRun.objects.filter(pk=left[-1].pk).update(run_request={"delivery_mode": "publish_code"})
+
+        _, calls = self.sweep()
+
+        self.assertEqual(calls, [])
+        for run in left:
+            self.assertEqual(self.receipts(run), {})
 
     def test_runs_before_since_and_completed_runs_are_ignored(self):
         old = self.make_run(status="failed", age=timedelta(days=90))
@@ -232,16 +239,19 @@ class FounderJourneyAlertTests(FounderJourneyFixture):
 
     def test_your_turn_for_72_hours_alerts_once_and_receipts_do_not_touch_the_run(self):
         stale = self.now - timedelta(hours=73)
-        waiting = self.make_run(workflow="confirmed_topic", status="awaiting_approval", age=timedelta(hours=80), touched=stale)
-        fresh = self.make_run(workflow="confirmed_topic", status="awaiting_delivery_mode", age=timedelta(hours=80),
+        waiting = self.make_run(workflow="auto_discovery", status="awaiting_confirmation", age=timedelta(hours=80), touched=stale)
+        fresh = self.make_run(workflow="startup_monthly_update", status="awaiting_approval", age=timedelta(hours=80),
                               touched=self.now - timedelta(hours=10))
-        needs_action = self.make_run(workflow="article_system_setup", status="blocked", age=timedelta(hours=80), touched=stale,
-                                     result={"failure": {"action": {"id": "reconnect_github"}}})
+        needs_action = self.make_run(workflow="website_baseline", status="blocked", age=timedelta(hours=80), touched=stale,
+                                     result={"failure": {"action": {"id": "add_website"}}})
+        # An article waits for its founder in MLAI Chat, not in its run.
+        article = self.make_run(workflow="confirmed_topic", status="awaiting_approval", age=timedelta(hours=80), touched=stale)
 
         _, calls = self.sweep()
 
         self.assertEqual(set(self.receipts(waiting)), {"your_turn_72h"})
         self.assertEqual(self.receipts(fresh), {})
+        self.assertEqual(self.receipts(article), {})
         self.assertEqual(set(self.receipts(needs_action)), {"run_blocked", "your_turn_72h"})
         waiting.refresh_from_db()
         self.assertEqual(waiting.updated_at, stale)
@@ -269,7 +279,7 @@ class FounderJourneyAlertTests(FounderJourneyFixture):
         first = self.make_run(workflow="auto_discovery", status="awaiting_confirmation", age=timedelta(hours=80), touched=stale)
         second = self.make_run(workflow="auto_discovery", status="awaiting_confirmation", age=timedelta(hours=79), touched=stale)
         newest = self.make_run(workflow="auto_discovery", status="awaiting_confirmation", age=timedelta(hours=78), touched=stale)
-        other = self.make_run(workflow="confirmed_topic", status="awaiting_approval", age=timedelta(hours=90), touched=stale)
+        other = self.make_run(workflow="startup_monthly_update", status="awaiting_approval", age=timedelta(hours=90), touched=stale)
 
         _, calls = self.sweep()
 
@@ -286,8 +296,9 @@ class FounderJourneyAlertTests(FounderJourneyFixture):
         self.assertFalse(OrganizationContentConfig.objects.filter(organization=self.org).exists())
 
         self.age_company(hours=30)
-        self.make_run(workflow="confirmed_topic", status="awaiting_approval")
-        _, calls = self.sweep()
+        self.make_run(workflow="confirmed_topic", status="completed")
+        with patch(FOUNDER_STEP, return_value=None):
+            _, calls = self.sweep()
         self.assertEqual(calls, [])
 
     def test_empty_channel_logs_the_alert_and_marks_it_unconfigured(self):
@@ -338,7 +349,7 @@ class FounderJourneyAlertTests(FounderJourneyFixture):
         self.assertEqual(self.org_receipts()[alert_id]["state"], "failed")
         self.assertEqual(self.receipts(run)["run_terminal"]["state"], "failed")
 
-    def test_a_status_poll_that_replaces_the_run_result_never_causes_a_second_alert(self):
+    def test_a_status_poll_never_causes_a_second_alert(self):
         from . import vibe_marketing_views as views
         autofill = self.make_run(workflow="startup_autofill", status="blocked",
                                  result={"error_code": "PROFILE_DRAFT_UNAVAILABLE"})
@@ -368,7 +379,8 @@ class FounderJourneyAlertTests(FounderJourneyFixture):
         run.refresh_from_db()
         views._sync_local_run_from_remote(run, {"status": "blocked", "result": {"note": "poll"}})
         run.refresh_from_db()
-        self.assertNotIn("ops_alerts", run.result)
+        self.assertEqual(run.result["note"], "poll")
+        self.assertEqual(run.result["ops_alerts"]["startup_autofill_blocked"]["state"], "pending")
 
         _, calls = self.sweep()
         self.assertEqual([call.kwargs["client_msg_id"] for call in calls], [alert_id])
@@ -431,7 +443,8 @@ class FounderJourneyAlertTests(FounderJourneyFixture):
             details={"founder_email": self.user.email, "founder_name": "Secretfirst", "article_title": "Secret",
                      "note": "Secretfirst Secretlast wrote this", "contact": self.user.email, "attempts": 2})
 
-        _, calls = self.sweep()
+        with patch(FOUNDER_STEP, return_value=None):
+            _, calls = self.sweep()
 
         stored = str(self.receipts(run)) + str(self.org_receipts())
         texts = " ".join(call.kwargs["text"] for call in calls)
@@ -509,18 +522,12 @@ class QueueFounderJourneyAlertTests(FounderJourneyFixture):
 
 
 class PrivateStrategyKeyTests(FounderJourneyFixture):
-    def test_merge_strategy_keeps_and_public_strategy_hides_backend_receipts(self):
-        existing = {"pillars": [{"slug": "a"}], "ops_alerts": {"id": {"state": "sent"}},
-                    "previous_owner": {"user_id": 7, "company_id": 3}}
-        merged = merge_strategy(existing, {"pillars": [{"slug": "b"}], "ops_alerts": {}, "previous_owner": None})
-        self.assertEqual(merged["ops_alerts"], existing["ops_alerts"])
-        self.assertEqual(merged["previous_owner"], existing["previous_owner"])
-        self.assertEqual(merged["pillars"], [{"slug": "b"}])
-        self.assertNotIn("ops_alerts", merge_strategy({}, {"ops_alerts": {"forged": {}}}))
-        visible = public_strategy(merged)
+    def test_public_strategy_hides_backend_receipts(self):
+        visible = public_strategy({"pillars": [{"slug": "a"}], "ops_alerts": {"id": {"state": "sent"}},
+                                   "previous_owner": {"user_id": 7, "company_id": 3}})
         self.assertNotIn("ops_alerts", visible)
         self.assertNotIn("previous_owner", visible)
-        self.assertEqual(visible["pillars"], [{"slug": "b"}])
+        self.assertEqual(visible["pillars"], [{"slug": "a"}])
 
     def test_a_config_holding_only_private_keys_is_not_island_refresh_eligible(self):
         alerts.queue_founder_journey_alert(organization=self.org, alert_reason="free_cap_spike")
@@ -552,19 +559,18 @@ class PrivateStrategyKeyTests(FounderJourneyFixture):
 
     @override_settings(ROO_API_KEY="synthetic-test-key", INTERNAL_API_KEY="synthetic-test-key")
     def test_a_cf_run_put_snapshot_keeps_receipts_and_cancel_reasons(self):
-        from tests.website_fixtures import CallbackFixtureClient
-        run = self.make_run(workflow="repo_scan", status="failed",
+        run = self.make_run(workflow="auto_discovery", status="failed",
                             result={"status": "failed", "cancellation_reason": "unspecified", "cancelled_by": "system"})
         alerts.queue_founder_journey_alert(organization=self.org, alert_reason="run_terminal", run=run)
-        client = CallbackFixtureClient()
+        client = APIClient()
         client.credentials(HTTP_X_API_KEY="synthetic-test-key")
         response = client.put(f"/api/content-factory/runs/{run.run_id}/", {
             "run_id": run.run_id, "workflow": run.workflow, "domain": run.domain, "status": "failed",
-            "current_step": "scan", "result": {"status": "failed", "error_code": "REPOSITORY_SCAN_FAILED"}, "step_states": {},
+            "current_step": "research", "result": {"status": "failed", "error_code": "INSUFFICIENT_SOURCE_SUPPORT"}, "step_states": {},
         }, format="json")
         self.assertIn(response.status_code, {200, 201}, response.content)
         run.refresh_from_db()
-        self.assertEqual(run.result["error_code"], "REPOSITORY_SCAN_FAILED")
+        self.assertEqual(run.result["error_code"], "INSUFFICIENT_SOURCE_SUPPORT")
         self.assertIn("run_terminal", run.result["ops_alerts"])
         self.assertEqual((run.result["cancellation_reason"], run.result["cancelled_by"]), ("unspecified", "system"))
 
@@ -584,97 +590,6 @@ class FailureContractTests(TestCase):
         self.assertIn('("founder_journey_alerts", run_founder_journey_alert_sweep)', source)
 
 
-@override_settings(ARTICLES_STAFF_ALERT_RULES_ENABLED=False,
-                   ARTICLES_OPERATIONAL_ALERTS_ENABLED=False,
-                   ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED=False,
-                   ARTICLES_GOAL_NOTIFICATIONS_ENABLED=False,
-                   MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=False,
-                   MY_STARTUP_TURN_REMINDERS_ENABLED=False)
-class HostedQualityOwnerQueueTests(FounderJourneyFixture):
-    def setUp(self):
-        super().setUp()
-        self.old_receipts = {
-            f"old-{i}": {"alert_id": f"old-{i}", "alert_reason": "run_terminal",
-                         "state": "unconfigured", "attempts": 0}
-            for i in range(16)
-        }
-        self.old_receipts["already-sent"] = {
-            "alert_id": "already-sent", "alert_reason": "run_blocked", "state": "sent", "attempts": 1}
-        OrganizationContentConfig.objects.create(
-            organization=self.org, auto_publish=False, requires_review=True,
-            pillar_strategy={"keep": "original", "ops_alerts": self.old_receipts})
-
-    def held_run(self, escalation="safety_review"):
-        url = "https://preview.example.test/stories/held"
-        return self.make_run(
-            workflow="article_generation", status="approval_required", age=timedelta(days=90), touched=self.now,
-            run_request={"roo_points_billing_status": "charged", "roo_points_cost": 12},
-            result={"generation": 0, "livePreview": {"previewUrl": url, "resumeGeneration": 0,
-                    "proof": {"commitSha": "a" * 40}}, "article_preview_quality": {
-                    "preview_url": url, "resume_generation": 0, "inputs_sha256": "b" * 64,
-                    "status": "blocking_findings", "self_heal_exhausted": True, "escalation": escalation,
-                    "founder_message": "secret clinical/provider content"}})
-
-    def test_owner_observation_delivers_once_with_broad_rules_off_and_preserves_old_receipts(self):
-        from copy import deepcopy
-        from .hosted_quality_alerts import queue_hosted_quality_review_alert
-        for escalation, reason in (("safety_review", "article_safety_review_required"),
-                                   ("quality_review", "article_quality_review_required")):
-            with self.subTest(escalation=escalation):
-                run = self.held_run(escalation)
-                original_quality, original_request = deepcopy(run.result["article_preview_quality"]), deepcopy(run.run_request)
-                with self.captureOnCommitCallbacks(execute=False) as callbacks:
-                    queue_hosted_quality_review_alert(run)
-                    self.assertNotIn(reason, self.receipts(run))
-                self.assertEqual(len(callbacks), 1)
-                callbacks[0]()
-                outcome, calls = self.sweep(now=timezone.now() + timedelta(seconds=1))
-                self.assertEqual(outcome["sent"], 1)
-                self.assertEqual(len(calls), 1)
-                receipt = self.receipts(run)[reason]
-                self.assertEqual(receipt["state"], "sent")
-                self.assertNotIn("secret clinical", str(calls) + str(receipt))
-                self.assertEqual(run.result["article_preview_quality"], original_quality)
-                self.assertEqual(run.run_request, original_request)
-                self.assertEqual(run.status, "approval_required")
-                with self.captureOnCommitCallbacks(execute=True) as repeated:
-                    queue_hosted_quality_review_alert(run)
-                self.assertEqual(repeated, [])
-                replay, calls = self.sweep(now=timezone.now() + timedelta(seconds=2))
-                self.assertEqual(replay["sent"], 0)
-                self.assertEqual(calls, [])
-        cfg = OrganizationContentConfig.objects.get(organization=self.org)
-        self.assertEqual(OrganizationContentConfig.objects.count(), 1)
-        self.assertFalse(cfg.auto_publish)
-        self.assertTrue(cfg.requires_review)
-        self.assertEqual(cfg.pillar_strategy["keep"], "original")
-        for key, value in self.old_receipts.items():
-            self.assertEqual(cfg.pillar_strategy["ops_alerts"][key], value)
-
-    def test_new_repair_wins_before_the_commit_callback(self):
-        from .hosted_quality_alerts import queue_hosted_quality_review_alert
-        run = self.held_run()
-        with self.captureOnCommitCallbacks(execute=False) as callbacks:
-            queue_hosted_quality_review_alert(run)
-        run.result["article_preview_quality"].update(status="self_healing", self_heal_exhausted=False)
-        ContentFactoryRun.objects.filter(pk=run.pk).update(result=run.result)
-        callbacks[0]()
-        self.assertEqual(self.org_receipts(), self.old_receipts)
-
-    def test_a_rolled_back_sync_does_not_queue_an_alert(self):
-        from django.db import transaction
-        from .hosted_quality_alerts import queue_hosted_quality_review_alert
-        run = self.held_run()
-        with self.captureOnCommitCallbacks(execute=True) as callbacks:
-            with transaction.atomic():
-                queue_hosted_quality_review_alert(run)
-                transaction.set_rollback(True)
-        self.assertEqual(callbacks, [])
-        self.assertEqual(self.org_receipts(), self.old_receipts)
-
-
-@override_settings(ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED=True, MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True,
-                   MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED=True)
 class SummaryFounderStepTests(TestCase):
     """The 9 am summary reads the founder's own next step from the real journey."""
 
@@ -695,16 +610,14 @@ class NoDraftFoundersTurnTests(FounderJourneyFixture):
     """Plan F6: no "no draft" alert while the founder still has their own step to do."""
 
     def test_no_alert_while_the_founder_has_a_step_then_one_when_they_have_none(self):
-        from django.core.cache import cache
-        cache.clear()
         self.age_company()
         company_alert = alerts.founder_journey_alert_id(
             organization_id=self.org.pk, alert_reason="no_draft_24h", company_id=self.company.pk)
-        with patch("content_factory.founder_alert_summary.founder_step", return_value="Connect your website"):
+        with patch(FOUNDER_STEP, return_value="Connect your website"):
             self.sweep()
         self.assertFalse(OrganizationContentConfig.objects.filter(
             organization=self.org, pillar_strategy__ops_alerts__has_key=company_alert).exists())
         cache.clear()
-        with patch("content_factory.founder_alert_summary.founder_step", return_value=None):
+        with patch(FOUNDER_STEP, return_value=None):
             self.sweep()
         self.assertEqual(self.org_receipts()[company_alert]["state"], "sent")

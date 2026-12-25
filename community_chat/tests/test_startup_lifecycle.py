@@ -79,7 +79,7 @@ class ConnectionActionsTests(SimpleTestCase):
         from django.core import signing
         from urllib.parse import parse_qs, urlsplit
         view = connections.ConnectView()
-        view.company = Obj(pk="company")
+        view.company = Obj(pk="company", organization_id=None)
         request = Obj(user=Obj(pk=7), auth=Obj(pk="session"), build_absolute_uri=lambda path: "https://api.example" + path)
         for provider in connections.PROVIDERS - lifecycle.HIDDEN_PULSE_PROVIDERS:
             response = view.post(request, provider)

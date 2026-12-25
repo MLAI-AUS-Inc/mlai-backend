@@ -187,9 +187,7 @@ class PulseDraftHandoffTests(TestCase):
         self.progress_url = f"/api/content-factory/runs/{self.run.run_id}/"
         self.token = self.claim()
 
-    def test_heartbeat_only_touches_liveness_and_rejects_held_or_journal_owned_runs(self):
-        from content_factory.run_ownership import OWNER_RESULT_KEY
-
+    def test_heartbeat_only_touches_liveness_and_rejects_a_held_run(self):
         self.run.refresh_from_db()
         self.run.result["source_evidence"] = {"fixture": "original evidence"}
         self.run.save(update_fields=["result"])
@@ -205,11 +203,6 @@ class PulseDraftHandoffTests(TestCase):
         self.run.save(update_fields=["run_request"])
         held = self.api.patch(self.progress_url, {"transition": "heartbeat"}, format="json", **headers)
         self.assertEqual(held.status_code, 409, held.data)
-        self.run.run_request.pop("pulse_queue")
-        self.run.result[OWNER_RESULT_KEY] = {"owner": "backend"}
-        self.run.save(update_fields=["run_request", "result"])
-        owned = self.api.patch(self.progress_url, {"transition": "heartbeat"}, format="json", **headers)
-        self.assertEqual(owned.status_code, 409, owned.data)
 
     def claim(self):
         response = self.api.post(self.claim_url, {"owner": "synthetic-worker"}, format="json")
@@ -403,26 +396,6 @@ class PulseDraftHandoffTests(TestCase):
             self.progress_url, {"transition": "checkpoint_rejected"}, format="json", **self.token,
         )
         self.assertEqual(replay.data, rejected.data)
-
-    def test_pulse_progress_never_mutates_a_backend_owned_run(self):
-        from content_factory.run_ownership import OWNER_RESULT_KEY
-
-        self.run.refresh_from_db()
-        self.run.result[OWNER_RESULT_KEY] = {
-            "schema_version": 1, "identity": {}, "authority": {"event_protocol": 1, "backend_facts": True},
-        }
-        self.run.save(update_fields=["result"])
-        for progress in (
-            {"transition": "draft_saved", "revision_ids": [9]},
-            {"transition": "checkpoint_rejected"},
-            {"transition": "stage_progress", "step": "draft_generation",
-                "sequence": 1, "completed": 1, "total": 2, "unit": "periods"},
-        ):
-            with self.subTest(transition=progress["transition"]), CaptureQueriesContext(connection) as queries:
-                response = self.api.patch(self.progress_url, progress, format="json", **self.token)
-                self.assertEqual(response.status_code, 409, response.data)
-                self.assertEqual(response.data["detail"], "The backend owns progress for this run.")
-                self.assertFalse(any(q["sql"].startswith("UPDATE ") for q in queries.captured_queries))
 
     def test_stage_progress_updates_one_step_without_rewriting_the_run(self):
         from startup_updates.stage_progress import stage_progress_marker

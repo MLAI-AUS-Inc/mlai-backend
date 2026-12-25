@@ -1,14 +1,15 @@
 """Persisted staff access, recovery idempotency, incident dedupe and load gates."""
 from django.db import connections
-from dataclasses import dataclass
-from datetime import timedelta
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone as utc
 from time import monotonic
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from django.core.cache import cache
 from django.db import connection
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
@@ -16,13 +17,58 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 from core.models import User
 from community_chat.admin_access import admin_sections
 from community_chat.models import CommunityChatDevice
-from community_chat.staff_console_views import StartupListView, StartupDetailView, StartupActionView, AlertListView, AlertAckView, StartupSafetyStateView
+from community_chat.staff_console_views import StartupListView, StartupDetailView, StartupActionView, AlertListView, AlertAckView
 from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun
 from .models import OrganizationContentConfig
-from . import staff_console as console, staff_alert_rules as rules
+from . import failure_policy_engine as engine, staff_console as console, staff_alert_rules as rules
 from .founder_journey_alerts import queue_founder_journey_alert
-from .self_heal_testing import ALL_FLAGS_ON, make_p2_org, make_stamped_run, fake_provider, missing_provider, fake_member_context
+from .self_heal_testing import ALL_FLAGS_ON, make_p2_org, make_stamped_run, fake_provider, fake_member_context
+
+KEPT = {"saved_article": True}
+RETRY = engine.Decision("retry", None, "backoff", 1, None, "policy")
+
+
+class RetryAnswerTests(SimpleTestCase):
+    """Staff read "Retry accepted" only for a try that this press started."""
+
+    now = datetime(2026, 1, 10, 12, tzinfo=utc.utc)
+    accepted = {"mode": "policy", "attempts": 4, "last_action": "resume", "last_action_at": now.isoformat(),
+                "pending_action": {"action": "resume", "attempt": 4, "state": "accepted"}}
+
+    def retry(self, receipt):
+        decision = engine.Decision("resume", self.now + timedelta(minutes=5), "repair", 4, None, "policy")
+        with patch.object(engine, "decide", return_value=decision), \
+                patch.object(engine, "apply", return_value=receipt) as apply:
+            response = console._perform("retry_now", SimpleNamespace(result={}), None, None, now=self.now)
+        self.assertIs(response["receipt"], receipt)
+        self.assertEqual(response["status"], "done" if response["retryOutcome"] == "accepted" else "refused")
+        self.assertEqual(apply.call_args.args[1].at, self.now)
+        return response["retryOutcome"]
+
+    def test_a_try_that_this_press_started_is_accepted(self):
+        self.assertEqual(self.retry(self.accepted), "accepted")
+
+    def test_no_dispatch_and_an_explicit_refusal_are_not_success(self):
+        for receipt in ({"mode": "observe", "last_action": "resume"}, {"status": "deferred", "reason": "execution_owned"},
+                        {"status": "refused"}, {"mode": "policy", "last_action": "none", "pending_action": {"state": "refused"}},
+                        *({"mode": "policy", "last_action": action} for action in ("none", "await_owner", "stop", "observe"))):
+            with self.subTest(receipt=receipt):
+                self.assertEqual(self.retry(receipt), "not_started")
+
+    def test_an_older_acceptance_does_not_answer_a_new_press(self):
+        for receipt in ({**self.accepted, "last_action_at": (self.now - timedelta(minutes=1)).isoformat()},
+                        {**self.accepted, "pending_action": {"action": "retry", "attempt": 4, "state": "accepted"}},
+                        {**self.accepted, "pending_action": {"action": "resume", "attempt": 3, "state": "accepted"}}):
+            with self.subTest(receipt=receipt):
+                self.assertEqual(self.retry(receipt), "unconfirmed")
+
+    def test_an_uncertain_handoff_does_not_read_as_declined(self):
+        for receipt in (None, {}, {"action": "resume"},
+                        *({"last_action": "none", "pending_action": {"state": state}}
+                          for state in ("reserved", "uncertain", "reconciliation_required"))):
+            with self.subTest(receipt=receipt):
+                self.assertEqual(self.retry(receipt), "unconfirmed")
 
 
 @override_settings(**ALL_FLAGS_ON)
@@ -45,6 +91,7 @@ class StaffTests(TestCase):
         return view.as_view()(request, **kwargs)
 
     def new_run(self, **changes):
+        changes["run_request"] = {**KEPT, **changes.get("run_request", {})}
         run = make_stamped_run(self.org, **changes)
         ContentFactoryRun.objects.filter(pk=run.pk).update(domain=self.org.domain)
         run.domain = self.org.domain
@@ -56,8 +103,7 @@ class StaffTests(TestCase):
 
     def test_all_routes_refuse_founder_member_signedout_staff_without_verified_admin(self):
         views = [(StartupListView, {}), (StartupDetailView, {"organization_id": self.org.pk}),
-                 (StartupActionView, {"organization_id": self.org.pk}), (AlertListView, {}), (AlertAckView, {"alert_id": "unknown"}),
-                 (StartupSafetyStateView, {"organization_id": self.org.pk, "run_id": "run-1"})]
+                 (StartupActionView, {"organization_id": self.org.pk}), (AlertListView, {}), (AlertAckView, {"alert_id": "unknown"})]
         for view, args in views:
             for user, verified in ((False, False), (self.built.owner, True), (self.staff, False)):
                 with self.subTest(view=view, user=user):
@@ -99,50 +145,23 @@ class StaffTests(TestCase):
         self.assertEqual(row["state"], "done")
         self.assertIsNone(row["copyId"])
 
-    def test_detail_doctor_uses_saved_scoped_sha_and_cost_receipts(self):
-        from .website_models import WebsiteConnection, WebsiteConnectionOperation
-        from .website_goal import scope_for, new_goal
-        site = WebsiteConnection.objects.create(organization=self.org, github_repo="synthetic/site", branch="main",
-            verified_sha="a"*40, repository_id=123)
-        self.built.config.website_connection = site
-        self.built.config.save(update_fields=["website_connection"])
-        scope = scope_for(site, self.built.company.pk)
-        goal = new_goal("synthetic-goal", scope, now=timezone.now())
-        goal["budget_used"] = {"model_cost": .25, "model_calls": 2}
-        WebsiteConnectionOperation.objects.create(connection=site, generation=site.generation,
-            action="prepare", idempotency_key="staff-doctor", payload={"company_id": str(self.built.company.pk)},
-            receipt={"goal": goal})
-        doctor = console.startup_detail(self.org.pk)["website"]["doctor"]
-        self.assertEqual(doctor["verifiedSourceSha"], "a"*40)
-        self.assertEqual(doctor["budget"]["modelUsd"], .25)
-        self.assertEqual(doctor["companyId"], str(self.built.company.pk))
-        self.assertEqual(doctor["connectionId"], str(site.pk))
+    def test_an_older_run_is_no_longer_shown_or_acted_on(self):
+        older = make_stamped_run(self.org, result={"error_code": "EDITORIAL_REJECTED"})
+        make_stamped_run(self.org, workflow="article_system_setup")
+        self.assertIsNone(console.startup_list({})["results"][0]["runId"])
+        self.assertEqual(console.startup_detail(self.org.pk)["runs"], [])
+        with self.assertRaises(ContentFactoryRun.DoesNotExist):
+            self.action(older, "retry_now")
 
-    def test_staff_see_sites_by_tier_from_the_capability_record(self):
-        """Plan C10: the sweep stores each site's tier; the list counts and filters by it, the detail shows the record."""
-        from .website_models import WebsiteConnection, WebsiteConnectionOperation
-        from .website_capability_record import run_capability_record_sweep
-        from .tests_website_capability_record_unit import validate
+    def test_detail_shows_the_connected_website(self):
+        from .website_models import WebsiteConnection
         site = WebsiteConnection.objects.create(organization=self.org, github_repo="synthetic/site", branch="main",
-            verified_sha="a"*40, repository_id=123)
+            repository_id=123, site_url="https://site.example.test")
         self.built.config.website_connection = site
         self.built.config.save(update_fields=["website_connection"])
-        WebsiteConnectionOperation.objects.create(connection=site, generation=site.generation, action="prepare",
-            idempotency_key="staff-tier", state="stopped", payload={"company_id": str(self.built.company.pk)},
-            receipt={"status": "cant_be_done_yet", "reason_code": "cms_content",
-                     "cant_be_done_yet": {"version": 1, "reason": "cms_content"}})
-        self.assertEqual(run_capability_record_sweep()["checked"], 1)
-        site.refresh_from_db()
-        self.assertEqual(site.capabilities["capabilityRecord"]["tier"], "cannot_yet")
-        page = console.startup_list({})
-        self.assertEqual(page["results"][0]["siteTier"], "cannot_yet")
-        self.assertEqual(page["tierCounts"]["cannot_yet"], 1)
-        self.assertEqual(console.startup_list({"tier": "native"})["results"], [])
-        self.assertEqual(len(console.startup_list({"tier": "cannot_yet"})["results"]), 1)
-        with self.assertRaises(ValueError):
-            console.startup_list({"tier": "unsupported"})
-        record = validate(console.startup_detail(self.org.pk)["website"]["capability"])
-        self.assertEqual((record["state"], record["tier"]["reason"]), ("cannot_yet", "cms_content"))
+        self.assertEqual(console.startup_detail(self.org.pk)["website"],
+                         {"id": str(site.pk), "state": site.state, "repository": "synthetic/site",
+                          "siteUrl": "https://site.example.test"})
 
     def test_every_startup_paginated_with_at_most_six_queries(self):
         Organization.objects.bulk_create([Organization(name=f"Startup {i}", domain=f"staff-{i}.example.test") for i in range(103)])
@@ -194,25 +213,18 @@ class StaffTests(TestCase):
         self.assertEqual(rules.run_alert_rule_sweep()["queued"], 1)
         self.assertEqual(rules.run_alert_rule_sweep()["queued"], 0)
 
-    def test_our_team_causes_each_fire_and_dedupe(self):
-        cases = [({"strict_pass_v1": {"claims": 2}, "draft_ready_v1": {"version": 1}}, "claim_findings_delivered"),
-                 ({"error_code": "RUN_BUDGET_EXHAUSTED"}, "free_budget_exhausted"),
-                 ({"error_code": "TERMINAL_CODE_MISSING", "preview_repair_v1": {"outcome": "exhausted", "attempts": 6}}, "repair_loop_exhausted"),
-                 ({"ladder": {"exhausted_at": timezone.now().isoformat()}}, None)]
-        for result, cause in cases:
-            run = self.new_run(result=result)
-            rules.run_alert_rule_sweep()
-            config = OrganizationContentConfig.objects.get(organization=self.org)
-            found = {a["alert_reason"] for a in config.pillar_strategy["ops_alerts"].values() if a.get("run_id") == run.run_id}
-            self.assertIn("our_team_item", found)
-            if cause:
-                self.assertIn(cause, found)
-            self.assertEqual(rules.run_alert_rule_sweep()["queued"], 0)
+    def test_a_free_article_that_used_its_budget_up_is_told_once(self):
+        run = self.new_run(result={"error_code": "RUN_BUDGET_EXHAUSTED"})
+        self.new_run(run_request={"roo_points_billing_status": "charged"}, result={"error_code": "RUN_BUDGET_EXHAUSTED"})
+        self.assertEqual(rules.run_alert_rule_sweep()["queued"], 2)
+        config = OrganizationContentConfig.objects.get(organization=self.org)
+        self.assertEqual({(a["alert_reason"], a["run_id"]) for a in config.pillar_strategy["ops_alerts"].values()},
+                         {("our_team_item", run.run_id), ("free_budget_exhausted", run.run_id)})
+        self.assertEqual(rules.run_alert_rule_sweep()["queued"], 0)
 
-    def test_setup_attempts_spike_fires_once_per_day(self):
-        for _ in range(7):
-            self.new_run(workflow="article_system_setup", status="completed")
-        self.assertEqual(rules.run_alert_rule_sweep()["queued"], 1)
+    def test_nothing_that_the_older_setup_left_raises_an_alert(self):
+        make_stamped_run(self.org, workflow="article_system_setup", result={})
+        make_stamped_run(self.org, result={"error_code": "NOT_A_CODE"})
         self.assertEqual(rules.run_alert_rule_sweep()["queued"], 0)
 
     def test_queue_age_rule_fires_once(self):
@@ -275,7 +287,7 @@ class StaffTests(TestCase):
     def test_sweep_streams_only_the_columns_the_rules_read(self):
         other = make_p2_org().organization
         first = self.new_run(result={})
-        middle = make_stamped_run(other, status="queued")
+        middle = make_stamped_run(other, status="queued", run_request=KEPT)
         last = self.new_run(status="queued")
         stream = rules.iter_staff_alert_runs
         seen = []
@@ -317,40 +329,10 @@ class StaffTests(TestCase):
         # One of the five is the scalar read of marked test organisations (plan F1).
         self.assertLessEqual(len(queries), 5)
 
-    def test_retry_now_rechecks_a_held_article_quality_check(self):
-        run = self.new_run(result={"article_preview_quality": {
-            "status": "blocking_findings", "self_heal_exhausted": True, "escalation": "safety_review"},
-            "approval_blocker": {"code": "article_preview_safety_review_required"}})
-        remote = {"article_preview_quality": {"status": "queued"}, "status": "quality_review_queued"}
-        with patch("content_factory.vibe_marketing_views._call_content_factory_run_action",
-                   return_value=remote) as call:
-            status, body, _ = self.action(run, "retry_now")
-        self.assertEqual((status, body["status"]), (200, "done"))
-        self.assertEqual(call.call_args.kwargs["action"], "retry-preview-quality")
-        run.refresh_from_db()
-        self.assertEqual(run.result["article_preview_quality"]["status"], "queued")
-        self.assertNotIn("approval_blocker", run.result)
-
-    def test_missing_provider_refuses_each_action_and_audits_without_touching_stall_clock(self):
-        run = self.new_run()
-        before = run.updated_at
-        for action, module in (("retry_now", "failure_policy_engine"), ("switch_to_draft", "channel_switch"),
-                               ("release_or_refund", "no_delivery_refunds"), ("resolve_and_notify", "founder_transitions")):
-            with missing_provider("content_factory."+module):
-                status, body, _ = self.action(run, action)
-                self.assertEqual((status, body["status"], body["detail"]), (200, "refused", "Not available yet."))
-        run.refresh_from_db()
-        self.assertEqual(run.updated_at, before)
-        self.assertEqual(len(run.result["staff_actions_v1"]), 4)
-
     def test_retry_now_changes_only_backoff_time_not_caps_and_replays(self):
-        @dataclass(frozen=True)
-        class Decision:
-            action: str = "retry"
-            at: object = None
-            cap: object = None
-        apply = Mock(return_value={"action": "retry", "attempts": 1})
-        with fake_provider("content_factory.failure_policy_engine", decide=lambda *a, **kw: Decision(at=timezone.now()+timedelta(hours=1)), apply=apply):
+        later = replace(RETRY, at=timezone.now()+timedelta(hours=1))
+        with patch.object(engine, "decide", return_value=later), \
+                patch.object(engine, "apply", return_value={"action": "retry", "attempts": 1}) as apply:
             run = self.new_run()
             one = self.action(run, "retry_now", key="same")
             two = self.action(run, "retry_now", key="same")
@@ -364,32 +346,18 @@ class StaffTests(TestCase):
 
     def test_actions_scope_tenant_bounds_notes_history_and_http_replay(self):
         run = self.new_run(result={"staff_actions_v1": [{"action": "old"}]*25})
-        with fake_provider("content_factory.failure_policy_engine", decide=lambda *a, **k: {}, apply=lambda *a, **k: {}):
+        before = ContentFactoryRun.objects.get(pk=run.pk).updated_at
+        with patch.object(engine, "decide", return_value=RETRY), patch.object(engine, "apply", return_value={}):
             payload = {"action": "retry_now", "runId": run.run_id, "idempotencyKey": "repeat", "note": "x"*600}
             self.assertEqual(self.call(StartupActionView, data=payload, organization_id=self.org.pk).status_code, 200)
             replay = self.call(StartupActionView, data=payload, organization_id=self.org.pk)
             self.assertEqual(replay["Idempotent-Replayed"], "true")
         run.refresh_from_db()
+        self.assertEqual(run.updated_at, before)  # What staff press is no sign of life of the run.
         self.assertEqual(len(run.result["staff_actions_v1"]), 20)
         self.assertEqual(len(run.result["staff_actions_v1"][-1]["note"]), 500)
         other = make_p2_org().organization
         self.assertEqual(self.call(StartupActionView, data=payload, organization_id=other.pk).status_code, 404)
-
-    def test_switch_delivered_calls_channel_provider_once(self):
-        run = self.new_run(result={"draft_ready_v1": {"version": 1}})
-        switch = Mock(return_value={"channel": "copy_ready"})
-        with fake_provider("content_factory.channel_switch", switch_to_copy_ready=switch):
-            self.assertEqual(self.action(run, "switch_to_draft", key="switch")[1]["status"], "done")
-            self.action(run, "switch_to_draft", key="switch")
-        switch.assert_called_once()
-
-    def test_switch_unwritten_calls_portable_start_and_carry_provider(self):
-        run = self.new_run()
-        carry = Mock(return_value={"state": "carried"})
-        with fake_provider("content_factory.channel_switch", switch_to_copy_ready=Mock()), fake_provider("content_factory.no_delivery_refunds", carry_charge=carry), patch.object(console, "_start_copy_ready", return_value={"status": "done", "detail": "Queued", "receipt": {}}) as start:
-            self.action(run, "switch_to_draft", key="portable")
-        self.assertEqual(start.call_args.kwargs["key"], f"staff-switch:{self.org.pk}:1")
-        self.assertIs(start.call_args.kwargs["carry"], carry)
 
     def test_resolve_acknowledges_and_resolves_then_notifies_once(self):
         run = self.new_run()
@@ -403,53 +371,6 @@ class StaffTests(TestCase):
         self.assertTrue(receipt["acknowledged_at"])
         self.assertTrue(receipt["resolved_at"])
 
-    def paid(self):
-        from django.db import transaction
-        from roo.services import PointsService
-        from integrations.services.article_generation import _ledger_reference_id
-        from .dispatch_outbox import reserve_dispatch
-        PointsService.credit_purchased_topup(user=self.built.owner, delta=30,
-            description="Synthetic funding", idempotency_key="fund-"+uuid4().hex)
-        key = uuid4().hex
-        spend, _ = PointsService.spend(user=self.built.owner, delta=12, source="CONTENT_FACTORY",
-            description="Synthetic article", created_by_slack_id="fixture", idempotency_key="content_factory:charge:"+key,
-            reference_type="CONTENT_FACTORY", reference_id=_ledger_reference_id(key))
-        request = {"client_request_id": key, "domain": self.org.domain, "topic": "Synthetic topic",
-            "roo_points_ledger_id": spend.pk, "roo_points_cost": 12, "roo_points_billing_user_id": self.built.owner.pk,
-            "roo_points_billing_status": "charged"}
-        with transaction.atomic():
-            reserve_dispatch(organization=self.org, payload=request, billing_user_id=self.built.owner.pk)
-        return self.new_run(run_request=request, result={"error_code": "RUN_BUDGET_EXHAUSTED"}), spend
-
-    def test_real_staff_refund_writes_exactly_one_original_credit(self):
-        run, spend = self.paid()
-        # Policy has finished; the staff action must use the existing no-delivery decision.
-        with override_settings(ARTICLES_SELF_HEAL_POLICY_ENABLED=False):
-            for key in ("one", "one", "two"):
-                self.assertEqual(self.action(run, "release_or_refund", key=key)[1]["receipt"]["state"], "refunded")
-        self.assertEqual(spend.service_refunds.count(), 1)
-        from roo.models import Ledger
-        self.assertEqual(Ledger.objects.filter(kind="SPEND").count(), 1)
-
-    def test_real_portable_reservation_carries_before_dispatch_once_with_no_new_debit(self):
-        run, spend = self.paid()
-        from . import vibe_marketing_views as views
-        from .dispatch_models import ContentFactoryDispatchOutbox
-        from roo.models import Ledger
-        with fake_provider("content_factory.channel_switch", switch_to_copy_ready=Mock()), patch.object(views, "analytics_config_for_content_factory", return_value={}), patch.object(views.http_client, "post") as post:
-            first = self.action(run, "switch_to_draft", key="first")
-            second = self.action(run, "switch_to_draft", key="other-staff-key")
-        self.assertEqual(first[1]["status"], "done", first)
-        self.assertEqual(second[1]["status"], "already_done")
-        post.assert_not_called()
-        child = ContentFactoryRun.objects.get(run_id=f"staff-switch:{self.org.pk}:1")
-        row = ContentFactoryDispatchOutbox.objects.get(client_request_id=child.run_id)
-        self.assertEqual(child.result["points_v1"]["state"], "carried")
-        self.assertEqual(row.payload["request"]["roo_points_ledger_id"], spend.pk)
-        self.assertEqual(row.payload["request"]["delivery_mode"], "content_only")
-        self.assertEqual(row.payload["request"]["github_repo"], "")
-        self.assertEqual(Ledger.objects.filter(kind="SPEND").count(), 1)
-
 
 @override_settings(**ALL_FLAGS_ON)
 class StaffConcurrencyTests(TransactionTestCase):
@@ -461,7 +382,7 @@ class StaffConcurrencyTests(TransactionTestCase):
         cache.clear()
         built = make_p2_org()
         staff = User.objects.create_superuser(email="concurrent-staff@example.test")
-        run = make_stamped_run(built.organization)
+        run = make_stamped_run(built.organization, run_request=KEPT)
         entered, release = Event(), Event()
         calls, outcomes, errors = [], [], []
         def apply(*args, **kwargs):
@@ -478,7 +399,7 @@ class StaffConcurrencyTests(TransactionTestCase):
                 errors.append(exc)
             finally:
                 connections.close_all()
-        with fake_provider("content_factory.failure_policy_engine", decide=lambda *a, **k: {}, apply=apply):
+        with patch.object(engine, "decide", return_value=RETRY), patch.object(engine, "apply", side_effect=apply):
             first = Thread(target=invoke)
             first.start()
             self.assertTrue(entered.wait(10))

@@ -2,7 +2,7 @@
 
 The new keys (Idempotency-Key, firstProfile, an omitted name, timezone, a
 create without a website) are honoured only while MY_STARTUP_ONE_FIELD_START_ENABLED
-and the founder journey are on. Otherwise the plain create runs unchanged.
+is on. Otherwise the plain create runs unchanged.
 """
 import hashlib
 import threading
@@ -32,8 +32,6 @@ from startup_updates.models import StartupProfile
 COMPANIES_URL = "/api/v1/founder-tools/companies/"
 FLAGS_ON = ALL_P1_FLAGS_ON
 WITHOUT_ONE_FIELD = {**ALL_P1_FLAGS_ON, "MY_STARTUP_ONE_FIELD_START_ENABLED": False}
-WITHOUT_V2 = {**ALL_P1_FLAGS_ON, "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED": False}
-SWITCHED_OFF = (("one-field flag off", WITHOUT_ONE_FIELD), ("V2 off", WITHOUT_V2))
 NO_WEBSITE = {"createNew": True, "firstProfile": True, "name": "Ledger Mates",
               "shortDescription": "Bookkeeping for tradies"}
 # Plan E5: a second startup with the same name in one profile is offered
@@ -225,32 +223,30 @@ class OneFieldCreateTests(_Base, TestCase):
 class PlainCreateTests(_Base, TestCase):
     """The new keys are ignored, and the response equals today's, unless the one-field path is on."""
 
-    def test_the_plain_create_is_unchanged_for_every_off_switch(self):
+    def test_the_plain_create_is_unchanged_with_the_switch_off(self):
         with override_settings(**{name: False for name in FLAGS_ON if name.endswith("_ENABLED")}):
             baseline = self.post({"name": "Baseline", "domain": "baseline.test", "createNew": True})
         self.assertEqual(baseline.status_code, 200)
-        for label, flags in SWITCHED_OFF:
-            with self.subTest(label), override_settings(**flags):
-                domain = f"{label.replace(' ', '-')}.test"
-                response = self.post({"name": "Plain", "domain": domain, "createNew": True, "firstProfile": True,
-                                      "timezone": "Mars/Olympus_Mons"}, key=f"key-{label}")
-                self.assertEqual(response.status_code, 200, response.data)
-                self.assertNotIn("founderJourney", response.data)
-                self.assertEqual(set(response.data), set(baseline.data))
-                company = VibeRaisingCompany.objects.select_related("organization").get(pk=response.data["id"])
-                config = OrganizationContentConfig.objects.get(organization=company.organization)
-                self.assertNotIn(FIRST_PROFILE_KEY, config.pillar_strategy or {})
-                marker = read_marker(company.organization)
-                self.assertTrue(marker is None or marker.get("createKeySha256") is None)
-                # The key is ignored: a second press is today's duplicate 409.
-                duplicate = self.post({"name": "Plain", "domain": domain, "createNew": True,
-                                       "firstProfile": True}, key=f"key-{label}")
-                self.assertEqual(duplicate.status_code, 409)
-                self.assertEqual(duplicate.data["code"], "duplicate_company_domain")
-                # No website and no name is still today's serializer error, not the new one.
-                no_name = self.post({"createNew": True, "firstProfile": True}, key=f"other-{label}")
-                self.assertEqual(no_name.status_code, 400)
-                self.assertIn("name", no_name.data)
+        with override_settings(**WITHOUT_ONE_FIELD):
+            response = self.post({"name": "Plain", "domain": "one-field-off.test", "createNew": True, "firstProfile": True,
+                                  "timezone": "Mars/Olympus_Mons"}, key="key")
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertNotIn("founderJourney", response.data)
+            self.assertEqual(set(response.data), set(baseline.data))
+            company = VibeRaisingCompany.objects.select_related("organization").get(pk=response.data["id"])
+            config = OrganizationContentConfig.objects.get(organization=company.organization)
+            self.assertNotIn(FIRST_PROFILE_KEY, config.pillar_strategy or {})
+            marker = read_marker(company.organization)
+            self.assertTrue(marker is None or marker.get("createKeySha256") is None)
+            # The key is ignored: a second press is today's duplicate 409.
+            duplicate = self.post({"name": "Plain", "domain": "one-field-off.test", "createNew": True,
+                                   "firstProfile": True}, key="key")
+            self.assertEqual(duplicate.status_code, 409)
+            self.assertEqual(duplicate.data["code"], "duplicate_company_domain")
+            # No website and no name is still today's serializer error, not the new one.
+            no_name = self.post({"createNew": True, "firstProfile": True}, key="other")
+            self.assertEqual(no_name.status_code, 400)
+            self.assertIn("name", no_name.data)
 
     @override_settings(**FLAGS_ON)
     def test_without_first_profile_the_create_is_unchanged(self):

@@ -13,7 +13,7 @@ from crm.models import Contact
 from .website_leads import LEADS_KEY, FounderWebsiteLeadView, normalise_lead_domain
 
 URL = "/api/v1/founder-tools/website-lead/"
-GATE = {"ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE": True, "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED": True}
+GATE = {"ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE": True}
 
 
 class WebsiteLeadTests(TestCase):

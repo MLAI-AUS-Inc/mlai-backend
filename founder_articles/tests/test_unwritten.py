@@ -11,7 +11,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from content_factory import (
-    article_publication_evidence as evidence, founder_notification_outbox as outbox, founder_stuck_alerts, founder_transitions, mcp_operations as tools,
+    founder_notification_outbox as outbox, founder_stuck_alerts, founder_transitions, mcp_operations as tools,
     vibe_marketing_views as views, website_notification_transport as transport)
 from content_factory.failure_policy_engine import decide
 from content_factory.first_article_entitlement import release_entitlement
@@ -31,8 +31,7 @@ from startup_updates.models import StartupProfile
 from workflow_runs.models import ContentFactoryRun
 
 # What is on for founders today. ALL_FLAGS_ON also holds switches that stay off.
-LIVE = {**ALL_FLAGS_ON, "ARTICLES_REGISTRY_REFUNDS_ENABLED": False, "ARTICLES_CHANNEL_SWITCH_ENABLED": False,
-        "ARTICLES_NO_GENERIC_STOP_ENABLED": True, "ARTICLES_SELF_HEAL_CLASS_BEFORE_WALL_ENABLED": True,
+LIVE = {**ALL_FLAGS_ON, "ARTICLES_NO_GENERIC_STOP_ENABLED": True, "ARTICLES_SELF_HEAL_CLASS_BEFORE_WALL_ENABLED": True,
         "ARTICLES_FREE_FIRST_ARTICLE_ENABLED": True, "MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED": True}
 GIVEN_UP = {"last_action": "stop"}
 REFUNDED = {"state": "refunded", "points": 12}
@@ -83,7 +82,7 @@ class UnwrittenTests(_OnNewPath):
     def page(self, run):
         cache.clear()
         page = self.get(f"vibe-marketing/runs/{run.run_id}").data
-        return page["status"], page.get("copyId"), page.get("pointsOutcome"), page["resumeAvailable"], page["restartAvailable"]
+        return page["status"], page.get("copyId"), page.get("pointsOutcome"), page["resumeAvailable"]
 
     def topic(self, keyword="street trees"):
         return ResearchedKeyword.objects.get(organization=self.organization, keyword_normalized=keyword).status
@@ -98,13 +97,13 @@ class UnwrittenTests(_OnNewPath):
         self.assertEqual((self.closes(), self.balance(), self.topic()), (0, 0, KeywordStatus.IN_PROGRESS))
         for journey in (self.home(), self.home(run)):
             self.assertEqual((journey[0], journey[1], journey[3]), ("working", "We're writing your article", "See progress"))
-        self.assertEqual(self.page(run), ("running", "working", None, False, False))
+        self.assertEqual(self.page(run), ("running", "working", None, False))
         self.assertEqual(decide(run).action, "stop")
         self.given_up(run)
         self.assertEqual([self.closes(), self.closes(), self.balance(), self.topic()], [1, 0, 12, KeywordStatus.PENDING])
         for journey in (self.home(), self.home(run)):
             self.assertEqual(journey, ("done", "We couldn't write this one", "Something went wrong on our side. Refunded 12 points.", "Try again"))
-        self.assertEqual(self.page(run), ("failed", "stopped", REFUNDED, False, False))
+        self.assertEqual(self.page(run), ("failed", "stopped", REFUNDED, False))
         run.refresh_from_db()
         self.assertEqual(decide(run).action, "none")
         _refund_failed_run(run, reason="Once more")
@@ -116,7 +115,6 @@ class UnwrittenTests(_OnNewPath):
         self.assertEqual(self.home(), ("done", "We couldn't write this one", "Something went wrong on our side. Your free article is still waiting for you.",
                                        "Write my first article · free"))
         self.assertEqual(self.page(run)[1:3], ("stopped", {"state": "no_charge", "points": None}))
-        self.assertIs(evidence.refund_owns_charge(ContentFactoryRun.objects.get(pk=run.pk)), True)
         self.stopped(free=True, keyword="hedges", self_heal_v1=GIVEN_UP)        # The next one costs nothing either, and is the last.
         self.assertEqual(self.closes(), 1)
         self.assertEqual(self.home(), ("done", "We couldn't write this one", "Something went wrong on our side. No charge.", "Try again"))
@@ -239,21 +237,16 @@ class UnwrittenTests(_OnNewPath):
                 self.assertEqual(sent, ["We couldn't write “street trees”. Something went wrong on our side. Refunded 12 points.\n\n"
                                         f"Open your startup: https://chat.example/my-startup/?company_id={self.company.pk}"])
 
-    def test_the_older_ways_to_settle_a_run_stand_back(self):
-        def older(run):
+    def test_a_failed_article_is_not_paid_back_at_once_like_a_failed_research(self):
+        """Another try may still bring it."""
+        for run in (self.stopped(failure={"code": "CORPUS_INCOMPLETE", "requires_user_action": True, "retryable": False}),
+                    self.stopped(status="blocked", budget={"exhausted": True})):
             job = SimpleNamespace(job_id=run.run_id, request_meta=run.run_request, domain=run.domain, client_request_id=run.run_request["client_request_id"],
                                   billing_status="charged", billing_amount=12)
-            return (maybe_auto_refund_terminal_failure(job, error_code="INTERNAL_ERROR", error_message="", refundable=True),
-                    evidence.exhausted_article_candidate(run), evidence.unrecoverable_refund_code(run))
-
-        failed = self.stopped(failure={"code": "CORPUS_INCOMPLETE", "requires_user_action": True, "retryable": False})
-        blocked = self.stopped(status="blocked", budget={"exhausted": True})
-        for run in (failed, blocked):
             before = ContentFactoryRun.objects.get(pk=run.pk).result
-            self.assertEqual(older(run), ((False, 0), False, None))
+            self.assertEqual(maybe_auto_refund_terminal_failure(job, error_code="INTERNAL_ERROR", error_message=""), (False, 0))
             self.assertEqual(ContentFactoryRun.objects.get(pk=run.pk).result, before)
-            del run.run_request[runs.MARK]
-        self.assertEqual((evidence.unrecoverable_refund_code(failed), evidence.exhausted_article_candidate(blocked)), ("CORPUS_INCOMPLETE", True))
+        self.assertEqual(self.balance(), 0)
 
     def test_a_run_that_we_stopped_ourselves_says_the_same_and_one_the_founder_stopped_does_not(self):
         settled = {"article_terminal_refund": {"status": "not_required"}}

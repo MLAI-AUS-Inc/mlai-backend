@@ -13,7 +13,7 @@ from content_factory import vibe_marketing_views as views
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStep
 
 
-def prefetched_run(*, with_step=False, with_comment=False):
+def prefetched_run(*, with_step=False):
     """Use Django's actual prefetcher; replace only query evaluation with rows."""
     run = ContentFactoryRun(id=11, run_id="lifetime-fixture", result={"review_draft_html": "synthetic " * 1000})
     rows = [ContentFactoryRunStep(id=12, run=run, step_key="draft")] if with_step else []
@@ -24,9 +24,6 @@ def prefetched_run(*, with_step=False, with_comment=False):
             query._result_cache = rows
     with patch.object(QuerySet, "_fetch_all", fetch):
         prefetch_related_objects([run], "steps")
-    if with_comment:
-        run._bootstrap_component_comments = [views.VibeMarketingComponentComment(id=13, run=run,
-            component_id="title", body="Synthetic feedback")]
     return run
 
 
@@ -44,27 +41,26 @@ class BootstrapRunLifetimeTests(SimpleTestCase):
         finally:
             if was_enabled: gc.enable()
 
-    def test_bootstrap_releases_request_owned_prefetch_graphs_on_cold_warm_and_error_paths(self):
-        for warm, error, with_step, with_comment in (
-            (False, None, False, False), (True, None, False, False),
-            (False, None, True, True), (True, None, True, True),
-            (False, "compute", True, True), (True, "overlay", True, True)):
-            with self.subTest(warm=warm, error=error, with_step=with_step, with_comment=with_comment):
+    def test_bootstrap_releases_the_runs_it_read_also_when_it_fails(self):
+        """A saved answer reads none at all."""
+        for warm, error, with_step in (
+            (False, None, False), (False, None, True), (False, "compute", True), (False, "overlay", True),
+            (True, None, True), (True, "overlay", True)):
+            with self.subTest(warm=warm, error=error, with_step=with_step):
                 references = []
                 context = SimpleNamespace(organization=SimpleNamespace(domain="synthetic.test"))
                 config = SimpleNamespace(website_connection=None)
                 def latest(*args, **kwargs):
-                    run = prefetched_run(with_step=with_step, with_comment=with_comment)
+                    run = prefetched_run(with_step=with_step)
                     references.append(weakref.ref(run))
                     return [run]
                 def compute(*args, **kwargs):
-                    self.assertIn("steps", kwargs["latest_runs"][0]._prefetched_objects_cache)
-                    if error == "compute": raise RuntimeError("Synthetic projection failure")
-                    return {"articleCapabilities": {}, "projected": True}
-                def overlay(payload, **kwargs):
                     run = kwargs["latest_runs"][0]
                     self.assertIn("steps", run._prefetched_objects_cache)
                     self.assertEqual(len(run.steps.all()), int(with_step))
+                    if error == "compute": raise RuntimeError("Synthetic projection failure")
+                    return {"articleCapabilities": {}, "projected": True}
+                def overlay(payload, **kwargs):
                     if error == "overlay": raise RuntimeError("Synthetic projection failure")
                     return payload
                 was_enabled = gc.isenabled()
@@ -86,8 +82,9 @@ class BootstrapRunLifetimeTests(SimpleTestCase):
                         else:
                             self.assertIsNone(error)
                             self.assertIs(payload["projected"], True)
-                    self.assertEqual(len(references), 1)
-                    self.assertIsNone(references[0](), "Completed projection must release its large run without gc.collect()")
+                    self.assertEqual(len(references), 0 if warm else 1)
+                    self.assertEqual([reference() for reference in references if reference() is not None], [],
+                                     "Completed projection must release its large run without gc.collect()")
                 finally:
                     if was_enabled: gc.enable()
                     gc.collect()

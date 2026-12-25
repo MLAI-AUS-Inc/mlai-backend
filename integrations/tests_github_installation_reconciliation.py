@@ -2,14 +2,10 @@
 Staleness detection for the founder GitHub installation registry.
 
 A founder who uninstalls the GitHub App leaves a GitHubInstallation row that
-lists no repos yet still trips "registry exists" guards, hard-blocking the
-legacy fallback and dead-ending the wizard (golden-repo baseline N1: user 1
-held two dead drsamdonegan installations, 114549385 + 140961835). The
-reconciliation sweep must prune installations GitHub confirms are gone, never
+lists no repos. The reconciliation sweep must prune installations GitHub
+confirms are gone, tell the websites that were connected through them, never
 touch live/inconclusive ones, never mass-delete when the configured App is not
-the one that minted the rows, throttle itself, and — belt-and-suspenders — the
-"registry exists" guards must ignore confirmed-dead rows even before a sweep
-runs (reusing the sweep's liveness_checked_at cache to stay cheap).
+the one that minted the rows, and throttle itself.
 """
 from datetime import timedelta
 from unittest import mock
@@ -65,9 +61,12 @@ class GitHubInstallationSweepTests(TestCase):
         _make_install(self.founder, "114549385")  # stale, pruned
         liveness = _liveness_by_id({LIVE_ID: INSTALLATION_LIVE, "114549385": INSTALLATION_DEAD})
         with mock.patch.object(gh, "probe_installation_liveness", liveness), \
+                mock.patch("website_adapter.heard_from_github") as told, \
                 mock.patch.object(gh, "list_app_installation_ids", return_value={LIVE_ID}):
             summary = gh.run_github_installation_reconciliation_sweep()
         self.assertEqual(summary["pruned"], 1)
+        # As if GitHub had said so itself: the websites behind it are not ours to change any more.
+        told.assert_called_once_with("installation", {"action": "deleted", "installation": {"id": "114549385"}})
         self.assertEqual(summary["live"], 1)
         self.assertFalse(GitHubInstallation.objects.filter(installation_id="114549385").exists())
         self.assertTrue(GitHubInstallation.objects.filter(installation_id=LIVE_ID).exists())
@@ -168,8 +167,8 @@ class GitHubInstallationSweepTests(TestCase):
 
     @mock.patch.object(gh, "github_app_credentials_configured", return_value=True)
     def test_known_baseline_stale_rows_are_pruned_live_one_survives(self, _cfg):
-        # Reproduces golden-repo baseline N1: user's two dead drsamdonegan rows
-        # disappear; the live one is untouched.
+        # A founder who installed the App three times: the two dead rows
+        # disappear, the live one is untouched.
         _make_install(self.founder, "114549385")
         _make_install(self.founder, "140961835")
         _make_install(self.founder, LIVE_ID)
@@ -253,115 +252,3 @@ class GitHubInstallationSweepTests(TestCase):
             any("contradicted" in line and "not pruning" in line for line in logs.output),
             logs.output,
         )
-
-
-@override_settings()
-class GitHubRegistryGuardResilienceTests(TestCase):
-    """user_has_registered_installation is the read-time guard that keeps a
-    stale-only registry from blocking the legacy fallback even before a sweep
-    prunes it — while reusing the sweep's liveness_checked_at cache to avoid
-    re-probing GitHub on every request."""
-
-    def setUp(self):
-        self.founder = User.objects.create_user(email="founder@x.co", slack_id="U_F")
-
-    def test_empty_registry_is_not_registered(self):
-        self.assertFalse(gh.user_has_registered_installation(self.founder))
-
-    @mock.patch.object(gh, "github_app_credentials_configured", return_value=True)
-    def test_all_dead_registry_is_not_registered(self, _cfg):
-        _make_install(self.founder, "114549385")
-        _make_install(self.founder, "140961835")
-        with mock.patch.object(gh, "probe_installation_liveness", return_value=INSTALLATION_DEAD):
-            self.assertFalse(gh.user_has_registered_installation(self.founder))
-
-    @mock.patch.object(gh, "github_app_credentials_configured", return_value=True)
-    def test_any_live_installation_is_registered(self, _cfg):
-        _make_install(self.founder, "114549385")
-        _make_install(self.founder, LIVE_ID)
-        liveness = _liveness_by_id({"114549385": INSTALLATION_DEAD, LIVE_ID: INSTALLATION_LIVE})
-        with mock.patch.object(gh, "probe_installation_liveness", liveness):
-            self.assertTrue(gh.user_has_registered_installation(self.founder))
-
-    @mock.patch.object(gh, "github_app_credentials_configured", return_value=True)
-    def test_unknown_installation_still_counts_as_registered(self, _cfg):
-        # Conservative: an inconclusive probe must NOT un-block the legacy path.
-        _make_install(self.founder, "555")
-        with mock.patch.object(gh, "probe_installation_liveness", return_value=INSTALLATION_UNKNOWN):
-            self.assertTrue(gh.user_has_registered_installation(self.founder))
-
-    def test_unconfigured_app_counts_registry_unchanged_without_probing(self):
-        _make_install(self.founder, "555")
-        probe = mock.Mock(return_value=INSTALLATION_DEAD)
-        with mock.patch.object(gh, "github_app_credentials_configured", return_value=False):
-            with mock.patch.object(gh, "probe_installation_liveness", probe):
-                self.assertTrue(gh.user_has_registered_installation(self.founder))
-        probe.assert_not_called()
-
-    @mock.patch.object(gh, "github_app_credentials_configured", return_value=True)
-    def test_recent_liveness_stamp_short_circuits_without_probing(self, _cfg):
-        # A row the sweep stamped within the probe interval is trusted as non-dead
-        # with NO network call — the fix for the per-request GitHub-probe hazard.
-        _make_install(self.founder, LIVE_ID, checked_at=timezone.now())
-        probe = mock.Mock(return_value=INSTALLATION_DEAD)
-        with mock.patch.object(gh, "probe_installation_liveness", probe):
-            self.assertTrue(gh.user_has_registered_installation(self.founder))
-        probe.assert_not_called()
-
-    @mock.patch.object(gh, "github_app_credentials_configured", return_value=True)
-    def test_stale_liveness_stamp_is_reprobed(self, _cfg):
-        # A stamp older than the probe interval no longer certifies liveness.
-        _make_install(self.founder, "114549385", checked_at=timezone.now() - timedelta(hours=48))
-        probe = mock.Mock(return_value=INSTALLATION_DEAD)
-        with mock.patch.object(gh, "probe_installation_liveness", probe):
-            self.assertFalse(gh.user_has_registered_installation(self.founder))
-        probe.assert_called_once()
-
-
-@override_settings()
-class ResolveInstallationFallbackTests(TestCase):
-    """The read-time guard must let a stale-only registry fall through to the
-    legacy per-org installation id instead of returning a dead id or ""."""
-
-    def setUp(self):
-        from content_factory.models import OrganizationContentConfig
-        from organizations.models import Organization
-
-        self.founder = User.objects.create_user(email="founder@x.co", slack_id="U_F")
-        self.org = Organization.objects.create(name="Cowork", domain="coworkadelaide.com.au")
-        self.cfg = OrganizationContentConfig.objects.create(
-            organization=self.org,
-            connected_slack_user_id=f"mlai_user:{self.founder.id}",
-            github_repo="drsamdonegan/golden-next-baseline",
-            github_installation_id=LIVE_ID,  # live per-org id, recoverable
-        )
-
-    @mock.patch.object(gh, "github_app_credentials_configured", return_value=True)
-    def test_single_stale_owner_match_falls_back_to_per_org_id(self, _cfg):
-        # The real installation_for_repo matches the sole owner (dead) row with no
-        # liveness check; the resolver must reject the dead id and use the per-org
-        # id instead of dead-ending. (No installation_for_repo mock — the point is
-        # to exercise the real owner-match short-circuit.)
-        _make_install(self.founder, "114549385")  # single stale, owner drsamdonegan
-        from content_factory.vibe_marketing_views import _resolve_installation_id_for_repo
-
-        with mock.patch.object(gh, "probe_installation_liveness", return_value=INSTALLATION_DEAD):
-            resolved = _resolve_installation_id_for_repo(
-                self.cfg, "drsamdonegan/golden-next-baseline"
-            )
-        self.assertEqual(resolved, LIVE_ID)
-
-    @mock.patch.object(gh, "github_app_credentials_configured", return_value=True)
-    @mock.patch.object(gh, "installation_for_repo", return_value=None)
-    def test_live_registry_mismatch_still_returns_empty(self, _m_ifr, _cfg):
-        # A live installation that cannot resolve the repo is a genuine ownership
-        # mismatch — the deliberate "don't recreate the stale tuple" behavior is
-        # preserved.
-        _make_install(self.founder, "144909617", account_login="other-owner")
-        from content_factory.vibe_marketing_views import _resolve_installation_id_for_repo
-
-        with mock.patch.object(gh, "probe_installation_liveness", return_value=INSTALLATION_LIVE):
-            resolved = _resolve_installation_id_for_repo(
-                self.cfg, "drsamdonegan/golden-next-baseline"
-            )
-        self.assertEqual(resolved, "")
