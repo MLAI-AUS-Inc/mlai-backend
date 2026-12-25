@@ -24,15 +24,16 @@ to 64 competing sources; an overflow remains conservatively unknown. Mutable `up
 completion clock. Current startup interests prove current intent only; their historic
 selection time is unknown. No workshop exclusion or production outcome is inferred.
 
-With the existing founder-journey V2 flag on, server mutations emit structured
-`founder_journey_event` logs after commit for signed_up, joined, intent,
+Server mutations emit structured `founder_journey_event` logs after commit for signed_up, joined, intent,
 startup_created, research_done, first_article_started, queued, draft_ready, copied,
 published and github_upgraded. Event ids are deterministic per stage/account/org/run
 so replay consumers can deduplicate. Payloads contain opaque IDs, source names,
 timestamps and elapsed signup seconds, never emails, URLs, customer text or credentials.
 Telemetry failures cannot fail the founder action. Actual delivered drafts also save
-a private monotonic `pillar_strategy.founder_funnel.first_draft` receipt for new-journey
-organizations; normal draft deletion retains it. This key is stripped alongside the
+a private monotonic `pillar_strategy.founder_funnel.first_draft` receipt; normal draft
+deletion retains it. A website counts as read, ready and upgraded once the job that connects
+it is done (`website_adapter.WebsiteJob`). `copied` knows older drafts only: the page that an
+article is edited on now records no copy. This key is stripped alongside the
 P2 bookkeeping from all strategy DTO/provider payloads. The marker never touches
 execution/config update clocks. Consumed free-article billing alone is deliberately
 not delivery evidence because owner cancellation after writing can consume it.
@@ -50,10 +51,6 @@ The anonymous device-auth probe adds `passwordAuthEnabled: true` only while the
 existing password-auth flag is on; absence is a refusal to show password sign-in.
 The existing flow1 response remains unchanged when passwords are off.
 
-Founder website journey display labels/reasons are translated only for new-journey
-organizations. Protocol ids, routes, capabilities, source proof and Advanced/support
-evidence stay byte-for-byte unchanged; legacy display copy is preserved.
-
 ## Test organisations and the daily founder-health report (plan F1, F9)
 
 A test organisation is marked in `OrganizationContentConfig.pillar_strategy["test_organization"]`
@@ -62,17 +59,17 @@ until `--apply`; `--unmark` removes it, `--list` shows every one). The host-only
 `FOUNDER_TEST_ORGANIZATION_IDS` adds ids on top. `content_factory.founder_test_orgs.is_test_org`
 is the one check. A marked organisation is in no funnel, health or re-engagement report,
 raises no founder-journey, stuck or staff alert-rule alert (nor counts toward the
-provider error-rate rule), never reaches staff Slack (including the goal-scoped
-operational alerts), is never swept by self-heal or the background-job digest,
+provider error-rate rule), never reaches staff Slack, is never swept by self-heal or the
+background-job digest,
 and is left out of the admin usage (revenue and points) numbers. Every guard still applies
 to it: spend ceilings, consent, refunds, Content Factory's fleet `sandbox_repo_owners`,
 refused-domain list and `max_article_points`.
 
 `manage.py founder_health_report [--json]` prints the daily founder-health report
-(read-only): funnel by approved stage, time to first article, setup, article and publish
-success, generic stops, top codes by founders affected, `staff_fixing` count and age by
-stack, founders stuck over 24 hours by name, duplicate organisations, placeholder and
-hosting-builder domains, and the D12 SLOs as PASS/FAIL lines. Staff read the same report at
+(read-only): funnel by approved stage, time to first article, websites that were ready within
+a day, article and publish success, generic stops, top codes by founders affected, articles
+stuck over 24 hours by founder, duplicate organisations, placeholder and hosting-builder
+domains, and the D12 SLOs as PASS/FAIL lines. Staff read the same report at
 `GET /api/community-chat/admin/startups/health/` (shown on Chat's founder funnel page). The
 `founder_health_report` self-heal sweep posts it to `CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID`
 once a Melbourne day after 08:00, only while `ARTICLES_FOUNDER_HEALTH_REPORT_ENABLED` is on
@@ -82,9 +79,7 @@ limit. The funnel reads run documents through `journey_funnel`, so it runs only 
 scalar count finds at most 500 article and research runs in the 90-day cohort; above that
 the report says "Funnel skipped" and points to `manage.py founder_funnel_report`. The
 first-draft SLO uses the writer's `draft_ready_v1` clock or the completed packaging step,
-never a run's `updated_at`; a request with neither is counted as unknown. The
-authority-refusal ops alert is not filtered: it is a platform-integrity signal, not a
-founder alert.
+never a run's `updated_at`; a request with neither is counted as unknown.
 
 ## Admin startup portfolio
 

@@ -108,10 +108,6 @@ cookies.txt
 !/docs/content-islands.md
 !/docs/content-factory-editorial-contract.md
 !/docs/website-adapter.md
-!/docs/articles-b1-implementation-2026-10-14.md
-!/docs/articles-b5-implementation-2026-10-14.md
-!/docs/articles-e2-build-recovery-2026-10-16.md
-!/docs/articles-g6-preview-cleanup-2026-10-16.md
 !/docs/mlai-coding-billing-contract.md
 !/docs/coworking-booking.md
 !/docs/org-memory-service-identity.md
@@ -286,8 +282,6 @@ medhack_backend/hospital/Eval_Labels.csv
 !/docs/community-chat-startup-updates.md
 
 !/docs/valley-mcp.md
-!/docs/website-connections.md
-!/docs/articles-setup-merge-policy-2026-10-13.md
 !/docs/backend-refactor-migration-proposal-2026-09-26.md
 !/docs/backend-refactor-release-2026-09-26.md
 
