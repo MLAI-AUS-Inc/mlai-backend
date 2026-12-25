@@ -203,7 +203,7 @@ def _lock_normalised_email(organization_id, user) -> None:
     ``jo+b@``), which the per-user row lock does not cover, so two of them
     could otherwise reserve at once. A transaction-scoped advisory lock keyed
     on the normalised email, taken after the organisation and user row locks,
-    queues them. Legacy startups and the flag-off path take no extra lock.
+    queues them. The flag-off path takes no extra lock.
     """
     if connection.vendor != "postgresql":
         return
@@ -255,7 +255,7 @@ def normalised_email(email) -> str:
 
 
 def _normalises_email(organization) -> bool:
-    """P1.9: only a new-journey startup with ``MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED`` normalises."""
+    """P1.9: a startup normalises while ``MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED`` and the new My startup are on."""
     from django.conf import settings
     if organization is None or not getattr(organization, "pk", None):
         return False
@@ -268,10 +268,9 @@ def _normalises_email(organization) -> bool:
 def _account_rows(user, *, now, organization=None):
     """Entitlement rows of every account sharing this account's email in the window.
 
-    Legacy startups (and every startup while the P1 flag is off) match the
-    email case-insensitively, as before. A new-journey startup matches the
-    normalised email, so ``jo+1@gmail.com`` and ``j.o@googlemail.com`` share
-    one cap.
+    Matches the normalised email, so ``jo+1@gmail.com`` and
+    ``j.o@googlemail.com`` share one cap. While the P1 flag is off it matches
+    the email case-insensitively, as before.
     """
     from django.db.models import Q
     from roo.models import Ledger
@@ -418,8 +417,7 @@ def is_established_publisher(organization, config=None) -> bool:
     """True for a startup that is past its first article (and so is not a new founder).
 
     It has a verified (connected or paused) website, a written or completed
-    article that was not the free one, or a paid article charge. The same rule
-    defines the cohort that keeps today's flow.
+    article that was not the free one, or a paid article charge.
     """
     return _established(organization, config, count_website=True)
 
@@ -427,10 +425,9 @@ def is_established_publisher(organization, config=None) -> bool:
 def verified_site_keeps_free_article(organization, config=None) -> bool:
     """P1 (IF-P1-03 fixture 7): a verified website alone does not use up a new founder's free article.
 
-    Only for a new-journey startup with ``ARTICLES_FIRST_ARTICLE_CARD_ENABLED``
-    on. Such a founder may verify the site before writing; a written, charged
-    or non-free completed article still makes them established. Legacy
-    startups keep :func:`is_established_publisher` as it is.
+    Only with ``ARTICLES_FIRST_ARTICLE_CARD_ENABLED`` and the founder journey
+    on. A founder may verify the site before writing; a written, charged or
+    non-free completed article still makes them established.
     """
     if organization is None or not getattr(organization, "pk", None):
         return False
@@ -833,6 +830,15 @@ def entitled_authorization(*, domain, action, ledger) -> dict:
     from .billing import build_roo_points_authorization_payload
     return build_roo_points_authorization_payload(domain=domain, action=action, cost_points=0, required_points=0,
         billing_status=BILLING_STATUS, ledger_id=getattr(ledger, "pk", ledger), entitlement=ENTITLEMENT)
+
+
+def topic_batch_stamp(organization) -> Optional[dict]:
+    """The billing stamp for another try of the free first batch that never ran, or None without a first try.
+
+    It stands on the grant of the first try. The free re-run stays with the founder.
+    """
+    grant = _rows(organization.pk).topics
+    return entitled_authorization(domain=organization.domain, action="topic_discovery", ledger=grant) if grant else None
 
 
 def lineage_entitlement(run):

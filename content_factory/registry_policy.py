@@ -2,10 +2,9 @@
 
 Pure functions over ``website_failure_contract.load_registry()``. The registry's
 ``by_code`` is the pre-P2 view that every existing reader uses; this module is
-the one place backend code reads the P2 view (``by_code_v2``), and only for an
-organisation in the P2 cohort while ``ARTICLES_FAILURE_POLICY_V2_ENABLED`` is on.
-The only database access is ``p2_foundation.p2_applies(organization)`` when an
-organisation is passed.
+the one place backend code reads the P2 view (``by_code_v2``), and only for a
+startup P2 applies to (``p2_foundation``) while
+``ARTICLES_FAILURE_POLICY_V2_ENABLED`` is on. It never asks the database.
 
 Action ids: the registry's ``actions`` hold the 9 canonical asks. Old desktop
 builds know only the legacy ids, so a payload builder that takes an id from the
@@ -15,8 +14,6 @@ until ``MY_STARTUP_CANONICAL_ACTION_IDS_ENABLED`` is on.
 from __future__ import annotations
 
 from copy import deepcopy
-from contextlib import contextmanager
-from contextvars import ContextVar
 
 from django.conf import settings
 
@@ -38,40 +35,18 @@ LEGACY_WIRE_ACTION_IDS: dict[str, str | None] = {
 }
 WORKING = "working"
 STOPPED = "stopped"
-_read_view = ContextVar('p2_registry_read_view', default=None)
 
 
 def _policy_v2_for(organization) -> bool:
-    snapshot = _read_view.get()
-    if snapshot is not None and organization is not None and snapshot[0] == organization.pk:
-        return snapshot[1]
     return organization is not None and p2_foundation.policy_v2_applies(organization)
-
-
-@contextmanager
-def organization_read_scope(organization, config):
-    """Reuse a joined config for one decision, without caching mutation authority."""
-    applies = bool(getattr(settings, 'ARTICLES_FAILURE_POLICY_V2_ENABLED', False) and cohort_for_report(organization, config))
-    token = _read_view.set((getattr(organization, 'pk', None), applies))
-    try:
-        yield applies
-    finally:
-        _read_view.reset(token)
-
-
-def cohort_for_report(organization, config):
-    """Read cohort membership from a bounded report snapshot, without any writes."""
-    from .founder_journey_cohort import is_new_journey
-    return bool(organization and (organization.pk in p2_foundation.legacy_opt_in_ids()
-                                  or is_new_journey(organization, config=config)))
 
 
 def effective_entry(code: str | None, organization=None) -> dict | None:
     """The registry entry P2 code reads for ``code`` (IF-P2-03); None when unregistered or None.
 
-    The raw P2 entry only with ``ARTICLES_FAILURE_POLICY_V2_ENABLED`` on and an
-    organisation in the P2 cohort; otherwise the pre-P2 view, exactly what
-    ``by_code`` gives every existing reader.
+    The raw P2 entry only with ``ARTICLES_FAILURE_POLICY_V2_ENABLED`` on and a
+    startup P2 applies to; otherwise the pre-P2 view, exactly what ``by_code``
+    gives every existing reader.
     """
     if not isinstance(code, str):
         return None
@@ -159,8 +134,8 @@ def _engine_will_act(self_heal) -> bool:
 def copy_id_for(code: str | None, *, organization, terminal: bool, self_heal: dict | None) -> str | None:
     """The founder copy id for an item, or None to keep today's line (IF-P2-06).
 
-    None unless ``ARTICLES_FAILURE_POLICY_V2_ENABLED`` is on and the org is in
-    the P2 cohort. Otherwise a needs_user code gives its ask id; a terminal item
+    None unless ``ARTICLES_FAILURE_POLICY_V2_ENABLED`` is on and P2 applies to
+    the startup. Otherwise a needs_user code gives its ask id; a terminal item
     gives ``stopped`` unless its ``self_heal_v1`` receipt says the engine will
     still act; anything else, an unregistered or missing code included, gives
     the code's ``founder_copy_id`` (``working`` when unregistered). Callers
@@ -192,11 +167,6 @@ def limits() -> dict:
     retry = registry["policies"]["retry_same_step"]
     return {**deepcopy(registry.get("limits", {})), "backoff_minutes": list(retry["backoff_minutes"]),
             "max_elapsed_hours": retry["max_elapsed_hours"]}
-
-
-def report_entry(code):
-    """Read the prospective P2 view for a read-only report, without changing gates."""
-    return deepcopy(load_registry()['by_code_v2'].get(code)) if isinstance(code, str) else None
 
 
 def policy_details(name):

@@ -13,13 +13,16 @@ from rest_framework.response import Response
 from rest_framework.test import APIClient
 
 from content_factory import failure_policy_engine, founder_journey, founder_notification_outbox as outbox, vibe_marketing_views as views
+from content_factory.article_editorial import ArticleEditorialConflict
 from content_factory.article_publication_evidence import useful_delivery
 from content_factory.article_review_views import remote_review
 from content_factory.content_first_article import website_gate_open
+from content_factory.founder_article_errors import article_error_envelope
 from content_factory.founder_journey import project_founder_journey
 from content_factory.founder_journey_testing import ALL_P1_FLAGS_ON, _article, _connect, make_named_legacy_org, make_new_journey_org
 from content_factory.founder_transitions import item_state
 from content_factory.models import KeywordStatus, ResearchedKeyword, WrittenArticle
+from content_factory.p2_foundation import STAMP_KEY
 from content_factory.publish_reviewed_draft import publish_offer
 from content_factory.run_cancellation import DRAFT_DELETED_AT_KEY
 from content_factory.self_heal_testing import ALL_FLAGS_ON
@@ -31,6 +34,7 @@ from founder_articles.tests.sample import article
 from founder_tools import startup_team
 from founder_tools.services import FounderCompanyContext
 from startup_updates.models import StartupProfile
+from tests.website_fixtures import CallbackFixtureClient
 import website_adapter
 from workflow_runs.models import ContentFactoryRun
 
@@ -147,6 +151,28 @@ class StartTests(_OnNewPath):
                 connection.save(update_fields=["state"])
                 self.assertIs(website_gate_open(self.organization), may_write)
         self.assertEqual(first_article().status_code, 201)
+
+    def test_a_topic_is_not_written_about_twice(self):
+        """The page of a second window still offered it, and another article on it cost the points once more."""
+        def refused(topic):
+            self.queued.reset_mock()
+            answer = self.post("vibe-marketing/article", {"topic": topic})
+            self.assertEqual((answer.status_code, self.queued.called), (400, False), answer.data)
+            return answer.data["reason"], article_error_envelope(answer.data)["failure"]["copy"]["headline"]
+
+        title = "Which street trees survive a hot summer in the city"
+        run = self.run_(status="running", request={"topic": title, "target_keyword": "which street trees survive a hot"}, document=False)
+        self.assertEqual(refused(title.upper()), ("topic_at_work", "This article is being written"))
+        self.start(topic="Street trees that survive a hot city summer")
+        run.status = "completed"
+        run.save()
+        self.assertEqual(refused(title)[0], "topic_at_work", "its draft is on its way here")
+        self.found[run.run_id] = {"complete": True, "document": article(title="Shade for hot streets")}
+        kept = runs.fetch(run, someone_waits=True)
+        self.assertEqual(refused(title), ("topic_written", "You have an article about this"))
+        self.nothing_is_sent()
+        deletion.delete(kept)
+        self.start(topic=title)
 
     def test_a_startup_on_the_older_path_starts_as_before(self):
         self.adapter = adapter(on=False)
@@ -301,8 +327,8 @@ class NoticeTests(_OnNewPath):
     def test_a_startup_with_an_older_history_is_told_as_well(self):
         older = make_named_legacy_org("talathrive")
         self.organization, self.company, self.user = older.organization, older.company, older.owner
+        ContentFactoryRun.objects.filter(organization=self.organization).update(created_at=timezone.now() - 2 * outbox.READY_WINDOW)
         self.kept()
-        self.run_(marked=False)
         self.minute()
         self.assertEqual(len(self.sent), 1)
 
@@ -449,9 +475,9 @@ class ProgressTests(_OnNewPath):
             return self.page(run)["progress"][1]["copy"]
 
         for code, meanwhile, at_last in (
-            ("DATAFORSEO_UNAVAILABLE", "Waiting for our search service. We keep trying by ourselves", "Our search service didn't answer, so there was nothing to write from"),
-            ("INSUFFICIENT_SOURCE_SUPPORT", "Collecting facts and sources", "There were too few good sources about this topic"),
-            ("INTERNAL_ERROR", "Collecting facts and sources", "Collecting facts and sources"),
+            ("DATAFORSEO_UNAVAILABLE", "Waiting for our search service. We keep trying by ourselves", "Our search service didn't answer, so there was nothing to write from."),
+            ("INSUFFICIENT_SOURCE_SUPPORT", "Collecting facts and sources", "There were too few good sources about this topic."),
+            ("INTERNAL_ERROR", "Collecting facts and sources", "Something went wrong on our side."),
         ):
             with self.subTest(code=code):
                 run = self.run_(status="failed", document=False, error_code=code)
@@ -463,7 +489,8 @@ class ProgressTests(_OnNewPath):
                 run.result = {**run.result, "self_heal_v1": {"last_action": "stop"}}
                 run.save(update_fields=["result"])
                 self.assertIs(unwritten.close(run), True)
-                self.assertEqual((line(run)["headline"], line(run)["body"]), (at_last, "Stopped here"))
+                self.assertEqual((line(run)["headline"], line(run)["body"]), ("Collecting facts and sources", "Stopped here"))
+                self.assertTrue(self.journey(run)["body"].startswith(at_last), self.journey(run)["body"])
 
     def test_the_home_page_says_what_is_being_done_and_leads_there(self):
         run = self.run_(status="queued", document=False)
@@ -531,8 +558,9 @@ class TeamTests(_OnNewPath):
 
 class OlderScreensTests(_OnNewPath):
     def test_a_draft_that_is_here_counts_as_delivered_for_good(self):
-        run = self.kept(status="failed", ended=LONG_AGO)
-        failed = self.run_(status="failed", document=False, ended=LONG_AGO)
+        request = {STAMP_KEY: {"cohort": "p2"}}         # Nothing tries a run without it.
+        run = self.kept(status="failed", ended=LONG_AGO, request=request)
+        failed = self.run_(status="failed", document=False, ended=LONG_AGO, request=request)
         self.assertEqual((useful_delivery(run), useful_delivery(failed)), (True, False))
         with mock.patch("content_factory.founder_journey_alerts.alerts_since", return_value=timezone.now() - timedelta(days=1)):
             tried_again = {candidate.pk for candidate in failure_policy_engine._candidates(timezone.now(), 50)}
@@ -581,6 +609,44 @@ class OlderScreensTests(_OnNewPath):
         self.assertEqual(ContentFactoryRun.objects.get(pk=run.pk).status, "blocked")
 
 
+@override_settings(ROO_API_KEY="synthetic-test-key", INTERNAL_API_KEY="synthetic-test-key")
+class ReportTests(_OnNewPath):
+    """The writer's last report also puts the article into the older table, which knows an article by its address."""
+
+    def report(self, run, slug="street-trees", title="Trees for hot streets", keyword="shade", **more):
+        client = CallbackFixtureClient()
+        client.credentials(HTTP_X_API_KEY="synthetic-test-key")
+        answer = client.put(f"/api/content-factory/runs/{run.run_id}/", {
+            "run_id": run.run_id, "workflow": run.workflow, "domain": run.domain, "status": "completed", "current_step": "finalize",
+            "step_states": {}, "run_request": run.run_request, "result": {"status": "completed", "delivery_mode": "content_only", "delivery_package": {
+                "slug": slug, "title": title, "target_keyword": keyword, "content_packaged": True, **more}}}, format="json")
+        run.refresh_from_db()
+        return answer.status_code, run.status
+
+    def at_work(self, **more):
+        return self.run_(status="running", document=False, request={"analytics_article_id": str(uuid4()), **more})
+
+    def rows(self):
+        return {row.source_run_id: row.slug for row in WrittenArticle.objects.filter(organization=self.organization)}
+
+    def test_two_articles_with_the_same_address_are_both_finished(self):
+        first, second, third = (self.at_work() for _ in range(3))
+        for run in (first, second, third, second):
+            self.assertEqual(self.report(run), (200, "completed"))
+        self.assertEqual(self.rows(), {first.run_id: "street-trees", second.run_id: "street-trees-2", third.run_id: "street-trees-3"})
+        self.assertEqual(self.report(second, slug="shade-trees"), (200, "completed"))
+        self.assertEqual(self.rows()[second.run_id], "street-trees-2", "an article keeps its address")
+
+    def test_what_the_older_table_refuses_does_not_hold_up_a_finished_article(self):
+        run = self.at_work()
+        with mock.patch("content_factory.article_editorial.upsert_written_article", side_effect=ArticleEditorialConflict("Not this one")), \
+                self.assertLogs("content_factory.vibe_marketing_views", "ERROR"):
+            self.assertEqual(self.report(run), (200, "completed"))
+        self.assertEqual(self.rows(), {})
+        self.found[run.run_id] = {"complete": True, "document": article()}
+        self.assertIsNotNone(runs.fetch(run, someone_waits=True))
+
+
 class DeletingTests(_OnNewPath):
     def setUp(self):
         super().setUp()
@@ -612,6 +678,18 @@ class DeletingTests(_OnNewPath):
         self.assertTrue(self.hidden(failed), "an earlier failed try does not come back in its place")
         self.assertEqual((self.hidden(other), self.hidden(delivered)), (False, False))
         self.assertEqual([each["runId"] for each in self.get("articles").data["articles"]], [other.run_id])
+
+    def test_deleting_frees_the_topic_that_was_asked_for_when_the_writer_chose_other_words(self):
+        run = self.kept(keyword="street trees")
+        self.written(run, keyword="shade for hot streets")
+        asked = views._mark_keyword_in_progress(self.organization, "street trees")
+        self.assertEqual(views._stored_keyword_topic_candidates(self.organization), [])
+        deletion.delete(run.founder_article)
+        asked.refresh_from_db()
+        self.assertEqual(asked.status, KeywordStatus.PENDING)
+        # The writer's own words are no topic: nobody chose or researched them. And nobody measured the one that was chosen.
+        (topic,) = views._stored_keyword_topic_candidates(self.organization)
+        self.assertEqual((topic["keyword"], topic["volume"], topic["opportunityScore"]), ("street trees", None, None))
 
     def test_one_that_is_still_live_leaves_every_list_and_its_topic_stays_covered(self):
         """Its founder disconnected the website and kept what was on it."""

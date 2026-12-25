@@ -282,7 +282,7 @@ def _run_decision(organization, run, *, config, user, now, queue=None, follow_pu
         # There is an article to read, whatever stopped the run after its draft was written.
         return line("ask_review_draft", run=run)
     if unwritten.over(run):
-        return line("stopped", run=run, outcome=unwritten.points(run))
+        return unwritten.last_word(run)
     from .founder_journey import SETUP_WORKFLOWS, _connection, is_owner_initiated_stop, is_stale_setup_run
     # The owner's own cancel, Clear saved setup, a disconnect or Stop, or a
     # setup run a reset, reconnect or disconnect started over. Such a stop is

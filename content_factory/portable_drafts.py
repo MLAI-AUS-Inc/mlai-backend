@@ -41,9 +41,14 @@ def portable_dispatch_snapshot_allowed(run, remote_run_id, payload):
             or (payload.get("client_request_id") and payload["client_request_id"] != key)
             or not remote_run_id or remote_run_id == key):
         return False
-    for field in ("topic", "target_keyword", "source_run_id", "author_id"):
+    for field in ("topic", "source_run_id", "author_id"):
         if field in incoming and incoming[field] != saved.get(field):
             return False
+    # The worker shortens a title that was ordered as its own search words before its first report ("Registering a
+    # company: a guide for first-time founders" becomes "registering a company"). It then still names the title.
+    if ("target_keyword" in incoming and incoming["target_keyword"] != saved.get("target_keyword")
+            and (not saved.get("topic") or incoming.get("requested_editorial_title") != saved["topic"])):
+        return False
     from .editorial_run_state import EditorialRunConflict, merge_editorial_run_snapshot
     try:
         merge_editorial_run_snapshot(
@@ -215,10 +220,9 @@ def requests_content_only(payload):
             or flag(first("delivery_mode_confirmed", "deliveryModeConfirmed")))
 
 
-# P1.8 (IF-P1-10): for the new-journey cohort, any article started before the
-# website verifies is copy-ready, and a verified website upgrades an article
-# to a repository review draft only once the owner chose "Publish
-# automatically". Legacy organisations keep the 17 Oct rule above.
+# P1.8 (IF-P1-10): any article started before the website verifies is
+# copy-ready, and a verified website upgrades an article to a repository
+# review draft only once the owner chose "Publish automatically".
 COPY_READY_FLAG = "ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED"
 
 
@@ -229,10 +233,7 @@ def portable_starts_for_all():
 
 
 def copy_ready_before_verification(organization, config=None):
-    """True when ``ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED`` is on and the org is new-journey.
-
-    The switch is read first, so with it off no cohort read happens.
-    """
+    """True when ``ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED`` and the founder journey are on."""
     from django.conf import settings
     if organization is None or not getattr(settings, COPY_READY_FLAG, False):
         return False
@@ -241,7 +242,7 @@ def copy_ready_before_verification(organization, config=None):
 
 
 def publishes_automatically(organization, config=None):
-    """True when the cohort marker records the owner's "Publish automatically" choice."""
+    """True when the marker records the owner's "Publish automatically" choice."""
     from .founder_journey_cohort import read_marker
     marker = read_marker(organization, config) or {}
     return isinstance(marker.get("publishAutomatically"), dict)

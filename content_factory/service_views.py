@@ -492,6 +492,7 @@ class ContentFactoryOrgConfigView(APIView):
                 article_component_library.append(_entry)
 
         from .content_first_article import own_words
+        from .editorial_first_audience import market
         from .incident_guards import safe_template_seed
         from .portable_drafts import website_preview_delivery_mode
         response_data = {
@@ -513,6 +514,8 @@ class ContentFactoryOrgConfigView(APIView):
             # The founder's own description, apart from the overview above that we make
             # ourselves: content-factory lets an article name what the startup offers with it.
             'startup': own_words(org, config),
+            # A research of topics asks what people search for there.
+            'country': market(org.founder_companies.exclude(location='').values_list('location', flat=True).first(), org.domain),
             'github_repo': config.github_repo if config else None,
             'article_delivery_mode': website_preview_delivery_mode(config, config.article_delivery_mode) if config else None,
             'brand_name': config.brand_name if config else None,
@@ -6429,9 +6432,10 @@ class ContentFactoryCallbackView(APIView):
                 'scheduled_daily_suppressed': True,
             }, status=status.HTTP_200_OK)
 
+        from .startup_first_profile import is_first_topics
         if normalize_notification_context(data.get("notification_context")):
             send_error(data)
-        elif slack_user_id:
+        elif slack_user_id and not is_first_topics(synced_run):
             try:
                 if error_code == 'PREREQUISITE_MISSING':
                     missing_step = data.get('missing_step', 'unknown')
@@ -7077,6 +7081,7 @@ class ContentFactoryCallbackView(APIView):
             send_topic_selection,
         )
         from integrations.services.slack import SlackService
+        from integrations.utils import normalize_domain
         
         job_id = data.get('job_id')
         domain = data.get('domain', '')
@@ -9622,8 +9627,7 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
     refund_empty_or_failed_research(run)
     from .no_generic_stop import alert_generic_stop
     alert_generic_stop(run)  # B10: staff hear about a generic stop at once.
-    if (getattr(settings, "ARTICLES_SELF_HEAL_POLICY_ENABLED", False)
-            or getattr(settings, "ARTICLES_SELF_HEAL_REPORT_ENABLED", False)):
+    if getattr(settings, "ARTICLES_SELF_HEAL_POLICY_ENABLED", False):
         _record_p2_pull_request(run, previous_pr_url)
     if (getattr(settings, "ARTICLES_REGISTRY_REFUNDS_ENABLED", False)
             or getattr(settings, "ARTICLES_NO_CODELESS_TERMINAL_ENABLED", False)):

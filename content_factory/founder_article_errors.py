@@ -18,7 +18,15 @@ REASON_COPY = {
     "not_owner": ("Check your startup account", "Only the startup owner can complete this action.", None),
     "permission_denied": ("Ask the founder of this startup", "An article uses the startup's points. The founder can let you use them on the Team page.", None),
     "invalid_topic": ("Choose an article topic", "Choose a suggested topic or describe the article you want.", "Choose a topic"),
+    "topic_gone": ("Choose another topic", "That topic is no longer on your list. Choose another one, or write your own idea.", "Choose a topic"),
+    "topic_changed": ("Choose the topic again", "It changed after the page was opened. Choose it again from your topics.", "Choose a topic"),
+    "topic_written": ("You have an article about this", "Choose another topic, or describe a different idea.", "Choose a topic"),
+    "topic_at_work": ("This article is being written", "You can see it under Your articles. Choose another topic, or describe a different idea.", "Choose a topic"),
+    "topic_covered": ("Choose another topic", "This topic was skipped, or one of your articles covers it. Choose another one, or describe a different idea.", "Choose a topic"),
     "invalid_audience": ("Check your audience", "Describe who this article is for, then try again.", "Review audience"),
+    "audience_by_owner": ("Choose a saved audience", "Only the startup owner can add an audience. Choose one of the saved ones.", "Review audience"),
+    "next_step_by_owner": ("Choose another audience", "This audience needs a next step, and only the startup owner can add one. Choose another audience, or ask the owner.", "Review audience"),
+    "plan_changed": ("Check who this article is for", "The audience or its next step changed after the page was opened. Look at them again, then press once more.", "Review audience"),
     "revision_changed": ("Your draft changed", "Review the current draft before trying this action again.", "Review draft"),
     "not_ready": ("Your article is still being prepared", "Your saved progress will update when the draft is ready.", "View progress"),
     "invalid_key": ("This request needs a new save attempt", "Your saved work is still here. Try the action again.", "Try again"),
@@ -27,9 +35,11 @@ REASON_COPY = {
     "invalid_profile": ("Check your startup details", "Add your startup name and a short description, then try again.", "Edit details"),
     "operation_conflict": ("Check the saved request", "This request already records different details. Review the current details before continuing.", "Review details"),
     "daily_cap": ("Articles are busy today", "Please try starting this article again tomorrow.", None),
+    "refunded": ("That article stopped", "Its points are back. Press again to start a new one.", "Try again"),
 }
 COMMAND_COPY = {
     "article_admission_required": ("Check your startup account", "This account can't write articles for this startup. Ask somebody on its team to invite you.", None),
+    "editorial_brief_required": ("Say who this article is for", "Describe your audience in one sentence, then press again.", "Review audience"),
     "roo_points_quote_changed": ("Check the updated price", "The price changed before your article started. Refresh the details before continuing.", "Refresh details"),
     "run_execution_closed": ("This article request is closed", "Start a new article to continue.", "Write an article"),
     "run_stop_requested": ("Confirming your stop request", "Your saved progress is still available while the run stops.", "View progress"),
@@ -64,6 +74,15 @@ def article_error_envelope(body):
         "copy": {"headline": headline, "body": text, "button": button}}}
 
 
+def _own_company(user, company_id):
+    """The startup with this id, for somebody of its team: who made it, who shares it, and who was invited to it."""
+    from founder_tools import membership, startup_team
+    from founder_tools.models import VibeRaisingCompany
+    named = VibeRaisingCompany.objects.select_related("organization").filter(pk=company_id)
+    return (named.filter(profile__user=user).first() or membership.companies_for_user(user).filter(pk=company_id).first()
+            or (named.first() if company_id in startup_team.member_company_ids(user) else None))
+
+
 def decorate_article_error(view, request, response):
     """Add a scoped v2 error beside frozen old fields on reviewed article APIs."""
     identity = type(view)
@@ -85,9 +104,7 @@ def decorate_article_error(view, request, response):
         if identifiers and identifiers != {str(company.pk)}:
             return response
     elif len(identifiers) == 1:
-        from founder_tools.models import VibeRaisingCompany
-        company = VibeRaisingCompany.objects.select_related("organization").filter(
-            pk=next(iter(identifiers)), profile__user=request.user).first()
+        company = _own_company(request.user, next(iter(identifiers)))
     if company is None or company.organization_id is None:
         return response
     from .founder_journey_cohort import is_new_journey

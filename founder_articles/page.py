@@ -6,7 +6,7 @@ piece of text. The handles exist only here, never in the website's own code.
 after every change, so what the founder sees is always what is stored.
 
 The page is a document of its own with no access to the app around it. It holds
-one script, ours, and talks to the app through messages. See ``page.js``.
+one script, ours, and talks to the app through messages. See ``page.js`` and ``menus.js``.
 """
 from __future__ import annotations
 
@@ -251,7 +251,7 @@ def page(document: Mapping, *, look: Look, state: Mapping, nonce: str) -> str:
              "around": around(document)}
     ours = (f'<style id="mlai-style" nonce="{nonce}">{_ours("page.css")}</style>'
             f'<script type="application/json" id="mlai-start" nonce="{nonce}">{_data(start)}</script>'
-            f'<script nonce="{nonce}">{_ours("page.js")}</script>')
+            f'<script nonce="{nonce}">{_ours("menus.js")}{_ours("page.js")}</script>')
     shell = _shell(document, look)
     end = shell.lower().rfind("</body>")
     return shell[:end] + ours + shell[end:] if end >= 0 else shell + ours

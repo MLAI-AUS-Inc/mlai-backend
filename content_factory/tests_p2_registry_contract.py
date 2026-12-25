@@ -18,7 +18,7 @@ from django.test import SimpleTestCase, TestCase, override_settings
 
 from . import registry_policy
 from . import website_failure_contract as contract
-from .self_heal_testing import ALL_FLAGS_ON, make_named_legacy_org, make_p2_org
+from .self_heal_testing import ALL_FLAGS_ON, make_p2_org
 
 ROOT = Path(__file__).resolve().parents[1]
 # cf-registry's bytes, checked with cmp when vendored. Merge provenance is checked remotely.
@@ -125,15 +125,7 @@ class PreP2ViewEquivalenceTests(SimpleTestCase):
 
 
 class EffectiveEntryEquivalenceTests(TestCase):
-    """L4, IF-P2-03 test (2): with every P2 flag on, a legacy org reads exactly by_code."""
-
-    @override_settings(**ALL_FLAGS_ON)
-    def test_every_code_reads_the_pre_p2_view_for_a_legacy_org(self):
-        org = make_named_legacy_org("talathrive").organization
-        by_code = contract.load_registry()["by_code"]
-        for name in sorted(_all_names()):
-            with self.subTest(code=name):
-                self.assertEqual(registry_policy.effective_entry(name, org), by_code.get(name))
+    """L4, IF-P2-03 test (2): a startup reads by_code_v2 only with the policy flag on, else exactly by_code."""
 
     @override_settings(**ALL_FLAGS_ON)
     def test_a_p2_org_reads_the_p2_view_only_with_the_policy_flag(self):
@@ -374,9 +366,7 @@ class UnknownCodeAndCopyIdTests(TestCase):
         self.assertEqual(registry_policy.founder_ask_for_code("manual_merge_required", org), "approve_on_github")
 
     @override_settings(**ALL_FLAGS_ON)
-    def test_legacy_org_and_flag_off_give_none(self):
-        legacy = make_named_legacy_org("vyavos").organization
-        self.assertIsNone(registry_policy.copy_id_for("NOT_A_CODE", organization=legacy, terminal=False, self_heal=None))
+    def test_flag_off_gives_none(self):
         org = make_p2_org().organization
         with override_settings(ARTICLES_FAILURE_POLICY_V2_ENABLED=False):
             self.assertIsNone(registry_policy.copy_id_for("NOT_A_CODE", organization=org, terminal=False, self_heal=None))

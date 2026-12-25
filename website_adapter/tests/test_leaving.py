@@ -94,6 +94,14 @@ class Choices(_OnTheirWebsite, TestCase):
                                                    {"title": "Your articles page", "link": "https://example.test/blog"}])
         self.assertEqual((seen["article"], seen["now"], seen["last"], seen["website"]["state"]), (None, None, None, "ready"))
 
+    def test_an_article_from_before_has_no_page_of_its_own_here(self):
+        self.begin()
+        self.assertIn("Your website stays connected, and you still have your articles here.", self.way("remove_all")["words"])
+        WebsiteChange.objects.filter(pk=self.rows[str(self.one.pk)]).update(imported=True)
+        self.assertIn("Your newer articles stay here, and the older ones stay in the history of your code on GitHub.", self.way("remove_all")["words"])
+        WebsiteChange.objects.filter(pk__in=self.rows.values()).update(imported=True)
+        self.assertIn("Your website stays connected. The articles stay in the history of your code on GitHub.", self.way("remove_all")["words"])
+
     def test_the_articles_page_goes_with_the_last_article(self):
         self.begin()
         one = self.way("remove_article", self.one)
@@ -127,6 +135,19 @@ class Choices(_OnTheirWebsite, TestCase):
         self.app.leave("remove_article", self.two)
         self.assertEqual((self.way("remove_article", self.one)["pages"], self.way("remove_article", self.one)["words"]),
                          (1, "1 page will stop working: this article. Everything else on your website stays as it is."), "also with the last of ours")
+
+    def test_whoever_leaves_before_anything_was_added_has_nothing_to_take_out(self):
+        """Their articles page was there before us, so our first row holds how their website is built, and no file."""
+        self.begin(articles=0)
+        row = WebsiteChange.objects.get(kind="setup")
+        row.made = {**row.made, "files": []}
+        row.save(update_fields=["made"])
+        self.assertEqual([way["words"] for way in self.app.leaving()["ways"]], ["Nothing from MLAI is on your website, so nothing changes there."])
+        self.app.leave("disconnect_keep")
+        self.worker.finish(self.worker.claim(), "done", result={"kept": 0})
+        last = self.app.leaving()["last"]
+        self.assertEqual((last["title"], "To take them out later" in last["words"]), ("Your website is disconnected", False))
+        self.assertNotIn("by_hand", [each["does"] for each in last["buttons"]])
 
     def test_a_website_with_nothing_of_ours_is_simply_disconnected(self):
         self.begin(articles=0)

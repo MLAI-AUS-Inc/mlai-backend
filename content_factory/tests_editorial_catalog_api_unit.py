@@ -186,6 +186,22 @@ class EditorialCatalogAPIUnitTests(unittest.TestCase):
         self.company.location = "Auckland"
         self.assertEqual(self.request("get").data["country"], "NZ")
 
+    def test_a_customer_whose_saved_name_breaks_off_is_shown_with_a_whole_one(self):
+        self.assertEqual(self.request("get").data["audience_names"], {}, "this one has no name at all")
+        edit = edit_payload(self.state)
+        cut = "First-time founders in Australia who are"
+        edit["audience_options"].append({"catalog_schema_version": 2, "id": "FOUNDERS", "name": cut, "allow_no_offer": True,
+                                         "description": f"{cut} building their first product.", "reader_task": "Find a first customer"})
+        whole = {"FOUNDERS": "First-time founders in Australia"}
+        saved = self.request("put", edit)
+        self.assertEqual((saved.status_code, saved.data["audience_names"]), (200, whole))
+        shown = self.request("get").data
+        self.assertEqual(shown["audience_names"], whole)
+        self.assertEqual(shown["audience_options"][1]["name"], cut, "an app sends this one back")
+        edit = edit_payload(self.state)
+        edit["audience_options"][1].update(version=2, name="Founders who start")
+        self.assertEqual(self.request("put", edit).data["audience_names"], {}, "a founder's own name stands")
+
     def test_anonymous_missing_foreign_and_ambiguous_company_requests_cannot_write(self):
         for kwargs, expected in (({"authenticated": False}, 403), ({"company": None}, 400), ({"company": "company-2"}, 404)):
             with self.subTest(kwargs=kwargs):

@@ -204,10 +204,9 @@ def _is_owner(user, organization) -> bool:
 def founder_draft_review(*, context, run, user):
     """``(article_export keyword arguments, founderDraft or None)`` for the article review view.
 
-    For a legacy organisation, or while both ``ARTICLES_COPY_WITHOUT_PREVIEW_ENABLED``
-    and ``ARTICLES_DRAFT_TOOLS_ENABLED`` are off, it returns ``({}, None)``, so
-    the review stays exactly as it is today. Otherwise, for a new-journey
-    organisation:
+    While the founder journey is off, or both ``ARTICLES_COPY_WITHOUT_PREVIEW_ENABLED``
+    and ``ARTICLES_DRAFT_TOOLS_ENABLED`` are off, it returns ``({}, None)``.
+    Otherwise:
 
     - ``allow_preview_pending`` when ``ARTICLES_COPY_WITHOUT_PREVIEW_ENABLED``
       is on and the run is content_only (``founderDraft.copyWhilePreviewPending``);

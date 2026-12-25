@@ -19,18 +19,17 @@ class FirstDraftSourceReviewTests(TransactionTestCase):
 
     def test_later_revision_cannot_supply_missing_first_draft_time(self):
         with patch('django.utils.timezone.now', return_value=START+timedelta(seconds=30)):
-            _, org, source = self.founder(legacy=True)
+            _, org, source = self.founder(untimed=True)
         self.later_revision(org, source)
         report = self.report()
         self.assertEqual(report['stages']['draft_ready']['users'], 1)
         self.assertEqual(report['timeToFirstDraft'], {'p50Seconds': None, 'p90Seconds': None,
             'sampleSize': 0, 'unknownTimingUsers': 1})
 
-    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True,
-                       MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT=START.isoformat())
+    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True)
     def test_later_revision_cannot_retime_sticky_unknown_source(self):
         with patch('django.utils.timezone.now', return_value=START+timedelta(seconds=30)):
-            _, org, source = self.founder(legacy=True)
+            _, org, source = self.founder(untimed=True)
         original = OrganizationContentConfig.objects.get(organization=org).pillar_strategy['founder_funnel']['first_draft']
         self.assertEqual(original['runId'], source.run_id)
         self.assertIsNone(original['at'])
@@ -40,12 +39,11 @@ class FirstDraftSourceReviewTests(TransactionTestCase):
         self.assertIsNone(saved['at'])
 
 
-    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True,
-                       MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT=START.isoformat())
+    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True)
     def test_same_run_source_proof_fills_unknown_time_without_mutating_clocks(self):
         from .founder_funnel import remember_first_draft
         with patch('django.utils.timezone.now', return_value=START+timedelta(seconds=30)):
-            _, org, source = self.founder(legacy=True)
+            _, org, source = self.founder(untimed=True)
         config = OrganizationContentConfig.objects.get(organization=org)
         clocks = config.updated_at, source.updated_at
         remember_first_draft(org.pk, run_id=source.run_id, at=START+timedelta(seconds=75))
@@ -59,24 +57,22 @@ class FirstDraftSourceReviewTests(TransactionTestCase):
             ContentFactoryRun.objects.create(run_id=uuid4().hex, organization=org, workflow='confirmed_topic', status='completed')
         self.assertEqual(self.report()['timeToFirstDraft']['p50Seconds'], 60)
 
-    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True,
-                       MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT=START.isoformat())
+    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True)
     def test_unknown_source_remains_uncertain_after_its_normal_deletion(self):
         from .founder_funnel import has_first_draft
         with patch('django.utils.timezone.now', return_value=START+timedelta(seconds=30)):
-            _, org, source = self.founder(legacy=True)
+            _, org, source = self.founder(untimed=True)
         self.later_revision(org, source)
         source.delete()
         self.assertTrue(has_first_draft(org))
         self.assertEqual(self.report()['timeToFirstDraft']['unknownTimingUsers'], 1)
         self.assertEqual(self.report()['timeToFirstDraft']['sampleSize'], 0)
 
-    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True,
-                       MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT=START.isoformat())
+    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True)
     def test_resolving_one_source_keeps_another_possibly_earlier_unknown(self):
         from .founder_funnel import remember_first_draft
         with patch('django.utils.timezone.now', return_value=START+timedelta(seconds=30)):
-            _, org, source = self.founder(legacy=True)
+            _, org, source = self.founder(untimed=True)
         with patch('django.utils.timezone.now', return_value=START+timedelta(seconds=50)):
             other = ContentFactoryRun.objects.create(run_id=uuid4().hex, organization=org, workflow='confirmed_topic', status='completed')
         other.delete()
@@ -89,7 +85,7 @@ class FirstDraftSourceReviewTests(TransactionTestCase):
         from founder_tools.models import VibeRaisingCompany
         from organizations.models import Organization
         with patch('django.utils.timezone.now', return_value=START+timedelta(seconds=30)):
-            user, _, _ = self.founder(legacy=True)
+            user, _, _ = self.founder(untimed=True)
         other = Organization.objects.create(name='Another startup', domain=uuid4().hex+'.synthetic.test')
         VibeRaisingCompany.objects.create(profile=user.vibe_raising_profile, organization=other, name='Another startup')
         ContentFactoryRun.objects.create(run_id=uuid4().hex, organization=other, workflow='confirmed_topic', status='completed',
@@ -108,17 +104,3 @@ class FirstDraftSourceReviewTests(TransactionTestCase):
         self.assertTrue(receipt['unknownOverflow'])
         self.assertIsNone(receipt['at'])
         self.assertLessEqual(len(receipt['proofs']), MAX_DRAFT_PROOFS)
-
-
-    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True,
-                       MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT=(START+timedelta(days=1)).isoformat())
-    def test_legacy_organization_and_its_activity_clocks_are_unchanged(self):
-        from .founder_funnel import remember_first_draft
-        with patch('django.utils.timezone.now', return_value=START):
-            _, org, source = self.founder(legacy=True)
-        config = OrganizationContentConfig.objects.create(organization=org, pillar_strategy={'legacy': 'keep'})
-        clocks = config.updated_at, source.updated_at
-        remember_first_draft(org.pk, run_id=source.run_id, at=START+timedelta(seconds=60))
-        config.refresh_from_db(); source.refresh_from_db()
-        self.assertEqual(config.pillar_strategy, {'legacy': 'keep'})
-        self.assertEqual((config.updated_at, source.updated_at), clocks)

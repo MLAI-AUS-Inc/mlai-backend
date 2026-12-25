@@ -531,7 +531,6 @@ def build_report(*, now, using=DEFAULT_DB_ALIAS, organization_ids=None, override
     ledger = {str(key): value for key, value in (ledger or {}).items()}
     workshop_days = frozenset(str(day) for day in workshop_days)
     next_step = setup_next_fn or SETUP_NEXT
-    from . import founder_journey_cohort as cohorts
     from .founder_test_orgs import exclude_test_orgs
     rows = []
     # Plan F1: a marked test organisation is in no founder report and never emailed.
@@ -547,7 +546,6 @@ def build_report(*, now, using=DEFAULT_DB_ALIAS, organization_ids=None, override
             "name": organization.name,
             "domain": organization.domain,
             "createdAt": _iso(organization.created_at),
-            "cohort": cohorts.cohort(organization),
             "setup": {"current": step.get("current"), "ask": step.get("ask"), "source": step.get("source")},
             **facts,
             "workshopSession": _created_on(organization.created_at, workshop_days),

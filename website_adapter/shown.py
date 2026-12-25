@@ -49,6 +49,8 @@ _BEHIND = "Something else on your website is being finished first. This one foll
 _EARLIER = "The version from before your last change is going live now. Publish again for this one."
 _WITH_PAGE = "This also puts your articles page on your website."
 _OLDER_LIVE = "Your website still shows it without your last changes."
+_OLDER_WAITS = "It is in your website's code without your last changes, and visitors don't see it yet."
+_NOT_YET = "Not live yet"
 #: Why something isn't there as it was published last, when nobody planned that in the app.
 ENDED = {"look_again": "Your articles page changed after you pressed Publish. Look at it once more, then publish again.",
          "closed_on_github": "This was closed on GitHub, so nothing changed on your website. Publish again when you want it there.",
@@ -67,12 +69,13 @@ class _Thing(NamedTuple):
     view: Button                            # Opens it there.
     page: Button = None                     # Shows the articles page that comes along.
     not_ready: str = ""                     # Why it can't be published yet.
+    waits: bool = False                     # An older version is in their code, and visitors never found any.
 
 
 def article(website: "Website", article_id: str, version: str, *, not_ready: str, may: bool) -> Dict[str, Any]:
     name, live = queue.of_article(article_id, version), website.newest(article_id)
     thing = _Thing(name, live, website.is_live(name), live and view("View article", website.to_open(live)),
-                   button("See that page", "articles_page") if website.brings_page else None, not_ready)
+                   button("See that page", "articles_page") if website.brings_page else None, not_ready, waits(website, article_id))
     return {"version": version, "liveVersion": live.article_version if live and not website.left else "", **_as_sent(thing, _of(website, thing), may)}
 
 
@@ -90,6 +93,16 @@ def articles_page(website: "Website", *, may: bool) -> Optional[Dict[str, Any]]:
     return {"id": str(row.pk), **_as_sent(thing, on_its_way(website, goes) if goes else _of(website, thing), may)}
 
 
+def waits(website: "Website", article_id: str) -> bool:
+    """Whether an article is in their code and still on its way to visitors, who never found it in any version."""
+    asked = any(article_id in map(queue.id_in, job.about) for job in website.publishing())
+    return asked and website.newest(article_id) is not None and not _found(website, article_id)
+
+
+def _found(website: "Website", article_id: str) -> bool:
+    return any(_was_there(row) for row in website.on if row.article_id == article_id)
+
+
 def ask_again_in(website: "Website", things: Iterable[Optional[Mapping[str, Any]]]) -> int:
     """How long a screen that shows ``things`` can wait before it asks how they are."""
     states = {website.standing["state"], *(thing["state"] for thing in things if thing)}
@@ -104,7 +117,8 @@ def _as_sent(thing: _Thing, shown: _Shown, may: bool) -> Dict[str, Any]:
         if first and first["does"] == "publish":
             words, first = NOT_YOURS, button("Publish", "")
         first, other = (None if each and each["does"] in ("publish", TAKE_OFF, STAY) else each for each in (first, other))
-    label = _LABELS.get(state, _LABELS[CHANGED] if thing.live else "Not published")
+    older = _NOT_YET if thing.waits else _LABELS[CHANGED] if thing.live else "Not published"
+    label = older if state == CHANGED else _LABELS.get(state, older)
     return {"state": state, "label": label, "words": words, "button": first, "other": other}
 
 
@@ -117,19 +131,26 @@ def _of(website: "Website", thing: _Thing) -> _Shown:
     if job := next((job for job in publishing if thing.name in job.about or page and not job.problem), None):
         return on_its_way(website, job, name=thing.name, view=thing.view)
     if thing.is_live:
-        opened = thing.live.landed.get("seen_live_at") or thing.live.imported or not thing.live.made.get("files")
-        return LIVE, "" if opened else f"It is in your website's code. {not_seen(website.facts)}", thing.view, None
+        return LIVE, "" if _was_there(thing.live) else f"It is in your website's code. {not_seen(website.facts)}", thing.view, None
+    older = None if thing.waits else thing.view         # Nobody finds a page there yet.
     if thing.not_ready:
-        return NOT_READY, thing.not_ready, button("Publish", ""), thing.view
+        return NOT_READY, thing.not_ready, button("Publish", ""), older
     if website.standing["state"] != READY:
-        return *website_first(website), thing.view
+        return *website_first(website), older
     if any(not job.problem for job in publishing):
         words = _EARLIER
     else:
         ended = {} if publishing else website.not_there.get(queue.id_in(thing.name), {})
-        words = next((words for how, words in ENDED.items() if how in ended), _OLDER_LIVE if thing.live else _WITH_PAGE if thing.page and not website.lists_its_own else "")
-    other = thing.view or (thing.page if words in (_WITH_PAGE, ENDED["look_again"]) else None)
+        words = next((words for how, words in ENDED.items() if how in ended), _older(website, thing) if thing.live else _WITH_PAGE if thing.page and not website.lists_its_own else "")
+    other = older or (thing.page if words in (_WITH_PAGE, ENDED["look_again"]) else None)
     return CHANGED if thing.live else READY, words, button("Publish changes" if thing.live else "Publish", "publish"), other
+
+
+def _older(website: "Website", thing: _Thing) -> str:
+    """What visitors have of an article that is newer here than in their code."""
+    if thing.waits:
+        return _OLDER_WAITS
+    return _OLDER_LIVE if _found(website, thing.live.article_id) else f"It is in your website's code without your last changes. {not_seen(website.facts)}"
 
 
 def website_first(website: "Website") -> Tuple[str, str, Button]:
@@ -184,8 +205,9 @@ def _stopped(website: "Website", job: WebsiteJob, view: Button) -> _Shown:
 
 def looks_different(facts: Mapping[str, Any], rows: Sequence[WebsiteChange], *, inside: bool = False) -> str:
     """What else to say when visitors saw another website than this code makes. It stands beside "ready" while the code is still as we
-    found it, and ``inside`` where something of ours is in it and doesn't show. Once visitors saw something of ours, it is the right code."""
-    if not facts.get("live_differs") or any(row.landed.get("seen_live_at") for row in rows) or is_in_their_code(rows) and not inside:
+    found it, and ``inside`` where something of ours is in it and doesn't show. Once visitors saw something of ours, it is the right code.
+    A removal tells nothing: they don't find the article on any other website either."""
+    if not facts.get("live_differs") or any(row.landed.get("seen_live_at") for row in rows if row.kind != WebsiteChange.REMOVAL) or is_in_their_code(rows) and not inside:
         return ""
     return different(facts, inside=inside)
 
@@ -221,10 +243,15 @@ def to_open(address: str, row: WebsiteChange, rows: Iterable[WebsiteChange]) -> 
     if not address or when is None or when < timezone.now() - _KEPT:
         return address
     others = [each for each in about if each.landed.get("pull_request") != last.landed.get("pull_request")]
-    if not any(_seen(each) or each.imported or not each.made.get("files") for each in others):
+    if not any(map(_was_there, others)):
         return address
     parts, mark = urlsplit(address), f"updated={when:%H%M%S}"
     return urlunsplit(parts._replace(query=f"{parts.query}&{mark}" if parts.query else mark))
+
+
+def _was_there(row: WebsiteChange) -> bool:
+    """A visitor found it, or it was on their website before we came."""
+    return bool(row.landed.get("seen_live_at") or row.imported or not row.made.get("files"))
 
 
 def _seen(row: WebsiteChange) -> Optional[datetime]:

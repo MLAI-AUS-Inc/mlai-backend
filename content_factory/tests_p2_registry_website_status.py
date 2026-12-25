@@ -1,4 +1,4 @@
-"""The website status P2 fields (be-registry): L1 for the website status, L5 and ``copyId`` (IF-P2-05, IF-P2-06)."""
+"""The website status P2 fields (be-registry): L5 and ``copyId`` (IF-P2-05, IF-P2-06)."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -55,16 +55,6 @@ class WebsiteStatusP2Tests(TestCase):
         op = self._op(state, receipt)
         today = self._project(op)
         return today, status.add_p2_fields(deepcopy(today), op, organization=organization)
-
-    @override_settings(**ALL_FLAGS_ON)
-    def test_l1_legacy_status_is_byte_identical_with_every_flag_on(self):
-        for name in ("talathrive", "vyavos", "pawshare", "la_vie", "mlai"):
-            legacy = make_named_legacy_org(name).organization
-            for state, receipt in SCENARIOS:
-                with self.subTest(name=name, state=state, receipt=receipt):
-                    today, result = self._status(state, receipt, legacy)
-                    self.assertEqual(json.dumps(result, sort_keys=False), json.dumps(today, sort_keys=False))
-                    self.assertNotIn("copyId", result)
 
     def test_flags_off_a_p2_org_is_unchanged(self):
         org = make_p2_org().organization
@@ -154,7 +144,7 @@ class WebsiteStatusP2Tests(TestCase):
                         self.assertNotEqual(result["state"], "needs_you")
 
     @override_settings(**ALL_FLAGS_ON)
-    def test_stored_canonical_ids_remain_owner_actions_for_both_cohorts(self):
+    def test_stored_canonical_ids_remain_owner_actions_for_every_startup(self):
         orgs = (make_p2_org().organization, make_named_legacy_org("vyavos").organization)
         cases = (("approve_setup", "ARTICLE_SYSTEM_SETUP_REQUIRED", "review_setup"),
                  ("approve_on_github", "BRANCH_PROTECTION_APPROVAL_REQUIRED", "merge_pr"),
@@ -175,9 +165,7 @@ class WebsiteStatusP2Tests(TestCase):
 
     @override_settings(**ALL_FLAGS_ON)
     def test_status_for_context_applies_the_p2_fields_with_the_connection_org(self):
-        legacy = make_named_legacy_org("talathrive")
-        p2 = make_p2_org()
-        for built, has_copy in ((legacy, False), (p2, True)):
+        for built in (make_named_legacy_org("talathrive"), make_p2_org()):
             with self.subTest(org=built.organization.domain):
                 op = self._op("failed", {"reason_code": "SCAFFOLD_PREP_FAILED"})
                 connection = MagicMock(organization=built.organization, pk=5, generation=3, configuration_version=1)
@@ -189,9 +177,7 @@ class WebsiteStatusP2Tests(TestCase):
                         patch.object(status, "source_for", return_value="a" * 40), \
                         patch("content_factory.website_native_inventory.add_display", side_effect=lambda result, op: result):
                     result = status.status_for_context(context, config, journey=self.journey, now=self.now)
-                self.assertEqual("copyId" in result, has_copy)
-                if not has_copy:
-                    self.assertEqual(result, self._project(op))
+                self.assertEqual(result["copyId"], "stopped")
 
 
 @override_settings(**STATUS_FLAGS)

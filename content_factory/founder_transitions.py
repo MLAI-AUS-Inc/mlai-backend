@@ -1,9 +1,9 @@
-"""Durable per-recipient founder transitions, reminders and ask escalation for every cohort.
+"""Durable per-recipient founder transitions, reminders and ask escalation for every startup.
 
-Plan E7: every founder ask, in every cohort (legacy included), is told at 0 h
-and reminded at 24 and 72 h while ``MY_STARTUP_TURN_REMINDERS_ENABLED`` is on,
-stops when the ask clears, and is deduplicated through the callback ledger and
-the private outbox, so a redeploy or a fresh process never sends a rung twice.
+Plan E7: every founder ask is told at 0 h and reminded at 24 and 72 h while
+``MY_STARTUP_TURN_REMINDERS_ENABLED`` is on, stops when the ask clears, and is
+deduplicated through the callback ledger and the private outbox, so a redeploy
+or a fresh process never sends a rung twice.
 An ask that waits past its per-action threshold (:data:`ASK_STAFF_THRESHOLDS`)
 raises one staff alert (``ask_waiting``), resolved when the ask clears.
 ``MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED`` switches the whole module.
@@ -69,10 +69,10 @@ def _assert_claim(row):
 
 
 def owns_notifications(organization):
-    """True while this module owns the startup's transition sends: every cohort (plan E7, D14, D15).
+    """True while this module owns the startup's transition sends: every startup's (plan E7, D14, D15).
 
-    The legacy cohort is included, so the goal notifier stands down for it
-    too and the two never both send (``website_notification_outbox.enabled``).
+    The goal notifier stands down for them, so the two never both send
+    (``website_notification_outbox.enabled``).
     """
     return bool(getattr(settings, "MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED", False)
                 and organization is not None and getattr(organization, "pk", None) is not None)
@@ -230,10 +230,11 @@ def _copy(event, state, organization):
     if event == "research_ready":return "Your research is ready", "Choose a topic for your next article.", "View your articles"
     if event == "article_stopped":
         from founder_articles import unwritten
-        body = projection.line("stopped", run=run, outcome=projection.article_outcome(run))["body"]
         if unwritten.over(run):
             # In the chat these words stand alone, without the subject.
-            body = f"We couldn't write {unwritten.name_of(run)}. {body}"
+            body = f"We couldn't write {unwritten.name_of(run)}. {unwritten.last_word(run)['body']}"
+        else:
+            body = projection.line("stopped", run=run, outcome=projection.article_outcome(run))["body"]
         return "We couldn't write this one", body, "Open your startup"
     return {
         "ladder_exhausted": ("Your website's checks didn't accept the blog page", "Your articles are still ready to copy.", "Open your startup"),
@@ -342,7 +343,11 @@ SETUP_WORKFLOWS = frozenset({"article_system_setup", "hosted_native_verification
 
 
 def item_state(organization, run, *, config, now):
-    """A notification item reads durable state, without the full dashboard queries."""
+    """A notification item reads durable state, without the full dashboard queries.
+
+    None for a run nobody is written to about: P2 did not apply to its startup
+    when it was started (``p2_foundation.stamped``).
+    """
     from founder_articles import unwritten
     from founder_articles.runs import article_of, marked
     if marked(run):
@@ -351,6 +356,8 @@ def item_state(organization, run, *, config, now):
         if not done and unwritten.over(run) and unwritten.points(run)["state"] != "pending":
             done, copy_id = True, "stopped"
         return {"state": "done" if done else "working", "ask": None, "copyId": copy_id, "run_id": run.run_id, "run": run}
+    if not p2_foundation.stamped(run):
+        return None
     decision = projection.run_decision(organization, run, config=config, user=None, now=now)
     receipt = mapping(mapping(run.result).get("publish_pr_v1"))
     if (run.workflow in {"article_system_setup", "hosted_native_verification"}
@@ -646,7 +653,7 @@ def _current(config, notice, *, now):
             from .founder_journey import is_hidden_run
             if run.status in {"cancelled", "denied"} or is_hidden_run(run):return None
             state = item_state(organization, run, config=config, now=now)
-            if state.get("state") != "your_turn" or state.get("ask") != notice.get("ask"):return None
+            if state is None or state.get("state") != "your_turn" or state.get("ask") != notice.get("ask"):return None
         elif notice.get("ask") == "approve_join_request":
             pending = projection.optional("founder_tools.startup_team", "pending_request_ids", organization, default=[])
             if notice["item"].removeprefix("team:") not in pending:return None
@@ -847,7 +854,6 @@ def run_transition_sweep(now=None, limit=None):
     from organizations.models import Organization
     from workflow_runs.models import ContentFactoryRun
     from . import founder_journey as journeys
-    from . import registry_policy
     now = now or timezone.now()
     ceiling = max(0, min(int(limit if limit is not None else 50), 500))
     cursor = cache.get("founder-transitions:cursor", 0)
@@ -862,7 +868,6 @@ def run_transition_sweep(now=None, limit=None):
     created = checked = 0
     budget = first_run_budget()
     for candidate in configs:
-        # Every cohort (plan E7, D15): the legacy cohort is reminded too.
         with transaction.atomic():
             Organization.objects.select_for_update().only("pk").get(pk=candidate.organization_id)
             config = OrganizationContentConfig.objects.select_for_update().get(pk=candidate.pk)
@@ -878,9 +883,9 @@ def run_transition_sweep(now=None, limit=None):
                 if setup:
                     setup_run = run
                     break
-                with registry_policy.organization_read_scope(config.organization, config):
-                    state = item_state(config.organization, run, config=config, now=now)
-                created += observe(config, "article:" + run.run_id, state, now=now, budget=budget)
+                state = item_state(config.organization, run, config=config, now=now)
+                if state is not None:
+                    created += observe(config, "article:" + run.run_id, state, now=now, budget=budget)
             created += _observe_discovery(config, now=now, budget=budget)
             website = website_item_state(config, now=now, setup_run=setup_run)
             if website is not None:

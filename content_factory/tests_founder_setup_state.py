@@ -1,25 +1,19 @@
-"""E6: the server-owned setup state for every cohort, and the cohort-marker backfill (D15)."""
-from datetime import timedelta
-from io import StringIO
+"""E6: the server-owned setup state, the same for every startup (D15)."""
 import itertools
 from unittest.mock import patch
 from uuid import uuid4
 
-from django.core.management import call_command
-from django.core.management.base import CommandError
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from content_factory import founder_journey as journeys
-from content_factory import founder_journey_cohort as cohorts
 from content_factory import founder_setup_state as setup
 from content_factory.founder_journey_contract import FounderContractMismatch, _schema, _validate
 from content_factory.founder_journey_testing import (
     ALL_P1_FLAGS_ON, LEGACY_CREATED_AT, _organization, _owner, make_history_free_org, make_named_legacy_org,
     make_new_journey_org,
 )
-from content_factory.management.commands import founder_journey_marker_backfill as backfill_command
 
 JOURNEY_URL = "/api/v1/my-startup/journey/"
 
@@ -161,14 +155,11 @@ def _shape(organization, github):
 
 
 @override_settings(**ALL_P1_FLAGS_ON)
-class SetupStateBothCohortsTests(TestCase):
-    """Every combination of stored facts, in both cohorts, returns one current step and at most one ask."""
+class SetupStateTests(TestCase):
+    """Every combination of stored facts returns one current step and at most one ask, however old the startup is."""
 
-    def build(self, cohort, github, readers, authors):
-        if cohort == "legacy":
-            built = make_history_free_org()
-        else:
-            built = make_new_journey_org()
+    def build(self, startup, github, readers, authors):
+        built = make_history_free_org() if startup == "older" else make_new_journey_org()
         _shape(built.organization, github)
         if readers:
             built.config.refresh_from_db()
@@ -183,13 +174,13 @@ class SetupStateBothCohortsTests(TestCase):
         cache.clear()
         return journeys.project_founder_journey(built.organization, user=built.owner, company=built.company, **kwargs)
 
-    def test_every_stored_combination_in_both_cohorts(self):
-        for cohort, github, readers, authors in itertools.product(("legacy", "new_journey"), GITHUB_SHAPES,
-                                                                  (True, False), (True, False)):
-            with self.subTest(cohort=cohort, github=github, readers=readers, authors=authors):
-                built = self.build(cohort, github, readers, authors)
+    def test_every_stored_combination_for_an_older_and_a_new_startup(self):
+        for startup, github, readers, authors in itertools.product(("older", "new"), GITHUB_SHAPES,
+                                                                   (True, False), (True, False)):
+            with self.subTest(startup=startup, github=github, readers=readers, authors=authors):
+                built = self.build(startup, github, readers, authors)
                 body = self.journey(built, include_setup=True)
-                self.assertEqual(body["cohort"], cohort)
+                self.assertEqual(body["cohort"], "new_journey")
                 state = body["setup"]
                 _validate_setup(state)
                 active = [step["id"] for step in state["steps"] if step["state"] not in {"done", "todo"}]
@@ -206,7 +197,7 @@ class SetupStateBothCohortsTests(TestCase):
                     self.assertEqual((state["current"], state["ask"]), (setup.COMPLETE, None))
                 else:                           # One press gets it ready, also where the older setup had found a place.
                     self.assertEqual((state["current"], state["ask"]["id"]), ("articles_page", "set_up_articles_page"))
-                # The same facts give the same state whatever the cohort.
+                # The same facts give the same state.
                 self.assertEqual(state, setup.setup_state(built.organization, company=built.company, user=built.owner))
 
     def test_a_domainless_startup_is_asked_for_its_website(self):
@@ -215,31 +206,13 @@ class SetupStateBothCohortsTests(TestCase):
         body = journeys.project_founder_journey(org, user=owner, company=company, include_setup=True)
         self.assertEqual((body["setup"]["current"], body["setup"]["ask"]["id"]), ("github", "add_website"))
 
-    def test_without_the_request_neither_cohort_changes(self):
-        legacy = make_named_legacy_org("talathrive")
-        body = self.journey(legacy)
-        self.assertEqual(body, journeys.legacy_payload(legacy.company.pk))
-        self.assertNotIn("setup", body)
-        new = make_new_journey_org()
-        self.assertNotIn("setup", self.journey(new))
-
-    def test_the_legacy_setup_reads_no_article_or_entitlement_state(self):
-        legacy = make_named_legacy_org("la_vie")
-        with patch("content_factory.first_article_entitlement.entitlement_state") as entitlement, \
-                patch("content_factory.founder_journey.latest_article_run") as article:
-            body = self.journey(legacy, include_setup=True)
-        entitlement.assert_not_called()
-        article.assert_not_called()
-        self.assertEqual(body["stage"], "legacy")
-        self.assertEqual(body["setup"]["steps"][0], {"id": "github", "state": "done"})
-        # D15: the legacy body is today's body plus the setup state, nothing else.
-        self.assertEqual({key: value for key, value in body.items() if key not in {"setup", "etag"}},
-                         {key: value for key, value in journeys.legacy_payload(legacy.company.pk).items()
-                          if key != "etag"})
+    def test_the_setup_comes_only_when_asked_for(self):
+        for built in (make_named_legacy_org("talathrive"), make_new_journey_org()):
+            self.assertNotIn("setup", self.journey(built))
 
     def test_whatever_an_older_setup_left_behind_one_press_gets_it_ready(self):
         from workflow_runs.models import ContentFactoryRun
-        built = self.build("legacy", "connected", True, True)
+        built = self.build("older", "connected", True, True)
         run = ContentFactoryRun.objects.create(run_id=f"setup-{uuid4().hex[:10]}", workflow="article_system_setup",
                                                domain=built.organization.domain, organization=built.organization)
         waiting = {"failure_class": "needs_user", "user_action": {"id": "merge_pr"}, "pr_url": "https://github.com/example/site/pull/9"}
@@ -264,9 +237,9 @@ class SetupStateEndpointTests(TestCase):
         client.force_authenticate(user=built.owner)
         return client.get(JOURNEY_URL, {"company_id": str(built.company.pk), **params})
 
-    def test_setup_only_when_asked_for_in_both_cohorts(self):
+    def test_setup_only_when_asked_for(self):
         for built in (make_named_legacy_org("vyavos"), make_new_journey_org()):
-            with self.subTest(cohort=cohorts.cohort(built.organization)):
+            with self.subTest(domain=built.organization.domain):
                 plain = self.get(built)
                 asked = self.get(built, setup="1")
                 self.assertEqual((plain.status_code, asked.status_code), (200, 200))
@@ -278,108 +251,3 @@ class SetupStateEndpointTests(TestCase):
                 cached = again.get(JOURNEY_URL, {"company_id": str(built.company.pk), "setup": "1"},
                                    HTTP_IF_NONE_MATCH=asked["ETag"])
                 self.assertEqual(cached.status_code, 304)
-
-
-@override_settings(**ALL_P1_FLAGS_ON)
-class MarkerBackfillTests(TestCase):
-    def fixture(self):
-        from content_factory.models import OrganizationContentConfig
-        from organizations.models import Organization
-        marked_new = make_new_journey_org()
-        launch_window = make_new_journey_org(marker=False)
-        legacy_unmarked = make_history_free_org()
-        named = make_named_legacy_org("pawshare")
-        no_config = make_history_free_org()
-        OrganizationContentConfig.objects.filter(organization=no_config.organization).delete()
-        islands = make_history_free_org()
-        OrganizationContentConfig.objects.filter(organization=islands.organization).delete()
-        no_startup = Organization.objects.create(domain=f"bare-{uuid4().hex[:6]}.example.test", name="Bare")
-        return {"marked_new": marked_new, "launch_window": launch_window, "legacy_unmarked": legacy_unmarked,
-                "named": named, "no_config": no_config, "islands": islands}, no_startup
-
-    def run_backfill(self, islands_org_id, **kwargs):
-        with patch.object(backfill_command, "_has_island_refresh_inputs",
-                          side_effect=lambda org: org.pk == islands_org_id):
-            return backfill_command.backfill(**kwargs)
-
-    def test_dry_run_by_default_then_every_org_with_a_startup_has_a_marker(self):
-        from content_factory.models import OrganizationContentConfig
-        built, no_startup = self.fixture()
-        islands = built["islands"].organization.pk
-        before = {name: cohorts.cohort(item.organization) for name, item in built.items()}
-        strategies = {row.organization_id: row.pillar_strategy for row in OrganizationContentConfig.objects.all()}
-        missing = set(backfill_command.organizations_without_marker())
-        self.assertEqual(missing, {built[name].organization.pk for name in
-                                   ("launch_window", "legacy_unmarked", "no_config", "islands")})
-
-        planned = self.run_backfill(islands)
-        self.assertTrue(planned["dryRun"])
-        self.assertEqual({row.organization_id: row.pillar_strategy for row in OrganizationContentConfig.objects.all()},
-                         strategies)
-        self.assertEqual(planned["counts"]["has_marker"], 2)
-        self.assertEqual(planned["counts"]["blocked_island_inputs"], 1)
-
-        written = self.run_backfill(islands, write=True)
-        self.assertFalse(written["dryRun"])
-        self.assertEqual(set(backfill_command.organizations_without_marker()), {islands})
-        self.assertEqual(written[backfill_command.METRIC], 1)
-        self.assertFalse(OrganizationContentConfig.objects.filter(organization_id=islands).exists())
-        self.assertFalse(OrganizationContentConfig.objects.filter(organization=no_startup).exists())
-        # No organisation moved between cohorts, and existing markers are untouched.
-        self.assertEqual({name: cohorts.cohort(item.organization) for name, item in built.items()}, before)
-        for name in ("marked_new", "named"):
-            self.assertNotEqual(cohorts.read_marker(built[name].organization)["assignedBy"], "backfill")
-        for name in ("launch_window", "legacy_unmarked", "no_config"):
-            marker = cohorts.read_marker(built[name].organization)
-            self.assertEqual((marker["assignedBy"], marker["cohort"]), ("backfill", before[name]))
-        # Idempotent.
-        self.assertEqual(self.run_backfill(islands, write=True)["rows"],
-                         [{"id": islands, "domain": built["islands"].organization.domain,
-                           "action": "blocked_island_inputs"}])
-
-    def test_every_org_with_a_startup_has_a_marker_after_the_backfill(self):
-        built = [make_new_journey_org(marker=False), make_history_free_org(), make_named_legacy_org("mlai", marker=False)]
-        call_command("founder_journey_marker_backfill", "--write", stdout=StringIO())
-        self.assertEqual(backfill_command.organizations_without_marker(), [])
-        for item in built:
-            self.assertTrue(cohorts._valid(cohorts.read_marker(item.organization)))
-
-    def test_the_command_is_a_dry_run_unless_told_to_write(self):
-        built = make_history_free_org()
-        out = StringIO()
-        call_command("founder_journey_marker_backfill", stdout=out)
-        self.assertIn("dry_run", out.getvalue())
-        self.assertIn("startups_without_marker: 0", out.getvalue())
-        self.assertIsNone(cohorts.read_marker(built.organization))
-        islands = make_history_free_org()
-        from content_factory.models import OrganizationContentConfig
-        OrganizationContentConfig.objects.filter(organization=islands.organization).delete()
-        with patch.object(backfill_command, "_has_island_refresh_inputs", return_value=True), \
-                self.assertRaises(CommandError):
-            call_command("founder_journey_marker_backfill", "--write", stdout=StringIO())
-
-    def test_a_post_launch_org_with_pre_launch_history_waits_for_the_cohort_decision(self):
-        from content_factory.founder_journey_testing import LAUNCHED_AT
-        from content_factory.website_models import WebsiteConnection
-        built = make_history_free_org(created_at=timezone.now())
-        connection = WebsiteConnection.objects.create(organization=built.organization, github_repo="example/site",
-                                                      installation_id="1", branch="main")
-        WebsiteConnection.objects.filter(pk=connection.pk).update(created_at=LAUNCHED_AT - timedelta(days=3))
-        self.assertEqual(cohorts.cohort(built.organization), cohorts.NEW_JOURNEY)
-        result = backfill_command.backfill(write=True)
-        self.assertEqual([row["action"] for row in result["rows"]], ["needs_cohort_decision"])
-        self.assertEqual(result[backfill_command.METRIC], 1)
-        # Neither frozen new_journey (hiding what the cohort report flags) nor moved to legacy.
-        self.assertIsNone(cohorts.read_marker(built.organization))
-        self.assertEqual(cohorts.cohort(built.organization), cohorts.NEW_JOURNEY)
-
-    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT="")
-    def test_write_is_refused_while_launched_at_is_unset(self):
-        built = make_history_free_org()
-        dry = backfill_command.backfill()
-        self.assertTrue(dry["launchUnset"])
-        with self.assertRaises(backfill_command.LaunchUnset):
-            backfill_command.backfill(write=True)
-        with self.assertRaises(CommandError):
-            call_command("founder_journey_marker_backfill", "--write", stdout=StringIO())
-        self.assertIsNone(cohorts.read_marker(built.organization))

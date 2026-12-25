@@ -233,15 +233,19 @@ class LogoAndBootstrapTests(SimpleTestCase):
                 self.assertIn("Please try again", response.data["detail"])
         self.assertEqual(self.company.avatar_url, "old")
 
-    def test_bootstrap_resolves_requested_company_before_domainless_branch(self):
-        selected = Obj(domain="")
-        with patch.object(views, "_resolve_profile_company_or_response", return_value=(Obj(), selected, None)) as resolve, \
-             patch.object(views, "_serialize_bootstrap_without_domain", return_value={"selected": True}) as serialize, \
+    def test_a_startup_without_a_website_gets_the_same_answer_and_nothing_is_verified(self):
+        request, context = Obj(query_params={"companyId": "selected"}), Obj()
+        with patch.object(views, "_resolve_profile_company_or_response", return_value=(Obj(), Obj(domain=""), None)) as resolve, \
+             patch.object(views, "_resolve_context_or_response", return_value=(context, None)) as founder, \
+             patch.object(views, "_refresh_website_verification_for_page") as verify, \
+             patch.object(views, "_serialize_bootstrap", return_value={"selected": True}) as serialize, \
              patch.object(views, "_timed_vibe_response", side_effect=lambda payload, **kw: payload):
-            result = views.VibeMarketingBootstrapView().get(Obj(query_params={"companyId": "selected"}))
+            result = views.VibeMarketingBootstrapView().get(request)
         self.assertTrue(result["selected"])
         resolve.assert_called_once()
-        serialize.assert_called_once_with(selected, user=None)
+        founder.assert_called_once_with(request, require_domain=False)
+        serialize.assert_called_once_with(context, request=request, view="summary")
+        verify.assert_not_called()
 
     def test_invalid_timezone_fails_before_company_or_settings_mutation(self):
         with patch.object(views, "_resolve_profile_company_or_response") as resolve, self.assertRaises(ValidationError):
@@ -260,19 +264,3 @@ class LogoAndBootstrapTests(SimpleTestCase):
                     data={"companyName": "Changed", "companyLinkedInUrl": "https://other.test"}))
         self.assertEqual(response.status_code, 400)
         rollback.assert_called_once_with(True)
-
-    def test_name_only_bootstrap_retains_saved_optional_fields_and_logo(self):
-        company = Obj(id="company", name="Acme", domain="", location="Melbourne", abn=None,
-            organization_id=2, organization=Obj(pk=2, company_linkedin_url="https://www.linkedin.com/company/acme",
-                competitors=["rival.test"], seed_keywords=["health"]))
-        with patch.object(views, "company_registration_status", return_value={}), \
-             patch.object(views, "company_avatar_url", return_value="canonical-logo"), \
-             patch.object(views, "_serialize_startup_profile", return_value={"shortDescription": "Saved", "hasRevenue": "No"}), \
-             patch("founder_tools.serializers._serialize_marketing_settings", return_value={"companyContext": "Notes", "defaultTimezone": "Australia/Melbourne"}):
-            result = views._serialize_bootstrap_without_domain(company)
-        self.assertEqual(result["startupProfile"]["shortDescription"], "Saved")
-        self.assertEqual(result["startupProfile"]["hasRevenue"], "No")
-        self.assertEqual(result["settings"]["companyContext"], "Notes")
-        self.assertEqual(result["company"]["avatarUrl"], "canonical-logo")
-        self.assertEqual(result["organization"]["domain"], "")
-        self.assertFalse(result["checks"]["websiteProfile"]["passed"])

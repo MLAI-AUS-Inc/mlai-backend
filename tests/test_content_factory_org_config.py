@@ -5,6 +5,7 @@ from rest_framework import status
 from tests.website_fixtures import WebsiteBoundAPIClient as APIClient
 
 from content_factory.models import OrganizationContentConfig, WebsiteDesignSnapshot
+from founder_tools.models import VibeRaisingCompany
 from organizations.models import Organization
 from integrations.models import UserIntegration
 
@@ -85,6 +86,16 @@ class ContentFactoryOrgConfigTests(TestCase):
             get_response.data["default_publish_target_id"],
             publish_targets[0]["target_id"],
         )
+
+    def test_the_worker_hears_where_a_startup_s_readers_are(self):
+        """It asks what people search for there. It asked for Australia whatever a startup said about itself."""
+        def country():
+            return self.client.get("/api/content-factory/org/config/", {"domain": self.organization.domain}).data["country"]
+        self.assertEqual(country(), "AU")
+        # Two founders may have added the same startup, and only one of them said where it is.
+        VibeRaisingCompany.objects.create(organization=self.organization, name="MLAI")
+        VibeRaisingCompany.objects.create(organization=self.organization, name="MLAI", location="Orchard Road, Singapore")
+        self.assertEqual(country(), "SG")
 
     def test_org_config_round_trips_generated_component_library(self):
         """Phase 0: PUT persists each generated component's import_statement + assembly metadata,

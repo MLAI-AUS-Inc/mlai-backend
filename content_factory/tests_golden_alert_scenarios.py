@@ -44,6 +44,7 @@ from . import system_stopped_runs as stopped
 from . import website_connection_invariants as invariants
 from .hosted_quality_alerts import queue_hosted_quality_review_alert
 from .models import OrganizationContentConfig
+from .p2_foundation import STAMP_KEY, policy_stamp
 from .self_heal_testing import ALL_FLAGS_ON, make_p2_org
 from .website_models import WebsiteConnection, WebsiteConnectionOperation
 
@@ -133,13 +134,13 @@ class GoldenFixture(TestCase):
         return op
 
     def make_run(self, built, *, workflow, status, age, request=None, result=None, error=RAW_ERROR, label=None):
-        """One run, created ``age`` ago, carrying raw worker text in ``error`` and ``failure.message``."""
+        """One run, created ``age`` ago with the stamp of its dispatch, carrying raw worker text in ``error`` and ``failure.message``."""
         result = dict(result or {})
         if error and isinstance(result.get("failure"), dict):
             result["failure"] = {"message": error, **result["failure"]}
         run = ContentFactoryRun.objects.create(
             run_id=label or f"run-{uuid4().hex[:12]}", organization=built.organization, domain=built.organization.domain,
-            workflow=workflow, status=status, run_request=dict(request or {}), result=result,
+            workflow=workflow, status=status, run_request={STAMP_KEY: policy_stamp(built.organization), **(request or {})}, result=result,
             error=error if status not in {"completed", "approval_required", "awaiting_approval"} else "")
         ContentFactoryRun.objects.filter(pk=run.pk).update(created_at=self.now - age, updated_at=self.now - age)
         run.refresh_from_db()

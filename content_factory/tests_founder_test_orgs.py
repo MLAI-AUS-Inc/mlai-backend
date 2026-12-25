@@ -231,8 +231,8 @@ class SweepAndReportTests(Fixture):
         from . import failure_policy_engine
         _, real = self.founder("Real startup")
         _, test = self.founder("xyz startup")
-        self.make_run(real)
-        self.make_run(test)
+        for org in (real, test):
+            self.make_run(org, request={"self_heal_policy_v1": {"cohort": "p2"}})
         self.assertEqual({run.organization_id for run in failure_policy_engine._candidates(self.now, 50)}, {real.pk, test.pk})
         self.mark(test)
         self.assertEqual({run.organization_id for run in failure_policy_engine._candidates(self.now, 50)}, {real.pk})

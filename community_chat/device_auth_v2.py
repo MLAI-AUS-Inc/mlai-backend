@@ -4,9 +4,7 @@ Everything here is behind ``COMMUNITY_CHAT_DEVICE_AUTH_V2_ENABLED`` (code
 default off) and the existing ``COMMUNITY_CHAT_DEVICE_AUTH_ENABLED``.
 ``community_chat.views`` only delegates to these helpers:
 
-- ``flow``: 2 on start responses and the anonymous probe while v2 is on, else
-  1. After sign-in, a founder who owns any legacy-cohort startup keeps flow 1,
-  so their browser page keeps today's Approve click.
+- ``flow``: 2 while v2 is on, else 1.
 - The fresh-code marker: after an email code is verified on the browser page
   that names a pending desktop request, the cache remembers which account and
   which browser session verified it, for 600 s. Only that same account in that
@@ -58,8 +56,8 @@ def max_lifetime_seconds() -> int:
     return int(getattr(settings, "COMMUNITY_CHAT_DEVICE_AUTH_MAX_LIFETIME_SECONDS", DEFAULT_MAX_LIFETIME_SECONDS))
 
 
-def anonymous_flow() -> int:
-    """The flow a client may assume before anyone signs in."""
+def current_flow() -> int:
+    """The flow for everybody, before and after they sign in."""
     return FLOW_V2 if enabled() else FLOW_V1
 
 
@@ -89,7 +87,7 @@ def pending_request(request_id) -> Optional[CommunityChatDeviceAuthRequest]:
 
 def probe_payload(request_id=None) -> dict:
     """The anonymous probe: ``flow``, plus ``requestedAt`` for a pending request."""
-    payload = {"flow": anonymous_flow()}
+    payload = {"flow": current_flow()}
     if getattr(settings, 'COMMUNITY_CHAT_PASSWORD_AUTH_ENABLED', False):
         payload['passwordAuthEnabled'] = True
     if not enabled() or request_id in (None, ""):
@@ -98,14 +96,6 @@ def probe_payload(request_id=None) -> dict:
     if auth_request is not None:
         payload["requestedAt"] = auth_request.created_at
     return payload
-
-
-def user_flow(user) -> int:
-    """Flow 1 for a founder with any legacy-cohort startup (G6), else flow 2."""
-    if not enabled():
-        return FLOW_V1
-    from content_factory.founder_journey_cohort import user_has_legacy_org
-    return FLOW_V1 if user_has_legacy_org(user) else FLOW_V2
 
 
 def session_fingerprint(account_session) -> str:
@@ -155,7 +145,7 @@ def authorize_payload(auth_request, *, user, account_session) -> dict:
     return {
         "signedInAs": user.email,
         "fresh": is_fresh(auth_request, user=user, account_session=account_session),
-        "flow": user_flow(user),
+        "flow": current_flow(),
         "expiresAt": auth_request.expires_at,
         "requestedAt": auth_request.created_at,
     }

@@ -137,6 +137,22 @@ class PortableDispatchIntentTests(SimpleTestCase):
         self.run.status = "failed"
         self.assertFalse(portable_dispatch_snapshot_allowed(self.run, "remote-draft", self.payload))
 
+    def test_first_mirror_may_shorten_a_title_that_was_ordered_as_search_words(self):
+        # 25 Dec 2026: five articles were started in three minutes, so one first report came before our answer was read.
+        # It was refused for its shorter search words, and the founder waited twelve minutes for an article that never began.
+        title = "Registering a company: a guide for first-time founders in Australia"
+        self.run.run_request.update(topic=title, target_keyword=title)
+        first = {**self.payload["run_request"], "topic": title, "requested_editorial_title": title,
+                 "target_keyword": "a guide for first time founders in australia"}
+        self.assertTrue(portable_dispatch_snapshot_allowed(self.run, "remote-draft", {**self.payload, "run_request": first}))
+        for change in ({"requested_editorial_title": "Another title"}, {"requested_editorial_title": None}, {"topic": "Another title"}):
+            with self.subTest(change=change):
+                self.assertFalse(portable_dispatch_snapshot_allowed(
+                    self.run, "remote-draft", {**self.payload, "run_request": {**first, **change}}))
+        self.run.run_request["topic"] = ""
+        self.assertFalse(portable_dispatch_snapshot_allowed(
+            self.run, "remote-draft", {**self.payload, "run_request": {**first, "topic": "", "requested_editorial_title": ""}}))
+
     def test_first_mirror_cannot_change_review_or_tenant_or_gain_website_authority(self):
         changes = [
             {"domain": "other.example.test"}, {"workflow": "site_scan"}, {"run_id": "other-run"},

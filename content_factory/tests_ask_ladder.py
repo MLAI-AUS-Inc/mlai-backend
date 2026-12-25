@@ -1,4 +1,4 @@
-"""Plan E7 and E13: the ask ladder for every cohort, per-action staff thresholds and the owner wait.
+"""Plan E7 and E13: the ask ladder, per-action staff thresholds and the owner wait.
 
 Every outbound send is a test double: email goes to ``self.sent``, no device
 is ever registered, and Slack is never called (alerts are only queued).
@@ -55,10 +55,10 @@ class AskLadderTests(TestCase):
         built.owner.save(update_fields=["email_verified_at"])
         return built
 
-    def legacy_revoked(self):
-        """A legacy-cohort startup whose GitHub access was revoked: the ``authorize_github`` ask."""
+    def revoked(self):
+        """A startup from before whose GitHub access was revoked: the ``authorize_github`` ask."""
         built = self.verified(make_history_free_org())
-        connection, _ = _connect(built.organization, built.config, repo="example/legacy-site")
+        connection, _ = _connect(built.organization, built.config, repo="example/older-site")
         WebsiteConnection.objects.filter(pk=connection.pk).update(state="revoked", updated_at=self.start)
         return built
 
@@ -81,8 +81,8 @@ class AskLadderTests(TestCase):
 
     # --- E7 -------------------------------------------------------------
 
-    def test_legacy_ask_sends_at_0_24_and_72_hours_then_stops(self):
-        built = self.legacy_revoked()
+    def test_an_ask_sends_at_0_24_and_72_hours_then_stops(self):
+        built = self.revoked()
         self.assertTrue(transitions.owns_notifications(built.organization))
         for hours in (0, 1, 24, 30, 72, 100, 200):
             self.sweep(hours)
@@ -95,7 +95,7 @@ class AskLadderTests(TestCase):
         self.assertIn("/my-startup/website?company_id=", self.sent[0][0]["text"])
 
     def test_the_ladder_stops_when_the_ask_clears(self):
-        built = self.legacy_revoked()
+        built = self.revoked()
         self.sweep(0)
         WebsiteConnection.objects.filter(organization=built.organization).update(state="connected")
         for hours in (24, 72, 100):
@@ -105,7 +105,7 @@ class AskLadderTests(TestCase):
                          ["MLAI needs access to your website on GitHub", "Your blog page is live"])
 
     def test_a_reminder_queued_before_the_ask_cleared_is_not_sent(self):
-        built = self.legacy_revoked()
+        built = self.revoked()
         self.sweep(0)
         self.clock.at = self.start + timedelta(hours=24)
         with patch.object(transitions, "drain", return_value={"sent": 0, "skipped": 0, "retry": 0}):
@@ -116,7 +116,7 @@ class AskLadderTests(TestCase):
         self.assertEqual(len(self.sent), 1)
 
     def test_no_duplicate_after_a_redeploy(self):
-        built = self.legacy_revoked()
+        built = self.revoked()
         for hours in (0, 24, 72):
             self.sweep(hours)
             self.sweep(hours, fresh_process=True)
@@ -127,10 +127,10 @@ class AskLadderTests(TestCase):
         self.assertEqual(rows.count(), 6)  # three rungs, email and DM each, once
         self.assertEqual(self.events(built), ["your_turn", "your_turn_reminder_24h", "your_turn_reminder_72h"])
 
-    def test_first_run_cap_and_one_catch_up_hold_for_the_legacy_cohort(self):
+    def test_first_run_cap_and_one_catch_up_hold(self):
         old = []
         for _ in range(3):
-            built = self.legacy_revoked()
+            built = self.revoked()
             WebsiteConnection.objects.filter(organization=built.organization).update(
                 updated_at=self.start - timedelta(days=30))
             old.append(built)
@@ -145,7 +145,7 @@ class AskLadderTests(TestCase):
             self.assertEqual(self.events(built), ["your_turn", "your_turn_reminder_24h"])
 
     def test_staff_alert_waits_for_each_actions_threshold_and_resolves(self):
-        built = self.legacy_revoked()
+        built = self.revoked()
         self.assertEqual(transitions.staff_threshold("authorize_github"), 120)
         self.assertEqual(transitions.staff_threshold("review_draft"), 72)
         for hours in (0, 24, 72, 100):
@@ -166,21 +166,21 @@ class AskLadderTests(TestCase):
         self.assertEqual(alerts._pending_targets([built.organization.pk], {transitions.STAFF_ALERT_REASON}), [])
 
     def test_staff_alerts_ride_the_alerts_switch(self):
-        built = self.legacy_revoked()
+        built = self.revoked()
         with self.settings(ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED=False):
             for hours in (0, 200):
                 self.sweep(hours)
         self.assertEqual(self.receipts(built), [])
 
     def test_the_generic_72_hour_detector_stands_aside_for_a_tracked_ask(self):
-        built = self.legacy_revoked()
+        built = self.revoked()
         self.sweep(0)
         self.assertTrue(alerts._ladder_tracks(built.organization, "website:" + str(built.organization.pk)))
         with self.settings(MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=False):
             self.assertFalse(alerts._ladder_tracks(built.organization, "website:" + str(built.organization.pk)))
 
     def test_the_generic_detector_takes_over_when_the_ladder_stops_following(self):
-        built = self.legacy_revoked()
+        built = self.revoked()
         item = "website:" + str(built.organization.pk)
         self.sweep(0)
         # Inside the ask's threshold (120 h for authorize_github) the ladder covers it.
@@ -198,13 +198,13 @@ class AskLadderTests(TestCase):
 
     @override_settings(MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=False)
     def test_flags_off_send_nothing(self):
-        self.legacy_revoked()
+        self.revoked()
         self.assertEqual(self.sweep(0), {"skipped": "flag_off"})
         self.assertEqual(self.sent, [])
 
     @override_settings(MY_STARTUP_TURN_REMINDERS_ENABLED=False)
     def test_reminders_switch_off_sends_only_the_first_notice(self):
-        self.legacy_revoked()
+        self.revoked()
         for hours in (0, 24, 72):
             self.sweep(hours)
         self.assertEqual(len(self.sent), 1)
@@ -291,8 +291,8 @@ class AskLadderTests(TestCase):
         self.sweep(0)
         self.assertEqual([payload["subject"] for payload, _ in self.sent], ["Choose your website's repository"])
 
-    def test_a_legacy_founders_owner_request_is_reminded_too(self):
-        built = self.owner_request(self.verified(make_history_free_org(domain="legacy-banksia.studio")))
+    def test_the_owner_request_of_a_startup_from_before_is_reminded_too(self):
+        built = self.owner_request(self.verified(make_history_free_org(domain="older-banksia.studio")))
         for hours in (0, 24, 72):
             self.sweep(hours)
         self.assertEqual(len(self.sent), 3)

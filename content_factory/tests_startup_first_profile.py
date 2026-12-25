@@ -6,19 +6,28 @@ outbound call (CF dispatch, the homepage fetch, the topic batch) is mocked.
 from datetime import timedelta
 from unittest.mock import patch
 
+from django.db import transaction
 from django.test import TestCase, override_settings
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework.response import Response
 from rest_framework.test import APIClient
 
 from content_factory import startup_first_profile as first_profile
+from content_factory.first_article_entitlement import topic_batch_free
 from content_factory.founder_journey_cohort import FIRST_PROFILE_KEY
-from content_factory.founder_journey_testing import ALL_P1_FLAGS_ON, make_named_legacy_org, make_new_journey_org
+from content_factory.founder_journey_testing import ALL_P1_FLAGS_ON, make_new_journey_org
+from content_factory.island_research import refund_failed_topic_research
 from content_factory.models import OrganizationContentConfig
+from content_factory.vibe_marketing_views import _serialize_run
 from content_factory.website_contract import WebsiteAuthorityError
+from content_factory.website_models import WebsiteConnection
 from founder_tools.models import VibeRaisingCompany
 from founder_tools.profile_fields import company_avatar_url
+from roo.models import Ledger
 from startup_updates.models import StartupProfile
+from tests.website_fixtures import CallbackFixtureClient
+from website_adapter.models import WebsiteJob
 from workflow_runs.models import ContentFactoryRun
 
 AUTOFILL_URL = "/api/v1/vibe-marketing/autofill/"
@@ -208,8 +217,8 @@ class FirstProfileAutofillRequestTests(_Base, TestCase):
                          "https://www.linkedin.com/company/x")
 
 
-class LegacyAutofillRequestTests(_Base, TestCase):
-    """researchDepth is ignored, and nothing new runs, for the legacy cohort or with a flag off."""
+class SwitchedOffAutofillRequestTests(_Base, TestCase):
+    """researchDepth is ignored, and nothing new runs, with a flag off."""
 
     def assert_today(self, response, fetcher):
         self.assertEqual(response.status_code, 202, response.data)
@@ -217,31 +226,6 @@ class LegacyAutofillRequestTests(_Base, TestCase):
         self.assertEqual(payload["research_depth"], "deep")
         self.assertNotIn("budget_seconds", payload)
         fetcher.assert_not_called()
-
-    def test_talathrive_with_every_flag_on(self):
-        self.assert_named_legacy_org_today("talathrive")
-
-    def test_pawshare_with_every_flag_on(self):
-        self.assert_named_legacy_org_today("pawshare")
-
-    def assert_named_legacy_org_today(self, name):
-        with override_settings(**FLAGS):
-            built = make_named_legacy_org(name)
-            client = APIClient()
-            client.force_authenticate(user=built.owner)
-            # Today a legacy autofill still needs the company name.
-            nameless, _ = self.autofill(company=built.company, client=client)
-            self.assertEqual(nameless.status_code, 400)
-            response, fetcher = self.autofill({"companyName": built.company.name},
-                                              company=built.company, client=client)
-            self.assert_today(response, fetcher)
-            config = OrganizationContentConfig.objects.get(organization=built.organization)
-            self.assertNotIn(FIRST_PROFILE_KEY, config.pillar_strategy)
-            ContentFactoryRun.objects.filter(workflow="startup_autofill").update(status="completed")
-            invalid, _ = self.autofill({"companyName": built.company.name,
-                                        "companyLinkedInUrl": "not a linkedin page"},
-                                       company=built.company, client=client)
-            self.assertEqual(invalid.status_code, 400)
 
     def test_a_new_journey_org_with_a_switch_off(self):
         for label, flags in (("one-field off", WITHOUT_ONE_FIELD), ("V2 off", WITHOUT_V2)):
@@ -472,8 +456,227 @@ class PollAndSweepTests(_Base, TestCase):
         self.assertEqual(result["sweeps"]["content_factory.startup_first_profile:sweep"], "completed")
 
 
+@override_settings(**FLAGS, ARTICLES_FREE_FIRST_ARTICLE_ENABLED=True)
+class ConnectedStartupTests(_Base, TestCase):
+    """A startup from before there was a first profile, that connects its website now."""
+
+    def setUp(self):
+        super().setUp()
+        self.connection = WebsiteConnection.objects.create(
+            organization=self.org, authorized_by=self.built.owner, repository_id=42, github_repo="ada/site", installation_id="123",
+            branch="main")
+        StartupProfile.objects.update_or_create(
+            organization=self.org, defaults={"short_description": "Native garden design for Melbourne homes"})
+
+    def connect(self, *, state="working", ago=timedelta(0), **values):
+        job = WebsiteJob.objects.create(connection=self.connection, kind=values.pop("kind", "connect"), state=state, **values)
+        WebsiteJob.objects.filter(pk=job.pk).update(created_at=timezone.now() - ago)
+        return job
+
+    def tick(self, status=202):
+        answer = {"runId": "topics-1"} if status < 300 else {"detail": "Not now."}
+        with patch(f"{VIEWS}.start_article_research", return_value=Response(answer, status=status)) as topics:
+            started = first_profile.sweep()["topics"]
+        return started, topics
+
+    def test_its_free_topic_research_starts_once_with_the_work_on_the_website(self):
+        self.connect()
+        started, topics = self.tick()
+        self.assertEqual(started, 1)
+        self.assertEqual(topics.call_args.kwargs["data"], {
+            "requestedTopicCount": 4, "expectedCostPoints": 0, "clientRequestId": f"first-profile-topics:{self.company.pk}"})
+        self.assertEqual(self.state()["topicBatchRunId"], "topics-1")
+        self.org.refresh_from_db()
+        self.assertEqual(self.org.seed_keywords[0], "native garden design")  # Something to look for.
+        self.assertEqual(self.tick()[1].call_count, 0)
+
+    def test_a_refused_start_is_not_tried_every_minute(self):
+        self.connect()
+        self.assertEqual(self.tick(status=409)[0], 0)
+        self.assertEqual(self.tick()[1].call_count, 0)
+
+    def test_nobody_else_gets_one(self):
+        topic = {"id": "topic:1", "title": "Native plants for shade", "source": "research"}
+        cases = {
+            "the website was connected a while ago": lambda: self.connect(state="done", ago=timedelta(hours=2)),
+            "the founder stopped it": lambda: self.connect(state="cancelled"),
+            "another kind of work": lambda: self.connect(kind="publish"),
+            "its first profile is on its way and starts it": lambda: (self.connect(), self.set_state(runId="fp-run-1")),
+            "it had one": lambda: (self.connect(), self.set_state(topicBatchAttemptedAt="2026-12-24T00:00:00+00:00")),
+        }
+        for name, prepare in cases.items():
+            with self.subTest(name), transaction.atomic():
+                prepare()
+                started, topics = self.tick()
+                topics.assert_not_called()
+                self.assertEqual(started, 0)
+                transaction.set_rollback(True)
+        self.connect()
+        for name, target, value in (
+            ("it has researched topics", "content_factory.content_first_article.research_topics", [topic]),
+            ("its free research is used", "content_factory.first_article_entitlement.topic_batch_quote_free", False),
+            ("it has no website", f"{first_profile.__name__}.organization_has_website", False),
+        ):
+            with self.subTest(name), patch(target, return_value=value):
+                self.assertEqual(self.tick()[1].call_count, 0)
+        with self.subTest("the switch is off"), override_settings(ARTICLES_FREE_SETUP_RESEARCH_ENABLED=False):
+            self.assertEqual(self.tick()[1].call_count, 0)
+        with self.subTest("nobody has said what it does"):
+            StartupProfile.objects.filter(organization=self.org).update(short_description="")
+            OrganizationContentConfig.objects.filter(organization=self.org).update(brand_name="", company_context="")
+            type(self.org).objects.filter(pk=self.org.pk).update(name=self.org.domain, seed_keywords=[])
+            self.assertEqual(self.tick()[1].call_count, 0)
+
+    def test_one_startup_never_holds_up_the_next(self):
+        other = make_new_journey_org("second.studio")
+        connection = WebsiteConnection.objects.create(
+            organization=other.organization, authorized_by=other.owner, repository_id=43, github_repo="ada/second", installation_id="123",
+            branch="main")
+        StartupProfile.objects.update_or_create(
+            organization=other.organization, defaults={"short_description": "Second hand bikes for students"})
+        self.connect()
+        WebsiteJob.objects.create(connection=connection, kind="connect")
+        from content_factory import seed_backfill
+        apply_plan = seed_backfill.apply_plan
+        with patch.object(seed_backfill, "apply_plan", side_effect=[RuntimeError("the first one"), apply_plan]), \
+                self.assertLogs(first_profile.logger, "WARNING"):
+            started, topics = self.tick()
+        self.assertEqual(started, 1)
+        self.assertEqual(topics.call_args.kwargs["data"]["clientRequestId"], f"first-profile-topics:{other.company.pk}")
+
+
+@override_settings(**FLAGS, ARTICLES_FREE_FIRST_ARTICLE_ENABLED=True)
+class TopicsAgainTests(_Base, TestCase):
+    """First topics that our search service refused. No founder pressed for them, so the server asks again by itself."""
+
+    def setUp(self):
+        super().setUp()
+        with patch(f"{VIEWS}._queue_content_factory_run", side_effect=self.fake_queue):
+            first_profile._first_topics(self.company, self.org)
+        self.began = parse_datetime(self.state()["topicBatchAttemptedAt"])
+
+    def stop(self, code="DATAFORSEO_UNAVAILABLE", *, status="failed", **result):
+        """The worker reports how the latest research ended, and the free batch goes back."""
+        run = ContentFactoryRun.objects.filter(organization=self.org, workflow="auto_discovery").latest("pk")
+        run.status, run.result = status, {"error_code": code, "retryable": False, **result}
+        run.save()
+        refund_failed_topic_research(run)
+        return run
+
+    def tick(self, **after):
+        with patch(f"{VIEWS}._queue_content_factory_run", side_effect=self.fake_queue):
+            return first_profile.sweep(now=self.began + timedelta(**after))["topicsAgain"]
+
+    def grants(self):
+        return sorted(key.rsplit(f"org:{self.org.pk}:")[-1] for key in Ledger.objects.filter(
+            reference_type="FIRST_ARTICLE_FREE").values_list("idempotency_key", flat=True))
+
+    def test_it_is_asked_again_on_the_same_free_batch(self):
+        first = self.stop()
+        self.assertEqual(self.tick(minutes=59), 0)
+        self.assertEqual(self.tick(hours=1), 1)
+        before, again = self.dispatched
+        for key in ("domain", "slack_user_id", "requested_topic_count", "roo_points_billing_status", "roo_points_ledger_id",
+                    "roo_points_entitlement", "roo_points_action", "roo_points_cost"):
+            self.assertEqual(again[key], before[key], key)
+        self.assertEqual((again["roo_points_billing_status"], again["roo_points_cost"]), ("entitled", 0))
+        self.assertNotEqual(again["client_request_id"], before["client_request_id"])
+        self.assertLessEqual(len(again["client_request_id"]), 100)
+        self.assertNotEqual(self.state()["topicBatchRunId"], first.run_id)
+        self.assertEqual(self.tick(hours=1, minutes=1), 0)                    # It is at work.
+        self.stop()
+        self.assertEqual(self.grants(), ["topics", "topics:released"])
+        self.assertTrue(topic_batch_free(self.org, self.built.owner))         # The founder's own free one.
+
+    def test_each_wait_is_as_long_as_all_the_tries_before_it(self):
+        tries = []
+        self.stop()
+        for hour in range(24 * 9):
+            if self.tick(hours=hour):
+                tries.append(hour)
+                self.stop()
+        self.assertEqual(tries, [1, 2, 4, 8, 16, 32, 64, 128])
+
+    @override_settings(ROO_API_KEY="synthetic-test-key", INTERNAL_API_KEY="synthetic-test-key")
+    def test_nobody_is_told_that_it_failed(self):
+        self.stop()
+        self.tick(hours=1)
+        self.stop()
+        runs = ContentFactoryRun.objects.filter(workflow="auto_discovery", status="failed")
+        self.assertEqual(len(runs), 2)
+        for run in runs:
+            self.assertNotIn("startedByFounder", _serialize_run(run, mode="summary"))
+            with patch("integrations.services.slack.SlackService.send_dm") as message:
+                response = CallbackFixtureClient().post("/api/content-factory/callback", {
+                    "event_type": "generation_failed", "run_id": run.run_id, "job_id": run.run_id, "workflow": "auto_discovery",
+                    "domain": self.org.domain, "slack_user_id": "U123", "error_code": "DATAFORSEO_UNAVAILABLE",
+                    "error": "40200 Payment Required."}, format="json", HTTP_X_API_KEY="synthetic-test-key")
+            self.assertEqual(response.status_code, 200, response.content)
+            message.assert_not_called()
+
+    def test_a_worker_that_was_down_is_asked_again(self):
+        self.stop(status="blocked", code="", retryable=True)
+        self.assertEqual(self.tick(hours=1), 1)
+
+    def test_the_run_of_a_start_that_the_worker_did_not_take_is_kept(self):
+        with patch(f"{VIEWS}.start_article_research", return_value=Response({"runId": "down-1", "status": "blocked"}, status=503)):
+            self.assertEqual(first_profile.start_topic_batch(self.company), "down-1")
+
+    def test_nobody_else_gets_another_one(self):
+        topic = {"id": "topic:1", "title": "Native plants for shade", "source": "research"}
+        own = {"workflow": "auto_discovery", "domain": self.org.domain, "organization": self.org}
+        cases = {
+            "it found topics": lambda: self.stop("", status="awaiting_confirmation"),
+            "it is at work": lambda: None,
+            "the research itself found nothing": lambda: self.stop("NO_OPPORTUNITIES"),
+            "the founder's own research is at work": lambda: (
+                self.stop(), ContentFactoryRun.objects.create(run_id="own", status="running", **own)),
+            "the startup is closed": lambda: (
+                self.stop(), VibeRaisingCompany.objects.filter(pk=self.company.pk).update(closed_at=timezone.now())),
+        }
+        for name, prepare in cases.items():
+            with self.subTest(name), transaction.atomic():
+                prepare()
+                self.assertEqual(self.tick(hours=1), 0)
+                transaction.set_rollback(True)
+        for name, target, value in (
+            ("the founder has topics", "content_factory.content_first_article.research_topics", [topic]),
+            ("research is paused", "content_factory.research_workspace.research_paused", True),
+            ("it has no website any more", f"{first_profile.__name__}.organization_has_website", False),
+        ):
+            with self.subTest(name), transaction.atomic(), patch(target, return_value=value):
+                self.stop()
+                self.assertEqual(self.tick(hours=1), 0)
+                transaction.set_rollback(True)
+        self.stop()
+        with self.subTest("the switch is off"), override_settings(ARTICLES_FREE_SETUP_RESEARCH_ENABLED=False):
+            self.assertEqual(self.tick(hours=1), 0)
+        self.assertEqual(len(self.dispatched), 1)
+
+    def test_two_sweeps_at_once_ask_once(self):
+        seen = self.state()
+        self.assertTrue(first_profile._claim_topics_again(self.org, seen, timezone.now()))
+        self.assertFalse(first_profile._claim_topics_again(self.org, seen, timezone.now()))
+
+    def test_a_minute_has_time_for_a_few_and_one_never_holds_up_the_next(self):
+        other = make_new_journey_org("second.studio")
+        with patch(f"{VIEWS}._queue_content_factory_run", side_effect=self.fake_queue):
+            first_profile._first_topics(other.company, other.organization)
+        ContentFactoryRun.objects.filter(workflow="auto_discovery").update(
+            status="failed", result={"error_code": "DATAFORSEO_UNAVAILABLE"})
+        with patch.object(first_profile, "TOPICS_AGAIN_LIMIT", 1):
+            self.assertEqual([self.tick(hours=2, minutes=minute) for minute in range(3)], [1, 1, 0])
+        self.assertEqual({order["domain"] for order in self.dispatched[2:]}, {"banksia.studio", "second.studio"})
+        ContentFactoryRun.objects.filter(workflow="auto_discovery").update(
+            status="failed", result={"error_code": "DATAFORSEO_UNAVAILABLE"})
+        repeat = first_profile._repeat_topic_batch
+        with patch.object(first_profile, "_repeat_topic_batch", side_effect=[RuntimeError("the first one"), repeat(other.company)]), \
+                self.assertLogs(first_profile.logger, "WARNING"):
+            self.assertEqual(self.tick(hours=5), 1)
+
+
 class GateTests(_Base, TestCase):
-    def test_disabled_without_the_flag_and_skipped_for_legacy_orgs(self):
+    def test_disabled_without_the_flag_and_skipped_without_the_founder_journey(self):
         self.set_state(runId="fp-run-1")
         run = self.make_run()
         with override_settings(**WITHOUT_ONE_FIELD):
@@ -481,18 +684,6 @@ class GateTests(_Base, TestCase):
             self.assertEqual(first_profile.sweep(), {"status": "disabled"})
         with override_settings(**WITHOUT_V2):
             self.assertEqual(first_profile.apply_first_profile(run)["status"], "skipped")
-        legacy = make_named_legacy_org("vyavos")
-        legacy_run = ContentFactoryRun.objects.create(
-            run_id="legacy-fp", workflow="startup_autofill", domain=legacy.organization.domain,
-            organization=legacy.organization, status="completed",
-            run_request={"company_id": str(legacy.company.pk), "research_depth": "first_profile"},
-            result={"autofill": AUTOFILL})
-        with override_settings(**FLAGS):
-            self.assertEqual(first_profile.apply_first_profile(legacy_run)["status"], "skipped")
-        legacy.organization.refresh_from_db()
-        self.assertNotEqual(legacy.organization.seed_keywords, ["native garden design", "drought tolerant plants"])
-        config = OrganizationContentConfig.objects.get(organization=legacy.organization)
-        self.assertNotIn(FIRST_PROFILE_KEY, config.pillar_strategy)
         self.assertEqual(self.state().get("appliedRunId"), None)
 
 
@@ -515,10 +706,13 @@ class PureHelperTests(TestCase):
         self.assertIsNone(first_profile.site_profile_from_autofill({}))
 
     def test_fallback_seed_keywords(self):
-        seeds = first_profile.fallback_seed_keywords(name="Ledger Mates", description="Bookkeeping for tradies")
-        self.assertEqual(seeds[0], "ledger mates")
-        self.assertIn("bookkeeping tradies", seeds)
-        self.assertEqual(first_profile.fallback_seed_keywords(domain="banksia.studio"), ["banksia"])
+        seeds = first_profile.fallback_seed_keywords
+        self.assertEqual(seeds(name="Ledger Mates", description="Bookkeeping for tradies", audience="Tradies"),
+                         ["bookkeeping", "bookkeeping for tradies"])
+        self.assertEqual(seeds(name="Ledger Mates", description="We are passionate about books", audience="Tradies"),
+                         ["passionate about", "about books", "tradies"])                  # Two by two, as before.
+        self.assertEqual(seeds(name="Ledger Mates"), ["ledger mates"])
+        self.assertEqual(seeds(domain="banksia.studio"), ["banksia"])
 
     def test_homepage_meta_gives_up_after_the_budget(self):
         import time

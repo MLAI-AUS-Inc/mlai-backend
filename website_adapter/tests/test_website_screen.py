@@ -132,6 +132,14 @@ class WebsiteScreen(TestCase):
                 WebsiteJob.objects.create(connection=self.website, kind="connect", state="done", request={"only": "address"}, result={"address": ADDRESS})
                 self.assertEqual(self.app.website()["words"], words.BESIDE)
 
+    def test_it_says_so_from_the_first_moment_that_it_is_ready(self):
+        """The record is saved before the older app's open work at GitHub is tidied up, which took five minutes at mlai.au."""
+        for newest, reads in (("/articles/one", words.BESIDE), ("", words.WITH_THE_FIRST)):
+            with self.subTest(newest=newest):
+                self.site(facts={"newest_article": newest}, changes=[{"kind": "setup", "state": "waiting"}])
+                WebsiteJob.objects.create(connection=self.website, kind="connect", state="working")
+                self.assertEqual(self.app.website()["words"], reads)
+
     def test_a_ready_website_that_nobody_could_open(self):
         self.site(facts={"address": ""})
         now = self.app.website()
@@ -155,6 +163,10 @@ class WebsiteScreen(TestCase):
                 now = self.app.website()
                 self.assertEqual((now["state"], *self.pressed(now)), ("ready", "articles", "choose_repository"))
                 self.assertEqual(now["words"], f"{words.WITH_THE_FIRST} When we looked, your website at banksia.example was different from this code. {reads}")
+        for kind, state, stays in (("removal", "live", True), ("article", "dropped", False)):       # That nobody finds an article says nothing about whose website it is.
+            with self.subTest("they tried an article", kind=kind):
+                self.site(facts=differs, changes=[page, {"kind": kind, "state": state, "landed": {"seen_live_at": "2026-12-23T05:02:00+00:00"}}])
+                self.assertEqual("was different from this code" in self.app.website()["words"], stays)
         for facts, changes in (({"live_differs": False}, [page]), ({"live_differs": None}, [page]), (differs, [{**page, "state": "live"}]), (differs, [{**page, "state": "publishing"}]),
                                (differs, [{**page, "state": "live", "landed": {"seen_live_at": "2026-12-23T05:02:00+00:00"}}])):
             with self.subTest(changes=changes, facts=facts):

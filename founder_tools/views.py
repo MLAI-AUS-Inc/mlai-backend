@@ -157,8 +157,8 @@ class FounderToolsCompanyView(APIView):
             return exc.response()
 
     def _one_field_create(self, request):
-        """P1.5 (IF-P1-06): create a new-journey startup from one field, once per Idempotency-Key."""
-        from content_factory.founder_journey_cohort import NEW_JOURNEY, assign_on_create, read_marker
+        """P1.5 (IF-P1-06): create a startup from one field, once per Idempotency-Key."""
+        from content_factory.founder_journey_cohort import mark_created, read_marker
         from content_factory.startup_first_profile import record_create, seed_no_website_keywords
         from . import one_field_start
 
@@ -199,21 +199,20 @@ class FounderToolsCompanyView(APIView):
                 if response.status_code != status.HTTP_200_OK:
                     return response
                 company = VibeRaisingCompany.objects.select_related("organization").get(pk=response.data["id"])
-                cohort = assign_on_create(company.organization, company_id=company.pk, create_key_sha256=key_sha)
-                if cohort == NEW_JOURNEY:
-                    record_create(company.organization, derived_name=derived_name)
-                    seed_no_website_keywords(company.organization, name=company.name,
-                                             description=body.get("shortDescription"))
-                    from content_factory import startup_onboarding
-                    if startup_onboarding.enabled() and not body.get("domain") and body.get("shortDescription"):
-                        # Nothing to read: what the founder typed is already confirmed.
-                        startup_onboarding.confirm(company.organization, user=request.user)
+                mark_created(company.organization, company_id=company.pk, create_key_sha256=key_sha)
+                record_create(company.organization, derived_name=derived_name)
+                seed_no_website_keywords(company.organization, name=company.name,
+                                         description=body.get("shortDescription"))
+                from content_factory import startup_onboarding
+                if startup_onboarding.enabled() and not body.get("domain") and body.get("shortDescription"):
+                    # Nothing to read: what the founder typed is already confirmed.
+                    startup_onboarding.confirm(company.organization, user=request.user)
                 if key_sha and (read_marker(company.organization) or {}).get("createKeySha256") != key_sha:
-                    # No marker holds this key (the create bound to an older,
-                    # legacy organisation), so remember it for the replay. A
+                    # The create bound to an organisation that has a marker
+                    # already, so remember this key for the replay. A
                     # rolled-back create leaves an id no lookup finds.
                     one_field_start.remember_create(request.user.pk, key_sha, company.pk)
-                return self._one_field_response(company, status_code=status.HTTP_201_CREATED, cohort=cohort)
+                return self._one_field_response(company, status_code=status.HTTP_201_CREATED)
         except CompanyDomainClaimedError as exc:
             queue_domain_claim_alert(organization=exc.organization, claimant_user_id=request.user.id)
             return exc.response()
@@ -222,12 +221,13 @@ class FounderToolsCompanyView(APIView):
                 one_field_start.release_create_lock(request.user.pk, key_sha)
 
     @staticmethod
-    def _one_field_response(company, *, status_code, cohort=None):
-        from content_factory.founder_journey_cohort import cohort as raw_cohort
+    def _one_field_response(company, *, status_code):
+        from content_factory.founder_journey_cohort import NEW_JOURNEY
 
         company.refresh_from_db()
         payload = dict(FounderCompanySerializer(company).data)
-        payload["founderJourney"] = {"version": 1, "cohort": cohort or raw_cohort(company.organization)}
+        # The released apps read which My startup to open from here.
+        payload["founderJourney"] = {"version": 1, "cohort": NEW_JOURNEY}
         return Response(payload, status=status_code)
 
     def _save_company(self, request, data=None):

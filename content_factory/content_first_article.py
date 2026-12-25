@@ -54,7 +54,9 @@ DETAIL_INVALID_AUDIENCE = "Describe your customer in a short sentence."
 DETAIL_INVALID_PROFILE = "Check your startup's name and one-line description."
 DETAIL_SWITCH_UNAVAILABLE = "You can't switch topics right now."
 DETAIL_OWNER_ONLY = "Only the startup owner can do this."
-DETAIL_CUSTOMER_BY_OWNER = "Only the startup owner can add a customer. Choose one of the saved customers."
+DETAIL_AUDIENCE_BY_OWNER = "Only the startup owner can add an audience. Choose one of the saved ones."
+DETAIL_NEXT_STEP_BY_OWNER = ("This audience needs a next step, and only the startup owner can add one. Choose another "
+                             "audience, or ask the owner.")
 DETAIL_WEBSITE_NOT_CONNECTED = ("Connect your website on GitHub and set up your articles page first. "
                                 "Your first article is on us once it's connected.")
 
@@ -195,7 +197,8 @@ def _catalog(config):
 
 
 def _audience_payload(item, status):
-    return {"id": item.get("id"), "name": _clean(item.get("name"), 160) or _clean(item.get("description"), 80),
+    from .editorial_first_audience import shown_name
+    return {"id": item.get("id"), "name": _clean(shown_name(item), 160) or _clean(item.get("description"), 80),
             "description": _clean(item.get("description"), 2000), "status": status}
 
 
@@ -205,7 +208,6 @@ def audience_for(organization, config, facts) -> dict | None:
     Never None when the profile has a one-line description. None only with no
     audience at all and no description (the journey's ``describe_customer``).
     """
-    from .editorial_first_audience import _default_name
     catalog = _catalog(config)
     options = (catalog or {}).get("audience_options") or []
     approved = [item for item in options if item.get("status") == "approved"]
@@ -220,7 +222,7 @@ def audience_for(organization, config, facts) -> dict | None:
     facts = facts or {}
     if facts.get("targetAudience") and len(facts["targetAudience"]) >= AUDIENCE_MIN:
         description = facts["targetAudience"]
-        return {"id": None, "name": _default_name(description), "description": description, "status": "draft"}
+        return {"id": None, "name": startup_words.who(description), "description": description, "status": "draft"}
     inferred = infer_audience(facts.get("oneLiner"), facts.get("name"))
     if inferred:
         return {"id": None, "name": _cut_at_word(inferred, 80), "description": inferred, "status": "inferred"}
@@ -323,7 +325,7 @@ def _usable_audience(audience) -> str:
     description = _clean((audience or {}).get("description"), AUDIENCE_MAX).rstrip(" .")
     if not description or description.startswith((startup_words.NEED, startup_words.WANT)):
         return ""
-    return startup_words.lower_first(_cut_at_word(description, 80))
+    return startup_words.lower_first(startup_words.who(description))
 
 
 def description_titles(facts, audience) -> list[str]:
@@ -332,8 +334,13 @@ def description_titles(facts, audience) -> list[str]:
     phrase = startup_words.phrase(_clean(facts.get("oneLiner"), ONE_LINER_MAX), _clean(facts.get("name"), 80))
     if phrase is not None:
         kind, text = phrase
+        who = startup_words.helped(text) if kind == "action" else None
+        if who:                                        # What the readers do, not what the startup does for them.
+            people, does = who
+            return [f"How {people} can {does}", f"Common mistakes {people} make when they try to {does}",
+                    f"Common questions from {people} about how to {does}, answered"]
         templates = {
-            "action": ("How to {text}", "Common mistakes to avoid when you {text}", "What it takes to {text}"),
+            "action": ("How to {text}", "Common mistakes to avoid when you {text}", "Common questions about how to {text}, answered"),
             "noun": ("A beginner's guide to {text}", "Common mistakes to avoid with {text}",
                      "Questions to ask before choosing {text}"),
         }[kind]
@@ -409,9 +416,24 @@ def all_topics(*, organization, config, facts, audience=None) -> list[dict]:
     return chosen
 
 
-def topics_for(*, organization, config, facts, audience=None) -> list[dict]:
-    """Up to 3 topics (the first is the card's topic), never repeating an existing post."""
-    return all_topics(organization=organization, config=config, facts=facts, audience=audience)[:TOPIC_COUNT]
+def topics_for(*, organization, config, facts, audience=None, running=None) -> list[dict]:
+    """Up to 3 topics (the first is the card's topic), never repeating an existing post or one of their articles here.
+
+    The article that is being written (``running``) has its own topic on the card, so the others are ones to change to.
+    """
+    from founder_articles.runs import being_written
+    from .topic_coverage import build_topic_coverage_memory, match_covered_topic
+    topics = all_topics(organization=organization, config=config, facts=facts, audience=audience)
+    if [topic["source"] for topic in topics[:TOPIC_COUNT]] == ["research"] * TOPIC_COUNT:
+        return topics[:TOPIC_COUNT]                    # Researched topics with an article were left out before.
+    written = build_topic_coverage_memory(organization, at_work=being_written(organization))
+    now = normalise_title(_mapping(running.run_request).get("topic")) if running is not None else None
+
+    def is_running(topic):
+        return normalise_title(topic["title"]) == now
+    left = [topic for topic in topics if topic["source"] == "research" or is_running(topic)
+            or not match_covered_topic(keyword=topic["title"], memory=written)]
+    return sorted(left, key=is_running, reverse=True)[:TOPIC_COUNT]
 
 
 def first_topic(*, organization, company, config, facts=None) -> dict | None:
@@ -473,12 +495,12 @@ def card_payload(context, user, config=None, *, include_profile_intake=False) ->
     facts = profile_facts(company, organization, config)
     audience = audience_for(organization, config, facts)
     from .editorial_first_audience import market_of
-    topics = topics_for(organization=organization, config=config, facts=facts, audience=audience)
+    running = _in_flight_article_run(organization)
+    topics = topics_for(organization=organization, config=config, facts=facts, audience=audience, running=running)
     entitlement = entitlement_state(organization, user, config=config)
     first_article = first_article_capability(entitlement)
     price, balance = article_price_and_balance(organization, user)
     free = bool(first_article["free"])
-    running = _in_flight_article_run(organization)
     available = running is None and first_article["status"] != "in_progress"
     if running is not None:
         # "See progress" opens the article that is being written. A founder who
@@ -608,11 +630,10 @@ def _resolve_audience(press, card_audience, config) -> dict:
             raise FirstArticleRefusal(400, DETAIL_INVALID_AUDIENCE, "invalid_audience")
         return {**_audience_payload(item, item["status"]), "version": item.get("version")}
     if press["audienceDescription"]:
-        from .editorial_first_audience import _default_name
         same = _catalog_audience_with_description(config, press["audienceDescription"])
         if same is not None:
             return {**_audience_payload(same, same["status"]), "version": same.get("version")}
-        return {"id": None, "name": _default_name(press["audienceDescription"]),
+        return {"id": None, "name": startup_words.who(press["audienceDescription"]),
                 "description": press["audienceDescription"], "status": "inferred"}
     if card_audience is None or len(card_audience.get("description") or "") < AUDIENCE_MIN:
         raise FirstArticleRefusal(400, DETAIL_INVALID_AUDIENCE, "invalid_audience")
@@ -722,7 +743,7 @@ def _approve_with_offer(context, user, config, audience, cta, *, country, topic_
 def _customer_refused(response):
     """Why a customer was not saved: this person may not save one, or the description is of no use."""
     if response.status_code in (403, 404):
-        return FirstArticleRefusal(403, DETAIL_CUSTOMER_BY_OWNER, "owner_only")
+        return FirstArticleRefusal(403, DETAIL_AUDIENCE_BY_OWNER, "audience_by_owner")
     return FirstArticleRefusal(400, DETAIL_INVALID_AUDIENCE, "invalid_audience")
 
 
@@ -776,6 +797,9 @@ def _approve_without_offer(context, user, config, audience, *, country):
             raise _customer_refused(response)
         config.refresh_from_db()
         current = _catalog(config) or current
+    if _allow_without_offer(context, user, config, target_id, country):
+        config.refresh_from_db()
+        current = _catalog(config) or current
     item = next((entry for entry in current["audience_options"] if entry["id"] == target_id), None)
     if item is None or item["status"] != "approved":
         raise FirstArticleRefusal(400, DETAIL_INVALID_AUDIENCE, "invalid_audience")
@@ -783,6 +807,75 @@ def _approve_without_offer(context, user, config, audience, *, country):
     if not brief:
         raise FirstArticleRefusal(400, DETAIL_INVALID_AUDIENCE, "invalid_audience")
     return brief
+
+
+def _allow_without_offer(context, user, config, audience_id, country) -> bool:
+    """Let articles for this customer end without an offer from now on, when there is none that they could end with.
+
+    A customer from the editor needs a next step, unless the founder ticked that helpful advice is enough. An article for
+    one without any was refused after the press, with nothing to press next. The apps say that the article ends without an
+    offer, so the press on it is the founder's word that this is fine. False when the customer needs no change.
+    """
+    from .editorial_views import mutate_catalog_response
+    current = _catalog(config)
+    audience = next((entry for entry in (current or {}).get("audience_options", [])
+                     if entry["id"] == audience_id and entry["status"] == "approved"), None)
+    offers = [entry for entry in (current or {}).get("cta_options", [])
+              if entry["status"] == "approved" and audience_id in entry["audience_ids"]]
+    if audience is None or audience["allow_no_offer"] or any(country in entry["countries"] for entry in offers):
+        return False
+
+    def newer(entry, **changes):
+        return {**entry, **changes, "version": entry["version"] + 1, "status": "draft", "approved_by": None, "approved_at": None}
+
+    response = mutate_catalog_response(
+        {"pk": context.organization.pk},
+        {"audience_options": [newer(entry, allow_no_offer=True) if entry is audience else entry
+                              for entry in current["audience_options"]],
+         # Their offers in other countries stay as they are. The catalogue approves them again together with the customer.
+         "cta_options": [newer(entry) if entry in offers else entry for entry in current["cta_options"]],
+         "expected_editorial_catalog_version": current["editorial_catalog_version"],
+         "activate_entries": [{"kind": "audience", "id": audience_id, "version": audience["version"] + 1}]},
+        owner_context=context, owner_user_id=user.pk)
+    if response.status_code in (403, 404):
+        raise FirstArticleRefusal(403, DETAIL_NEXT_STEP_BY_OWNER, "next_step_by_owner")
+    logger.info("article_audience_without_offer org=%s audience=%s status=%s", context.organization.pk, audience_id,
+                response.status_code)
+    return response.status_code in (200, 409)  # 409: somebody else changed the customers at the same moment.
+
+
+def with_current_plan(context, user, config, data) -> dict:
+    """The request for an article, with a plan that goes with the customers as they are saved now.
+
+    The page that the founder pressed on can be older than the customer: one who was changed since is taken as they are
+    now. What else is wrong with a plan, the start says.
+    """
+    from .editorial_catalog import article_brief_for_catalog, upgrade_superseded_brief
+    from .editorial_contract import ArticleEditorialBrief
+    from .editorial_default_brief import BRIEF_KEYS, has_brief
+    if not has_brief(data):
+        return data
+    for again in (False, True, True):  # For our own change, and for somebody who changes the customers at the same moment.
+        if again:
+            config.refresh_from_db(fields=["pillar_strategy"])
+        try:
+            article_brief_for_catalog(_strategy(config), data)
+            return data
+        except ValueError:
+            pass
+        try:
+            brief = upgrade_superseded_brief(_strategy(config), data)
+        except ValueError:
+            brief = None
+        if brief is not None:
+            return {**{key: value for key, value in data.items() if key not in BRIEF_KEYS}, "editorial_brief": brief}
+        try:
+            plan = ArticleEditorialBrief.model_validate(next(data[key] for key in BRIEF_KEYS if key in data))
+        except ValueError:
+            return data
+        if plan.conversion_intent != "none" or not _allow_without_offer(context, user, config, plan.audience_id, plan.country):
+            return data
+    return data
 
 
 def with_described_customer(context, user, config, data) -> dict:

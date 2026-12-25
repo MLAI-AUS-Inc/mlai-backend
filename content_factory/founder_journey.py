@@ -1,15 +1,10 @@
 """P1.1 and P1.2: the server-owned founder journey (IF-P1-03).
 
-One poll replaces the dashboard's parallel reads. For a new-journey startup it
-says which of 7 stages the founder is at, which of the 3 states that is
-(Working on it, Your turn, Done), and the single next button: an ask when it
-is the founder's turn (only the 8 asks of contract section 3), otherwise one
-next step. Copy is the exact founder copy of contract section 11.2, rendered
-verbatim by the client.
-
-The legacy cohort short-circuits before any expensive read, so La Vie,
-TalaThrive, Vyavos, PawShare, mlai.au and every other legacy organisation get
-``stage: "legacy"`` and the client keeps today's pages.
+One poll replaces the dashboard's parallel reads. It says which of 7 stages
+the founder is at, which of the 3 states that is (Working on it, Your turn,
+Done), and the single next button: an ask when it is the founder's turn (only
+the 8 asks of contract section 3), otherwise one next step. Copy is the exact
+founder copy of contract section 11.2, rendered verbatim by the client.
 
 The body never carries a failure-registry key (no ``code``-style keys): a
 registry action is mapped to an ask here, and a run's fingerprint is exposed
@@ -90,13 +85,13 @@ OWNER_WAIT_ACTION = "waiting_github_owner_approval"
 REPOSITORY_PICKER_ACTION = "choose_repository"
 OWNER_REQUEST_ASKS = frozenset({OWNER_WAIT_ACTION, REPOSITORY_PICKER_ACTION})
 
-POLL_AFTER_MS = {"working": 5000, "publishing": 15000, "your_turn": 30000, None: 30000, "done": 60000,
-                 "legacy": 60000}
+POLL_AFTER_MS = {"working": 5000, "publishing": 15000, "your_turn": 30000, None: 30000, "done": 60000}
 SLOW_AFTER_CAP_SECONDS = 1800
 GITHUB_RETURN_WINDOW = timedelta(minutes=15)
 WEBSITE_CACHE_SECONDS = 15
 WEBSITE_CACHE_PREFIX = "founder-journey:website:"
 LATEST_RUN_SCAN = 20
+WRITER_KEEPS_RUNS = timedelta(days=14)
 
 ACTIVE_STATUSES = frozenset({"queued", "running", "processing", "pending", "starting", "in_progress",
                              "awaiting_delivery_mode", "awaiting_confirmation"})
@@ -196,8 +191,8 @@ EMAIL_CLAUSE_CASES = frozenset({"writing_queued", "writing_queued_no_eta", "writ
 
 
 def api_enabled() -> bool:
-    """True when ``MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED`` is on (code default off)."""
-    return bool(getattr(settings, "MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED", False))
+    """True when ``MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED`` and V2 are both on (code default off)."""
+    return bool(getattr(settings, "MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED", False)) and cohorts.v2_enabled()
 
 
 def _mapping(value):
@@ -249,25 +244,6 @@ def matches_if_none_match(header, etag: str) -> bool:
 def _with_etag(payload: dict) -> dict:
     payload["etag"] = etag_for(payload)
     return payload
-
-
-def legacy_payload(company_id, setup=None) -> dict:
-    """The legacy short-circuit body (no reads beyond the cohort and, when asked for, the setup facts).
-
-    ``setup`` is the E6 server-owned setup state (decision D15: every cohort
-    gets it). It is added only when the client asked for it, so a client
-    that never asks reads exactly the body it always did.
-    """
-    payload = {
-        "version": VERSION, "companyId": str(company_id), "cohort": cohorts.LEGACY, "stage": "legacy",
-        "state": None, "headline": None, "body": None, "holdingReason": None, "action": None, "next": None,
-        "runId": None, "etaSeconds": None, "queuePosition": None, "draftReadyNotifications": False,
-        "switchTopicAvailable": False, "githubReturn": None, "website": None, "firstArticle": None,
-        "pollAfterMs": POLL_AFTER_MS["legacy"], "supportCode": None,
-    }
-    if setup is not None:
-        payload["setup"] = setup
-    return _with_etag(payload)
 
 
 # ---------------------------------------------------------------------------
@@ -454,15 +430,22 @@ def is_retrying(run) -> bool:
     return reliability_presentation(_result(run), status=run.status).get("nextAction") == "automatic_retry"
 
 
+def _is_history(run) -> bool:
+    """A run without an article to read, from so long ago that its writer has thrown it away. Whatever its state says,
+    nobody works on it, and no step can help it any more."""
+    from .founder_draft_views import is_delivered_article
+    return timezone.now() - run.created_at > WRITER_KEEPS_RUNS and not is_delivered_article(run)
+
+
 def latest_article_run(organization):
-    """The newest article run that is not superseded, discarded or a publish child, or None."""
+    """The newest article run that is not superseded, discarded, a publish child or history, or None."""
     from workflow_runs.models import ContentFactoryRun
     from .run_state import ARTICLE_WORKFLOWS
     from .vibe_marketing_views import _is_publish_child_run
     runs = (ContentFactoryRun.objects.filter(organization_id=organization.pk, workflow__in=ARTICLE_WORKFLOWS)
             .order_by("-created_at", "-id")[:LATEST_RUN_SCAN])
     for run in runs:
-        if is_hidden_run(run) or _is_publish_child_run(run):
+        if is_hidden_run(run) or _is_publish_child_run(run) or _is_history(run):
             continue
         return run
     return None
@@ -749,27 +732,10 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
 
     ``onboarding`` (the client sent ``?onboarding=3``) adds the v3 onboarding
     block and the ``confirm_profile`` ask while ``MY_STARTUP_ONBOARDING_V3_ENABLED``
-    is on; otherwise the body is unchanged.
-
-    A legacy organisation (``is_new_journey`` false) returns the legacy body
-    before any read beyond the cohort marker. With ``include_setup`` (the
-    client sent ``?setup=1``) both bodies carry the E6 ``setup`` state; the
-    legacy one reads only the setup facts for it, never the article or
-    entitlement state.
+    is on; otherwise the body is unchanged. With ``include_setup`` (the client
+    sent ``?setup=1``) it carries the E6 ``setup`` state.
     """
     company_id = str(getattr(company, "pk", "") or "")
-    if organization is None or not cohorts.is_new_journey(organization):
-        from .p2_foundation import p2_applies
-        if organization is None or not p2_applies(organization):
-            setup = None
-            if include_setup and organization is not None:
-                from .founder_setup_state import setup_state
-                setup = setup_state(organization, company=company, user=user)
-            payload = legacy_payload(company_id, setup=setup)
-            if getattr(user, "is_staff", False) and getattr(settings, "MY_STARTUP_STAFF_CONSOLE_ENABLED", False):
-                payload["staffConsole"] = True
-                return _with_etag(payload)
-            return payload
     config = cohorts._config_for(organization) or cohorts._EmptyConfig
     now = now or timezone.now()
     from .activation import first_article_capability
@@ -811,7 +777,6 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
     if decision is None:
         decision = _files_only_delivery(organization, run)
 
-    from website_adapter import comes_here
     from . import founder_journey_p2 as p2
     from .p2_foundation import policy_v2_applies, p2_applies
     p2_active = p2_applies(organization)
@@ -837,8 +802,6 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
     if decision is None and policy_v2_applies(organization):
         queue = writing_facts(run, now=now) if run is not None and run.status == "queued" else None
         decision = p2.run_decision(organization, run, config=config, user=user, now=now, queue=queue)
-        if decision is None and not comes_here(connection):         # Its next press begins anew, whatever became of an older setup.
-            decision = p2.run_decision(organization, setup_run, config=config, user=user, now=now)
         if decision is None and getattr(connection, "state", None) == "revoked":
             decision = p2.line("ask_authorize_github_revoked")
         if decision is not None and queue:
@@ -898,8 +861,8 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
         price, _balance = article_price_and_balance(organization, user)
         support = _support_code(run)
         from .no_generic_stop import is_generic_stop
-        # B10: the P1 path (policy V2 off or outside the cohort) applies the
-        # same no-generic-stop rule as registry_policy.copy_id_for.
+        # B10: the P1 path (policy V2 off) applies the same no-generic-stop
+        # rule as registry_policy.copy_id_for.
         prefix, state = ("fixing", "working") if is_generic_stop(run, organization) else ("failed", None)
         if entitled_request(_request(run)) and first_article["status"] == "available":
             decision = _decide("first_article", state, f"{prefix}_free", next_kind="write_first_article",

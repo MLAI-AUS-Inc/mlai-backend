@@ -84,11 +84,13 @@ def progress(organization, article) -> Optional[Dict[str, str]]:
     ``live``, ``needs_you`` or ``on_us``, ``words`` says why, and ``link`` opens its page. None while there is only a draft."""
     website, article_id = Website(organization), str(article.pk)
     now, live = shown.article(website, article_id, _written().version(article), not_ready="", may=True), website.newest(article_id)
-    state = shown.LIVE if now["state"] == shown.CHANGED else now["state"]
-    asked = any(article_id in map(queue.id_in, job.about) for job in website.publishing())
+    asked = [job for job in website.publishing() if article_id in map(queue.id_in, job.about)]
+    state, words = now["state"], now["words"]
+    if state == shown.CHANGED:              # As long as no visitor found it, it is as far as what was published before the edit.
+        state, words = shown.on_its_way(website, asked[0])[:2] if shown.waits(website, article_id) else (shown.LIVE, words)
     if state not in (shown.PUBLISHING, shown.LIVE) and not (asked and state in (NEEDS_YOU, shown.ON_US)):
         return None
-    return {"state": state, "words": now["words"], "link": website.address(live) if live else ""}
+    return {"state": state, "words": words, "link": website.address(live) if live else ""}
 
 
 def _ask(website: "Website", asked: Dict[str, Any], page: Dict[str, Any], pressed: Mapping[str, Any], user) -> None:
@@ -284,7 +286,10 @@ class Website:
     def lists_its_own(self) -> bool:
         """They had articles before ours. So the page that lists them is theirs, and what we add to their code is no page of its own."""
         connects = WebsiteJob.objects.filter(connection=self.connection, kind=WebsiteJob.CONNECT, state=WebsiteJob.DONE, result__has_key="had_articles")
-        return bool(connects.order_by("-created_at").values_list("result__had_articles", flat=True).first())
+        said = connects.order_by("-created_at").values_list("result__had_articles", flat=True).first()
+        if said is None:            # It is ready, and the first connect still tidies up what the older app had left open at GitHub.
+            return bool(self.facts.get("newest_article"))
+        return bool(said)
 
     @property
     def page_goes(self) -> Optional[WebsiteJob]:

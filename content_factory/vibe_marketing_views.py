@@ -160,7 +160,7 @@ from content_factory.topic_feedback import (
     serialize_topic_feedback,
 )
 from .founder_library_commands import atomic_author_settings
-from content_factory.topic_coverage import build_topic_coverage_memory, match_covered_topic
+from content_factory.topic_coverage import AT_WORK, build_topic_coverage_memory, match_covered_topic
 from content_factory.vibe_marketing_workflows import (
     DISCOVERY_WORKFLOWS,
     VIBE_MARKETING_WORKFLOWS,
@@ -254,6 +254,7 @@ DISCOVERY_TOPIC_CANDIDATE_STATUSES = {
     ContentFactoryRunStatus.COMPLETED,
 }
 RECENT_DISCOVERY_TOPIC_RUN_LIMIT = 12
+RESEARCH_WRITES_TITLES_WITHIN = timedelta(hours=1)  # One that takes longer has stopped without telling us.
 CONTENT_ISLAND_METADATA_KEYS = (
     "pillarSlug",
     "pillarName",
@@ -1125,12 +1126,14 @@ def _charge_roo_points_for_article(request, *, context, payload: dict, goal_oper
 
 
 def _charge_roo_points_for_content_island_topic_generation(request, *, context, payload: dict, scope_request_id=True,
-        first_topic_batch=False):
+        first_topic_batch=False, request_prefix="vibe-research:"):
     """Charge (or grant) a topic research batch and stamp its billing authorization.
 
     ``first_topic_batch`` marks the article research start, whose first batch
     of up to four topics is free for a startup that still has its free first
-    article. Island research always keeps its price.
+    article. Island research always keeps its price. ``request_prefix`` says who
+    asked: the request id is the one thing of an order that every worker report
+    brings back.
     """
     from content_factory.service_capabilities import require_writable
     require_writable()
@@ -1152,7 +1155,7 @@ def _charge_roo_points_for_content_island_topic_generation(request, *, context, 
     # Scope caller retries to their account and company; remote dispatch and ledger
     # use the same durable id, including after a transport timeout.
     if scope_request_id:
-        client_request_id = "vibe-research:" + hashlib.sha256(
+        client_request_id = request_prefix + hashlib.sha256(
             f"{request.user.pk}:{context.company.pk}:{client_request_id}".encode()).hexdigest()
     try:
         within_free_batch = int(payload.get("requested_topic_count", 4)) <= first_article.FREE_TOPIC_BATCH_MAX
@@ -2117,8 +2120,39 @@ def _keyword_is_available_for_topic_picker(
     return True
 
 
-def _topic_candidate_from_keyword(keyword):
-    title = keyword.keyword
+def _researched_titles(runs):
+    """The titles that the last researches wrote, by search words. The row of a keyword itself holds none."""
+    titles = {}
+    for run in runs:
+        result = run.result if isinstance(run.result, dict) else {}
+        selection = result.get("selection")
+        for topics in (selection.get("options") if isinstance(selection, dict) else None, result.get("all_opportunities")):
+            for topic in topics if isinstance(topics, list) else []:
+                title = " ".join(str(topic.get("suggested_title") or "").split()) if isinstance(topic, dict) else ""
+                if title:
+                    # The newest research comes first and keeps its word.
+                    titles.setdefault(normalize_topic_feedback_keyword(topic.get("keyword")), title)
+    return titles
+
+
+def _words_without_titles_yet(organization, runs, titles):
+    """The search words that a running topic research has stored. It writes their titles last: until then they are no topics to offer."""
+    began = min((run.created_at for run in runs if run.workflow in DISCOVERY_WORKFLOWS and run.status in RUNNING_RUN_STATUSES
+                 and run.created_at > timezone.now() - RESEARCH_WRITES_TITLES_WITHIN), default=None)
+    if began is None:
+        return set()
+    stored = ResearchedKeyword.objects.filter(organization=organization, discovered_at__gte=began).values_list("keyword", flat=True)
+    return {normalize_topic_feedback_keyword(keyword) for keyword in stored} - titles.keys()
+
+
+def _was_looked_up(keyword):
+    """Whether a research found numbers for these search words. Articles, and orders for them, keep theirs here too."""
+    return bool(keyword.volume or keyword.opportunity_index or keyword.difficulty_source not in {"legacy_default", ""})
+
+
+def _topic_candidate_from_keyword(keyword, title=""):
+    looked_up = _was_looked_up(keyword)
+    title = title or keyword.keyword[:1].upper() + keyword.keyword[1:]
     intent = str(keyword.intent or "").replace("_", " ").strip()
     difficulty_source = keyword.difficulty_source or "legacy_default"
     reason_parts = []
@@ -2145,8 +2179,8 @@ def _topic_candidate_from_keyword(keyword):
         "reason": reason,
         "source": "researched_keyword",
         "intent": keyword.intent,
-        "opportunityScore": keyword.opportunity_index,
-        "volume": keyword.volume,
+        "opportunityScore": keyword.opportunity_index if looked_up else None,
+        "volume": keyword.volume if looked_up else None,
         "tier": keyword.tier,
         "status": keyword.status,
         "alreadyWritten": already_written,
@@ -2400,8 +2434,11 @@ def _topic_pillars_from_strategy(config, *, compact=False):
     return pillars
 
 
-def _topic_pillars_from_clusters(organization, config, *, declined_keyword_keys=None, coverage_memory=None, compact=False):
+def _topic_pillars_from_clusters(
+    organization, config, *, declined_keyword_keys=None, coverage_memory=None, compact=False, titles=None
+):
     declined_keyword_keys = declined_keyword_keys or set()
+    titles = titles or {}
     if coverage_memory is None:
         coverage_memory = build_topic_coverage_memory(organization)
     strategy_lookup = _pillar_strategy_lookup(config)
@@ -2449,7 +2486,9 @@ def _topic_pillars_from_clusters(organization, config, *, declined_keyword_keys=
                 keyword, coverage_memory=coverage_memory, coverage_match=coverage_match
             ):
                 continue
-            candidate = _apply_topic_coverage_to_candidate(_topic_candidate_from_keyword(keyword), coverage_match)
+            candidate = _apply_topic_coverage_to_candidate(
+                _topic_candidate_from_keyword(keyword, titles.get(keyword_key)), coverage_match
+            )
             candidates.append(
                 {
                     **candidate,
@@ -2502,8 +2541,11 @@ def _visible_islands_for_pillars(organization):
     )
 
 
-def _topic_pillars_from_islands(organization, config, *, declined_keyword_keys=None, coverage_memory=None, compact=False):
+def _topic_pillars_from_islands(
+    organization, config, *, declined_keyword_keys=None, coverage_memory=None, compact=False, titles=None
+):
     declined_keyword_keys = declined_keyword_keys or set()
+    titles = titles or {}
     if coverage_memory is None:
         coverage_memory = build_topic_coverage_memory(organization)
     candidate_limit = 8 if compact else 30
@@ -2522,7 +2564,9 @@ def _topic_pillars_from_islands(organization, config, *, declined_keyword_keys=N
                 keyword, coverage_memory=coverage_memory, coverage_match=coverage_match
             ):
                 continue
-            candidate = _apply_topic_coverage_to_candidate(_topic_candidate_from_keyword(keyword), coverage_match)
+            candidate = _apply_topic_coverage_to_candidate(
+                _topic_candidate_from_keyword(keyword, titles.get(keyword_key)), coverage_match
+            )
             candidates.append(
                 {
                     **candidate,
@@ -2551,7 +2595,9 @@ def _topic_pillars_from_islands(organization, config, *, declined_keyword_keys=N
     return pillars
 
 
-def _topic_pillars_for_bootstrap(organization, config, *, declined_keyword_keys=None, coverage_memory=None, compact=False):
+def _topic_pillars_for_bootstrap(
+    organization, config, *, declined_keyword_keys=None, coverage_memory=None, compact=False, titles=None
+):
     if _content_islands_enabled():
         island_pillars = _topic_pillars_from_islands(
             organization,
@@ -2559,6 +2605,7 @@ def _topic_pillars_for_bootstrap(organization, config, *, declined_keyword_keys=
             declined_keyword_keys=declined_keyword_keys,
             coverage_memory=coverage_memory,
             compact=compact,
+            titles=titles,
         )
         if island_pillars:
             return island_pillars
@@ -2568,6 +2615,7 @@ def _topic_pillars_for_bootstrap(organization, config, *, declined_keyword_keys=
         declined_keyword_keys=declined_keyword_keys,
         coverage_memory=coverage_memory,
         compact=compact,
+        titles=titles,
     )
     fallback_pillars = cluster_pillars or _topic_pillars_from_strategy(config, compact=compact)
     # User-created themes remain available even when the automatic graph is off.
@@ -2658,6 +2706,7 @@ def _stored_keyword_topic_candidates(
     limit=50,
     declined_keyword_keys=None,
     coverage_memory=None,
+    titles=None,
 ):
     declined_keyword_keys = declined_keyword_keys or set()
     if coverage_memory is None:
@@ -2698,7 +2747,10 @@ def _stored_keyword_topic_candidates(
             coverage_match=coverage_match,
         ):
             continue
-        candidates.append(_apply_topic_coverage_to_candidate(_topic_candidate_from_keyword(keyword), coverage_match))
+        if not include_written and not keyword.times_selected and not _was_looked_up(keyword):
+            continue  # The writer's own words for an article that is gone: nobody chose or researched them as a topic.
+        title = (titles or {}).get(normalize_topic_feedback_keyword(keyword.keyword))
+        candidates.append(_apply_topic_coverage_to_candidate(_topic_candidate_from_keyword(keyword, title), coverage_match))
         if len(candidates) >= limit:
             break
     return candidates
@@ -3083,6 +3135,7 @@ def _topic_candidates_from_runs(
         limit=limit or 50,
         declined_keyword_keys=declined_keyword_keys,
         coverage_memory=coverage_memory,
+        titles=_researched_titles(runs),
     )
     enriched_run_candidates = _enrich_topic_candidates(
         organization,
@@ -3958,7 +4011,16 @@ def _persist_completed_article_memory_if_possible(run):
     organization = Organization.objects.filter(domain__iexact=domain).first()
     if organization is None:
         return None
-    return _persist_article_memory_from_run(organization=organization, run=run)
+    from founder_articles.runs import marked
+    if not marked(run):
+        return _persist_article_memory_from_run(organization=organization, run=run)
+    try:
+        with transaction.atomic():
+            return _persist_article_memory_from_run(organization=organization, run=run)
+    except Exception:
+        # A finished article never waits for this table. Without a row it gets one when it is published.
+        logger.exception("saved_article_memory_failed run=%s", run.run_id)
+        return None
 
 
 def _apply_publish_child_evidence_to_article(organization, source_run, child_run):
@@ -7781,10 +7843,12 @@ def forget_deleted_draft(organization, run):
         if attempt.pk != run.pk and attempt.status in FAILED_RUN_STATUSES and not useful_delivery(attempt):
             _hide_kept_draft_sibling(attempt, now=timezone.now())
     written = WrittenArticle.objects.filter(organization=organization, source_run_id=run.run_id).first()
-    if written is None:
-        _release_cancelled_article_keyword(organization, run)
-    elif written.publish_status == ArticlePublishStatus.WRITTEN:
+    if written is not None:
+        if written.publish_status != ArticlePublishStatus.WRITTEN:
+            return
         _delete_written_article(written)
+    # The writer may have given the article other search words than the topic it was asked for with.
+    _release_cancelled_article_keyword(organization, run)
 
 
 def _release_failed_article_keyword(organization, run):
@@ -12150,9 +12214,10 @@ def _serialize_run(
     from content_factory.billing import public_run_billing_receipt
     from .first_article_entitlement import entitlement_payload
     from .island_research import topic_research_by_founder
+    from .startup_first_profile import is_first_topics
     billing_receipt = public_run_billing_receipt(saved_request, result)
-    if topic_research_by_founder(run):
-        # The apps tell a founder who comes back that their own research failed, never that an automation's did.
+    if topic_research_by_founder(run) and not is_first_topics(run):
+        # The apps say that a founder's own research failed, never that an automation's or our own first one did.
         billing_receipt["startedByFounder"] = True
     saved_brief = saved_request.get("editorial_brief") or saved_request.get("editorialBrief")
     editorial_snapshot = ({"schema_version": 1, "writing_run_id": run.run_id,
@@ -12773,13 +12838,12 @@ def _overlay_live_bootstrap_fields(payload, *, context, request, config=None, la
         if serialized.get("runId") in progress["runs"]:
             serialized["workflowProgress"] = progress["runs"][serialized["runId"]]
     # P1 (IF-P1-02): per-viewer and never cached, so the V2 kill switch acts
-    # on the next read. Absent while V2 is off; "legacy" for the legacy cohort.
-    from content_factory.founder_journey_cohort import public_payload, v2_enabled
-    if v2_enabled():
-        viewer = getattr(request, "user", None) or getattr(getattr(context, "profile", None), "user", None)
-        founder_journey = public_payload(context.organization, config=website_config, user=viewer)
-        if founder_journey is not None:
-            payload["founderJourney"] = founder_journey
+    # on the next read. Absent while V2 is off.
+    from content_factory.founder_journey_cohort import public_payload
+    viewer = getattr(request, "user", None) or getattr(getattr(context, "profile", None), "user", None)
+    founder_journey = public_payload(viewer)
+    if founder_journey is not None:
+        payload["founderJourney"] = founder_journey
     lap("founder_journey")
     return payload
 
@@ -12948,6 +13012,8 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
         for item in declined_topic_feedback_all
         if normalize_topic_feedback_keyword(item.keyword)
     }
+    titles = _researched_titles(discovery_topic_runs)
+    left_out_keyword_keys = declined_keyword_keys | _words_without_titles_yet(context.organization, latest_runs, titles)
     coverage_memory = build_topic_coverage_memory(context.organization, article_limit=100 if compact else None)
     written_memory = _written_topic_memory(context.organization, keyword_limit=500 if compact else None)
     lap("memory")
@@ -12955,7 +13021,7 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
         discovery_topic_runs,
         organization=context.organization,
         limit=topic_limit,
-        declined_keyword_keys=declined_keyword_keys,
+        declined_keyword_keys=left_out_keyword_keys,
         coverage_memory=coverage_memory,
         written_memory=written_memory,
     )
@@ -12965,7 +13031,7 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
         organization=context.organization,
         include_written=True,
         limit=topic_limit,
-        declined_keyword_keys=declined_keyword_keys,
+        declined_keyword_keys=left_out_keyword_keys,
         coverage_memory=coverage_memory,
         written_memory=written_memory,
     )
@@ -12974,9 +13040,10 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
     topic_pillars = _topic_pillars_for_bootstrap(
         context.organization,
         config,
-        declined_keyword_keys=declined_keyword_keys,
+        declined_keyword_keys=left_out_keyword_keys,
         coverage_memory=coverage_memory,
         compact=compact,
+        titles=titles,
     )
     topic_pillars = _canonicalize_topic_pillars(topic_pillars)
     lap("pillars")
@@ -13100,157 +13167,6 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
         "startPageMode": "topic_picker" if topic_picker_ready else "first_article_setup",
     }
     lap("payload")
-    return payload
-
-
-def _serialize_bootstrap_without_domain(company, *, user=None):
-    checks = {
-        "account": {"passed": True},
-        "websiteProfile": {
-            "passed": False,
-            "checks": {"domain": False, "brandOrContext": False, "competitorsOrSeedKeywords": False},
-        },
-        "github": {"passed": False, "connectionState": "missing_domain", "repoSet": False},
-        "baseline": {"passed": False, "runId": None, "collectedAt": None, "overallScore": None, "stale": False, "skipped": False},
-        "scan": {"passed": False},
-        "scaffold": {
-            "passed": False,
-            "published": False,
-            "setupBlocked": False,
-            "generationReady": False,
-            "setupRunId": None,
-            "setupStatus": None,
-            "rescanRunId": None,
-            "prUrl": None,
-            "previewUrl": None,
-        },
-        "research": {"passed": False},
-        "write": {"passed": False},
-        "contentPackage": {"passed": False},
-        "publish": {"passed": False},
-        "dailyAutomation": {"passed": False},
-    }
-    guided_steps, current_guided_step = _guided_steps(checks)
-    payload = {
-        "articleSetupExperience": 2,
-        "articleGithubOwnerApproval": None,
-        "company": {
-            "id": str(company.id),
-            "name": company.name,
-            "domain": company.domain,
-            "location": company.location,
-            "abn": company.abn,
-            "acn": getattr(company, "acn", None),
-            "abrVerifiedAt": company.abr_verified_at.isoformat() if getattr(company, "abr_verified_at", None) else None,
-            "registrationVerification": company_registration_status(company),
-            "avatarUrl": company_avatar_url(company),
-            "avatar_url": company_avatar_url(company),
-            "organizationId": None,
-            "companyLinkedInUrl": "",
-        },
-        "organization": {
-            "id": None,
-            "name": company.name,
-            "domain": company.domain or "",
-            "companyLinkedInUrl": "",
-            "competitors": [],
-            "seedKeywords": [],
-        },
-        "settings": {
-            "brandName": company.name,
-            "companyContext": "",
-            "articleDeliveryMode": getattr(settings, "CONTENT_FACTORY_DEFAULT_ARTICLE_DELIVERY_MODE", "content_only"),
-            "articleDeliveryModeEffective": "content_only",
-            "githubRepo": "",
-            "dailyDiscoveryEnabled": False,
-            "dailyDiscoveryPriority": 0,
-            "defaultTimezone": "",
-            "githubConnectionState": "missing_domain",
-            "articleVoice": None,
-        },
-        "checks": checks,
-        "articleCapabilities": article_capabilities(None),
-        "startupProfile": {
-            "founderNames": [],
-            "stage": "",
-            "organizationKind": "",
-            "notes": "",
-            "companyAliases": [company.name] if company.name else [],
-            "domainAliases": [],
-        },
-        "websiteBaseline": {"status": "missing", "passed": False, "skipped": False},
-        "googleBaselineConnection": {"connected": False, "hasBaselineScopes": False, "status": "needs_connection", "connectUrl": ""},
-        "articleSetupState": {
-            "repo": "",
-            "githubRepo": "",
-            "scanStatus": None,
-            "scanRunId": None,
-            "scanStale": False,
-            "scanNeedsRescan": False,
-            "setupRunId": None,
-            "setupStatus": None,
-            "setupBlocked": False,
-            "generationReady": False,
-            "generation_ready": False,
-            "published": False,
-            "source": "none",
-        },
-        "article_setup_state": {
-            "repo": "",
-            "githubRepo": "",
-            "scanStatus": None,
-            "scanRunId": None,
-            "scanStale": False,
-            "scanNeedsRescan": False,
-            "setupRunId": None,
-            "setupStatus": None,
-            "setupBlocked": False,
-            "generationReady": False,
-            "generation_ready": False,
-            "published": False,
-            "source": "none",
-        },
-        "latestRuns": [],
-        "latestRunsByWorkflow": {},
-        "topicCandidates": [],
-        "topicPillars": [],
-        "hiddenTopicCandidates": [],
-        "declinedTopicFeedback": [],
-        "draftArticles": [],
-        "writtenTopics": [],
-        "publishEvidence": {},
-        "guidedSteps": guided_steps,
-        "currentGuidedStep": current_guided_step,
-        "recommendedNextAction": {"key": "websiteProfile", "label": "Save website profile"},
-        "workflowProgress": _workflow_progress(checks=checks),
-        "hasCompletedArticleFlow": False,
-        "startPageMode": "first_article_setup",
-    }
-    # P1 (IF-P1-02): additive and present only while V2 is on. The viewer is
-    # resolved only then, so the flags-off path reads nothing extra.
-    from content_factory.founder_journey_cohort import public_payload, v2_enabled
-    if v2_enabled():
-        viewer = user if user is not None else getattr(getattr(company, "profile", None), "user", None)
-        founder_journey = public_payload(company.organization if company.organization_id else None, user=viewer)
-        if founder_journey is not None:
-            payload["founderJourney"] = founder_journey
-
-    # Name-only startups retain profile/context under their synthetic organization.
-    # The website-dependent capability gates above remain closed.
-    organization = company.organization if company.organization_id else None
-    if organization is not None:
-        from founder_tools.serializers import _serialize_marketing_settings
-        payload["startupProfile"].update(_serialize_startup_profile(organization) or {})
-        saved_settings = _serialize_marketing_settings(organization) or {}
-        payload["settings"].update(saved_settings)
-        payload["settings"]["githubConnectionState"] = "missing_domain"
-        payload["settings"]["articleDeliveryModeEffective"] = "content_only"
-        payload["company"].update({"organizationId": organization.pk,
-            "companyLinkedInUrl": organization.company_linkedin_url or ""})
-        payload["organization"].update({"id": organization.pk,
-            "companyLinkedInUrl": organization.company_linkedin_url or "",
-            "competitors": list(organization.competitors or []),
-            "seedKeywords": list(organization.seed_keywords or [])})
     return payload
 
 
@@ -16682,24 +16598,13 @@ class VibeMarketingBootstrapView(APIView):
         if error_response is not None:
             return error_response
         if not normalize_company_domain(company.domain):
-            # P1.6 (IF-P1-08): a new-journey startup with no website gets the
-            # real bootstrap (capabilities, firstArticle, founderJourney). It
-            # skips the website verification refresh: there is nothing to verify.
-            # The switch is read first, so with it off nothing new is read.
-            from .no_website_capabilities import applies as no_website_applies, no_website_articles_enabled
-            if (no_website_articles_enabled() and getattr(company, "organization_id", None)
-                    and no_website_applies(company.organization)):
-                context, error_response = _resolve_context_or_response(request, require_domain=False)
-                if error_response:
-                    return error_response
-                payload = _serialize_bootstrap(context, request=request, view=view)
-                return _timed_vibe_response(payload, started_at=started_at, metric_name="vibe_bootstrap", view=view)
-            return _timed_vibe_response(
-                _serialize_bootstrap_without_domain(company, user=getattr(request, "user", None)),
-                started_at=started_at,
-                metric_name="vibe_bootstrap",
-                view=view,
-            )
+            # P1.6 (IF-P1-08): a startup with no website gets the same answer.
+            # It skips the website verification refresh: there is nothing to verify.
+            context, error_response = _resolve_context_or_response(request, require_domain=False)
+            if error_response:
+                return error_response
+            payload = _serialize_bootstrap(context, request=request, view=view)
+            return _timed_vibe_response(payload, started_at=started_at, metric_name="vibe_bootstrap", view=view)
         from core.middleware import add_server_timing
         step = time.perf_counter()
         context, error_response = _resolve_context_or_response(request, require_domain=True)
@@ -17706,6 +17611,9 @@ class VibeMarketingAutofillView(APIView):
             first_profile_meta = dispatch_homepage_meta(organization)
         else:
             first_profile_company = None
+        # The worker looks for competitors and search words there. A draft can name another place than the saved one.
+        from content_factory.editorial_first_audience import market
+        payload["country"] = market(payload["location"], organization.domain)
         _mark_roo_points_gate_authorized(
             payload,
             domain=organization.domain,
@@ -18544,8 +18452,8 @@ class VibeMarketingArticleSetupDisconnectView(APIView):
         return WebsiteConnectionActionView().post(request, "disconnect")
 
 
-def start_article_research(*, user, context, data, request_hash=None):
-    """Execute the canonical owned operation for HTTP and MCP transports."""
+def start_article_research(*, user, context, data, request_hash=None, request_prefix="vibe-research:"):
+    """Execute the canonical owned operation for HTTP and MCP transports, and for a startup's first topics."""
     command = ContentCommand(user=user, data=data)
     config = _get_config(context.organization)
     from .research_workspace import RESET_DETAIL, research_paused
@@ -18638,6 +18546,7 @@ def start_article_research(*, user, context, data, request_hash=None):
         context=context,
         payload=payload,
         first_topic_batch=True,
+        request_prefix=request_prefix,
     )
     if billing_error is not None:
         return billing_error
@@ -18713,6 +18622,7 @@ def _topic_selection_candidate_pool(organization, config):
             config,
             declined_keyword_keys=declined_keyword_keys,
             coverage_memory=coverage_memory,
+            titles=_researched_titles(discovery_topic_runs),
         )
     )
     pillar_candidates = [
@@ -18868,7 +18778,12 @@ def _selection_text_key(value):
     return normalize_topic_feedback_keyword(value)
 
 
-def _article_selection_conflicts(*, submitted, resolved):
+def _article_selection_conflicts(*, submitted, resolved, stored=False):
+    """What the page sent that isn't what its topic says.
+
+    A stored topic is its search words: a research that ends while the page is open can write it a better title, and
+    the press is still for the same topic.
+    """
     conflicts = {}
     for field_name, expected in resolved.items():
         actual = str(submitted.get(field_name) or "").strip()
@@ -18876,6 +18791,9 @@ def _article_selection_conflicts(*, submitted, resolved):
             continue
         if _selection_text_key(actual) != _selection_text_key(expected):
             conflicts[field_name] = {"submitted": actual, "resolved": expected}
+    if stored and _selection_text_key(submitted.get("target_keyword")) == _selection_text_key(resolved["target_keyword"]):
+        for field_name in ("topic", "selected_title", "custom_title"):
+            conflicts.pop(field_name, None)
     return conflicts
 
 
@@ -18954,10 +18872,13 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
                 return Response({"run_id": previous.run_id, "runId": previous.run_id, "status": previous.status},
                     status=status.HTTP_202_ACCEPTED)
             return Response({"detail": "These topic choices changed. Open your saved topics to continue.",
-                "field": "topicCandidateId"}, status=status.HTTP_409_CONFLICT)
-    from .content_first_article import FirstArticleRefusal, with_described_customer
+                "field": "topicCandidateId", "reason": "topic_changed"}, status=status.HTTP_409_CONFLICT)
+    from .content_first_article import FirstArticleRefusal, with_current_plan, with_described_customer
     try:
-        command = ContentCommand(user=command.user, data=with_described_customer(context, user, config, command.data))
+        data = with_described_customer(context, user, config, command.data)
+        if request_hash is None and goal_operation_id is None:  # Pressed by a person, who read what the page says.
+            data = with_current_plan(context, user, config, data)
+        command = ContentCommand(user=command.user, data=data)
     except FirstArticleRefusal as refusal:
         return Response(refusal.body(), status=refusal.status)
     from .portable_drafts import copy_ready_request, has_connected_website, keeps_copy_ready_start, requests_content_only
@@ -19043,6 +18964,7 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
             return Response(
                 {
                     "detail": "That topic is no longer available. Choose another topic or enter a custom one.",
+                    "reason": "topic_gone",
                     "field": "topicCandidateId",
                     "topicCandidateId": topic_candidate_id,
                 },
@@ -19060,6 +18982,7 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
                 "target_keyword": resolved_keyword,
                 "source_run_id": resolved_source_run_id,
             },
+            stored=selected_candidate.get("source") == "researched_keyword",
         )
         if selection_conflicts:
             logger.warning(
@@ -19070,7 +18993,8 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
             )
             return Response(
                 {
-                    "detail": "The selected topic no longer matches the submitted article fields. Refresh and choose the topic again.",
+                    "detail": "This topic changed after the page was opened. Choose it again from your topics.",
+                    "reason": "topic_changed",
                     "field": "topicCandidateId",
                     "topicCandidateId": topic_candidate_id,
                     "conflicts": selection_conflicts,
@@ -19086,6 +19010,7 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
         return Response(
             {
                 "detail": "Choose a discovered topic or enter a custom title or keyword before generating an article.",
+                "reason": "invalid_topic",
                 "field": "topicCandidateId",
             },
             status=status.HTTP_400_BAD_REQUEST,
@@ -19094,6 +19019,7 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
         organization=context.organization,
         keyword=target_keyword or topic,
         title=selected_title or custom_title or topic,
+        order=request_id,
     )
     distinct_custom_task = False
     if coverage_match and custom_title and not selected_candidate and coverage_match.article:
@@ -19105,13 +19031,17 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
             pass  # The normal admission validation supplies the actionable error.
     if coverage_match and not distinct_custom_task:
         written_article = coverage_match.article
+        reason, detail = (
+            ("topic_at_work", "An article about this topic is being written now.")
+            if coverage_match.reason == AT_WORK
+            else ("topic_written", "This topic has already been written about.")
+            if written_article or coverage_match.reason == "written_article"
+            else ("topic_covered", "You skipped this topic, or one of your articles covers it.")
+        )
         return Response(
             {
-                "detail": (
-                    "This topic has already been written. Choose a pending topic or enter a new custom article."
-                    if written_article
-                    else "This topic is not available because it matches a previously skipped or covered topic."
-                ),
+                "detail": f"{detail} Choose another one, or describe a different idea.",
+                "reason": reason,
                 "field": "topicCandidateId",
                 "writtenArticle": _serialize_written_article(written_article) if written_article else None,
                 "coveredTopic": _serialize_topic_coverage_match(coverage_match),
@@ -19220,7 +19150,8 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
         country, startup_name = startup_country_and_name(context)
         start = start_brief(config.pillar_strategy, command.data, country=country, startup_name=startup_name)
     except ValueError as exc:
-        return Response({"detail": str(exc), "field": "editorialBrief"}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"detail": str(exc), "reason": "plan_changed", "field": "editorialBrief"},
+                        status=status.HTTP_400_BAD_REQUEST)
     if start.state == "ask":
         from .portable_drafts import portable_starts_for_all
         if portable_starts_for_all() and requests_content_only(command.data):

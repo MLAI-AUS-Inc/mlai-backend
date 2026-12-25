@@ -1,7 +1,7 @@
-"""P1.9: "Your draft is ready", once per article run, for new-journey founders (IF-P1-11).
+"""P1.9: "Your draft is ready", once per article run (IF-P1-11).
 
 The website goal outbox (``website_notification_outbox``) needs a website
-connection and goal enrolment. A new-journey founder usually has neither, so
+connection and goal enrolment. A founder often has neither, so
 this outbox is keyed on the run alone and stores its once-only rows as
 ``ContentFactoryCallbackEvent`` leases (no migration):
 
@@ -16,8 +16,7 @@ this outbox is keyed on the run alone and stores its once-only rows as
 made for every run whose article is kept in ``founder_articles``, whoever wrote
 it: that founder was told to leave while it is written. Such a run is announced
 once its article can be opened, also when our own check stopped it, and never
-before. Other runs are announced for new-journey organisations only
-(``founder_journey_cohort.is_new_journey``), and only while
+before. Other runs are announced only while
 ``ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED`` is on.
 
 Email goes through Resend with ``Idempotency-Key: articles-draft-ready/{run_id}``
@@ -66,9 +65,6 @@ DRAIN_LIMIT = 25
 # included, so it claims no new row after this many seconds. The send in
 # flight still finishes (each provider call has its own 10 second deadline).
 DRAIN_SECONDS = 20
-# Only these markers record a later join. ``create`` and ``launch_window``
-# organisations were new-journey from the day they were created.
-_JOINED_LATER = frozenset({"opt_in", "report_apply"})
 MAX_DM_RECIPIENTS = 8
 # Article runs that announce a draft. A revision child is a change the
 # founder asked for on the open page, so it is not announced again.
@@ -90,9 +86,9 @@ def enabled() -> bool:
 def can_notify(organization, user) -> bool:
     """Whether a draft-ready email can reach ``user`` for this organisation.
 
-    Resend is configured, the user has an email, and either the flag is on and
-    the organisation is new-journey, or its articles are kept in
-    ``founder_articles``. be-journey reports it as ``draftReadyNotifications``.
+    Resend is configured, the user has an email, and either the flag is on or
+    the organisation's articles are kept in ``founder_articles``. be-journey
+    reports it as ``draftReadyNotifications``.
     """
     from founder_articles.website import writes_on_new_path
     from .founder_journey_p2 import recipient_checks_enabled, verified_email
@@ -100,7 +96,7 @@ def can_notify(organization, user) -> bool:
         return False
     if not str(getattr(user, "email", "") or "").strip() or recipient_checks_enabled(organization) and not verified_email(user):
         return False
-    return enabled() and cohort.is_new_journey(organization) or writes_on_new_path(organization)
+    return enabled() or writes_on_new_path(organization)
 
 
 def event_id(organization_id, run_id, channel) -> str:
@@ -118,31 +114,6 @@ def _channel_of(row) -> str:
 
 def _mapping(value):
     return value if isinstance(value, dict) else {}
-
-
-def _joined_at(marker):
-    """When an existing organisation joined the new journey, else None.
-
-    Runs created before an ``opt_in`` or ``report_apply`` join are never
-    announced. A ``create`` or ``launch_window`` organisation (or one with no
-    marker yet) was new-journey from creation, so it has no lower bound: its
-    ``launch_window`` marker may be written mid-run, for example on a GitHub
-    return, and must not hide the draft that run produces.
-    """
-    from django.utils.dateparse import parse_datetime
-    marker = _mapping(marker)
-    if marker.get("assignedBy") not in _JOINED_LATER:
-        return None
-    for key in ("optedInAt", "assignedAt"):
-        raw = marker.get(key)
-        if isinstance(raw, str) and raw:
-            try:
-                value = parse_datetime(raw)
-            except ValueError:
-                value = None
-            if value is not None and not timezone.is_naive(value):
-                return value
-    return None
 
 
 def handled_by_founder(config, run_id) -> bool:
@@ -171,12 +142,11 @@ def _announceable(run, now) -> bool:
             and run.created_at is not None and run.created_at >= now - READY_WINDOW and not _draft_deleted(run))
 
 
-def _cohort_and_config(organization, cache):
-    """``(is_new_journey, config)`` for the organisation, memoised per sweep."""
+def _config_of(organization, cache):
+    """The organisation's config, memoised per sweep."""
     from .models import OrganizationContentConfig
     if organization.pk not in cache:
-        config = OrganizationContentConfig.objects.filter(organization_id=organization.pk).first()
-        cache[organization.pk] = (cohort.is_new_journey(organization, config), config)
+        cache[organization.pk] = OrganizationContentConfig.objects.filter(organization_id=organization.pk).first()
     return cache[organization.pk]
 
 
@@ -184,14 +154,12 @@ def enqueue_ready_drafts(now=None) -> dict:
     """Create one row per channel for every ready draft created in the last 48 hours.
 
     The run has no completion timestamp, and ``updated_at`` moves on any save
-    (reconciles, edits), so both the window and the join bound use
-    ``created_at``.
+    (reconciles, edits), so the window uses ``created_at``.
 
     Uses ``get_or_create`` on the unique ``event_id``, so a second sweep adds
     nothing. Drafts the founder already copied or posted, discarded drafts and
     revision children are skipped. A draft that is not kept in
-    ``founder_articles`` is also skipped while the flag is off, for a legacy
-    organisation, and from before the organisation joined the new journey.
+    ``founder_articles`` is also skipped while the flag is off.
     """
     from workflow_runs.models import ContentFactoryRun
     from .models import ContentFactoryCallbackEvent
@@ -207,17 +175,9 @@ def enqueue_ready_drafts(now=None) -> dict:
                 .order_by("-created_at")[:ENQUEUE_LIMIT])
     configs, wanted = {}, []
     for run in runs:
-        organization = run.organization
-        new_journey, config = _cohort_and_config(organization, configs)
-        if _article_of(run) is None:
-            if not new_journey:
-                continue
-            joined = _joined_at(cohort.read_marker(organization, config))
-            if joined is not None and run.created_at < joined:
-                continue
-        if not _announceable(run, now) or handled_by_founder(config, run.run_id):
+        if not _announceable(run, now) or handled_by_founder(_config_of(run.organization, configs), run.run_id):
             continue
-        wanted.extend((event_id(organization.pk, run.run_id, channel), run) for channel in CHANNELS)
+        wanted.extend((event_id(run.organization_id, run.run_id, channel), run) for channel in CHANNELS)
     existing = set(ContentFactoryCallbackEvent.objects.filter(
         event_id__in=[identifier for identifier, _ in wanted]).values_list("event_id", flat=True))
     created = 0

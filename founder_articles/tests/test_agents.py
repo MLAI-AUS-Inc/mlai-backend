@@ -196,7 +196,7 @@ class PrivateConnectionTests(_WithAnAgent):
 
 class StartingAndPublishingTests(_WithAnAgent):
     def start(self, **how):
-        arguments = {"companyId": str(self.company.pk), "topic": "Street trees", "expectedCostPoints": 6, "idempotencyKey": str(uuid4())}
+        arguments = {"companyId": str(self.company.pk), "topic": "Shade for hot streets", "expectedCostPoints": 6, "idempotencyKey": str(uuid4())}
         connector.validate_input(arguments, next(tool for tool in connector.TOOLS if tool["name"] == "generate_article")["inputSchema"])
         with mock.patch.object(views, "_queue_content_factory_run", return_value=SimpleNamespace(run_id="new-run", status="queued")) as queued, \
                 mock.patch.object(views, "_charge_roo_points_for_article", return_value=(self.user, None, {}, None)), \

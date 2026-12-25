@@ -3042,17 +3042,10 @@ ARTICLES_RUN_CONTROL_MODEL_USD = os.getenv("ARTICLES_RUN_CONTROL_MODEL_USD", "0"
 ARTICLES_RUN_CONTROL_MODEL_TOKENS = int(os.getenv("ARTICLES_RUN_CONTROL_MODEL_TOKENS", "0"))
 ARTICLES_RUN_SDK_CONTROL_ENABLED = _env_is_true("ARTICLES_RUN_SDK_CONTROL_ENABLED", False)
 # P1 founder journey ("one simple path"). Every switch defaults off, so a
-# deploy alone changes nothing. New behaviour applies only to the new-journey
-# cohort (content_factory.founder_journey_cohort.is_new_journey); the legacy
-# cohort keeps today's path even with every switch on. Turn-on order is in
-# the P1 contract section 6: report, join, cohort-gated features, then launch.
+# deploy alone changes nothing. With the master switch on, every startup is on
+# it (content_factory.founder_journey_cohort.is_new_journey).
 MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED = _env_is_true("MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED", False)
-# ISO 8601 with an offset; startups created at or after it join the new journey.
-MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT = os.getenv("MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT", "").strip()
-# Per-organisation kill switch: comma-separated organisation ids or domains.
-MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS = os.getenv("MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS", "").strip()
 MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED = _env_is_true("MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED", False)
-MY_STARTUP_FOUNDER_JOURNEY_OPT_IN_ENABLED = _env_is_true("MY_STARTUP_FOUNDER_JOURNEY_OPT_IN_ENABLED", False)
 # Plan E11, decision D14: the owner's go-ahead for the one-off re-engagement
 # email. founder_reengagement_report refuses --send without it and is still a
 # dry run with it. Set it only for the one ops shell that runs the command,
@@ -3200,17 +3193,14 @@ ARTICLES_VOICE_RESHAPE_ORGANIZATION_IDS = _env_list("ARTICLES_VOICE_RESHAPE_ORGA
 CONTENT_FACTORY_VOICE_RESHAPE_KEY = os.getenv("CONTENT_FACTORY_VOICE_RESHAPE_KEY", "")
 
 # P2 founder journey ("self-healing"). Every switch defaults off, so a deploy
-# alone changes nothing. New behaviour applies only to the P2 cohort
-# (content_factory.p2_foundation.p2_applies) unless the P2 contract names an
-# item as for everyone. Turn-on order is in the P2 contract section 5.3.
-# The P2 registry view in backend decisions, for the P2 cohort only.
+# alone changes nothing. It applies to every startup on the founder journey
+# (content_factory.p2_foundation.p2_applies). Turn-on order is in the P2
+# contract section 5.3.
+# The P2 registry view in backend decisions.
 ARTICLES_FAILURE_POLICY_V2_ENABLED = _env_is_true("ARTICLES_FAILURE_POLICY_V2_ENABLED", False)
 # Canonical ask ids on legacy wire shapes. Only once the desktop release that reads them is the oldest supported.
 MY_STARTUP_CANONICAL_ACTION_IDS_ENABLED = _env_is_true("MY_STARTUP_CANONICAL_ACTION_IDS_ENABLED", False)
-# Comma-separated organisation ids of legacy startups opted in to the P2 cohort, one at a time.
-ARTICLES_SELF_HEAL_LEGACY_ORGANIZATIONS = os.getenv("ARTICLES_SELF_HEAL_LEGACY_ORGANIZATIONS", "").strip()
 ARTICLES_SELF_HEAL_POLICY_ENABLED = _env_is_true("ARTICLES_SELF_HEAL_POLICY_ENABLED", False)
-ARTICLES_SELF_HEAL_REPORT_ENABLED = _env_is_true("ARTICLES_SELF_HEAL_REPORT_ENABLED", False)
 ARTICLES_SELF_HEAL_SWEEP_LIMIT = int(os.getenv("ARTICLES_SELF_HEAL_SWEEP_LIMIT", "50"))
 # Kill switch, default on (plan step B1): self-heal reads the failure class
 # before the 48-hour wall. A founder ask (needs_user) waits for the founder with

@@ -103,14 +103,14 @@ class OwnerApprovalTests(CallbackReasonTestBase):
                    "repositories_added": [{"id": 9, "full_name": "agency/banksia-studio"}]}
         self.assertEqual(handle_website_github_event("installation_repositories", payload)["owner_requests_connected"], 1)
 
-    def test_a_legacy_founder_is_connected_too(self):
-        legacy = make_named_legacy_org("mlai", domain="legacy-banksia.studio")
-        legacy.config.website_connection = None
-        legacy.config.save(update_fields=["website_connection"])
-        self.request(legacy)
-        handle_website_github_event("installation", installation_created("agency/legacy-banksia-studio"))
-        legacy.config.refresh_from_db()
-        self.assertEqual(legacy.config.website_connection.github_repo, "agency/legacy-banksia-studio")
+    def test_a_startup_from_before_is_connected_too(self):
+        older = make_named_legacy_org("mlai", domain="older-banksia.studio")
+        older.config.website_connection = None
+        older.config.save(update_fields=["website_connection"])
+        self.request(older)
+        handle_website_github_event("installation", installation_created("agency/older-banksia-studio"))
+        older.config.refresh_from_db()
+        self.assertEqual(older.config.website_connection.github_repo, "agency/older-banksia-studio")
 
     def test_ambiguous_old_unmatched_and_connected_requests_are_left_alone(self):
         twin = make_new_journey_org(domain="banksia-studio.com")
@@ -133,13 +133,13 @@ class OwnerApprovalTests(CallbackReasonTestBase):
         self.assertIsNone(self.new.config.website_connection)
 
     def test_an_already_connected_startup_is_never_rebound(self):
-        legacy = make_named_legacy_org("talathrive", domain="connected-banksia.studio")
-        before = legacy.config.website_connection_id
-        self.request(legacy)
+        older = make_named_legacy_org("talathrive", domain="connected-banksia.studio")
+        before = older.config.website_connection_id
+        self.request(older)
         result = handle_website_github_event("installation", installation_created("agency/connected-banksia-studio"))
         self.assertEqual(result["owner_requests_connected"], 0)
-        legacy.config.refresh_from_db()
-        self.assertEqual(legacy.config.website_connection_id, before)
+        older.config.refresh_from_db()
+        self.assertEqual(older.config.website_connection_id, before)
 
     @override_settings(ARTICLES_GITHUB_OWNER_APPROVAL_PICKUP_ENABLED=False)
     def test_kill_switch_records_and_picks_up_nothing(self):

@@ -22,7 +22,7 @@ from . import first_article_entitlement as first_article
 from . import founder_journey as journeys
 from . import founder_notification_outbox as outbox
 from . import vibe_marketing_views as views
-from .founder_journey_testing import ALL_P1_FLAGS_ON, make_named_legacy_org, make_new_journey_org
+from .founder_journey_testing import ALL_P1_FLAGS_ON, make_history_free_org, make_new_journey_org
 from .models import ArticlePublishStatus, WrittenArticle
 from .website_models import WebsiteConnection, WebsiteConnectionTarget
 
@@ -163,17 +163,20 @@ class ContractFixtureTests(JourneyFixture, TestCase):
         self.assertStep(body, "first_article", None, next_kind="write_first_article")
         self.assertEqual(body["website"]["publishAutomatically"], "in_progress")
 
-    def test_05_an_older_setup_asks_nothing_whatever_it_waits_for(self):
+    def test_05_an_older_setup_says_and_asks_nothing_however_it_ended(self):
         """One press on the website's own page starts it afresh, so Home goes on with the article."""
         self.connection(verified=False)
         pull = "https://github.com/example/site/pull/7"
         needs = lambda ask: {"failure_class": "needs_user", "pr_html_url": pull, "failure": {"action": {"id": ask}}}  # noqa: E731
         for name, (status, result) in {"its owner's yes": ("awaiting_approval", {}),
                                        "access on GitHub": ("blocked", needs("review_github_permissions")),
-                                       "a merge on GitHub": ("blocked", needs("merge_pr"))}.items():
-            with self.subTest(name):
-                self.setup_run(status, result=result)
-                self.assertStep(self.journey(), "first_article", None, next_kind="write_first_article")
+                                       "a merge on GitHub": ("blocked", needs("merge_pr")),
+                                       "our repair": ("failed", {}),
+                                       "a repair that has a name": ("failed", {"error_code": "SETUP_ROUTE_GENERATION_FAILED"})}.items():
+            self.setup_run(status, result=result)
+            for policy in (False, True):
+                with self.subTest(name, policy=policy), override_settings(ARTICLES_FAILURE_POLICY_V2_ENABLED=policy):
+                    self.assertStep(self.journey(), "first_article", None, next_kind="write_first_article")
         with self.subTest("the page to use"):
             self.website_facts = {**NO_WEBSITE_FACTS, "operation": {
                 "state": "needs_user", "failureClass": "needs_user", "actionId": "choose_articles_page", "url": None, "pagePolicy": "pick"}}
@@ -280,12 +283,18 @@ class ContractFixtureTests(JourneyFixture, TestCase):
         self.assertEqual((body["headline"], body["next"]["label"], body["next"]["url"], body["pollAfterMs"]),
                          ("Your article is live!", "View article", f"https://{self.org.domain}/blog/live", 60000))
 
-    def test_13_legacy_github_publisher_short_circuits(self):
-        legacy = make_named_legacy_org("talathrive")
-        body = journeys.project_founder_journey(legacy.organization, user=legacy.owner, company=legacy.company)
-        self.assertEqual(body, journeys.legacy_payload(legacy.company.pk))
-        self.assertEqual((body["stage"], body["state"], body["action"], body["next"], body["pollAfterMs"]),
-                         ("legacy", None, None, None, 60000))
+    def test_13_a_startup_from_before_gets_the_journey_of_a_new_one(self):
+        older = make_history_free_org()
+        StartupProfile.objects.update_or_create(organization=older.organization,
+                                                defaults={"short_description": self.one_liner})
+        theirs = journeys.project_founder_journey(older.organization, user=older.owner, company=older.company)
+        new = self.journey()
+        self.assertStep(theirs, "first_article", None, next_kind="write_first_article")
+        self.assertEqual(set(theirs), set(new))
+        for key in ("version", "contractVersion", "cohort", "headline", "body", "next", "firstArticle", "steps",
+                    "capabilities", "pollAfterMs"):
+            with self.subTest(key):
+                self.assertEqual(theirs[key], new[key])
 
     def test_14_paid_article_failed_terminally_and_refunded(self):
         key = f"paid-{uuid4().hex[:8]}"
@@ -427,6 +436,27 @@ class ExtraCaseTests(JourneyFixture, TestCase):
         make_run(self.org, status="cancelled", result={"cancellation_reason": "superseded", "cancelled_by": "system"})
         body = self.journey()
         self.assertEqual(body["stage"], "writing")
+
+    def test_a_run_that_brought_no_article_in_two_weeks_is_history(self):
+        """Its writer has thrown it away: nobody works on it, and no step can help it any more."""
+        now = timezone.now()
+        for status in ("queued", "running", "awaiting_delivery_mode", "failed", "blocked", "cancelled"):
+            run = make_run(self.org, status=status, step="write_article", created_at=now - timedelta(days=13))
+            for policy in (False, True):
+                with self.subTest(status, policy=policy), override_settings(ARTICLES_FAILURE_POLICY_V2_ENABLED=policy):
+                    ContentFactoryRun.objects.filter(pk=run.pk).update(created_at=now - timedelta(days=13))
+                    self.assertEqual(journeys.latest_article_run(self.org), run)
+                    ContentFactoryRun.objects.filter(pk=run.pk).update(created_at=now - timedelta(days=15))
+                    self.assertIsNone(journeys.latest_article_run(self.org))
+                    self.assertStep(self.journey(), "first_article", None, next_kind="write_first_article")
+
+    def test_an_article_that_can_be_read_is_never_history(self):
+        now = timezone.now()
+        ready = make_run(self.org, status="awaiting_approval", step="await_review", request={"delivery_mode": "review_draft"},
+                         created_at=now - timedelta(days=60))
+        make_run(self.org, status="failed", step="write_article", created_at=now - timedelta(days=30))
+        self.assertEqual(journeys.latest_article_run(self.org), ready)
+        self.assertStep(self.journey(), "review", "your_turn", ask="review_draft")
 
     def test_a_copied_content_only_draft_is_done(self):
         run = make_run(self.org, status="completed", step="deliver", result={"delivery_mode": "content_only"})
@@ -677,12 +707,6 @@ class HelperTests(TestCase):
                         self.assertNotIn("—", text)
                         self.assertNotIn("–", text)
                         self.assertNotIn("Roo", text)
-
-    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False)
-    def test_with_v2_off_a_new_org_is_legacy(self):
-        built = make_new_journey_org()
-        body = journeys.project_founder_journey(built.organization, user=built.owner, company=built.company)
-        self.assertEqual(body["stage"], "legacy")
 
 
 class FounderAskRegistryTests(TestCase):

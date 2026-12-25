@@ -18,8 +18,10 @@ from rest_framework.test import APIClient
 from content_factory.models import OrganizationContentConfig
 from founder_articles import built, store
 from founder_articles.models import Article
+from founder_articles.publishing import version
 from founder_articles.tests.sample import article
 from founder_tools.models import VibeRaisingCompany
+from website_adapter import queue
 from website_adapter.models import WebsiteChange, WebsiteJob
 from website_adapter.tests.support import KEY, App, Worker, change, founder, website
 
@@ -136,6 +138,40 @@ class Built(TestCase):
         self.assertEqual((now["words"], now["newest"]), (built.YOURS, True))
         self.assertIn("Three street trees", self.opened(now["pages"][0]["computer"]).content.decode())
 
+    def test_after_publish_the_preview_is_still_the_newest(self):
+        self.press()
+        self.built()
+        name = queue.of_article(self.article.pk, version(self.article))
+        job = queue.ask(self.website, WebsiteJob.PUBLISH, about=[name], user=self.user)
+        now = self.see()
+        self.assertEqual((now["state"], now["words"], now["newest"], len(now["pages"]), now["pollAfterMs"]), ("building", built.GOING_LIVE, True, 2, 4000))
+        self.worker.finish(self.worker.claim(), "needs_founder", problem="press_publish_at_host", link="https://host.example/ada")
+        self.assertEqual((self.see()["state"], self.see()["words"]), ("waiting", built.NOT_YET), "what they have to do stands beside Publish")
+        WebsiteJob.objects.filter(pk=job.pk).update(state="done", problem="")
+        WebsiteChange.objects.update(state="live")
+        self.assertEqual((self.see()["state"], self.see()["words"]), ("ready", built.LIVE))
+
+    def test_words_that_were_changed_before_publish_are_still_to_be_built(self):
+        self.press()
+        self.built()
+        store.edit(self.article.pk, [{"do": "words", "part": "intro", "at": "text", "html": "Councils plant fewer now."}], number=0, press=uuid4().hex, user=self.user)
+        self.article.refresh_from_db()
+        queue.ask(self.website, WebsiteJob.PUBLISH, about=[queue.of_article(self.article.pk, version(self.article))], user=self.user)
+        self.assertEqual((self.see()["state"], self.see()["words"], self.see()["newest"]), ("building", built.AGAIN, False))
+        self.worker.finish(self.worker.claim(), "needs_founder", problem="site_does_not_build", again_in=3600)
+        self.assertEqual((self.see()["state"], self.see()["words"], len(self.see()["pages"])), ("waiting", built.BEFORE, 2))
+        WebsiteChange.objects.all().delete()
+        self.assertEqual((self.see()["words"], self.see()["pages"]), (built.NOTHING_YET, []))
+
+    def test_who_waits_behind_other_websites_reads_that(self):
+        self.press()
+        with mock.patch.object(queue, "minutes_in_line", return_value=25):
+            now = self.see()
+            self.assertEqual((now["state"], now["words"], now["pollAfterMs"]), ("building", built.IN_LINE.format(minutes=25), 4000))
+            self.built()
+            store.edit(self.article.pk, [{"do": "words", "part": "intro", "at": "text", "html": "Councils plant fewer now."}], number=0, press=uuid4().hex, user=self.user)
+            self.assertEqual(self.press()["words"], f"{built.BEFORE} {built.IN_LINE.format(minutes=25)}")
+
     def test_what_is_in_the_way_is_said_and_what_was_there_stays(self):
         self.assertEqual((self.see()["state"], self.see()["words"]), ("none", built.NOT_NOW), "nobody asked")
         self.press()
@@ -170,7 +206,33 @@ class Built(TestCase):
         self.assertEqual((now["state"], now["words"], now["link"]), ("ready", built.LIVE, "https://ada.example/shop/blog/trees/"))
         WebsiteChange.objects.update(checked={"passed": True})          # It went live before there were such pages.
         now = self.press()
-        self.assertEqual((now["state"], now["words"], now["link"], WebsiteJob.objects.count()), ("none", built.LIVE, "https://ada.example/shop/blog/trees/", 1))
+        self.assertEqual((now["state"], now["words"], now["link"], WebsiteJob.objects.count()), ("none", built.LIVE_THERE, "https://ada.example/shop/blog/trees/", 1))
+
+    def test_one_that_no_visitor_found_yet_is_not_called_live(self):
+        self.press()
+        self.built()
+        job = queue.ask(self.website, WebsiteJob.PUBLISH, about=[queue.of_article(self.article.pk, version(self.article))], user=self.user)
+        WebsiteChange.objects.update(state="live", landed={"seen_live_at": ""}, made={"addresses": ["/blog/trees/"], "files": [{"path": "blog/trees.md"}]})
+        self.worker.finish(self.worker.claim(), "needs_founder", problem="press_publish_at_host", link="https://host.example/ada")
+        self.assertEqual((self.see()["words"], self.see()["link"]), (built.NOT_YET, ""), "it waits for a press at their host")
+        WebsiteJob.objects.filter(pk=job.pk).update(state="done", problem="")
+        self.assertEqual((self.see()["state"], self.see()["words"], self.see()["link"]), ("ready", built.ON_IT, ""), "nobody could look")
+        queue.ask(self.website, WebsiteJob.DISCONNECT, user=self.user)
+        self.assertEqual((self.see()["words"], self.see()["link"]), (built.ON_IT, ""))
+        WebsiteChange.objects.update(landed={"seen_live_at": "2026-12-24T02:00:00+00:00"})
+        self.assertEqual((self.see()["words"], self.see()["link"]), (built.LIVE, "https://ada.example/shop/blog/trees/"))
+
+    def test_a_website_that_was_left_can_be_connected_again(self):
+        self.press()
+        self.built()
+        WebsiteChange.objects.update(state="live", landed={"seen_live_at": "2026-12-24T02:00:00+00:00"}, checked={"passed": True, "pages": []})
+        queue.ask(self.website, WebsiteJob.DISCONNECT, user=self.user)
+        self.assertEqual(self.see()["words"], built.LIVE_THERE, "it is taken out last")
+        WebsiteChange.objects.create(connection=self.website, kind="removal", number=2, state="live", takes_out=[str(WebsiteChange.objects.get().pk)])
+        self.assertEqual((self.see()["state"], self.see()["words"], self.see()["link"]), ("none", "Your website is being disconnected.", ""))
+        self.website.state = "disconnected"
+        self.website.save()
+        self.assertEqual((self.see()["state"], self.see()["words"], self.see()["link"]), ("none", built.CONNECT, ""))
 
     def test_one_that_was_tried_before_there_were_pages_is_built_once_more(self):
         self.press()

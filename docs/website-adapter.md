@@ -115,6 +115,8 @@ while the website is only being prepared: then the design comes with the rest of
 - A job that waits for a review, a host or the founder looks again by itself when `not_before` comes.
   `queue.look_now(jobs)` makes it look at once.
 - When our side fails, a job is tried again after 1, 5, 15 and 60 minutes, or later when GitHub asks for a longer pause. After the fifth time it is `needs_us`.
+- A claim says in `problem` what the job waits for, when it only looks whether that is gone. A website that waits for us while it is
+  being connected looks every 30 minutes whether Content Factory has a newer release, and then goes on by itself.
 
 - A press that arrives while a job only looks whether its problem is gone still counts: the job starts again right after.
 - `queue.founder_is_back` and `queue.heard_from_github` make a job look again when a founder has the screen open or GitHub
@@ -155,6 +157,9 @@ Reading needs the right to read the startup, and the press needs the right to pu
 - `state` is one of `not_connected`, `getting_ready`, `needs_you`, `on_us`, `cannot`, `leaving`, `not_ready`, `ready`,
   `publishing`, `removing`, `live`, `changed`. A screen needs it for its colours only: `words`, `button`, `other` and
   `label` (for a list) say everything.
+- An article that was edited after its last publish is `changed`. Its `label` says "Live, without your last changes" once a
+  visitor found any version of it. Until then it says "Not live yet", and no button leads to the page. That is so while it is
+  going live, and for as long as a founder who puts their website online themselves hasn't done that (`shown.waits`).
 - `button.does` is `publish`, `link` (open `link`), or what the website screen opens with: `connect`, `reconnect_github`,
   `choose_website`, `address`, or `articles_page`, to look at the page a first article brings along. It is empty when the
   button can't be pressed. `busy` means: show a spinner with this text. It is a word or two, so that a button never gets

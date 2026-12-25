@@ -2,35 +2,35 @@
 
 Every view is scoped by :class:`MyStartupAccess` (an owned company only, else
 404) and answers 404 while its flag is off, so a flags-off deploy changes
-nothing. A legacy organisation gets the legacy journey body and 404 from the
-first-article card. Error bodies carry ``detail`` and ``reason`` only.
+nothing. Error bodies carry ``detail`` and ``reason`` only.
 """
-from django.conf import settings
 from django.http import HttpResponseNotModified
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from content_factory import content_first_article as first_articles
 from content_factory import founder_journey as journeys
-from content_factory import founder_journey_cohort as cohorts
 
 from .my_startup_views import MyStartupAccess
 
 NOT_FOUND = {"detail": "Not found."}
-OWNER_ONLY = {"detail": "Only the startup owner can do this.", "reason": "owner_only"}
-NOT_AVAILABLE = {"detail": "This isn't available for your startup yet.", "reason": "not_available"}
 
 
 def _not_found():
     return Response(NOT_FOUND, status=404)
 
 
-def _is_owner(user, organization) -> bool:
-    from founder_tools.services import user_may_use_organization
-    return organization is not None and user_may_use_organization(user, organization)
+class _JourneyAccess(MyStartupAccess, APIView):
+    """A startup whose first steps were taken long ago may have no organisation yet. The journey is kept on one."""
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if not self.company.organization_id:
+            from founder_tools.services import ensure_company_organization
+            ensure_company_organization(self.company)
 
 
-class FounderJourneyView(MyStartupAccess, APIView):
+class FounderJourneyView(_JourneyAccess):
     """GET the server-owned founder journey, with an ETag and 304 on a match."""
 
     startup_read_bucket = "poll"
@@ -52,25 +52,7 @@ class FounderJourneyView(MyStartupAccess, APIView):
         return response
 
 
-class FounderJourneyOptInView(MyStartupAccess, APIView):
-    """POST: an owner moves a legacy startup to the new journey (IF-P1-05)."""
-
-    def post(self, request):
-        if not getattr(settings, "MY_STARTUP_FOUNDER_JOURNEY_OPT_IN_ENABLED", False):
-            return _not_found()
-        organization = self.company.organization
-        # MyStartupAccess already hides startups the caller does not own; this
-        # keeps the owner rule explicit should that scoping ever widen.
-        if not _is_owner(request.user, organization):
-            return Response(OWNER_ONLY, status=403)
-        try:
-            payload = cohorts.opt_in(organization, request.user)
-        except cohorts.FounderJourneyOptInUnavailable:
-            return Response(NOT_AVAILABLE, status=409)
-        return Response({"founderJourney": payload})
-
-
-class _FirstArticleAccess(MyStartupAccess, APIView):
+class _FirstArticleAccess(_JourneyAccess):
     def _context(self):
         from founder_tools.services import FounderCompanyContext, get_or_create_founder_profile as founder_profile
         company = self.company

@@ -453,7 +453,7 @@ class AskedTests(_WithArticle):
         with mock.patch("roo.services.PointsService.spend", side_effect=InsufficientBalanceError("not enough")):
             opened = self.client_.get(self.url())
         self.assertEqual((opened.status_code, opened.data["working"], opened.data["failed"]),
-                         (200, {}, {"map": "A new picture uses 2 Roo Points, and you have fewer than that."}))
+                         (200, {}, {"map": "A new picture uses 2 points, and you have fewer than that."}))
         self.assertEqual(self.sent, [])
 
     def test_a_new_picture_is_charged_once_and_paid_back_when_it_fails(self):
@@ -472,7 +472,9 @@ class AskedTests(_WithArticle):
             self.answers[second] = Answer(200, {"status": "failed", "reason": "Try to describe it another way."})
             self.assertEqual(self.ask("latest", number=1).data["failed"], {"map": "Try to describe it another way. Any points were returned."})
             self.assertEqual(refund.call_args.kwargs["original_spend_key"], f"founder-article:{second}:charge")
-        self.assertEqual(asked.picture_price(self.organization) == "" or "Roo Point" in asked.picture_price(self.organization), True)
+        for cost, words in ((None, ""), (1, "Making one uses 1 point. Your own costs nothing."), (2, "Making one uses 2 points. Your own costs nothing.")):
+            with mock.patch.object(asked, "picture_cost", return_value=cost):
+                self.assertEqual(asked.picture_price(self.organization), words)
 
     def picture(self, name, url="new.webp"):
         self.answers[name] = Answer(200, {"status": "done", "result": {"picture": {"url": STORE + url, "alt": "A wattle", "asked": "A wattle"}}})
@@ -538,7 +540,7 @@ class AskedTests(_WithArticle):
         with mock.patch("founder_articles.asked.picture_cost", return_value=2), \
                 mock.patch("roo.services.PointsService.spend", side_effect=InsufficientBalanceError("not enough")):
             answer = self.ask("picture", part="map", words="A wattle", press=press())
-        self.assertEqual((answer.status_code, answer.data["detail"]), (402, "A new picture uses 2 Roo Points, and you have fewer than that."))
+        self.assertEqual((answer.status_code, answer.data["detail"]), (402, "A new picture uses 2 points, and you have fewer than that."))
         self.assertEqual((self.sent, Article.objects.get().working), ([], {}))
 
     def test_there_is_an_end_to_changes_in_one_day(self):

@@ -23,6 +23,9 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from community_chat import my_startup_journey_views as journey_views
 from community_chat.throttles import StartupScopedThrottle
+from founder_articles import deletion
+from founder_articles.models import Article
+from founder_articles.tests.sample import article
 from roo.models import Ledger
 from startup_updates.models import StartupProfile
 from workflow_runs.models import ContentFactoryRun
@@ -35,7 +38,7 @@ from . import vibe_marketing_views as views
 from .dispatch_models import ContentFactoryDispatchOutbox
 from .editorial_catalog import review_payload
 from .founder_journey_testing import ALL_P1_FLAGS_ON, NAMED_LEGACY_ORGS, make_named_legacy_org, make_new_journey_org
-from .models import OrganizationContentConfig
+from .models import OrganizationContentConfig, WrittenArticle
 
 FREE = {"ARTICLES_FREE_FIRST_ARTICLE_ENABLED": True, "ARTICLES_FIRST_ARTICLE_GOAL_ENABLED": False,
         "ARTICLES_FREE_FIRST_ARTICLE_DAILY_CAP": 0, "ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD": 0}
@@ -177,11 +180,12 @@ class CardTests(CardFixture, TestCase):
 
     def test_description_titles_read_well_for_every_one_liner_shape(self):
         cases = {
-            "Helps tradies get paid faster": "How to help tradies get paid faster",
-            "Helping tradies get paid faster": "How to help tradies get paid faster",
-            "We help clinics fill empty slots": "How to help clinics fill empty slots",
+            "Helps tradies get paid faster": "How tradies can get paid faster",
+            "Helping tradies get paid faster": "How tradies can get paid faster",
+            "We help clinics fill empty slots": "How clinics can fill empty slots",
+            "Helps children learn to read": "How to help children learn to read",
             "The easiest way to book a physio": "How to book a physio",
-            "Acme helps tradies get paid": "How to help tradies get paid",
+            "Acme helps tradies get paid": "How tradies can get paid",
             "Simplifies invoicing for tradies": "How to simplify invoicing for tradies",
             "Booking software for physiotherapy clinics":
                 "A beginner's guide to booking software for physiotherapy clinics",
@@ -197,6 +201,10 @@ class CardTests(CardFixture, TestCase):
                     self.assertNotIn("People who need", topic["title"])
                     self.assertNotIn("guide to helps", topic["title"])
                     self.assertNotIn("choosing the easiest", topic["title"])
+        self.assertEqual([topic["title"] for topic in cards.description_topics(
+            {"name": "Acme", "oneLiner": "Helps students put their portfolio online"}, {})],
+            ["How students can put their portfolio online", "Common mistakes students make when they try to put their portfolio online",
+             "Common questions from students about how to put their portfolio online, answered"])
 
     def test_a_first_person_one_liner_falls_back_to_the_audience_or_the_name(self):
         facts = {"name": "Acme", "oneLiner": "Our platform for physios"}
@@ -247,6 +255,54 @@ class CardTests(CardFixture, TestCase):
         self.assertEqual(ids[0], "fresh")
         self.assertNotIn("same-title", ids)
         self.assertNotIn("same-slug", ids)
+
+    def ordered(self, topic, status="completed", **result):
+        """The run of an article that a founder asked for with this topic. The worker cuts the search words of a long one."""
+        return ContentFactoryRun.objects.create(
+            run_id=f"ordered-{uuid4().hex[:12]}", workflow="direct_generate", domain=self.org.domain, organization=self.org, status=status,
+            run_request={"saved_article": True, "topic": topic, "target_keyword": " ".join(topic.lower().split()[:10])}, result=result)
+
+    def titles(self):
+        card = self.card()
+        return [topic["title"] for topic in (card["topic"], *card["alternatives"]) if topic]
+
+    def test_a_topic_with_an_article_is_not_offered_again(self):
+        """Its writer gave the article another title and other search words. The page offered its topic again, first of all."""
+        for one_liner in (ONE_LINER, "We help apartment gardeners grow native plants in small spaces", "The easiest way to book a physio near you"):
+            with self.subTest(one_liner):
+                StartupProfile.objects.filter(organization=self.org).update(short_description=one_liner)
+                first, second, third = self.titles()
+                topic, run = self.card()["topic"]["id"], self.ordered(first)
+                WrittenArticle.objects.create(organization=self.org, slug="a-summer-of-pots", title="What nobody tells you about summer",
+                                              primary_keyword="summer pots", source_run_id=run.run_id)
+                saved = Article.objects.create(organization=self.org, run=run, document=article(title="What nobody tells you about summer"))
+                self.assertEqual(self.titles(), [second, third])
+                refused = self.press({"topicId": topic})
+                self.assertEqual((refused.status_code, refused.data["reason"], self.card_submissions), (400, "invalid_topic", []), refused.data)
+                deletion.delete(saved)
+                self.assertEqual(self.titles(), [first, second, third])
+
+    def test_nor_is_one_whose_draft_came_from_a_run_that_stopped(self):
+        """The older table has no row of such an article before it is published."""
+        first, second, third = self.titles()
+        run = self.ordered(first, status="failed")
+        saved = Article.objects.create(organization=self.org, run=run, document=article(title="What nobody tells you about summer"))
+        self.assertEqual(self.titles(), [second, third])
+        deletion.delete(saved)
+        self.assertEqual(self.titles(), [first, second, third])
+
+    def test_while_an_article_is_written_the_card_has_its_topic_and_the_others_to_change_to(self):
+        first, second, third = self.titles()
+        run = self.ordered(second, status="running")
+        self.assertEqual((self.card()["available"], self.titles()), (False, [second, first, third]))
+        for status, result, offered in (
+                ("failed", {}, [first, third]),                    # It is tried again by itself.
+                ("failed", {"article_terminal_refund": {"settlement_reason": "not_written"}}, [first, second, third]),
+                ("cancelled", {"cancellation_reason": "owner_cancelled"}, [first, second, third])):
+            with self.subTest(status=status, over=bool(result)):
+                run.status, run.result = status, result
+                run.save()
+                self.assertEqual((self.card()["available"], self.titles()), (True, offered))
 
     def test_audience_order_approved_then_draft_then_target_audience_then_inferred(self):
         facts = {"oneLiner": ONE_LINER, "targetAudience": None}
@@ -474,6 +530,25 @@ class StartTests(CardFixture, TestCase):
         self.assertEqual(run.run_request["editorial_brief"]["audience_id"], old)
         self.assertEqual(len(review_payload(self.strategy())["audience_options"]), 1)
 
+    def test_an_audience_that_needs_a_next_step_and_has_none_still_gets_its_article(self):
+        """One that the founder saved in the editor, without the tick that helpful advice is enough."""
+        from founder_tools.services import FounderCompanyContext
+        from .editorial_views import mutate_catalog_response
+        chosen = self.approve_first()
+        current = review_payload(self.strategy())
+        [saved] = current["audience_options"]
+        edited = {**saved, "allow_no_offer": False, "version": 2, "status": "draft", "approved_by": None, "approved_at": None}
+        response = mutate_catalog_response({"pk": self.org.pk}, {
+            "audience_options": [edited], "expected_editorial_catalog_version": current["editorial_catalog_version"],
+            "activate_entries": [{"kind": "audience", "id": chosen, "version": 2}]}, owner_user_id=self.owner.pk,
+            owner_context=FounderCompanyContext(profile=self.company.profile, company=self.company, organization=self.org))
+        self.assertEqual(response.status_code, 200, response.data)
+        run = self.assertStarted(self.press())
+        brief = run.run_request["editorial_brief"]
+        self.assertEqual((brief["audience_id"], brief["audience_version"], brief["conversion_intent"]), (chosen, 3, "none"))
+        [now] = review_payload(self.strategy())["audience_options"]
+        self.assertEqual((now["status"], now["allow_no_offer"], now["description"]), ("approved", True, saved["description"]))
+
     def test_paid_presses_share_a_server_side_id_until_one_reaches_the_outbox(self):
         seen = []
 
@@ -647,12 +722,9 @@ class EmailNormalisationTests(CardFixture, TestCase):
             first_article._lock_normalised_email(built.organization.pk, built.owner)
         cursor.execute.assert_called_once_with("SELECT pg_advisory_xact_lock(%s)",
                                                [first_article._email_lock_key(f"jo@{domain}")])
-        legacy = make_named_legacy_org("mlai", domain=f"{uuid4().hex[:6]}-mlai.au", owner_email=f"jo+b@{domain}")
         cursor.execute.reset_mock()
-        with patch.object(first_article, "connection", fake):
-            first_article._lock_normalised_email(legacy.organization.pk, legacy.owner)
-            with override_settings(MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED=False):
-                first_article._lock_normalised_email(built.organization.pk, built.owner)
+        with patch.object(first_article, "connection", fake), override_settings(MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED=False):
+            first_article._lock_normalised_email(built.organization.pk, built.owner)
         cursor.execute.assert_not_called()
 
     def test_with_the_flag_off_todays_exact_match_applies(self):
@@ -663,16 +735,6 @@ class EmailNormalisationTests(CardFixture, TestCase):
         with override_settings(MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED=False):
             self.assertEqual(first_article.entitlement_state(b.organization, b.owner)["status"], "available")
         self.assertEqual(first_article.entitlement_state(b.organization, b.owner)["limit"], "account")
-
-    def test_a_legacy_org_keeps_todays_exact_match(self):
-        domain = f"{uuid4().hex[:6]}.example"
-        a = self.make_org(email=f"jo+a@{domain}")
-        self.assertStarted_for(a)
-        legacy = make_named_legacy_org("mlai", domain=f"{uuid4().hex[:6]}-mlai.au", owner_email=f"jo+b@{domain}")
-        now = timezone.now()
-        self.assertEqual(first_article._account_rows(legacy.owner, now=now, organization=legacy.organization), [])
-        # The same account on a new-journey startup matches the normalised email.
-        self.assertEqual(len(first_article._account_rows(legacy.owner, now=now, organization=a.organization)), 1)
 
 
 class SwitchTopicTests(CardFixture, TestCase):
@@ -816,8 +878,8 @@ class SwitchTopicTests(CardFixture, TestCase):
             self.assertIn("run_terminal", alerts.run_alert_reasons(run, now=run.created_at))
 
 
-class LegacyAndFlagTests(CardFixture, TestCase):
-    """G1 and G4: every first-article endpoint is 404 for a legacy org and with its flag off."""
+class FlagAndOlderStartupTests(CardFixture, TestCase):
+    """G4: every first-article endpoint is 404 with its flag off, and answers a startup from before as any other."""
 
     def endpoints(self, built):
         return [self.call(journey_views.FirstArticleCardView, built=built),
@@ -826,18 +888,16 @@ class LegacyAndFlagTests(CardFixture, TestCase):
                 self.call(journey_views.FirstArticleSwitchTopicView, method="post", built=built,
                           data={"runId": "run-x", "customTopic": "A topic"})]
 
-    def test_the_five_named_legacy_orgs_get_404_with_every_flag_on(self):
+    def test_a_startup_from_before_gets_the_card(self):
         for name in NAMED_LEGACY_ORGS:
             with self.subTest(name=name):
-                built = make_named_legacy_org(name)
-                before = ContentFactoryRun.objects.filter(organization=built.organization).count()
-                with patch.object(views, "start_article_generation") as start:
-                    statuses = [response.status_code for response in self.endpoints(built)]
-                self.assertEqual(statuses, [404, 404, 404])
-                start.assert_not_called()
-                self.assertEqual(ContentFactoryRun.objects.filter(organization=built.organization).count(), before)
+                response = self.call(journey_views.FirstArticleCardView, built=make_named_legacy_org(name))
+                self.assertEqual(response.status_code, 200, response.data)
+                # It has written articles before, so its next one costs points.
+                first = response.data["firstArticle"]
+                self.assertEqual((first["status"], first["limit"], first["free"]), ("unavailable", "established", False))
 
-    def test_flag_off_is_404_for_a_new_journey_org(self):
+    def test_flag_off_is_404(self):
         with override_settings(ARTICLES_FIRST_ARTICLE_CARD_ENABLED=False):
             statuses = [response.status_code for response in self.endpoints(self.built)]
         self.assertEqual(statuses, [404, 404, 404])
@@ -850,8 +910,7 @@ class LegacyAndFlagTests(CardFixture, TestCase):
         from django.urls import resolve
         for path, view in (("first-article", journey_views.FirstArticleCardView),
                            ("first-article/start", journey_views.FirstArticleStartView),
-                           ("first-article/switch-topic", journey_views.FirstArticleSwitchTopicView),
-                           ("founder-journey/opt-in", journey_views.FounderJourneyOptInView)):
+                           ("first-article/switch-topic", journey_views.FirstArticleSwitchTopicView)):
             for suffix in ("", "/"):
                 self.assertIs(resolve(f"/api/v1/my-startup/{path}{suffix}").func.view_class, view)
 

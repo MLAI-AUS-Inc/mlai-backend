@@ -661,7 +661,7 @@ def record_owner_approval(*, run, organization, user, choice, preview_revision=N
 
 
 def run_fields(run, *, organization):
-    """Add P2 copy/outcome fields without changing a legacy run's payload."""
+    """The P2 copy and outcome fields of a run, or none while P2 is off."""
     if not foundation.p2_applies(organization):
         return {}
     from .registry_policy import copy_id_for, effective_entry, wire_action_id

@@ -13,7 +13,7 @@ from .models import WrittenArticle
 from .website_contract import WebsiteAuthorityError
 from .website_live_verification import accepted, selected, verify_live_url
 from .website_models import WebsiteConnection, WebsiteConnectionOperation, WebsiteConnectionTarget
-from .website_setup_consent import required_grants, setup_plan
+from .website_setup_consent import setup_plan
 
 BASE, MERGED = "a" * 40, "b" * 40
 DIGEST = "d" * 64
@@ -422,64 +422,10 @@ NO_WORKFLOW_NEW_JOURNEY_ONLY = {"ARTICLES_NO_WORKFLOW_ALL_COHORTS_ENABLED": Fals
 
 
 @override_settings(**NO_WORKFLOW_NEW_JOURNEY_ONLY)
-class LegacyCiProofTests(LiveUrlFixture, TestCase):
-    """With the all-cohorts kill switch off, legacy organisations still verify by CI proof (P1.13)."""
+class CiProofTests(LiveUrlFixture, TestCase):
+    """With the all-cohorts kill switch off, a website without the live check is still verified by CI proof (P1.13)."""
 
-    def test_legacy_orgs_are_never_selected_and_keep_their_grants(self):
-        self.assertEqual(required_grants(ci_mode="repository"),
-            {"contents": "write", "pull_requests": "write", "workflows": "write", "checks": "read", "statuses": "read"})
-        for name in ("talathrive", "vyavos", "pawshare", "la_vie", "mlai"):
-            with self.subTest(org=name), override_settings(**ALL_P1_FLAGS_ON):
-                built = make_named_legacy_org(name)
-                self.assertFalse(selected(built.organization))
-                context = SimpleNamespace(organization=built.organization, company=built.company, profile=None)
-                with patch("content_factory.website_setup_consent.enabled", return_value=True), \
-                        patch("content_factory.billing.get_content_factory_article_cost_points", return_value=20):
-                    plan = setup_plan(context, built.config, {})
-                self.assertEqual(plan["ciMode"], "repository")
-                self.assertEqual(plan["github"]["required"], required_grants(ci_mode="repository"))
-                self.assertIn("workflows", plan["github"]["missing"])
-
-    @override_settings(**ALL_P1_FLAGS_ON)
-    def test_a_legacy_live_receipt_never_replaces_ci_proof(self):
-        built = make_named_legacy_org("talathrive")
-        connection, target = built.connection, built.target
-        target.contract = {**target.contract, "verification": {"status": "verified", "attestation_origin": "live_url",
-            "source_sha": target.source_sha}}
-        target.capabilities = {**target.capabilities, "publishingReady": True}
-        target.save(update_fields=["contract", "capabilities"])
-        connection.capabilities = {**connection.capabilities, "publishingReady": True}
-        connection.save(update_fields=["capabilities"])
-        built.config.default_publish_target_id = target.target_key
-        built.config.save(update_fields=["default_publish_target_id"])
-        self.assertFalse(accepted(connection, target))
-        self.assertTrue(durable_integration_evidence(built.config, connection)["verified"])
-        with patch("content_factory.website_sealed_workflow.required", return_value=True), \
-                patch("content_factory.website_verification.current_ci_attestation", return_value=None):
-            self.assertEqual(durable_integration_evidence(built.config, connection)["reasonCode"], "verification_required")
-
-    @override_settings(**ALL_P1_FLAGS_ON)
-    def test_legacy_prepare_keeps_the_ci_path(self):
-        from . import website_prepare
-        built = make_named_legacy_org("vyavos")
-        built.config.default_publish_target_id = built.target.target_key
-        built.config.save(update_fields=["default_publish_target_id"])
-        op = SimpleNamespace(receipt={})
-        context = SimpleNamespace(organization=built.organization, company=built.company)
-        with self.assertRaises(WebsiteAuthorityError) as raised:
-            website_prepare._dispatch_prepare_step(op, context, built.config, "permissions", user=built.owner,
-                journey={"prerequisites": {"permissions": {"reasonCode": "github_workflow_permission_required", "reason": "x"}}})
-        self.assertEqual(raised.exception.code, "github_workflow_permission_required")
-        ci = SimpleNamespace(pk="ci-op", receipt={"evidence_digest": "e"})
-        with patch("content_factory.website_live_verification.verify_live_url") as live, \
-                patch("content_factory.website_verification.discover_source_attestation", return_value={}) as discover, \
-                patch("content_factory.website_verification.record_ci_attestation", return_value=ci):
-            outcome = website_prepare._dispatch_prepare_step(op, context, built.config, "ci-attestation", user=built.owner, journey={})
-        self.assertEqual(outcome, {"status": "completed", "operation_id": "ci-op"})
-        discover.assert_called_once()
-        live.assert_not_called()
-
-    def test_v2_off_or_the_flag_off_keeps_ci_proof_for_a_new_journey_site(self):
+    def test_v2_off_or_the_flag_off_keeps_ci_proof(self):
         for label, flags in (("v2-off", V2_OFF), ("flag-off", LIVE_OFF)):
             with self.subTest(label), override_settings(**flags):
                 built, connection, target = self.new_journey_site(domain=f"{label}.banksia.studio")
@@ -518,12 +464,6 @@ class AllCohortsNoWorkflowTests(LiveUrlFixture, TestCase):
         self.assertEqual(website_prepare._dispatch_prepare_step(op, context, built.config, "permissions", user=built.owner,
             journey={"prerequisites": {"permissions": {"reasonCode": "github_workflow_permission_required", "reason": "x"}}}),
             {"status": "completed"})
-
-    def test_a_legacy_repositorys_existing_workflow_kit_stays_writable(self):
-        from .website_live_verification import new_journey_selected
-        built = make_named_legacy_org("pawshare")
-        self.assertTrue(selected(built.organization))
-        self.assertFalse(new_journey_selected(built.organization))
 
 
 class ListingRouteTests(SimpleTestCase):

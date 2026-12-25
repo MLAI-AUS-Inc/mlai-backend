@@ -268,6 +268,29 @@ article say what the startup offers with these words, and nobody else's. They ar
 read again for every run and can't be written here. A worker that doesn't know the
 key ignores it.
 
+## Where a startup's readers are
+
+The same `GET` answers with `country`, and the order for a research of a startup's
+profile (`POST /api/runs/autofill`) carries it too: two upper-case letters, one of
+`AU`, `CA`, `GB`, `IE`, `IN`, `NZ`, `SG` and `US`. It is where the startup says it is,
+else the country in the ending of its website's address, else `AU`
+(`content_factory.editorial_first_audience.market`, the rule that an article's brief
+starts from). The worker counts the searches there and reads the results that people
+get there. A draft of a profile is researched where the draft says the startup is.
+A worker that doesn't know the key asks about Australia.
+
+## The name of a customer
+
+Until 25 December 2026 a customer's name was the first six words of what was said
+about them, so some saved names break off ("First-time founders in Australia who
+are"). The owner's catalogue `GET`, and the answer to each save, carry
+`audience_names` beside `audience_options`: a whole name for each customer whose
+saved name breaks off like that, by their ID, and `{}` when there is none
+(`content_factory.editorial_first_audience.shown_names`). An app shows that name, and
+sends the entry back as it is saved, because the owner's receipt covers its content.
+Who edits the customer finds the whole name in the form, and saving it replaces the
+older one.
+
 ## Owner Save API
 
 Local update, 27 September 2026: the editor uses **Add/Edit → Save**. There is no

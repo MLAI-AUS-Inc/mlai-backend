@@ -13,7 +13,7 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
 from content_factory.founder_journey_cohort import read_marker
-from content_factory.founder_journey_testing import ALL_P1_FLAGS_ON, make_named_legacy_org, make_new_journey_org
+from content_factory.founder_journey_testing import ALL_P1_FLAGS_ON, make_new_journey_org
 from content_factory.models import OrganizationContentConfig, WrittenArticle
 from content_factory.website_contract import WebsiteAuthorityError
 from content_factory.website_models import WebsiteConnection
@@ -214,22 +214,6 @@ class CallbackBindingTests(TestCase):
         built.config.refresh_from_db()
         self.assertIsNone(built.config.github_repo)
         self.assertIsNone(built.config.website_connection)
-
-    @override_settings(MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED=False)
-    def test_legacy_org_bind_writes_nothing_and_keeps_todays_behaviour_with_the_kill_switch_off(self):
-        legacy = make_named_legacy_org("talathrive", domain="banksia-legacy.studio")
-        connection_before = legacy.config.website_connection_id
-        marker_before = read_marker(legacy.organization)
-        return_url = f"{FRONTEND}/my-startup/connections?company_id={legacy.company.pk}&connected=github"
-        response = self.callback(legacy, [_repo("founder/banksia-legacy-studio")], return_url=return_url)
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(response["Location"], return_url
-                         + "&github=connected&domain=banksia-legacy.studio&repo=founder%2Fbanksia-legacy-studio")
-        self.verify.assert_not_called()
-        self.prepare.assert_not_called()
-        legacy.config.refresh_from_db()
-        self.assertEqual(legacy.config.website_connection_id, connection_before)
-        self.assertEqual(read_marker(legacy.organization), marker_before)
 
     def test_flag_off_new_journey_bind_is_todays_behaviour(self):
         built = make_new_journey_org(domain="banksia.studio")
