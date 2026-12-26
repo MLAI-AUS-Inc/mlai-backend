@@ -4,7 +4,7 @@ from django.conf import settings
 from django.utils import timezone
 from urllib.parse import urlsplit
 
-from content_analytics.models import AnalyticsProvisionStatus, AnalyticsSite
+from content_analytics.models import AnalyticsProvisionStatus, AnalyticsSite, ArticleBehaviorDaily
 from content_analytics.services.umami import UmamiClient, normalize_domain
 
 
@@ -144,32 +144,13 @@ def provision_analytics_site(organization) -> AnalyticsSite:
     return site
 
 
-def analytics_config_for_content_factory(
-    organization,
-    *,
-    analytics_article_id=None,
-    provision_if_missing: bool = False,
-) -> dict:
-    site = AnalyticsSite.objects.filter(organization=organization).first()
-    should_provision = bool(
-        provision_if_missing
-        and analytics_platform_is_ready()
-        and (
-            site is None
-            or (
-                site.enabled
-                and site.provision_status in {AnalyticsProvisionStatus.PENDING, AnalyticsProvisionStatus.ERROR}
-            )
-        )
-    )
-    if should_provision:
-        try:
-            provision_analytics_site(organization)
-        except Exception:
-            # Analytics is intentionally non-blocking for article setup and
-            # generation. The site row/status retains the actionable error.
-            pass
-    return public_analytics_config(organization, analytics_article_id=analytics_article_id)
+def visits_are_counted(organization) -> bool:
+    """Whether a visit to one of this startup's articles was ever counted.
+
+    Only the website setup before December 2026 put our counter on a founder's pages. A website that is connected today
+    has none, so nobody is told to wait for visits there, or that there were none.
+    """
+    return ArticleBehaviorDaily.objects.filter(organization=organization, visits__gt=0).exists()
 
 
 def disable_analytics_site(organization) -> AnalyticsSite | None:
