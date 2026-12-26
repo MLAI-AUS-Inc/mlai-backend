@@ -1362,12 +1362,17 @@
   })();
 
   /* ---------------------------------------------------------------- what the founder does */
+  /* On a phone the tools come up at the lower edge, right under a finger that pressed there. A browser then says that both were pressed, by
+   * naming what holds them. The same goes for words that are selected with a mouse that is let go beside them. The part where it began is meant. */
+  let began = null;
+  document.addEventListener("mousedown", (event) => { began = partOf(event.target); }, true);
   document.addEventListener("click", (event) => {
     if (bar.holds(event)) return;
     if (event.target.closest?.("a,button,summary,label,input,select,form")) event.preventDefault();
-    const part = partOf(event.target);
+    const here = partOf(event.target), part = here || began;
+    began = null;
     if (!part) { choose(""); return; }
-    if (!pieceOf(event.target)) document.activeElement?.blur?.();
+    if (here && !pieceOf(event.target)) document.activeElement?.blur?.();
     choose(part.dataset.part);
   }, true);
   document.addEventListener("submit", (event) => event.preventDefault(), true);
