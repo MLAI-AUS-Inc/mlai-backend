@@ -16,7 +16,7 @@ from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APIRequestFactory
 
-from content_factory import editorial_views, vibe_marketing_views as views
+from content_factory import editorial_views, first_article_entitlement as first_article, vibe_marketing_views as views
 from content_factory.billing import get_content_factory_article_cost_points
 from content_factory.dispatch_models import ContentFactoryDispatchOutbox
 from content_factory.dispatch_outbox import process_dispatch_outbox
@@ -111,6 +111,14 @@ class TeamArticleTests(_Pressed):
         self.assertIs(may.data["articleCapabilities"]["canGeneratePortableDraft"], True)
         return request
 
+    def costs(self):
+        """What an article costs the founder. The apps take it from two answers."""
+        self.client_.force_authenticate(self.user)
+        page, billing = (self.client_.get(f"/api/v1/my-startup/vibe-marketing/{path}/", {"companyId": str(self.company.pk)})
+                         for path in ("bootstrap", "company-billing"))
+        [price] = {page.data["articleCapabilities"]["prices"]["article"], billing.data["companyBilling"]["articlePoints"]}
+        return price
+
     def written_later(self):
         """The writer couldn't take it at once. It gets there with the next minute's work, when nobody is signed in."""
         self.answer = 503
@@ -151,6 +159,49 @@ class TeamArticleTests(_Pressed):
     def test_the_free_first_article_of_a_shared_startup_is_for_whoever_presses(self):
         self.shared()
         self.assertEqual(self.written(expectedCostPoints=0)["roo_points_billing_status"], "entitled")
+
+    @override_settings(ARTICLES_FREE_FIRST_ARTICLE_ENABLED=True)
+    def test_the_first_article_is_free_whatever_price_an_app_had_confirmed(self):
+        """The phone app shows the full price of an idea and sends it. The article was neither paid nor the free one then,
+        and ended a minute later."""
+        for name in GROUPS:
+            with self.group(name):
+                self.assertEqual(self.costs(), 0)
+                answer = self.press(self.user)
+                self.assertEqual(answer.status_code, 202, answer.data)
+                sent = self.sent[-1]
+                self.assertEqual((sent["roo_points_billing_status"], sent["roo_points_billing_user_id"]), ("entitled", self.user.pk))
+                self.assertEqual(first_article.entitlement_state(self.organization, self.user)["status"], "in_progress")
+                self.assertEqual(self.costs(), self.price, "the next one has its price")
+                self.assertEqual(self.press(self.user).status_code, 402)
+                first_article.release_entitlement_for_request(organization=self.organization, request=sent, reason="It stopped.")
+        self.assertFalse(Ledger.objects.filter(kind="SPEND").exists())
+
+    @override_settings(ARTICLES_FREE_FIRST_ARTICLE_ENABLED=True)
+    def test_a_free_article_that_went_elsewhere_is_never_started_without_a_payment(self):
+        self.points(self.user)
+        for name in GROUPS:
+            with self.group(name), mock.patch.object(first_article, "reserve_entitlement", return_value=None):
+                for price in (0, self.price):
+                    refused = self.press(self.user, expectedCostPoints=price)
+                    self.assertEqual((refused.status_code, refused.data["code"], refused.data["costPoints"]), (409, "roo_points_quote_changed", self.price))
+        self.assertEqual((self.sent, ContentFactoryDispatchOutbox.objects.count()), ([], 0))
+
+    @override_settings(ARTICLES_FREE_FIRST_ARTICLE_ENABLED=True)
+    def not_for_who_was_invited(self, name):
+        self.invited()
+        with self.group(name):
+            self.assertIs(first_article.entitlement_state(self.organization, self.guest)["free"], False)
+            self.assertEqual(self.costs(), 0)
+            self.assertEqual(self.written()["roo_points_billing_status"], "charged")
+            self.assertEqual(self.sent[-1]["roo_points_billing_user_id"], self.user.pk)
+            self.assertEqual(self.costs(), self.price, "a startup that has paid for an article is no new one")
+
+    def test_the_free_first_article_of_a_startup_from_before_is_not_for_who_was_invited(self):
+        self.not_for_who_was_invited("a startup from before")
+
+    def test_the_free_first_article_of_a_new_founder_is_not_for_who_was_invited(self):
+        self.not_for_who_was_invited("a new founder")
 
     def test_someone_who_was_invited_to_an_older_startup_writes_from_its_points(self):
         self.invited()
