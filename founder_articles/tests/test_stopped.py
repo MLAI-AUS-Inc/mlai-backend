@@ -16,7 +16,9 @@ from content_factory import vibe_marketing_views as views
 from content_factory.dispatch_outbox import process_dispatch_outbox
 from content_factory.first_article_entitlement import entitlement_state
 from content_factory.founder_journey import project_founder_journey
-from content_factory.reconciliation import _settle_sweep_refunds
+from content_factory.models import ResearchedKeyword
+from content_factory.reconciliation import _settle_sweep_refunds, run_content_factory_reconciliation_sweep
+from content_factory.tests_first_article_entitlement import EntitlementFixture
 from founder_articles import runs
 from founder_articles.tests.test_team import _Pressed
 from founder_articles.tests.test_unwritten import LIVE
@@ -32,7 +34,7 @@ class StoppedTests(_Pressed):
         super().setUp()
         self.points(self.user)
         self.had = self.balance()
-        self.is_, self.orders, self.stops, self.meanwhile = "here", {}, [], None
+        self.is_, self.orders, self.stops, self.meanwhile, self.receipt = "here", {}, [], None, {}
         self.replace(requests.sessions.Session, "request", side_effect=self.reached)
         self.replace(http_client, "post", side_effect=lambda url, **sent: self.reached("POST", url, **sent))
 
@@ -40,7 +42,7 @@ class StoppedTests(_Pressed):
         """The writer: "here", "away", or "deaf" when it does what it is asked and its answer gets lost."""
         if self.is_ == "away":
             raise requests.ConnectionError("The writer is away.")
-        answer = self.does(method, urlsplit(url).path, json, params)
+        answer = self.does(method.upper(), urlsplit(url).path, json, params)
         if self.is_ == "deaf":
             raise requests.ReadTimeout("The answer got lost.")
         return answer
@@ -56,13 +58,15 @@ class StoppedTests(_Pressed):
             if self.meanwhile:
                 self.meanwhile()
             return self.says(202, run_id=self.orders.setdefault(body["client_request_id"], f"run-{uuid4().hex}"), status="queued")
+        if path == "/health":
+            return self.says(200, runtime={"version": "2.1.0"})
         run_id = path.split("/")[3]
         if run_id not in self.orders.values():
             return self.says(404, detail=f"Run '{run_id}' not found")
         if method == "POST":
             self.assertEqual(path, f"/api/runs/{run_id}/cancel")
             self.stops.append((run_id, body["cancellation_reason"], body["cancelled_by"]))
-        return self.says(200, status="cancelled" if self.stops else "running", run_id=run_id)
+        return self.says(200, status="cancelled" if self.stops else "running", run_id=run_id, **self.receipt)
 
     def says(self, code, /, **body):
         answer = requests.Response()
@@ -177,6 +181,17 @@ class StoppedTests(_Pressed):
         run = self.run_of(answer.data["run_id"])
         self.assertStopped(run)
         self.assertEqual(self.stops, [(run.run_id, "owner_cancelled", "owner")])
+
+    def test_its_topic_is_free_again_when_we_stop_an_article_that_gave_no_sign_of_life(self):
+        run, silent = self.order(), timezone.now() - timedelta(hours=1)
+        topic = ResearchedKeyword.objects.get(organization=self.organization, status="in_progress")
+        ContentFactoryRun.objects.filter(pk=run.pk).update(
+            status="running", updated_at=silent, result={"reconciliation_recovery": {"requested_at": silent.isoformat()}})
+        self.receipt = {"article_cancellation_v1": EntitlementFixture.stop_receipt(run), "last_progress_at": silent.isoformat()}
+        run_content_factory_reconciliation_sweep()
+        self.assertEqual(self.stops, [(run.run_id, "worker_heartbeat_lost", "system")])
+        topic.refresh_from_db()
+        self.assertEqual(topic.status, "pending")
 
     @override_settings(ARTICLES_FREE_FIRST_ARTICLE_ENABLED=True)
     def test_a_free_article_is_free_again_unless_it_was_being_written(self):

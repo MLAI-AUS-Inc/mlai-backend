@@ -1817,16 +1817,17 @@
         "locked_runs"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "338e0e92578fdf5d8d507da98581b8820c9129e6067ec550871d8e1408c823f5",
+      "function_sha256": "c89fc7c7fb0bf1443dba89f461aeb6411cebc3be977cac665e83c1622f749380",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
         "content_factory/tests_website_setup_preview_unit.py",
         "content_factory/tests_setup_review_receipt_reconciliation.py",
         "content_factory/tests_editorial_snapshot_unit.py",
-        "content_factory/tests_pulse_sync.py"
+        "content_factory/tests_pulse_sync.py",
+        "tests/test_content_factory_reconciliation.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged. A pull request is counted only while the failure policy is on; the switch of the weekly report is gone. The writes, their order and the lock are unchanged.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged. A pull request is counted only while the failure policy is on; the switch of the weekly report is gone. The writes, their order and the lock are unchanged. An answer that repeats nothing of the order leaves the order of a portable draft as it is saved.",
       "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
@@ -1842,16 +1843,17 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "338e0e92578fdf5d8d507da98581b8820c9129e6067ec550871d8e1408c823f5",
+      "function_sha256": "c89fc7c7fb0bf1443dba89f461aeb6411cebc3be977cac665e83c1622f749380",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
         "content_factory/tests_website_setup_preview_unit.py",
         "content_factory/tests_setup_review_receipt_reconciliation.py",
         "content_factory/tests_editorial_snapshot_unit.py",
-        "content_factory/tests_pulse_sync.py"
+        "content_factory/tests_pulse_sync.py",
+        "tests/test_content_factory_reconciliation.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged. A pull request is counted only while the failure policy is on; the switch of the weekly report is gone. The writes, their order and the lock are unchanged.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged. A pull request is counted only while the failure policy is on; the switch of the weekly report is gone. The writes, their order and the lock are unchanged. An answer that repeats nothing of the order leaves the order of a portable draft as it is saved.",
       "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
@@ -1871,16 +1873,17 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "338e0e92578fdf5d8d507da98581b8820c9129e6067ec550871d8e1408c823f5",
+      "function_sha256": "c89fc7c7fb0bf1443dba89f461aeb6411cebc3be977cac665e83c1622f749380",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
         "content_factory/tests_website_setup_preview_unit.py",
         "content_factory/tests_setup_review_receipt_reconciliation.py",
         "content_factory/tests_editorial_snapshot_unit.py",
-        "content_factory/tests_pulse_sync.py"
+        "content_factory/tests_pulse_sync.py",
+        "tests/test_content_factory_reconciliation.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged. A pull request is counted only while the failure policy is on; the switch of the weekly report is gone. The writes, their order and the lock are unchanged.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged. A pull request is counted only while the failure policy is on; the switch of the weekly report is gone. The writes, their order and the lock are unchanged. An answer that repeats nothing of the order leaves the order of a portable draft as it is saved.",
       "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
@@ -1898,16 +1901,17 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "338e0e92578fdf5d8d507da98581b8820c9129e6067ec550871d8e1408c823f5",
+      "function_sha256": "c89fc7c7fb0bf1443dba89f461aeb6411cebc3be977cac665e83c1622f749380",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
         "content_factory/tests_website_setup_preview_unit.py",
         "content_factory/tests_setup_review_receipt_reconciliation.py",
         "content_factory/tests_editorial_snapshot_unit.py",
-        "content_factory/tests_pulse_sync.py"
+        "content_factory/tests_pulse_sync.py",
+        "tests/test_content_factory_reconciliation.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged. A pull request is counted only while the failure policy is on; the switch of the weekly report is gone. The writes, their order and the lock are unchanged.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged. A pull request is counted only while the failure policy is on; the switch of the weekly report is gone. The writes, their order and the lock are unchanged. An answer that repeats nothing of the order leaves the order of a portable draft as it is saved.",
       "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
@@ -1975,16 +1979,17 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "338e0e92578fdf5d8d507da98581b8820c9129e6067ec550871d8e1408c823f5",
+      "function_sha256": "c89fc7c7fb0bf1443dba89f461aeb6411cebc3be977cac665e83c1622f749380",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
         "content_factory/tests_website_setup_preview_unit.py",
         "content_factory/tests_setup_review_receipt_reconciliation.py",
         "content_factory/tests_editorial_snapshot_unit.py",
-        "content_factory/tests_pulse_sync.py"
+        "content_factory/tests_pulse_sync.py",
+        "tests/test_content_factory_reconciliation.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged. A pull request is counted only while the failure policy is on; the switch of the weekly report is gone. The writes, their order and the lock are unchanged.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged. A pull request is counted only while the failure policy is on; the switch of the weekly report is gone. The writes, their order and the lock are unchanged. An answer that repeats nothing of the order leaves the order of a portable draft as it is saved.",
       "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
@@ -2025,16 +2030,17 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "338e0e92578fdf5d8d507da98581b8820c9129e6067ec550871d8e1408c823f5",
+      "function_sha256": "c89fc7c7fb0bf1443dba89f461aeb6411cebc3be977cac665e83c1622f749380",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
         "content_factory/tests_website_setup_preview_unit.py",
         "content_factory/tests_setup_review_receipt_reconciliation.py",
         "content_factory/tests_editorial_snapshot_unit.py",
-        "content_factory/tests_pulse_sync.py"
+        "content_factory/tests_pulse_sync.py",
+        "tests/test_content_factory_reconciliation.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged. A pull request is counted only while the failure policy is on; the switch of the weekly report is gone. The writes, their order and the lock are unchanged.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock. The ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED switch was retired (on in production); snapshots always merge by meaning. The writes are unchanged. A pull request is counted only while the failure policy is on; the switch of the weekly report is gone. The writes, their order and the lock are unchanged. An answer that repeats nothing of the order leaves the order of a portable draft as it is saved.",
       "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },

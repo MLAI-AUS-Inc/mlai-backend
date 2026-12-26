@@ -9505,7 +9505,9 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
             # Only a previously confirmed original reaches this branch. Sparse
             # worker snapshots cannot erase that consent and strand later
             # callbacks or revision resumes; worker claims never create it.
-            data["run_request"] = {**(data.get("run_request") or {}),
+            # An answer about the state of a run repeats nothing of its order, so
+            # the topic, the title and the author stay as they are saved.
+            data["run_request"] = {**(data.get("run_request") or original_request),
                                    "delivery_mode": "content_only", "delivery_mode_confirmed": True}
             data["domain"] = existing_run.domain
         # Worker observations may omit request fields. The known reader/offer

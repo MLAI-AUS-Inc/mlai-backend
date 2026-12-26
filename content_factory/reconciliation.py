@@ -549,6 +549,10 @@ def run_content_factory_reconciliation_sweep(*, limit: Optional[int] = None, now
                         _stamp_reconciled(run.run_id, now)
                         continue
                     outcome = recover_stalled_run(run, base_url=base_url, headers=headers, now=now)
+                    if outcome == "cancelled_stalled":
+                        # Nobody writes about its topic now, so it can be picked again.
+                        from .vibe_marketing_views import _release_cancelled_article_keyword
+                        _release_cancelled_article_keyword(run.organization, run)
                     if outcome == "recovery_requested":
                         summary["recovery_requested"] += 1
                     elif outcome == "failed_stalled":
