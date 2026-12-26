@@ -124,6 +124,7 @@ class UnwrittenTests(_OnNewPath):
     def test_a_founder_reads_why_and_needs_another_topic_only_when_it_was_the_topics_fault(self):
         for code, why, way_on in (
             ("INSUFFICIENT_SOURCE_SUPPORT", "There were too few good sources about this topic.", "Try another topic"),
+            ("invalid_prompt", "Our writing service wouldn't write about this topic.", "Try another topic"),
             ("DATAFORSEO_UNAVAILABLE", "Our search service didn't answer, so there was nothing to write from.", "Try again"),
             ("OPENAI_UNAVAILABLE", "Our writing service didn't answer for too long.", "Try again"),
             ("dispatch_rejected", "Something went wrong on our side.", "Try again"),

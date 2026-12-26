@@ -23,8 +23,11 @@ SETTLED = timedelta(minutes=10)
 # The next try is this late only when something is wrong on our side. The founder shouldn't wait for that too.
 LATE = timedelta(hours=1)
 # Why there is no article, in a founder's words. What isn't named here went wrong on our side.
-TOO_FEW_SOURCES = "INSUFFICIENT_SOURCE_SUPPORT"
-WHY = {TOO_FEW_SOURCES: "There were too few good sources about this topic.",
+ABOUT_THE_TOPIC = {
+    "INSUFFICIENT_SOURCE_SUPPORT": "There were too few good sources about this topic.",
+    # OpenAI's own filter stopped the same question twice. These are its names for that.
+    **dict.fromkeys(("invalid_prompt", "bio_policy", "misalignment_policy_violation"), "Our writing service wouldn't write about this topic.")}
+WHY = {**ABOUT_THE_TOPIC,
        "DATAFORSEO_UNAVAILABLE": "Our search service didn't answer, so there was nothing to write from.",
        "OPENAI_UNAVAILABLE": "Our writing service didn't answer for too long."}
 OURS = "Something went wrong on our side."
@@ -174,7 +177,7 @@ def last_word(run) -> Dict[str, Any]:
 
     code, said = run_stop_code(run.result), line("stopped", run=run, outcome=points(run))
     said["body"] = f"{WHY.get(code, OURS)} {said['body']}"
-    if code != TOO_FEW_SOURCES and said["next"]["kind"] == "write_article":
+    if code not in ABOUT_THE_TOPIC and said["next"]["kind"] == "write_article":
         said["next"]["label"] = "Try again"
     return said
 
