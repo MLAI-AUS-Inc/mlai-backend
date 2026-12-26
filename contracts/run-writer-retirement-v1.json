@@ -6477,10 +6477,11 @@
     {
       "path": "content_factory/paid_article_commands.py",
       "function": "_replay",
-      "function_sha256": "ac74d15b25b27867bbdd994e01c50088934db7aa09baee1eebde65b62c97c1c0",
-      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority.",
+      "function_sha256": "e343efd7f445093984537c60b7907eb5ad95227beabd22ccea73292aa4d75bcc",
+      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority. A run keeps answering its press after the worker's first report gave it the workflow of that report.",
       "test_refs": [
-        "content_factory/tests_paid_article_http_replay.py"
+        "content_factory/tests_paid_article_http_replay.py",
+        "founder_articles/tests/test_team.py"
       ]
     },
     {
