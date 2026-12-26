@@ -160,6 +160,9 @@ Reading needs the right to read the startup, and the press needs the right to pu
 - An article that was edited after its last publish is `changed`. Its `label` says "Live, without your last changes" once a
   visitor found any version of it. Until then it says "Not live yet", and no button leads to the page. That is so while it is
   going live, and for as long as a founder who puts their website online themselves hasn't done that (`shown.waits`).
+- The startup's home has room for one line of it (`publishing.progress`). A publish that ended without the article on the
+  website, closed on GitHub for example, says why there too: "Your article isn't online" with the sentence that stands beside
+  its button, instead of "Your draft is ready".
 - `button.does` is `publish`, `link` (open `link`), or what the website screen opens with: `connect`, `reconnect_github`,
   `choose_website`, `address`, or `articles_page`, to look at the page a first article brings along. It is empty when the
   button can't be pressed. `busy` means: show a spinner with this text. It is a word or two, so that a button never gets

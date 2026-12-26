@@ -1323,9 +1323,12 @@ def _published_article(run, article):
         return _decide("done", "done", "done_live", next_kind="view_article" if url else "view_draft", run_id=run.run_id, url=url)
     if found["state"] == "publishing":
         return _decide("publishing", "working", "publishing_article", next_kind="view_draft", run_id=run.run_id)
-    theirs = {"action": "review_draft"} if found["state"] == "needs_you" else {"next_kind": "view_draft"}
-    stopped = _decide("publishing", "your_turn" if found["state"] == "needs_you" else "working", "publishing_stopped", run_id=run.run_id, **theirs)
-    return {**stopped, "body": found["words"]}
+    asks = found["state"] in ("needs_you", "not_there")
+    theirs = {"action": "review_draft"} if asks else {"next_kind": "view_draft"}
+    stopped = _decide("publishing", "your_turn" if asks else "working", "publishing_stopped", run_id=run.run_id, **theirs)
+    # It may have been there before somebody took it out of the website's code.
+    headline = {"headline": "Your article isn't online"} if found["state"] == "not_there" else {}
+    return {**stopped, **headline, "body": found["words"]}
 
 
 def _files_only_delivery(organization, run):

@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 _MOST_AT_ONCE = 50
 _HOME = "Australia/Melbourne"           # Where most startups are.
+NOT_THERE = "not_there"                 # Somebody published it, that has ended, and it isn't on the website: ``shown.ENDED``.
 
 
 class CantPublish(Exception):
@@ -81,7 +82,8 @@ def holds(organization, article_id: str) -> bool:
 
 def progress(organization, article) -> Optional[Dict[str, str]]:
     """How far an article is that somebody published, for a screen with room for one line of it: ``state`` is ``publishing``,
-    ``live``, ``needs_you`` or ``on_us``, ``words`` says why, and ``link`` opens its page. None while there is only a draft."""
+    ``live``, ``needs_you``, ``on_us``, or ``not_there`` when that ended and it isn't on the website. ``words`` says why, and
+    ``link`` opens its page. None while there is only a draft."""
     website, article_id = Website(organization), str(article.pk)
     now, live = shown.article(website, article_id, _written().version(article), not_ready="", may=True), website.newest(article_id)
     asked = [job for job in website.publishing() if article_id in map(queue.id_in, job.about)]
@@ -89,7 +91,7 @@ def progress(organization, article) -> Optional[Dict[str, str]]:
     if state == shown.CHANGED:              # As long as no visitor found it, it is as far as what was published before the edit.
         state, words = shown.on_its_way(website, asked[0])[:2] if shown.waits(website, article_id) else (shown.LIVE, words)
     if state not in (shown.PUBLISHING, shown.LIVE) and not (asked and state in (NEEDS_YOU, shown.ON_US)):
-        return None
+        return {"state": NOT_THERE, "words": words, "link": ""} if words in shown.ENDED.values() else None
     return {"state": state, "words": words, "link": website.address(live) if live else ""}
 
 

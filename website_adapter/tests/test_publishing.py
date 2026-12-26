@@ -586,6 +586,12 @@ class Press(_Startup, TestCase):
         queue.ask(self.website, WebsiteJob.REMOVE, about=[f"article:{self.one.pk}"])
         self.assertIsNone(progress())
         WebsiteJob.objects.all().delete()
+        self.app.press(self.two)
+        self.turn("cancelled", result={"closed_on_github": "https://github.com/ada/site/pull/2"})
+        self.assertEqual(publishing.progress(self.website.organization, self.two), {"state": "not_there", "words": shown.ENDED["closed_on_github"], "link": ""})
+        self.app.press(self.two)
+        self.assertEqual(publishing.progress(self.website.organization, self.two)["state"], "publishing")
+        WebsiteJob.objects.all().delete()
         with patch.object(publishing, "standing", return_value=({"state": "needs_you", "words": "Nothing answers.", "action": None}, None)):
             self.assertIsNone(publishing.progress(self.website.organization, self.two), "nobody asked for this one")
 

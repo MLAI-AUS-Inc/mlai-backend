@@ -385,6 +385,7 @@ class HomeCardTests(_OnNewPath):
                     ({"state": "publishing", "words": "", "link": ""}, "working", "Publishing…", ("next", "view_draft", here)),
                     ({"state": "needs_you", "words": "Press this.", "link": ""}, "your_turn", "Your article isn't online yet", ("action", "review_draft", here)),
                     ({"state": "on_us", "words": "We are on it.", "link": ""}, "working", "Your article isn't online yet", ("next", "view_draft", here)),
+                    ({"state": "not_there", "words": "This was closed on GitHub.", "link": ""}, "your_turn", "Your article isn't online", ("action", "review_draft", here)),
                     ({"state": "live", "words": "", "link": "https://example.test/blog/trees"}, "done", "Your article is live!", ("next", "view_article", "https://example.test/blog/trees")),
                     ({"state": "live", "words": "", "link": ""}, "done", "Your article is live!", ("next", "view_draft", here)),
                     (None, "your_turn", "Your draft is ready", ("action", "review_draft", here))):
