@@ -11,6 +11,7 @@
   const HINTS = { title: "Title", description: "A sentence that says what this article is about", text: "Write here", question: "Question",
     name: "Name of the author", role: "Role", bio: "A few words about the author" };
   const MAC = /Mac|iP/.test(navigator.platform); // There Ctrl moves the caret, and Cmd is the key for this.
+  const ANDROID = /Android/.test(navigator.userAgent);
 
   /* ---------------------------------------------------------------- talking to the app */
   const waiting = new Map();
@@ -1058,7 +1059,8 @@
     if (found) putDown(pictures, id);
     return found;
   }
-  /* The keyboard of an Android phone has a clipboard of its own. What it holds comes as if somebody typed it, all lines at once. */
+  /* The keyboard of an Android phone has a clipboard of its own. What it holds comes as if somebody typed it, all lines at once. Elsewhere lines come
+   * like that from somebody who speaks. Those stay as the browser puts them in: an iPhone corrects its words only where it finds them again. */
   const asPasted = (words) => ({ getData: (type) => (type === "text/plain" ? words : "") });
   function paste(event, piece, data = event.clipboardData) {
     event.preventDefault();
@@ -1387,13 +1389,20 @@
       }
     }, 0);
   });
+  /* Safari puts in several lines of somebody who speaks one by one, and asks for a new paragraph between them. That is no press on Enter. */
+  let several = false;
+  document.addEventListener("textInput", ({ data }) => {
+    several = data?.length > 1 && data.includes("\n");
+    if (several) setTimeout(() => { several = false; }, 0);
+  });
   document.addEventListener("beforeinput", (event) => {
     const piece = pieceOf(event.target);
     if (!piece || event.isComposing) return;
     const kind = kindOf(idOf(piece)), type = event.inputType;
+    if (type === "insertParagraph" && several) return;
     if (type === "insertParagraph" && kind !== "code") { event.preventDefault(); enter(piece); save(); }
     else if (type === "insertLineBreak" && kind !== "code") { if (plainOnly(piece) || kind === "heading" || kind === "table") { event.preventDefault(); enter(piece); save(); } }
-    else if (type === "insertText" && kind !== "code" && event.data?.includes("\n")) paste(event, piece, asPasted(event.data));
+    else if (type === "insertText" && ANDROID && kind !== "code" && event.data?.trim().includes("\n")) paste(event, piece, asPasted(event.data));
     else if (type === "deleteContentBackward" && atEdge(piece, false)) { if (backspace(piece)) event.preventDefault(); }
     else if (type === "historyUndo" || type === "historyRedo") { event.preventDefault(); step(type === "historyUndo" ? "undo" : "redo"); }
     else if (type.startsWith("format") || type === "insertOrderedList" || type === "insertUnorderedList" || type === "insertHorizontalRule") {

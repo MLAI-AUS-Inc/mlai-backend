@@ -169,8 +169,12 @@ a whole article: the others become the beginning of what stands below it. No wor
 list stays in the text, and so does a table with more than 12 columns, row by row. Only pictures in it are. What is too long for
 one line, such as a title of more than 300 characters, is refused with a sentence, never cut (`whole_line`).
 A PDF gives every line as it stands on its page, and `goesOn` finds the ones that belong together. A link within the founder's
-website has this server's address in front when it is copied here, and loses it again (`withoutThisPage`). The keyboard of an
-Android phone has a clipboard of its own and sends what it holds as if it was typed, without a `paste` (`asPasted`).
+website has this server's address in front when it is copied here, and loses it again (`withoutThisPage`).
+
+**Several lines can come without a `paste`**, all at once. The keyboard of an Android phone has a clipboard of its own and sends
+what it holds as if it was typed. That is read in the same way (`asPasted`). On other devices such lines come from somebody who
+speaks, and they stay as the browser puts them in, as lines of one paragraph: an iPhone corrects what it wrote only where it
+finds the same text again before the caret. Safari asks for a new paragraph between them, and that is no press on Enter (`several`).
 
 **A browser that translates pages** leaves the words alone that can be edited (`translate="no"`). What it changes would be
 saved as the founder's own.
