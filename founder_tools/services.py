@@ -485,6 +485,7 @@ def _purge_org_marketing_data(organization) -> None:
     """Delete the org-level marketing/raising artifacts an offboarded company
     leaves behind (the startup-update purge only covers ingestion artifacts)."""
     from content_factory.models import OrganizationContentConfig
+    from founder_articles.models import Article
     from startup_updates.models import MonthlyUpdateDraft
     from workflow_runs.models import ContentFactoryRun
 
@@ -494,6 +495,8 @@ def _purge_org_marketing_data(organization) -> None:
     retained_roster = roster if isinstance(roster, dict) and roster.get('frozen') is True else None
     startup_deleted(organization)
     MonthlyUpdateDraft.objects.filter(organization=organization).delete()
+    # An article outlives the run that wrote it, but not its startup: the next owner of the domain would read it.
+    Article.objects.filter(organization=organization).delete()
     # Cascades ContentFactoryRunStep; ContentFactoryJob is domain-keyed, not FK.
     ContentFactoryRun.objects.filter(organization=organization).delete()
     OrganizationContentConfig.objects.filter(organization=organization).delete()

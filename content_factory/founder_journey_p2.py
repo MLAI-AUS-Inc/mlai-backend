@@ -104,7 +104,8 @@ def line(copy_id, *, run=None, outcome=None):
         kind, label = ("write_first_article", "Write my first article · free") if free else ("write_article", "Try another topic")
         return {**shared, "stage": "done", "state": "done", "headline": "We couldn't write this one",
                 "body": "Your free article is still waiting for you." if free else _points_line(outcome or {}),
-                "action": None, "next": {"kind": kind, "label": label, "runId": run_id, "url": None}}
+                # With a run, "write an article" means that one again (founder_articles.unwritten). Here it is about another topic.
+                "action": None, "next": {"kind": kind, "label": label, "runId": run_id if free else None, "url": None}}
     ask, stage, headline, body, label = _ASKS[copy_id]
     if ask == "review_draft":
         from founder_articles.runs import READY

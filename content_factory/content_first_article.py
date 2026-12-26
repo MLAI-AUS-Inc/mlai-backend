@@ -412,7 +412,7 @@ def research_topics(organization, config) -> list[dict]:
 
 
 def all_topics(*, organization, config, facts, audience=None) -> list[dict]:
-    """Every eligible topic, best first: researched candidates, then the description titles.
+    """Every eligible topic: that of an article to try again, then researched candidates, best first, then the description titles.
 
     Never repeats an existing post. A press resolves its ``topicId`` against
     this whole list, so a description topic the card showed still resolves
@@ -425,7 +425,30 @@ def all_topics(*, organization, config, facts, audience=None) -> list[dict]:
             continue
         seen.add(key)
         chosen.append(topic)
-    return chosen
+    return _asked_before(chosen, organization)
+
+
+def _asked_before(topics, organization) -> list[dict]:
+    """The topics, led by the one of a founder's last article when there is none of it.
+
+    They wanted that one, and most of the time it went wrong on our side. An idea of their own joins the list for it. A
+    topic that was itself why there is no article goes to the end.
+    """
+    from founder_articles import unwritten
+    from .founder_journey import latest_article_run
+    from .vibe_marketing_views import _article_draft_title_keyword
+    run = latest_article_run(organization)
+    if run is None or not unwritten.over(run):
+        return topics
+    title = _cut_at_word(" ".join(_article_draft_title_keyword(run)[0].split()), CUSTOM_TOPIC_MAX)
+    known = {_mapping(run.run_request).get("topic_candidate_id") or "", normalise_title(title)} - {""}
+    if not known:
+        return topics
+    theirs = [topic for topic in topics if known & {topic["id"], normalise_title(topic["title"])}]
+    others = [topic for topic in topics if topic not in theirs]
+    if unwritten.topic_at_fault(run):
+        return [*others, *theirs]
+    return [*(theirs or [{"id": f"again:{run.run_id}", "title": title, "source": "description"}]), *others]
 
 
 def topics_for(*, organization, config, facts, audience=None, running=None) -> list[dict]:

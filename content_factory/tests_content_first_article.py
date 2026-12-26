@@ -306,12 +306,26 @@ class CardTests(CardFixture, TestCase):
         self.assertEqual((self.card()["available"], self.titles()), (False, [second, first, third]))
         for status, result, offered in (
                 ("failed", {}, [first, third]),                    # It is tried again by itself.
-                ("failed", {"article_terminal_refund": {"settlement_reason": "not_written"}}, [first, second, third]),
+                # There is no article: the topic that they wanted leads the card again, unless it was at fault.
+                ("failed", {"article_terminal_refund": {"settlement_reason": "not_written"}}, [second, first, third]),
+                ("failed", {"error_code": "INSUFFICIENT_SOURCE_SUPPORT", "article_terminal_refund": {"settlement_reason": "not_written"}},
+                 [first, third, second]),
                 ("cancelled", {"cancellation_reason": "owner_cancelled"}, [first, second, third])):
-            with self.subTest(status=status, over=bool(result)):
+            with self.subTest(status=status, result=result):
                 run.status, run.result = status, result
                 run.save()
                 self.assertEqual((self.card()["available"], self.titles()), (True, offered))
+
+    def test_an_idea_of_their_own_is_not_forgotten_when_its_article_failed(self):
+        titles, mine = self.titles(), "Summer pots that survive a balcony in February"
+        run = self.ordered(mine, status="failed", article_terminal_refund={"settlement_reason": "not_written"})
+        self.assertEqual(self.titles(), [mine, *titles[:2]])
+        again = self.press()
+        self.assertEqual(again.status_code, 201, again.data)
+        self.assertEqual((self.card_submissions[-1]["custom_title"], self.card_submissions[-1].get("topic_candidate_id")), (mine, None))
+        run.result["error_code"] = "invalid_prompt"
+        run.save()
+        self.assertNotIn(mine, self.titles())
 
     def test_audience_order_approved_then_draft_then_target_audience_then_inferred(self):
         facts = {"oneLiner": ONE_LINER, "targetAudience": None}

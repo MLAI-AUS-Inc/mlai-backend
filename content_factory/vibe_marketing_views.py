@@ -2259,7 +2259,8 @@ def _serialize_article_draft(run, *, written_keys):
         return None
 
     title, keyword = _article_draft_title_keyword(run)
-    from founder_articles import runs as saved_articles
+    from founder_articles import runs as saved_articles, unwritten
+    order = unwritten.ordered(run)
     run, article = saved_articles.shown(run)
     title = article.document["title"] if article else title
     stopped = run.status in FAILED_RUN_STATUSES
@@ -2275,6 +2276,7 @@ def _serialize_article_draft(run, *, written_keys):
         "actionLabel": "Review issue" if stopped else "Continue",
         "updatedAt": run.updated_at.isoformat() if run.updated_at else None,
         "createdAt": run.created_at.isoformat() if run.created_at else None,
+        **({"order": order} if order else {}),
     }
 
 

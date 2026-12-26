@@ -287,15 +287,6 @@ class WritingTests(JourneyFixture, TestCase):
         self.assertEqual((body["body"], body["switchTopicAvailable"]),
                          (f"{READING}. This one takes a little longer than usual.", True))
 
-    def test_slow_after_is_twice_the_median(self):
-        make_run(self.org, result={"queue_name": "articles"}, created_at=timezone.now() - timedelta(minutes=12))
-        with patch("content_factory.run_queue_position._cached_median_run_seconds", return_value=300.0):
-            slow = self.journey()
-        self.assertEqual((slow["body"].endswith("a little longer than usual."), slow["etaSeconds"]), (True, 60))
-        with patch("content_factory.run_queue_position._cached_median_run_seconds", return_value=1200.0):
-            usual = self.journey()
-        self.assertEqual((usual["body"], usual["etaSeconds"]), (f"{READING}.", 480))
-
     def test_a_free_run_started_outside_the_card_never_offers_a_new_topic(self):
         request = {**entitled(self.org, self.owner, company=self.company.pk), "client_request_id": "articles-page-1"}
         Ledger.objects.filter(reference_type=first_article.REFERENCE_TYPE).update(

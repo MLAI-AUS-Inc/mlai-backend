@@ -63,8 +63,10 @@ COPY = {
                         "We've filled in what we could from your website. It takes about a minute.", "Check details"),
     # {doing} is the line that the article's progress page is at.
     "article_waiting": ("Your article is on its way", "You're {ordinal} in line.", "See progress"),
-    "article_starting": ("Your article is on its way", "We're about to start.", "See progress"),
-    "article_writing": ("We're writing your article", "{doing}.", "See progress"),
+    "article_starting": ("Your article is on its way", "We're about to start. Usually about {minutes} minutes in all.", "See progress"),
+    "article_starting_no_eta": ("Your article is on its way", "We're about to start.", "See progress"),
+    "article_writing": ("We're writing your article", "{doing}. Usually about {minutes} minutes in all.", "See progress"),
+    "article_writing_no_eta": ("We're writing your article", "{doing}.", "See progress"),
     "article_writing_slow": ("We're writing your article", "{doing}. This one takes a little longer than usual.", "See progress"),
     "done_live": ("Your article is live!", None, "View article"),
     # Published from its own page, which has the button for whatever there is to do.
@@ -84,7 +86,8 @@ COPY = {
                                   "Choose your repository"),
 }
 # Bodies that carry the email clause when the draft-ready outbox can email.
-EMAIL_CLAUSE_CASES = frozenset({"article_waiting", "article_starting", "article_writing", "article_writing_slow"})
+EMAIL_CLAUSE_CASES = frozenset({"article_waiting", "article_starting", "article_starting_no_eta", "article_writing",
+                                "article_writing_no_eta", "article_writing_slow"})
 
 
 def _mapping(value):
@@ -226,18 +229,6 @@ def _run_started_at(run):
     return started or run.created_at
 
 
-def _median_seconds(run, now):
-    from .run_queue_position import _cached_median_run_seconds
-    queue_name = str(_result(run).get("queue_name") or "").strip()
-    if not queue_name:
-        return None
-    try:
-        return _cached_median_run_seconds(queue_name, now=now)
-    except Exception:
-        logger.warning("founder_journey_median_unavailable run=%s", run.run_id, exc_info=True)
-        return None
-
-
 def _rounded_eta(seconds):
     """Round up to whole minutes so the ETag stays stable within a minute."""
     if seconds is None:
@@ -245,21 +236,22 @@ def _rounded_eta(seconds):
     return minutes(seconds) * 60
 
 
-def writing_facts(run, *, now) -> dict:
-    """Queue position, ETA and slowness of an article that is being written."""
+def writing_facts(run, doing, *, now) -> dict:
+    """An article's place in line, how long such an article usually takes, and whether this one takes longer.
+
+    ``etaSeconds`` is the time one usually takes in all, because what is left of it can't be known. It is named only while
+    it can still be true of this one: not when that time is over, and not while something holds the article up. In line it
+    is the time until the article's turn.
+    """
+    from founder_articles import progress
     from .run_queue_position import queue_position_payload
     queue = queue_position_payload(run, now=now) if run.status == "queued" else {}
-    p50 = _median_seconds(run, now)
-    slow_after = min(2 * p50, SLOW_AFTER_CAP_SECONDS) if p50 else SLOW_AFTER_CAP_SECONDS
-    elapsed = max(0.0, (now - _run_started_at(run)).total_seconds())
-    if queue.get("queuePosition"):
-        eta = queue.get("queueEtaSeconds")
-    elif p50:
-        eta = max(0.0, p50 - elapsed)
-    else:
-        eta = None
-    return {"queuePosition": queue.get("queuePosition"), "etaSeconds": _rounded_eta(eta),
-            "slow": elapsed > slow_after}
+    usual, tried_again = 60 * (progress.usual_minutes() or 0), run.status in ("failed", "blocked")
+    late = (now - _run_started_at(run)).total_seconds() > max(SLOW_AFTER_CAP_SECONDS, 1.5 * usual)
+    fits = (now - run.created_at).total_seconds() < usual and not tried_again and (not doing or progress.moves(doing))
+    in_line = queue.get("queuePosition")
+    return {"queuePosition": in_line, "slow": tried_again or late,
+            "etaSeconds": _rounded_eta(queue.get("queueEtaSeconds")) if in_line else usual if fits else None}
 
 
 # ---------------------------------------------------------------------------
@@ -529,6 +521,9 @@ def switch_topic_admissible(organization, *, user, company, run, config=None, no
 def _poll_after(decision) -> int:
     if decision["stage"] == "publishing":
         return POLL_AFTER_MS["publishing"]
+    if decision.get("settling"):
+        # The article is over, but its points are still on their way back. That is what its founder waits for.
+        return POLL_AFTER_MS["working"]
     return POLL_AFTER_MS.get(decision["state"], POLL_AFTER_MS[None])
 
 
@@ -580,15 +575,17 @@ def _writing_decision(run, facts, *, organization, user, company, config, first_
     """What a founder hears while an article is written. ``facts`` takes the numbers that go beside it."""
     from founder_articles import progress
 
-    writing, doing = writing_facts(run, now=now), progress.doing(run)
+    doing = progress.doing(run)
+    writing = writing_facts(run, doing, now=now)
     facts["etaSeconds"], facts["queuePosition"] = writing["etaSeconds"], writing["queuePosition"]
     facts["switchTopicAvailable"] = bool(
         writing["slow"] and first_article["attemptsUsed"] < first_article["attemptsAllowed"]
         and switch_topic_admissible(organization, user=user, company=company, run=run, config=config, now=now))
-    case = ("article_waiting" if writing["queuePosition"] else "article_starting" if not doing
-            else "article_writing_slow" if writing["slow"] else "article_writing")
+    timed = "" if writing["etaSeconds"] else "_no_eta"
+    case = ("article_waiting" if writing["queuePosition"] else f"article_starting{timed}" if not doing
+            else "article_writing_slow" if writing["slow"] else f"article_writing{timed}")
     return _decide("writing", "working", case, next_kind="view_progress", run_id=run.run_id, notify=notify,
-                   ordinal=ordinal(writing["queuePosition"] or 1), doing=doing)
+                   ordinal=ordinal(writing["queuePosition"] or 1), minutes=minutes(writing["etaSeconds"] or 0), doing=doing)
 
 
 def _published_article(run, article):
@@ -603,9 +600,12 @@ def _published_article(run, article):
         return _decide("done", "done", "done_live", next_kind="view_article" if url else "view_draft", run_id=run.run_id, url=url)
     if found["state"] == "publishing":
         return _decide("publishing", "working", "publishing_article", next_kind="view_draft", run_id=run.run_id)
-    theirs = {"action": "review_draft"} if found["state"] == "needs_you" else {"next_kind": "view_draft"}
-    stopped = _decide("publishing", "your_turn" if found["state"] == "needs_you" else "working", "publishing_stopped", run_id=run.run_id, **theirs)
-    return {**stopped, "body": found["words"]}
+    asks = found["state"] in ("needs_you", "not_there")
+    theirs = {"action": "review_draft"} if asks else {"next_kind": "view_draft"}
+    stopped = _decide("publishing", "your_turn" if asks else "working", "publishing_stopped", run_id=run.run_id, **theirs)
+    # It may have been there before somebody took it out of the website's code.
+    headline = {"headline": "Your article isn't online"} if found["state"] == "not_there" else {}
+    return {**stopped, **headline, "body": found["words"]}
 
 
 def _first_article_decision(*, organization, company, config, user, first_article):

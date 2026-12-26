@@ -54,7 +54,9 @@ def intake_hint(config, facts):
     state = _state(config, facts)
     if state is None:
         return {}
-    missing = [name for name in LIMITS if not state[2].get(name)]
+    # The reader's aim isn't asked for. It follows from who the readers are, as when an article is started in any other way,
+    # and a founder's own answer still counts.
+    missing = [name for name in LIMITS if name != "readerTask" and not state[2].get(name)]
     return {"profileIntake": {"missingFields": missing}} if missing else {}
 
 
@@ -114,6 +116,8 @@ def save(context, user, data):
             updates.append(column)
         profile.save(update_fields=[*updates, "updated_at"])
     values.update(changed)
+    if values["targetAudience"]:
+        values["readerTask"] = values["readerTask"] or _reader_task(values["targetAudience"])
     if all(values.values()) and audience.get("status") != "approved":
         description = values["targetAudience"]
         if audience:
