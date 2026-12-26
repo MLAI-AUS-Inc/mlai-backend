@@ -432,10 +432,16 @@
     await save();
     while (sending || queue.length) { await wait(100); await save(); }
   }
+  /* When each change was put in line. What comes at one moment belongs together, such as all that was pasted. */
+  const moments = new WeakMap();
+  let moment = 0;
+  const together = (one, other) => moments.get(one) === moments.get(other);
+  let apart = 0; // So many of the next changes go to the server moment by moment, because one of them can't be kept.
   async function deliver() {
     let name = press(), pause = 1000, refused = 0;
-    const step = queue.findIndex(isStep);
-    onTheWay = queue.splice(0, Math.min(step < 0 ? queue.length : step, 200)); // As many as the server takes at once (MAX_COMMANDS).
+    const step = queue.findIndex(isStep), later = apart ? queue.findIndex((command) => !together(command, queue[0])) : -1;
+    onTheWay = queue.splice(0, Math.min(...[step, later, 200].filter((many) => many >= 0))); // As many as the server takes at once (MAX_COMMANDS).
+    apart = Math.max(0, apart - onTheWay.length);
     if (!queue.length) open = false;
     else if (!isStep(queue[0])) forget(); // Too many for one change, so there will be more of them than this page thinks.
     for (;;) {
@@ -465,8 +471,13 @@
         continue;
       }
       bar.say(body.detail || "That change could not be kept.");
-      onTheWay = [];
       forget();
+      if (onTheWay.some((command) => !together(command, onTheWay[0]))) { // What was typed before or after it isn't lost with it.
+        apart = onTheWay.length;
+        queue.unshift(...onTheWay.splice(0));
+        return;
+      }
+      onTheWay = [];
       const latest = await ask("latest", {});
       if (latest.status === 200) takeIn(latest.body, { all: true });
       trouble = "";
@@ -499,6 +510,8 @@
     for (const place of states.keys()) if (place >= here || place < here - 200) states.delete(place);
   }
   function mark() {
+    moment += 1;
+    for (const command of queue) if (!moments.has(command)) moments.set(command, moment);
     const newest = queue[queue.length - 1];
     if (!newest || isStep(newest) || newest === marked) return;
     if (!open) next();
@@ -1375,10 +1388,13 @@
     const piece = pieceOf(event.target);
     if (!piece) return;
     const id = idOf(piece);
+    let sent = null;
+    // At once, before anything is typed or pasted elsewhere. So each place goes by itself, and nothing is lost with what can't be kept.
+    queueMicrotask(() => { if (dirty.has(id) && pieceOf(document.activeElement) !== piece) sent = save(); });
     setTimeout(async () => {
       if (pieceOf(document.activeElement) === piece) return;
       if (id === "title" && !wordsOf(piece)) { bar.say("An article needs a title."); piece.textContent = document.title || "Untitled"; dirty.add(id); }
-      await (dirty.has(id) ? save() : sending); // What is typed in another place by now waits for its own pause.
+      await (dirty.has(id) ? save() : sent || sending); // What is typed in another place by now waits for its own pause.
       if (fresh.has(id) && isEmpty(id) && !outer(id).some((element) => element.contains(document.activeElement)) && !bar.host.matches(":focus")) { fresh.delete(id); takeAway(id); }
       if (stale.has(id) && !dirty.has(id)) {
         stale.delete(id);

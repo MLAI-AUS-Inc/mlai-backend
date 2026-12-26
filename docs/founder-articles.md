@@ -207,6 +207,9 @@ which fact is missing, or which button does what they asked for.
 somebody else changed the same parts since `number`. The answer then holds the article as it is, and nothing typed is lost.
 Saves, undo and redo go to the server one after the other, in the order in which the founder made them. What is typed without a
 pause is one save, however slow the server is, so that one Undo takes it back. Whoever never pauses is saved every ten seconds.
+After an outage many changes travel together. When one of them can't be kept, such as a title that is too long, the page says so
+and sends them again, those of each moment by themselves. So only what was typed or pasted with that one is lost. The words of
+a place are taken the moment the caret leaves it, so two places never share a moment.
 
 **Undo and redo** show at once: the page remembers every state it has seen on this visit, and the server follows. What the
 founder did before this visit is known to the server only, so the page says "Undoing…" until the answer is there. The page
