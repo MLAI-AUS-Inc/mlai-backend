@@ -165,7 +165,7 @@ class ArticleDispatchControlFlowTests(unittest.TestCase):
             "CONTENT_FACTORY_DISPATCH_MAX_POST_ATTEMPTS": 2, "CONTENT_FACTORY_DISPATCH_ABSENT_GRACE_SECONDS": 180,
             "founder_actor_id_for_user": lambda user: "fixture-actor", "_get_config": lambda org: self.config,
             "_mark_keyword_in_progress": Mock(),
-            "analytics_config_for_content_factory": self.analytics,
+            "public_analytics_config": self.analytics,
             "_content_factory_remote_config": lambda: {"enabled": True, "base_url": "https://worker.invalid", "api_key_configured": True, "is_local_env": True},
             "_mint_dispatch_client_request_id": lambda workflow: "fixture-key",
             "_content_factory_headers": lambda: {}, "_lookup_content_factory_dispatch_by_key": self.lookup,
@@ -280,10 +280,10 @@ class ArticleDispatchControlFlowTests(unittest.TestCase):
         self.http.post.assert_not_called()
 
     def test_actual_start_rechecks_after_initial_valid_snapshot_before_charge(self):
-        def provision_and_revoke(*args, **kwargs):
+        def count_and_revoke(*args, **kwargs):
             self.strategy = retired_catalog()
             return {}
-        self.analytics.side_effect = provision_and_revoke
+        self.analytics.side_effect = count_and_revoke
         result = self.start()
         self.assertEqual(result.status_code, 400)
         self.charge.assert_not_called()

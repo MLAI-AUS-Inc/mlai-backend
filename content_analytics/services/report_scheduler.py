@@ -2,7 +2,8 @@
 
 Ticked every scheduler-loop pass (see ``run_scheduled_discovery``). Each
 enabled analytics org gets at most one immutable report per org-local date,
-generated after the configured local hour. The ``ArticlePerformanceReport``
+generated after the configured local hour. One whose visits nobody counts gets
+none: it would only say that nobody came. The ``ArticlePerformanceReport``
 unique constraint is the idempotency record, so a tick is a cheap existence
 check per org once today's report exists.
 """
@@ -13,11 +14,13 @@ from datetime import date
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
+from django.db.models import Exists, OuterRef
 from django.utils import timezone
 
 from content_analytics.models import (
     AnalyticsProvisionStatus,
     AnalyticsSite,
+    ArticleBehaviorDaily,
     ArticlePerformanceReport,
 )
 from content_analytics.services.report_notifications import (
@@ -62,8 +65,10 @@ def run_daily_article_report_scheduler(*, now=None) -> dict:
         return {"status": "disabled", "generated": 0}
 
     now = now or timezone.now()
+    counted = ArticleBehaviorDaily.objects.filter(organization=OuterRef("organization"), visits__gt=0)
     sites = list(
         AnalyticsSite.objects.filter(
+            Exists(counted),
             enabled=True,
             provision_status=AnalyticsProvisionStatus.PROVISIONED,
         ).select_related("organization")

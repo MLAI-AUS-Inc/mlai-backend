@@ -59,6 +59,7 @@
   const fresh = new Set(); // Parts on the page that hold no words yet, so nothing is saved for them.
   let typed = 0; // When something was typed last. Whoever types is not taken to another place of the page.
   const dirty = new Set(); // Parts with words that are not saved yet.
+  const shapes = new Map(); // Which heading or list a new part is. On some websites its own element doesn't tell.
   const all = (selector, root = document) => [...root.querySelectorAll(selector)];
   const quoted = (id) => `[data-part="${CSS.escape(id)}"]`;
   const outer = (id) => all(quoted(id));
@@ -85,6 +86,7 @@
       piece.setAttribute("contenteditable", "true");
       if (kindOf(idOf(piece)) === "code") piece.setAttribute("contenteditable", "plaintext-only");
       piece.setAttribute("spellcheck", "true");
+      piece.setAttribute("translate", "no"); // A browser that translates pages would change the words that are saved.
       piece.dataset.hint = HINTS[idOf(piece)] || HINTS[piece.dataset.at] || HINTS.text;
       if (piece.dataset.at.startsWith("items") && kindOf(idOf(piece)) === "question") piece.dataset.hint = "Answer";
     }
@@ -140,7 +142,7 @@
     return unitsOf(nodes);
   }
   /* Their HTML, without what this page adds to it. */
-  const OURS = / (?:contenteditable|spellcheck|draggable|data-(?:hint|was|note|working|new|chosen))="[^"]*"/g;
+  const OURS = / (?:contenteditable|spellcheck|translate|draggable|data-(?:hint|was|note|working|new|chosen))="[^"]*"/g;
   const drawnAs = (elements) => elements.map((element) => element.outerHTML.replace(/<[a-z](?:"[^"]*"|[^">])*>/gi, (tag) => tag.replace(OURS, ""))).join("");
   const rowOf = (units) => units.map(({ id, elements }) => ({ id, html: drawnAs(elements) }));
   /* The same to a reader: browsers write bold and spaces their own way while someone types. */
@@ -362,11 +364,17 @@
     const kind = kindOf(id), own = pieces(id), found = { html: true };
     const items = own.filter((piece) => piece.dataset.at.startsWith("items."));
     if (kind === "text" || kind === "heading") found.text = own[0].innerHTML;
-    if (kind === "heading") found.level = Number(outer(id)[0].tagName.slice(1)) || 2;
-    if (kind === "list") found.ordered = outer(id)[0].tagName === "OL";
+    if (kind === "heading") found.level = shapes.get(id)?.level || Number(outer(id)[0].tagName.slice(1)) || 2;
+    if (kind === "list") found.ordered = shapes.get(id)?.ordered ?? outer(id)[0].tagName === "OL";
     if (kind === "question") found.question = wordsOf(own.find((piece) => piece.dataset.at === "question"));
     if (kind === "list" || kind === "quote" || kind === "question") found.items = items.map((piece) => piece.innerHTML);
+    if (kind === "table") Object.assign(found, { head: own.filter((piece) => piece.dataset.at.startsWith("head.")).map((piece) => piece.innerHTML), rows: rowsOf(id) });
     return found;
+  }
+  function rowsOf(id) {
+    const rows = [];
+    for (const piece of pieces(id)) { const [name, row, column] = piece.dataset.at.split("."); if (name === "rows") (rows[row] ||= [])[column] = piece.innerHTML; }
+    return rows;
   }
   function before(id) {
     const known = order(), index = known.indexOf(id);
@@ -381,6 +389,7 @@
         if (isEmpty(id)) continue;
         fresh.delete(id);
         queue.push({ do: "add", after: before(id), part: { id, kind, ...values(id) } });
+        shapes.delete(id);
       } else if (inBody(id) && RICH.has(kind) && kind !== "table" && isEmpty(id)) {
         fresh.add(id);
         queue.push({ do: "remove", part: id });
@@ -425,7 +434,7 @@
   async function deliver() {
     let name = press(), pause = 1000, refused = 0;
     const step = queue.findIndex(isStep);
-    onTheWay = queue.splice(0, step < 0 ? 50 : Math.min(step, 50));
+    onTheWay = queue.splice(0, Math.min(step < 0 ? queue.length : step, 200)); // As many as the server takes at once (MAX_COMMANDS).
     if (!queue.length) open = false;
     else if (!isStep(queue[0])) forget(); // Too many for one change, so there will be more of them than this page thinks.
     for (;;) {
@@ -805,11 +814,11 @@
   }
 
   /* ---------------------------------------------------------------- writing */
-  function make(kind) {
-    const id = newId();
-    const holder = document.createElement("div");
-    holder.append(fragment(start.fresh[kind].replaceAll("p-new", id)));
+  function make(kind, { level = 2, ordered = false } = {}) {
+    const id = newId(), holder = document.createElement("div"), name = ordered ? "numbered" : level > 2 ? `heading-${Math.min(level, 4)}` : kind;
+    holder.append(fragment((start.fresh[name] || start.fresh[kind]).replaceAll("p-new", id)));
     fresh.add(id);
+    shapes.set(id, { level, ordered });
     return { id, elements: [...holder.children] };
   }
   function place(id, made, after = true) {
@@ -833,11 +842,27 @@
     range.setEndAfter(piece.lastChild || piece);
     if (!piece.lastChild) return document.createDocumentFragment();
     const rest = range.extractContents();
-    all("a,strong,b,em,i,code", piece).forEach((element) => { if (!element.textContent) element.remove(); });
+    for (const side of [piece, rest]) all("a,strong,b,em,i,code", side).forEach((element) => { if (!element.textContent) element.remove(); });
     return rest;
   }
   function renumber(id) {
     pieces(id).filter((piece) => piece.dataset.at.startsWith("items.")).forEach((piece, index) => { piece.dataset.at = `items.${index}`; });
+  }
+  /* The whole line that holds the words of a piece. In the lists of some websites there is more in it, such as a tick. */
+  function lineOf(piece) {
+    const own = partOf(piece), list = piece.closest("ul,ol");
+    let line = piece;
+    if (kindOf(idOf(piece)) === "question") line = own;
+    else if (own.contains(list)) while (line.parentElement !== list) line = line.parentElement;
+    return line;
+  }
+  /* One more line after this one, still without words. */
+  function another(piece) {
+    const line = lineOf(piece), copy = line.cloneNode(true), next = copy.dataset.at ? copy : copy.querySelector("[data-at]");
+    copy.removeAttribute("id");
+    next.textContent = "";
+    line.after(copy);
+    return next;
   }
   function enter(piece) {
     const id = idOf(piece), kind = kindOf(id), at = piece.dataset.at;
@@ -860,15 +885,12 @@
     const items = pieces(id).filter((other) => other.dataset.at.startsWith("items."));
     if (!wordsOf(piece) && piece === items[items.length - 1]) {
       const next = place(id, make("text"));
-      if (items.length > 1) { piece.remove(); touch(id); } else if (kind !== "question") takeAway(id);
+      if (items.length > 1) { lineOf(piece).remove(); touch(id); } else if (kind !== "question") takeAway(id);
       return go(next);
     }
-    const rest = restAfterCaret(piece);
-    const next = piece.cloneNode(false);
-    next.removeAttribute("id");
+    const rest = restAfterCaret(piece), next = another(piece);
     next.append(rest);
     if (!wordsOf(next)) next.textContent = "";
-    piece.after(next);
     renumber(id);
     ready(next);
     touch(id);
@@ -880,9 +902,9 @@
     const previous = beside(piece, -1), empty = !wordsOf(piece);
     if (kind === "heading" && !empty) { become(id, "text", {}); return true; }
     if (at.startsWith("items.") && at !== "items.0" && previous && idOf(previous) === id) {
-      const place = previous.textContent.length;
+      const place = previous.textContent.length, line = lineOf(piece);
       previous.append(...piece.childNodes);
-      piece.remove();
+      line.remove();
       renumber(id);
       touch(id);
       go(previous, place);
@@ -908,7 +930,7 @@
   function become(id, kind, more) {
     const piece = pieces(id)[0], place = piece ? caretAt(piece) : 0;
     if (fresh.has(id)) {
-      const next = place_new(id, kind);
+      const next = place_new(id, kind, more);
       go(next);
       return;
     }
@@ -920,8 +942,8 @@
       go(pieces(id)[0], place);
     });
   }
-  function place_new(id, kind) {
-    const next = place(id, make(kind));
+  function place_new(id, kind, more) {
+    const next = place(id, make(kind, more));
     fresh.delete(id);
     dirty.delete(id);
     takeAway(id);
@@ -942,21 +964,6 @@
   }
 
   /* ---------------------------------------------------------------- pasting */
-  const KEEP = { STRONG: "strong", B: "strong", EM: "em", I: "em", CODE: "code", A: "a" };
-  function kept(node) {
-    if (node.nodeType === 3) return document.createTextNode(node.data.replace(/\s+/g, " "));
-    const result = document.createDocumentFragment();
-    if (node.nodeType !== 1 && node.nodeType !== 11) return result;
-    if (node.nodeType === 1 && /^(SCRIPT|STYLE|TEMPLATE|SVG|HEAD|TITLE)$/i.test(node.tagName)) return result;
-    let holder = result;
-    if (KEEP[node.tagName]) {
-      holder = document.createElement(KEEP[node.tagName]);
-      if (node.tagName === "A" && /^(https?:|mailto:|tel:|\/)/i.test(node.getAttribute("href") || "")) holder.setAttribute("href", node.getAttribute("href"));
-      result.append(holder);
-    }
-    node.childNodes.forEach((child) => holder.append(kept(child)));
-    return result;
-  }
   function insert(node) {
     const range = getSelection().getRangeAt(0);
     range.deleteContents();
@@ -966,6 +973,84 @@
     getSelection().removeAllRanges();
     getSelection().addRange(range);
   }
+  /* Behind the last word of a link, or of bold words, the caret is still in them. What is pasted there isn't part of them. */
+  function stepOut(piece) {
+    const range = getSelection().getRangeAt(0);
+    for (let holder = range.startContainer; range.collapsed && holder !== piece && piece.contains(holder); holder = holder.parentNode) {
+      if (holder.nodeType !== 1) continue;
+      const before = document.createRange(), behind = document.createRange();
+      before.selectNodeContents(holder); before.setEnd(range.startContainer, range.startOffset);
+      behind.selectNodeContents(holder); behind.setStart(range.startContainer, range.startOffset);
+      if (!behind.toString()) range.setStartAfter(holder); else if (!before.toString()) range.setStartBefore(holder); else break;
+      range.collapse(true);
+    }
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  }
+  /* The words alone, for a place that holds no formatting. */
+  const plainly = (nodes) => nodes.map((node) => { all("br", node).forEach((element) => element.replaceWith(" ")); return node.textContent; }).join(" ");
+  /* A new table has two rows and two columns. Its cells and rows are taken as often as they are needed. */
+  function fillTable(elements, rows) {
+    const at = (place) => piecesIn(elements).find((piece) => piece.dataset.at === place);
+    const apart = (one, other) => { while (!one.parentElement.contains(other)) one = one.parentElement; return one; };
+    const head = apart(at("head.0"), at("head.1")), cell = apart(at("rows.0.0"), at("rows.0.1")), row = apart(at("rows.0.0"), at("rows.1.0")), line = cell.parentElement;
+    const filled = (sample, words, place) => {
+      const copy = sample.cloneNode(true), piece = copy.dataset.at ? copy : copy.querySelector("[data-at]");
+      piece.dataset.at = place;
+      piece.replaceChildren(words);
+      return copy;
+    };
+    head.parentElement.replaceChildren(...rows[0].map((words, column) => filled(head, words, `head.${column}`)));
+    row.parentElement.replaceChildren(...rows.slice(1).map((cells, index) => {
+      line.replaceChildren(...cells.map((words, column) => filled(cell, words, `rows.${index}.${column}`)));
+      return row.cloneNode(true);
+    }));
+  }
+  /* A new part with what was pasted. Returns the piece that it ends with. */
+  function put({ kind, level, ordered, nodes, rows }, id, after) {
+    const made = make(kind, { level, ordered });
+    if (rows) fillTable(made.elements, rows);
+    let piece = place(id, made, after);
+    if (rows) piece = pieces(made.id).pop();
+    else nodes.forEach((node, index) => { if (index) piece = another(piece); piece.append(kind === "heading" ? plainly([node]) : node); });
+    renumber(made.id);
+    outer(made.id).forEach((element) => ready(element));
+    touch(made.id);
+    return piece;
+  }
+  /* The first words go on where the caret is, the others become parts of their own, and the words behind the caret follow the last ones.
+   * With the caret in front of a paragraph that paragraph stays as it is. */
+  function putParts(parts, piece) {
+    const id = idOf(piece), kind = kindOf(id), range = getSelection().getRangeAt(0);
+    if (!range.collapsed) touch(id);
+    range.deleteContents();
+    getSelection().collapse(range.startContainer, range.startOffset);
+    const before = Boolean(wordsOf(piece)) && atEdge(piece, false), rest = before ? document.createDocumentFragment() : restAfterCaret(piece);
+    let last = piece, caret = Infinity;
+    if (wordsOf(rest)) touch(id);
+    if (!wordsOf(piece)) piece.textContent = "";
+    if (!before && (parts[0].kind === "text" || (parts[0].kind === kind && !wordsOf(piece)))) {
+      const { nodes } = parts.shift();
+      piece.append(kind === "heading" ? plainly(nodes) : nodes[0]);
+      touch(id);
+    }
+    for (const part of parts) last = put(part, before ? id : idOf(last), !before);
+    if (wordsOf(rest)) {
+      const next = kindOf(idOf(last)) === "text" ? last : place(idOf(last), make("text"));
+      if (next === last) caret = last.textContent.length;
+      next.append(rest);
+      touch(idOf(next));
+    }
+    if (last !== piece && !wordsOf(piece)) remove(id); // It was empty, or everything in it was selected.
+    go(last, caret);
+  }
+  /* A whole article that is pasted into the title: only its first line goes there, the others come before what stands below. */
+  function putBelow([{ nodes }, ...parts], piece) {
+    const [first] = order();
+    insert(document.createTextNode(plainly(nodes)));
+    touch(idOf(piece));
+    go(parts.map((part) => put(part, first, false)).pop(), Infinity);
+  }
   /* Words copied from Word or Excel come with a picture of themselves, and a copied file comes with its name. */
   function pastedPictures(data, id) {
     const pictures = picturesIn(data), lines = (data?.getData("text/plain") || "").split(/[\r\n]+/).map((line) => line.trim()).filter(Boolean);
@@ -973,28 +1058,26 @@
     if (found) putDown(pictures, id);
     return found;
   }
-  function paste(event, piece) {
+  /* The keyboard of an Android phone has a clipboard of its own. What it holds comes as if somebody typed it, all lines at once. */
+  const asPasted = (words) => ({ getData: (type) => (type === "text/plain" ? words : "") });
+  function paste(event, piece, data = event.clipboardData) {
     event.preventDefault();
-    const data = event.clipboardData, text = (data?.getData("text/plain") || "").replace(/\r\n?/g, "\n"), id = idOf(piece), kind = kindOf(id);
+    const text = (data?.getData("text/plain") || "").replace(/\r\n?/g, "\n"), id = idOf(piece), kind = kindOf(id), { at } = piece.dataset;
     if (pastedPictures(data, id)) return;
     if (kind === "code") { document.execCommand("insertText", false, text); return; }
-    const address = text.trim();
-    if (!plainOnly(piece) && !getSelection().isCollapsed && /^https?:\/\/\S+$/.test(address)) { document.execCommand("createLink", false, address); touch(id); return; }
-    const lines = text.split(/\n+/).map((line) => line.trim()).filter(Boolean);
-    if (plainOnly(piece) || kind === "table" || kind === "heading") { insert(document.createTextNode(lines.join(" "))); touch(id); return; }
-    const html = data?.getData("text/html") || "";
-    if (lines.length < 2) {
-      const source = html ? new DOMParser().parseFromString(html, "text/html").body : document.createTextNode(text);
-      insert(html ? kept(source) : source);
-      touch(id);
-      return;
-    }
-    let current = piece;
-    lines.forEach((line, index) => {
-      if (index) { enter(current); current = pieceOf(document.activeElement); }
-      insert(document.createTextNode(line.replace(/^([-*\u2022]|\d+[.)])\s+/, "")));
-      touch(idOf(current));
+    const address = text.trim(), plain = plainOnly(piece);
+    if (!plain && !getSelection().isCollapsed && /^https?:\/\/\S+$/.test(address)) { document.execCommand("createLink", false, withoutThisPage(address)); touch(id); return; }
+    const parts = pasted(data?.getData("text/html") || "", text), lines = parts.flatMap(({ nodes }) => nodes), single = lines.length === 1;
+    if (!lines.length) return;
+    if (/^(?:title|description)$/.test(id) && parts.length > 1 && /^(?:heading|text)$/.test(parts[0].kind) && order().length) { putBelow(parts, piece); return; }
+    if (plain || (kind === "heading" && single) || (kind === "table" && !single)) insert(document.createTextNode(plainly(lines)));
+    else if (at === "text" && !(single && (parts[0].kind === "text" || wordsOf(piece)))) { putParts(parts, piece); return; }
+    else lines.forEach((words, index) => { // In a list, a quote or an answer every line is one of its lines.
+      if (index) { enter(piece); piece = pieceOf(document.activeElement); }
+      stepOut(piece);
+      insert(words);
     });
+    touch(id);
   }
 
   /* ---------------------------------------------------------------- the bar with the tools */
@@ -1124,6 +1207,7 @@
         let address = input.value.trim();
         if (/^[^\s@/:?#]+@[^\s@/:]+\.[^\s@/:]+$/.test(address)) address = `mailto:${address}`;
         else if (address && !/^([a-z][a-z0-9+.-]*:|\/|#)/i.test(address)) address = `https://${address}`;
+        address = withoutThisPage(address);
         close();
         if (single) { if (address) { queue.push({ do: "set", part: id, values: { link: address } }); save(); } return; }
         const piece = back(), anchor = linked && linkHere();
@@ -1171,11 +1255,10 @@
     }
     function rowTools(id) {
       const width = pieces(id).filter((piece) => piece.dataset.at.startsWith("head.")).length;
-      const rows = () => { const found = []; pieces(id).forEach((piece) => { const [name, r, c] = piece.dataset.at.split("."); if (name === "rows") (found[r] ||= [])[c] = piece.innerHTML; }); return found; };
       const current = Number((pieceOf(document.activeElement)?.dataset.at.match(/^rows\.(\d+)/) || [])[1] ?? -1);
       const put = (next) => { collect(); queue.push({ do: "set", part: id, values: { html: true, rows: next } }); document.activeElement?.blur?.(); save(); };
-      return [button("Add row", () => { const next = rows(); next.splice(current < 0 ? next.length : current + 1, 0, Array(width).fill("")); put(next); }),
-        button("Delete row", () => { const next = rows(); next.splice(current, 1); put(next); }, { disabled: current < 0 })];
+      return [button("Add row", () => { const next = rowsOf(id); next.splice(current < 0 ? next.length : current + 1, 0, Array(width).fill("")); put(next); }),
+        button("Delete row", () => { const next = rowsOf(id); next.splice(current, 1); put(next); }, { disabled: current < 0 })];
     }
     function draw() {
       // While a panel is open the words it is about still count as the ones being edited.
@@ -1298,8 +1381,9 @@
       if (stale.has(id) && !dirty.has(id)) {
         stale.delete(id);
         const { status, body } = await ask("latest", { parts: [id] });
-        if (status === 200 && body.parts) drawPart(id, body.parts[id] ?? null);
-        if (quiet()) states.set(here, stateNow());
+        if (status !== 200 || !body.parts) { stale.add(id); return; }
+        if (quiet() && body.number === number) { drawPart(id, body.parts[id] ?? null); states.set(here, stateNow()); }
+        else { behind = true; if (calm()) await renew(); } // An undo, for example, was faster. This answer would bring back what it took out.
       }
     }, 0);
   });
@@ -1309,6 +1393,7 @@
     const kind = kindOf(idOf(piece)), type = event.inputType;
     if (type === "insertParagraph" && kind !== "code") { event.preventDefault(); enter(piece); save(); }
     else if (type === "insertLineBreak" && kind !== "code") { if (plainOnly(piece) || kind === "heading" || kind === "table") { event.preventDefault(); enter(piece); save(); } }
+    else if (type === "insertText" && kind !== "code" && event.data?.includes("\n")) paste(event, piece, asPasted(event.data));
     else if (type === "deleteContentBackward" && atEdge(piece, false)) { if (backspace(piece)) event.preventDefault(); }
     else if (type === "historyUndo" || type === "historyRedo") { event.preventDefault(); step(type === "historyUndo" ? "undo" : "redo"); }
     else if (type.startsWith("format") || type === "insertOrderedList" || type === "insertUnorderedList" || type === "insertHorizontalRule") {

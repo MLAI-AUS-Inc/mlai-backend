@@ -25,6 +25,7 @@ MAX_COLUMNS = 12
 MAX_WORDS = 20_000
 MAX_CODE = 50_000
 MAX_LINE = 1_000
+LONGEST = {"title": 300, "description": 1_000, "seo_title": 300, "name": 200, "role": 200, "bio": 2_000}
 MAX_PICTURES = 60
 MAX_DOCUMENT = 1_500_000
 
@@ -50,6 +51,14 @@ def line(value: Any, *, longest: int = MAX_LINE) -> str:
     if not isinstance(value, str):
         return ""
     return " ".join(re.sub(r"[\x00-\x1f\x7f\u200b\u2060\ufeff]", " ", value).split())[:longest].strip()
+
+
+def whole_line(value: Any, *, longest: int = MAX_LINE) -> str:
+    """The same for what a founder types. Words that are cut here would still stand on the page, so too many are refused."""
+    kept = line(value, longest=MAX_DOCUMENT)
+    if len(kept) > longest:
+        raise NotAnArticle(f"That is too long for this line. It can have up to {longest:,} characters.")
+    return kept
 
 
 def words(value: Any) -> str:
@@ -167,8 +176,8 @@ def checked_file(key: str, item: Any) -> Dict[str, Any]:
 
 def checked_author(author: Any, *, pictures: Mapping) -> Dict[str, str]:
     author = author if isinstance(author, Mapping) else {}
-    return {"name": line(author.get("name"), longest=200), "role": line(author.get("role"), longest=200),
-            "bio": line(author.get("bio"), longest=2_000), "link": inline.safe_link(author.get("link")),
+    return {"name": line(author.get("name"), longest=LONGEST["name"]), "role": line(author.get("role"), longest=LONGEST["role"]),
+            "bio": line(author.get("bio"), longest=LONGEST["bio"]), "link": inline.safe_link(author.get("link")),
             "picture": author["picture"] if author.get("picture") in pictures else ""}
 
 
@@ -191,7 +200,7 @@ def checked(document: Any) -> Dict[str, Any]:
     """A clean copy of an article, or ``NotAnArticle`` with a reason."""
     if not isinstance(document, Mapping) or document.get("format") != FORMAT:
         raise NotAnArticle("This article could not be read.")
-    title = line(document.get("title"), longest=300)
+    title = line(document.get("title"), longest=LONGEST["title"])
     if not title:
         raise NotAnArticle("An article needs a title.")
     pictures, files = document.get("pictures") or {}, document.get("files") or {}
@@ -210,8 +219,8 @@ def checked(document: Any) -> Dict[str, Any]:
     main = document.get("main_picture") or ""
     if main and main not in pictures:
         raise NotAnArticle("The main picture is missing.")
-    return {"format": FORMAT, "title": title, "description": line(document.get("description"), longest=1_000),
-            "seo_title": line(document.get("seo_title"), longest=300), "slug": web_name(document.get("slug"), title=title),
+    return {"format": FORMAT, "title": title, "description": line(document.get("description"), longest=LONGEST["description"]),
+            "seo_title": line(document.get("seo_title"), longest=LONGEST["seo_title"]), "slug": web_name(document.get("slug"), title=title),
             "topics": topics_of(document.get("topics")), "author": checked_author(document.get("author"), pictures=pictures),
             "main_picture": main, "pictures": pictures, "files": files, "parts": kept, "notes": _notes(document.get("notes"))}
 

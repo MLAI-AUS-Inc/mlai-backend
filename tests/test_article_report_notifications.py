@@ -26,6 +26,7 @@ from content_factory.models import (
     OrganizationContentConfig,
 )
 from organizations.models import Organization
+from tests.test_article_report_scheduler import count_visits
 
 TICK_NOW = datetime(2026, 7, 21, 9, 30, tzinfo=dt_timezone.utc)
 
@@ -192,6 +193,7 @@ class SchedulerNotificationTests(TestCase):
             enabled=True,
             provision_status=AnalyticsProvisionStatus.PROVISIONED,
         )
+        count_visits(organization)
         return organization
 
     def test_scheduler_notifies_only_new_reports(self):

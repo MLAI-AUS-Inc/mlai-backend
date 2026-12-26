@@ -73,6 +73,15 @@ class PageTests(unittest.TestCase):
             self.assertIn(rule, rules)
         self.assertNotIn("allow-same-origin", rules)
 
+    def test_the_page_has_an_empty_part_of_every_kind_that_can_be_pasted(self):
+        html = page.page(article(), look=look.PLAIN, state=STATE, nonce="n0")
+        fresh = json.loads(html.split('id="mlai-start" nonce="n0">')[1].split("</script>")[0])["fresh"]
+        begins = {"text": "<p", "heading": "<h2", "heading-3": "<h3", "heading-4": "<h4", "list": "<ul", "numbered": "<ol", "quote": "<blockquote", "table": "<table"}
+        self.assertEqual({name: fresh[name][:len(tag)] for name, tag in begins.items()}, begins)
+        for name in begins:
+            self.assertIn('data-part="p-new" data-kind="' + {"heading-3": "heading", "heading-4": "heading", "numbered": "list"}.get(name, name), fresh[name])
+        self.assertEqual(re.findall(r'data-at="([^"]*)"', fresh["table"]), ["head.0", "head.1", "rows.0.0", "rows.0.1", "rows.1.0", "rows.1.1"])
+
     def test_an_answer_holds_only_what_changed(self):
         document = article()
         answer = page.answer(document, state=STATE, look=look.PLAIN, touched={"intro", "gone", "picture:shade", "about:title"})
