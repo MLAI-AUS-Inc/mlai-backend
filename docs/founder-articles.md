@@ -193,9 +193,11 @@ it is one of the `notes`. Only the founder sees that place: it is left out of wh
 **A picture the founder has** (`own_picture.py`) comes with the verb `picture`: `{press, number, part, own: {name, data}}`, and
 `add` when it gets a new place after `part`. `data` is a data address. "Use your own" stands beside "Make the picture", and a
 picture can be pasted or dropped. It costs no points. The page makes it smaller before it is sent, and smaller again when the
-connection is slow. The server reads it once more and writes it anew, without where and when a photo was taken: at most 1,600
-pixels wide and 400 KB. All pictures of an article together weigh 4.5 MB at most, because they travel to the founder's
-repository in one change of their website, and that holds 6 MB. What doesn't fit is refused with 409 and a sentence.
+connection is slow, so the browser has to be able to open it. Photos from an iPhone (HEIC) open only in Safari and in the apps
+for Mac and iPhone. Elsewhere the page says how to make a JPG of one. The server reads a picture once more and writes it anew,
+without where and when a photo was taken: at most 1,600 pixels wide and 400 KB. All pictures of an article together weigh 4.5 MB
+at most, because they travel to the founder's repository in one change of their website, and that holds 6 MB. What doesn't fit
+is refused with 409 and a sentence.
 
 **A new picture** is fetched before the page shows it, and what the founder reads or types stays where it is on the screen. The
 page holds that place itself (`stayPut`), because Safari, and with it the Mac and iPhone apps, does nothing of that kind.

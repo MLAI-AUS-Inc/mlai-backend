@@ -621,6 +621,9 @@
   /* ---------------------------------------------------------------- a founder's own picture */
   const SIZES = [[1600, 0.86], [1300, 0.8], [1000, 0.7]]; // Width and quality. Each new try sends less, for a slow connection.
   const NO_PICTURE = "That file can't be used as a picture. Try a JPG or a PNG.";
+  /* An iPhone takes its photos as HEIC, and of all browsers only Safari opens those. */
+  const noPicture = ({ type, name }) => (!/^image\/hei[cf]|\.hei[cf]$/i.test(`${type} ${name}`) ? NO_PICTURE
+    : `This browser can't open HEIC photos. ${MAC ? "Right-click the file, choose Quick Actions, then Convert Image." : "Save it as a JPG first."}`);
   const picturesIn = (data) => [...(data?.files || [])].filter((file) => file.type.startsWith("image/"));
   const loaded = (target, begin) => new Promise((resolve, reject) => { target.onload = () => resolve(target); target.onerror = reject; begin(target); });
   async function readPicture(file) {
@@ -663,7 +666,7 @@
     for (let turn = 0; ; turn += 1) {
       let data = draw(SIZES[turn]);
       while (data.length > 7e6 && SIZES[turn + 1]) data = draw(SIZES[++turn]);
-      if (!data) { bar.say(NO_PICTURE); return ""; }
+      if (!data) { bar.say(picture ? NO_PICTURE : noPicture(file)); return ""; }
       const { status, body } = await ask("picture", { press: name, number, part: id, words: "", add, own: { name: file.name, data } });
       if ((passes(status) || status === 413) && SIZES[turn + 1]) { await wait(1000 * (turn + 1)); continue; }
       if (status >= 200 && status < 300) return bringIn(body, id, add, since);
@@ -1393,7 +1396,7 @@
     if (!event.dataTransfer?.files.length) return;
     const pictures = picturesIn(event.dataTransfer), above = (id) => outer(id)[0].getBoundingClientRect().top < event.clientY;
     if (pictures.length) putDown(pictures, bar.holds(event) ? chosen : idOf(event.target) || order().filter(above).pop() || "");
-    else bar.say(NO_PICTURE);
+    else bar.say(noPicture(event.dataTransfer.files[0]));
   });
   document.addEventListener("focusin", (event) => {
     const piece = pieceOf(event.target);
