@@ -101,6 +101,7 @@
     }
     const noted = new Set(notes.map((note) => note.part));
     for (const element of all("[data-part]")) element.toggleAttribute("data-note", noted.has(element.dataset.part));
+    if (group.length) outline();
   }
 
   /* A new part that nobody wrote in goes when they are somewhere else. The last one stays: it is the only place to write. */
@@ -946,13 +947,16 @@
     }
     return true;
   }
-  function remove(id) {
-    dirty.delete(id);
-    const saved = !fresh.has(id);
-    fresh.delete(id);
-    if (id === "main-picture") { outer(id).forEach((element) => { element.hidden = true; }); around = { ...around, "main-picture.url": "" }; } else takeAway(id);
+  function remove(...ids) {
+    const saved = ids.filter((id) => !fresh.has(id));
+    for (const id of ids) {
+      dirty.delete(id);
+      fresh.delete(id);
+      if (id === "main-picture") { outer(id).forEach((element) => { element.hidden = true; }); around = { ...around, "main-picture.url": "" }; } else takeAway(id);
+    }
     leaveRoom();
-    if (saved) { queue.push({ do: "remove", part: id }); save(); }
+    queue.push(...saved.map((part) => ({ do: "remove", part })));
+    if (saved.length) save();
   }
   function become(id, kind, more) {
     const piece = pieces(id)[0], place = piece ? caretAt(piece) : 0;
@@ -1112,12 +1116,83 @@
 
   /* ---------------------------------------------------------------- the bar with the tools */
   let chosen = "";
-  function outline() { if (chosen && !pieceOf(document.activeElement)) outer(chosen).forEach((element) => { element.dataset.chosen = ""; }); }
-  function choose(id) {
+  let group = []; // Several parts that were chosen together, in the order of the page. `chosen` is the one where that began.
+  const chosenOnes = () => (group.length ? group : [chosen]).flatMap(outer);
+  function outline() { if (group.length || (chosen && !pieceOf(document.activeElement))) chosenOnes().forEach((element) => { element.dataset.chosen = ""; }); }
+  function choose(id, parts = []) {
     all("[data-chosen]").forEach((element) => delete element.dataset.chosen);
     chosen = id;
+    group = parts;
     outline();
     bar.close();
+    bar.draw();
+  }
+
+  /* ---------------------------------------------------------------- several parts at once */
+  /* A browser selects words within one place only, and every paragraph is a place of its own. Whoever draws the mouse on into another
+   * part, or presses Shift there, chooses whole parts instead: to delete, replace, copy or move them together. */
+  const worded = (id) => !fresh.has(id) || !isEmpty(id); // An empty new part goes by itself.
+  function chooseTo(from, to) {
+    const known = order(), [start, end] = [known.indexOf(from), known.indexOf(to)], [first, last] = start < end ? [start, end] : [end, start];
+    const parts = first < 0 ? [] : known.slice(first, last + 1).filter(worded);
+    if (group.length && group.join() === parts.join()) return;
+    choose((start < end ? parts[0] : parts[parts.length - 1]) || "", parts.length > 1 ? parts : []);
+  }
+  /* They look selected like words do, and a browser copies nothing when nothing is selected. */
+  function select() {
+    const elements = group.flatMap(outer), range = document.createRange();
+    pieceOf(document.activeElement)?.blur();
+    getSelection().removeAllRanges();
+    if (!elements.length) return;
+    range.setStartBefore(elements[0]);
+    range.setEndAfter(elements[elements.length - 1]);
+    getSelection().addRange(range);
+  }
+  /* They go, and what is written next stands in their place, in a new part. Without words that one goes by itself. */
+  function takeOut() {
+    const parts = group, known = order(), above = known.slice(0, known.indexOf(parts[0])).reverse(), made = make("text");
+    choose("");
+    putAfter(above, made);
+    remove(...parts);
+    const [piece] = pieces(made.id);
+    go(piece);
+    return piece;
+  }
+  /* The part beside them goes to their other side. */
+  function moveAll(by) {
+    collect();
+    const known = order().filter((id) => !fresh.has(id)), first = known.indexOf(group[0]), other = known[by < 0 ? first - 1 : first + group.length];
+    if (!other) return;
+    move(other, -by * group.length);
+    select();
+    outer(group[0])[0].scrollIntoView({ block: "nearest" });
+  }
+  let mouse = null; // While it is held down: the part it was pressed in, and how far down the page it is.
+  let passOver = false; // The click that comes when it is let go.
+  const inOrder = () => all("[data-part][data-kind]");
+  /* The part that the mouse has reached. The room between two parts belongs to neither, and so does the edge of the next one: whoever selects
+   * the end of a paragraph often goes a little too far. */
+  function reached({ from, y }) {
+    const elements = inOrder(), own = elements.filter((element) => element.dataset.part === from), box = (element) => element.getBoundingClientRect();
+    const below = elements.slice(elements.indexOf(own[own.length - 1]) + 1).filter((element) => box(element).top + 10 <= y).pop();
+    const above = elements.slice(0, Math.max(0, elements.indexOf(own[0]))).find((element) => box(element).bottom - 10 >= y);
+    return (below || above)?.dataset.part || from;
+  }
+  /* The browser goes on selecting words in the part where it began, so nothing has to be brought back when the mouse returns there. */
+  function drawOn() {
+    const to = reached(mouse), piece = pieceOf(document.activeElement);
+    if (to !== mouse.from) chooseTo(mouse.from, to);
+    else if (group.length) {
+      if (piece && idOf(piece) !== to) piece.blur();
+      choose(to);
+    }
+  }
+  function letGoOfMouse() {
+    const several = mouse && group.length > 0;
+    mouse = null;
+    if (!several) return;
+    passOver = true;
+    select();
     bar.draw();
   }
   const bar = (() => {
@@ -1133,7 +1208,7 @@
       button{appearance:none;border:0;background:transparent;color:inherit;min-width:36px;height:36px;padding:0 9px;border-radius:6px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none}
       button:hover{background:#3a3a38}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid #fefc22;outline-offset:1px}
       button[aria-pressed=true],button[aria-expanded=true]{background:#f5f0e6;color:#1a1a1a}button:disabled{cursor:default}button:disabled:not([data-busy]){opacity:.35}
-      i{width:1px;height:22px;background:#55554f;flex:none;margin:0 3px}.b{font-weight:800}.it{font-style:italic;font-family:Georgia,serif}
+      i{width:1px;height:22px;background:#55554f;flex:none;margin:0 3px}b{padding:0 9px;white-space:nowrap}.b{font-weight:800}.it{font-style:italic;font-family:Georgia,serif}
       .panel{position:absolute;background:#1a1a1a;color:#f5f0e6;padding:8px;border-radius:9px;box-shadow:0 6px 22px rgba(0,0,0,.28);display:flex;flex-direction:column;gap:6px;width:min(340px,calc(100vw - 16px))}
       .panel.menu{width:auto;min-width:180px;gap:0;padding:4px}.panel.menu button{justify-content:flex-start;height:38px}
       label{display:flex;flex-direction:column;gap:5px;font-weight:600}small{font-weight:400;font-size:13px;line-height:1.4;color:#cfc9bd}
@@ -1146,7 +1221,7 @@
       @media (max-width:699px){.bar{position:fixed;left:0;right:0;max-width:none;border-radius:0;overflow-x:auto;padding:6px max(6px,env(safe-area-inset-left)) calc(6px + env(safe-area-inset-bottom));scrollbar-width:none}
         button{min-width:44px;height:44px}.panel{position:fixed;left:8px;right:8px;width:auto}}`;
     const strip = document.createElement("div"), panel = document.createElement("div"), note = document.createElement("div");
-    strip.className = "bar"; strip.setAttribute("role", "toolbar"); strip.setAttribute("aria-label", "Change this part");
+    strip.className = "bar"; strip.setAttribute("role", "toolbar");
     panel.className = "panel"; note.className = "say"; note.setAttribute("role", "status");
     const picker = document.createElement("input");
     picker.type = "file"; picker.accept = "image/*";
@@ -1295,8 +1370,9 @@
       const id = chosen, kind = kindOf(id), piece = document.activeElement === host ? kept && pieces(kept.id).find((other) => other.dataset.at === kept.at) : pieceOf(document.activeElement);
       const marked = notes.find((note) => note.part === id), whole = inBody(id) || id === "main-picture";
       const head = id === "title" || id === "description", bare = head && !(details.pictures || {})["main-picture"];
-      if (!id || !outer(id).length || !(whole || marked || head)) { strip.hidden = true; close(); return; }
       const known = order(), index = known.indexOf(id), busy = Boolean(working[id]);
+      if (group.length) { drawSeveral(known.filter(worded)); return; }
+      if (!id || !outer(id).length || !(whole || marked || head)) { strip.hidden = true; close(); return; }
       const rich = piece && !plainOnly(piece);
       const has = (name) => { try { return document.queryCommandState(name); } catch { return false; } };
       // What helps most comes first: a phone shows only the first few tools without scrolling.
@@ -1316,8 +1392,22 @@
         button("\u2191", () => move(id, -1), { title: "Move up", disabled: index <= 0 || fresh.has(id) }),
         button("\u2193", () => move(id, 1), { title: "Move down", disabled: index < 0 || index >= known.length - 1 || fresh.has(id) }), line());
       if (whole) parts.push(button("Delete", () => { const next = beside(pieces(id).pop() || document.body, 1); remove(id); choose(""); if (next && piece) go(next); }));
+      lay(parts);
+    }
+    function drawSeveral(known) {
+      const first = known.indexOf(group[0]), last = known.indexOf(group[group.length - 1]);
+      if (last - first !== group.length - 1) { choose(""); return; } // An undo or someone else took them apart.
+      if (mouse) { strip.hidden = true; return; } // Not under the mouse while it still chooses.
+      aside(false);
+      const count = document.createElement("b");
+      count.textContent = `${group.length} parts`;
+      lay([count, line(), button("\u2191", () => moveAll(-1), { title: "Move up", disabled: first === 0 }),
+        button("\u2193", () => moveAll(1), { title: "Move down", disabled: last === known.length - 1 }), line(), button("Delete", takeOut)]);
+    }
+    function lay(parts) {
       const held = strip.contains(root.activeElement) ? root.activeElement.title : "";
       strip.replaceChildren(...parts);
+      strip.setAttribute("aria-label", group.length ? "Change these parts" : "Change this part");
       strip.hidden = false;
       if (held) parts.find((tool) => tool.title === held)?.focus();
       settle();
@@ -1334,7 +1424,7 @@
         panel.style.cssText = `top:auto;bottom:${low + strip.offsetHeight + 8}px`;
         return;
       }
-      const boxes = outer(chosen).map((element) => element.getBoundingClientRect());
+      const boxes = chosenOnes().map((element) => element.getBoundingClientRect());
       if (!boxes.length) return;
       const top = Math.min(...boxes.map((box) => box.top)), bottom = Math.max(...boxes.map((box) => box.bottom)), left = Math.min(...boxes.map((box) => box.left));
       const tall = strip.offsetHeight, room = 10;
@@ -1375,6 +1465,33 @@
   })();
 
   /* ---------------------------------------------------------------- what the founder does */
+  const otherButton = (event) => event.button > 0 || (MAC && event.ctrlKey); // It opens the browser's menu.
+  document.addEventListener("pointerdown", (event) => {
+    mouse = null;
+    passOver = false;
+    if (event.pointerType !== "mouse" || otherButton(event) || event.shiftKey || bar.holds(event) || event.clientX >= document.documentElement.clientWidth) return;
+    if (group.length) { getSelection().removeAllRanges(); choose(""); } // Selected words would be taken along by the browser.
+    // Whoever begins beside the words, in the margin, means the part at that height.
+    const from = idOf(event.target) || idOf(inOrder().find((element) => event.target.contains(element) && element.getBoundingClientRect().bottom >= event.clientY));
+    if (inBody(from)) mouse = { from };
+  }, true);
+  document.addEventListener("pointermove", (event) => {
+    if (!mouse) return;
+    if (!(event.buttons & 1)) { letGoOfMouse(); return; } // That happened outside the window.
+    mouse.y = event.clientY;
+    drawOn();
+  });
+  for (const name of ["pointerup", "pointercancel"]) document.addEventListener(name, letGoOfMouse, true);
+  addEventListener("scroll", () => { if (mouse?.y) drawOn(); }, { passive: true });
+  document.addEventListener("mousedown", (event) => {
+    const id = idOf(event.target);
+    if (otherButton(event)) { if (group.includes(id)) event.preventDefault(); return; } // They stay chosen while the browser's menu is open.
+    if (!event.shiftKey || bar.holds(event) || !inBody(chosen) || !inBody(id) || (id === chosen && !group.length)) return;
+    event.preventDefault();
+    passOver = true;
+    chooseTo(chosen, id);
+    select();
+  }, true);
   /* On a phone the tools come up at the lower edge, right under a finger that pressed there. A browser then says that both were pressed, by
    * naming what holds them. The same goes for words that are selected with a mouse that is let go beside them. The part where it began is meant. */
   let began = null;
@@ -1382,6 +1499,7 @@
   document.addEventListener("click", (event) => {
     if (bar.holds(event)) return;
     if (event.target.closest?.("a,button,summary,label,input,select,form")) event.preventDefault();
+    if (passOver) { passOver = false; return; }
     const here = partOf(event.target), part = here || began;
     began = null;
     if (!part) { choose(""); return; }
@@ -1402,7 +1520,8 @@
     const piece = pieceOf(event.target);
     if (!piece) return;
     if (!dirty.has(idOf(piece))) piece.dataset.was = piece.innerHTML;
-    if (chosen !== idOf(piece)) choose(idOf(piece));
+    if (mouse && group.length) return; // Pressed beside the words, Chrome takes the focus along with the mouse.
+    if (chosen !== idOf(piece) || group.length) choose(idOf(piece));
   });
   document.addEventListener("focusout", (event) => {
     const piece = pieceOf(event.target);
@@ -1457,9 +1576,19 @@
   document.addEventListener("pointerdown", () => bar.aside(false), { passive: true });
   document.addEventListener("compositionstart", () => { composing = true; });
   document.addEventListener("compositionend", () => { composing = false; });
+  for (const name of ["beforecopy", "beforecut"]) document.addEventListener(name, (event) => { if (group.length) event.preventDefault(); }); // Then Safari's menu offers it.
+  for (const name of ["copy", "cut"]) document.addEventListener(name, (event) => {
+    if (!group.length) return;
+    event.preventDefault();
+    event.clipboardData.setData("text/html", group.map((id) => drawnAs(outer(id))).join("\n"));
+    const lines = (piece) => { const copy = piece.cloneNode(true); all("br", copy).forEach((element) => element.replaceWith("\n")); return wordsOf(copy); };
+    event.clipboardData.setData("text/plain", group.map((id) => pieces(id).map(lines).filter(Boolean).join("\n")).filter(Boolean).join("\n\n"));
+    if (name === "cut") takeOut();
+  });
   document.addEventListener("paste", (event) => {
     const piece = pieceOf(event.target);
     if (piece) paste(event, piece);
+    else if (group.length && event.clipboardData?.getData("text/plain").trim()) paste(event, takeOut());
     else if (chosen && (!bar.holds(event) || bar.asksForPicture())) pastedPictures(event.clipboardData, chosen);
   });
   document.addEventListener("keydown", (event) => {
@@ -1471,6 +1600,8 @@
     if (command && event.key.toLowerCase() === "s") { event.preventDefault(); save(); return; }
     if (event.altKey && event.key === "F10") { event.preventDefault(); bar.focus(); return; }
     if (command && event.key.toLowerCase() === "k" && piece && !plainOnly(piece)) { event.preventDefault(); bar.linkPanel(idOf(piece)); return; }
+    if (severalKeys(event, piece, command)) { event.preventDefault(); return; }
+    if (group.length) return;
     const way = { b: "bold", i: "italic" }[event.key.toLowerCase()];
     if (command && way && piece) { // Firefox would open its bookmarks.
       event.preventDefault();
@@ -1497,6 +1628,46 @@
       if (next) { event.preventDefault(); goNear(next, caret.left, down); }
     }
   });
+  /* What the keys do with several parts, and how they choose them. Returns whether this one did something. */
+  function severalKeys({ key, shiftKey, altKey, ctrlKey, metaKey }, piece, command) {
+    const known = order(), by = { ArrowUp: -1, ArrowDown: 1 }[key];
+    if (altKey) return false;
+    if (command && !shiftKey && key.toLowerCase() === "a" && inBody(chosen) && known.filter(worded).length > 1) {
+      const { from, to } = (piece && selected()) || { from: 0, to: 0 }; // The first press selects the words of this place, the next one the whole body.
+      if (piece && (piece.textContent.slice(0, from) + piece.textContent.slice(to)).trim()) return false;
+      chooseTo(known[0], known[known.length - 1]);
+      select();
+      return true;
+    }
+    if (shiftKey && by && !command && inBody(chosen)) {
+      const own = pieces(chosen), selection = getSelection(), end = group.length && chosen === group[0] ? group[group.length - 1] : group[0] || chosen;
+      const next = known[known.indexOf(end) + by];
+      if (piece && (piece !== own[by < 0 ? 0 : own.length - 1] || wordsLeft(piece, selection, by))) return false;
+      if (next) { chooseTo(chosen, next); select(); }
+      return true;
+    }
+    if (!group.length) return false;
+    if (key === "Backspace" || key === "Delete") takeOut();
+    else if (key === "Escape") leave("");
+    else if (key === "ArrowUp" || key === "ArrowLeft") leave(group[0]);
+    else if (key === "ArrowDown" || key === "ArrowRight" || key === "Enter") leave(group[group.length - 1], true);
+    else if (command && key.toLowerCase() === "x") { if (document.execCommand("copy")) takeOut(); }
+    else if (key.length === 1 && key !== " " && !ctrlKey && !metaKey) { takeOut(); document.execCommand("insertText", false, key); }
+    else return false;
+    return true;
+  }
+  /* From several parts to one of them, with the caret at the beginning or the end of its words. */
+  function leave(id, end = false) {
+    const own = pieces(id);
+    getSelection().removeAllRanges();
+    choose(own.length ? "" : id);
+    if (end) go(own.pop(), Infinity); else go(own[0]);
+  }
+  /* Whether there is something to select in this place yet, on the way up or down. */
+  function wordsLeft(piece, { focusNode, focusOffset }, by) {
+    const place = piece.contains(focusNode) ? lengthTo(piece, focusNode, focusOffset) : 0;
+    return Boolean((by < 0 ? piece.textContent.slice(0, place) : piece.textContent.slice(place)).trim());
+  }
   function caretBox(piece) {
     const selection = getSelection();
     const box = selection.rangeCount ? selection.getRangeAt(0).getClientRects()[0] : null;

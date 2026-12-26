@@ -177,6 +177,12 @@ what it holds as if it was typed. That is read in the same way (`asPasted`). On 
 speaks, and they stay as the browser puts them in, as lines of one paragraph: an iPhone corrects what it wrote only where it
 finds the same text again before the caret. Safari asks for a new paragraph between them, and that is no press on Enter (`several`).
 
+**Several parts at once.** A browser selects words within one place only, and every paragraph is a place of its own. So whoever
+draws the mouse on into another part chooses whole parts, and so does Shift with a press, or with the up and down keys at the
+edge of a part. Ctrl or Cmd with A selects the words of one place, and pressed again the whole body. Delete takes the chosen
+parts out, what is typed or pasted comes in their place, what is copied or cut can be pasted again, and the tools above them
+move them together. Taking them out is one step back, and what comes in their place is the next one. On a phone nothing changes.
+
 **An article with nothing in it** keeps one empty paragraph to write in (`leaveRoom`). It is saved once it has words.
 
 **A browser that translates pages** leaves the words alone that can be edited (`translate="no"`). What it changes would be
