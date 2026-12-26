@@ -99,15 +99,20 @@ def topic_at_fault(run) -> bool:
 
 
 def ordered(run) -> Dict[str, Any]:
-    """What a founder chose for an article beside its words, so that the apps can fill it in when it is written again."""
+    """What a founder chose for an article beside its words, so that the apps can fill it in when it is written again.
+
+    It is said once the run is over. Until then its topic isn't among the topics to choose from, so an app whose list is
+    from before that finds no order in it, and reads the list anew."""
     from .runs import marked
 
     request = _mapping(run.run_request)
     brief = _mapping(request.get("editorial_brief"))
+    if not (marked(run) and brief.get("audience_id") and over(run)):
+        return {}
     return {"topicCandidateId": request.get("topic_candidate_id") or None, "authorId": request.get("author_id") or None,
             "audienceId": brief["audience_id"], "country": brief.get("country"), "offerId": brief.get("offer_id"),
             "readerTask": brief.get("reader_task"), "contribution": brief.get("distinct_contribution"),
-            "criteria": brief.get("acceptance_criteria")} if marked(run) and brief.get("audience_id") else {}
+            "criteria": brief.get("acceptance_criteria")}
 
 
 def _to_close(run) -> bool:

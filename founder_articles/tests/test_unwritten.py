@@ -157,10 +157,20 @@ class UnwrittenTests(_OnNewPath):
         brief = {"audience_id": "gardeners", "audience_version": 1, "country": "NZ", "conversion_intent": "offer", "offer_id": "walk", "offer_version": 2,
                  "no_offer_reason": None, "reader_task": "Pick a tree", "distinct_contribution": "What our arborists see", "acceptance_criteria": ["Names three trees"]}
         chosen = {"topic_candidate_id": "topic:run:r1:street-trees", "author_id": "mei", "editorial_brief": brief}
-        self.run_(status="failed", document=False, request=chosen)
-        self.run_(status="failed", document=False, keyword="hedges", marked=False, request=chosen)
-        listed = {card["targetKeyword"]: card.get("order") for card in views._recent_article_drafts(self.organization)}
-        self.assertEqual(listed, {"hedges": None, "street trees": {
+        over = {"article_terminal_refund": {"settlement_reason": unwritten.REASON}}
+        run = self.run_(status="running", document=False, request=chosen)
+        self.run_(status="failed", document=False, keyword="hedges", marked=False, request=chosen, **over)
+        nothing = {"hedges": None, "street trees": None}
+
+        def listed():
+            return {card["targetKeyword"]: card.get("order") for card in views._recent_article_drafts(self.organization)}
+
+        # Its topic can't be chosen while it is being written, or may be tried again by itself.
+        self.assertEqual(listed(), nothing)
+        ContentFactoryRun.objects.filter(pk=run.pk).update(status="failed")
+        self.assertEqual(listed(), nothing)
+        ContentFactoryRun.objects.filter(pk=run.pk).update(result={**run.result, **over})
+        self.assertEqual(listed(), {**nothing, "street trees": {
             "topicCandidateId": "topic:run:r1:street-trees", "authorId": "mei", "audienceId": "gardeners", "country": "NZ", "offerId": "walk",
             "readerTask": "Pick a tree", "contribution": "What our arborists see", "criteria": ["Names three trees"]}})
 
