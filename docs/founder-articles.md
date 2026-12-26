@@ -160,6 +160,21 @@ and some founders can't start one. `notice` tells them about that press.
 
 A frame checks `event.source` and `key`. The phone app receives the same messages through the handler `mlaiArticle`.
 
+**What a founder pastes** (`pasting.js`) keeps what it was: headings, lists, quotes and tables become parts of the article, with
+bold, italic, code, links and line breaks, and nothing else of its look. That holds for what Google Docs, Word, Notion, Excel,
+an e-mail or a website puts on the clipboard, and for plain text with the signs of Markdown, which ChatGPT copies. The first
+words go on where the caret stands, and the words behind it follow the last ones. In a list, a quote or an answer every line
+becomes one of its lines, and a heading or a cell of a table takes the words alone. So does the title, with only the first line of
+a whole article: the others become the beginning of what stands below it. No word is left out: a sign or a number that makes no
+list stays in the text, and so does a table with more than 12 columns, row by row. Only pictures in it are. What is too long for
+one line, such as a title of more than 300 characters, is refused with a sentence, never cut (`whole_line`).
+A PDF gives every line as it stands on its page, and `goesOn` finds the ones that belong together. A link within the founder's
+website has this server's address in front when it is copied here, and loses it again (`withoutThisPage`). The keyboard of an
+Android phone has a clipboard of its own and sends what it holds as if it was typed, without a `paste` (`asPasted`).
+
+**A browser that translates pages** leaves the words alone that can be edited (`translate="no"`). What it changes would be
+saved as the founder's own.
+
 **An e-mail address** stays as the founder wrote it. Cloudflare stands before this server and replaces every address in a page
 by a piece of its own, unless the answer says `no-transform`. That also stops it from packing the answer, so these pages are
 packed here. In what an app sends back, a piece that was replaced before becomes the address again (`inline.with_addresses`).
