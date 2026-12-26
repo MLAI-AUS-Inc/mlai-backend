@@ -135,7 +135,11 @@ def _kept(what: Going) -> str:
 
 
 def _so_many(what: Going) -> str:
-    return "1 page will stop working" if what.pages == 1 else f"{what.pages} pages will stop working"
+    """The address of an article from before this app was worked out from its code, and nobody ever opened it. Their website may
+    have stopped showing it since, so with one of those among them this is only the most that it can be."""
+    if what.pages == 1:
+        return "1 page will stop working"
+    return f"{'Up to ' if any(row.imported for row in what.articles) else ''}{what.pages} pages will stop working"
 
 
 def named(what: Going) -> str:

@@ -190,11 +190,11 @@ class WaysOut(_Older):
         self.looked(*self.found(self.pitch, self.hire, self.draft, gone=[self.draft]))
         ways = self.ways()
         self.assertEqual({does: way["pages"] for does, way in ways.items()}, {"remove_all": 2, "disconnect_keep": 0, "disconnect_take_out": 3}, "one that they deleted themselves is no page")
-        self.assertEqual(ways["remove_all"]["words"], "2 pages will stop working: the 2 articles from MLAI. Your website stays connected. The articles stay in the history of your code on GitHub. "
+        self.assertEqual(ways["remove_all"]["words"], "Up to 2 pages will stop working: the 2 articles from MLAI. Your website stays connected. The articles stay in the history of your code on GitHub. "
                                                       "Your articles page stays too.")
         self.assertEqual(ways["disconnect_keep"]["words"], "No page stops working: 2 articles and your articles page stay on your website, in your own code. MLAI can't change them any more. "
                                                            "Pictures in older articles still come from MLAI, and keep working.")
-        self.assertTrue(ways["disconnect_take_out"]["words"].startswith("3 pages will stop working: 2 articles and your articles page. All that MLAI added to your code goes"))
+        self.assertTrue(ways["disconnect_take_out"]["words"].startswith("Up to 3 pages will stop working: 2 articles and your articles page. All that MLAI added to your code goes"))
         self.assertEqual(ways["disconnect_take_out"]["list"], [{"title": "How to pitch", "link": "https://example.test/articles/how-to-pitch"},
                                                                {"title": "How to hire", "link": "https://example.test/articles/how-to-hire"}, {"title": "Your articles page", "link": "https://example.test/articles"}])
 

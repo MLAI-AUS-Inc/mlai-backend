@@ -215,7 +215,8 @@ press is and how the one before ended. `?article=<id>` adds the way out for that
 - `does` is `remove_article`, `remove_all` (and stay connected), `disconnect_keep`, `disconnect_take_out`, or `stay` (leave
   it as it is after all, while it isn't out of their code yet). Whoever may publish may take one article off. The rest is
   the owner's.
-- `pages` is the number the founder read. When it isn't true any more, nothing is done.
+- `pages` is the number the founder read. When it isn't true any more, nothing is done. The sentence says "Up to" when an article
+  from before this app is among them: its address was worked out from the code, and nobody has opened it.
 - A press begins one job, `remove` or `disconnect`. Pressing twice does it once. What it replaces is ended first: a publish
   of the same article, a removal nobody began with, and with a disconnect all other work.
 - The articles page came with the first article and goes with the last one, unless the founder put something of their own on

@@ -97,6 +97,8 @@ class Choices(_OnTheirWebsite, TestCase):
         self.assertIn("Your website stays connected, and you still have your articles here.", self.way("remove_all")["words"])
         WebsiteChange.objects.filter(pk=self.rows[str(self.one.pk)]).update(imported=True)
         self.assertIn("Your newer articles stay here, and the older ones stay in the history of your code on GitHub.", self.way("remove_all")["words"])
+        for does in ("remove_all", "disconnect_take_out"):
+            self.assertTrue(self.way(does)["words"].startswith("Up to 3 pages will stop working: 2 articles and your articles page."), "nobody opened its page to see whether it is still there")
         WebsiteChange.objects.filter(pk__in=self.rows.values()).update(imported=True)
         self.assertIn("Your website stays connected. The articles stay in the history of your code on GitHub.", self.way("remove_all")["words"])
 
