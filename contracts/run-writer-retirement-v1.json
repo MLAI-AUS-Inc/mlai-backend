@@ -480,13 +480,14 @@
         "token_run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "ce1c72494aa59e4815281d7c49dd020f6bb399b50395a1932f0fe4cb9f2cb7f1",
+      "function_sha256": "837290ebb580ed5c5ceb6cf99466af4dc590e614366207cf3c2a72ee6deba9aa",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_legacy_binding_fence.py",
-        "content_factory/tests_editorial_snapshot_unit.py"
+        "content_factory/tests_editorial_snapshot_unit.py",
+        "founder_articles/tests/test_stopped.py"
       ],
-      "reason": "Legacy binder now refuses either admitted source or occupied admitted target before merge/rename/delete, including flags-off. Legitimate unmarked legacy bind remains.",
+      "reason": "Legacy binder now refuses either admitted source or occupied admitted target before merge/rename/delete, including flags-off. Legitimate unmarked legacy bind remains. A run that was stopped before its order was found only gets its name, and stays stopped with its result.",
       "guard": "owner_receipt(token_run) and owner_receipt(existing_real), plus defensive _merge_provisional_into_real refusal;09af1a9a.",
       "pending_owner": null
     },
@@ -525,13 +526,14 @@
         "token_run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "ce1c72494aa59e4815281d7c49dd020f6bb399b50395a1932f0fe4cb9f2cb7f1",
+      "function_sha256": "837290ebb580ed5c5ceb6cf99466af4dc590e614366207cf3c2a72ee6deba9aa",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_legacy_binding_fence.py",
-        "content_factory/tests_editorial_snapshot_unit.py"
+        "content_factory/tests_editorial_snapshot_unit.py",
+        "founder_articles/tests/test_stopped.py"
       ],
-      "reason": "Legacy binder now refuses either admitted source or occupied admitted target before merge/rename/delete, including flags-off. Legitimate unmarked legacy bind remains.",
+      "reason": "Legacy binder now refuses either admitted source or occupied admitted target before merge/rename/delete, including flags-off. Legitimate unmarked legacy bind remains. A run that was stopped before its order was found only gets its name, and stays stopped with its result.",
       "guard": "owner_receipt(token_run) and owner_receipt(existing_real), plus defensive _merge_provisional_into_real refusal;09af1a9a.",
       "pending_owner": null
     },
@@ -2470,13 +2472,14 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "6f3b3f8adf77bcc68e0c5683465b4c3dba59f3bcbf4790cf8f70566b255f079a",
+      "function_sha256": "92d39693c7b7d5a583d18834169ab91d69e7ede60e6bbc6e4cf99844e300e441",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_ownership.py",
-        "tests/test_run_billing_link_persistence.py"
+        "tests/test_run_billing_link_persistence.py",
+        "founder_articles/tests/test_stopped.py"
       ],
-      "reason": "Wire-marked admitted dispatch returns existing verified reservation/pending response before update_or_create or post-response snapshot status. The payment of the request it was started with is handed to _merge_job_billing_into_run_request.",
+      "reason": "Wire-marked admitted dispatch returns existing verified reservation/pending response before update_or_create or post-response snapshot status. The payment of the request it was started with is handed to _merge_job_billing_into_run_request. The answer to its order doesn't put a stopped article back to work.",
       "guard": "WIRE_REQUEST_KEY exact admission check/early return.",
       "pending_owner": null
     },
@@ -2530,12 +2533,13 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "ddb250108df2140f3e6afd039688fbeb9aa96d4ad49916a227e7ac4ae30a921a",
+      "function_sha256": "042efcd3f340d194759f0900fb80ac84569f9c541efdd51736ba368eb61bbe99",
       "classification": "legacy_fenced",
       "test_refs": [
-        "content_factory/tests_run_retired_writers.py"
+        "content_factory/tests_run_retired_writers.py",
+        "founder_articles/tests/test_stopped.py"
       ],
-      "reason": "Signedbed42 retires old deferred-refund/status helper for event owner; only durable closed-proof consumer may settle original charge.",
+      "reason": "Signedbed42 retires old deferred-refund/status helper for event owner; only durable closed-proof consumer may settle original charge. A stopped run stays stopped when its order went nowhere, and what was recorded about the stop settles its points.",
       "guard": "authoritative_run early return; old refund/controller logic below it.",
       "pending_owner": null
     },
@@ -2766,13 +2770,14 @@
         "locked_run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "1d1118942846daaa90f0f346f1bd88c4be50a2c93b398238dab728cd9ba30a0f",
+      "function_sha256": "14ff8c0792b7ad7b2737ff1cac2bab839c73f09c52b94d8af1c08bf54d52f916",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_retired_writers.py",
-        "content_factory/tests_run_owned_cancellation.py"
+        "content_factory/tests_run_owned_cancellation.py",
+        "founder_articles/tests/test_stopped.py"
       ],
-      "reason": "Fresh locked event owner returns before old local Run/Step/Attempt terminal projection; owned stop intent/remote tuple remains distinct.",
+      "reason": "Fresh locked event owner returns before old local Run/Step/Attempt terminal projection; owned stop intent/remote tuple remains distinct. A stop that the worker gives no word on records its own settlement (unwritten.stop_alone).",
       "guard": "authoritative_run(locked_run) early branch.",
       "pending_owner": null
     },
@@ -2797,13 +2802,14 @@
         "locked_run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "1d1118942846daaa90f0f346f1bd88c4be50a2c93b398238dab728cd9ba30a0f",
+      "function_sha256": "14ff8c0792b7ad7b2737ff1cac2bab839c73f09c52b94d8af1c08bf54d52f916",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_retired_writers.py",
-        "content_factory/tests_run_owned_cancellation.py"
+        "content_factory/tests_run_owned_cancellation.py",
+        "founder_articles/tests/test_stopped.py"
       ],
-      "reason": "Fresh locked event owner returns before old local Run/Step/Attempt terminal projection; owned stop intent/remote tuple remains distinct.",
+      "reason": "Fresh locked event owner returns before old local Run/Step/Attempt terminal projection; owned stop intent/remote tuple remains distinct. A stop that the worker gives no word on records its own settlement (unwritten.stop_alone).",
       "guard": "authoritative_run(locked_run) early branch.",
       "pending_owner": null
     },
@@ -7929,6 +7935,15 @@
       "reason": "Closes a run of the saved-article path that stopped without a draft. Under the organization and run locks it checks again that the run stopped, was given up and has no kept article. It writes only the settlement receipt, the pending-refund mark and resume_available, never the status. The credit stays with _refund_failed_run and its idempotent ledger key.",
       "test_refs": [
         "founder_articles/tests/test_unwritten.py"
+      ]
+    },
+    {
+      "path": "founder_articles/unwritten.py",
+      "function": "writer_knows",
+      "function_sha256": "50bb0731931ee201cd81891618b9c4bd8d88afee82e3beacdc2084ad88a2e13a",
+      "reason": "Notes in the settlement receipt of a stopped run that the worker heard of the stop. Under the run lock it checks that the receipt still says that it hasn't. It writes only that one mark in the result, never the status, the points or the request.",
+      "test_refs": [
+        "founder_articles/tests/test_stopped.py"
       ]
     },
     {

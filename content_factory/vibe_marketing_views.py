@@ -8091,7 +8091,8 @@ def _cancel_local_article_run(*, run, organization, remote_data=None, cancellati
         from .first_article_entitlement import settle_owner_cancel
         entitlement_hold = settle_owner_cancel(locked_run, remote_data)
         from .article_publication_evidence import cancellation_result
-        preserved = cancellation_result(locked_run, remote_data)
+        from founder_articles import unwritten
+        preserved = unwritten.stop_alone(locked_run, cancellation_result(locked_run, remote_data))
         if entitlement_hold == "stop_required" and "article_terminal_refund" not in preserved:
             # The exhausted-run sweep asks the worker for its stop, then releases.
             preserved = {**preserved, "reconciliation_refund_pending": True, "article_terminal_refund": {
@@ -14283,7 +14284,8 @@ def _persist_web_article_billing_to_job(run, payload) -> None:
     rejects the article as unpaid. Mirror the web charge onto the job (which CF callbacks never
     rewrite the billing of) so ``_reusable_content_factory_charge_for_run`` can verify payment.
 
-    Additive only: never downgrades an existing charged/reused job. Best-effort; never raises.
+    Additive only: never downgrades an existing charged/reused job, and never makes a refunded charge
+    look paid again. Best-effort; never raises.
     """
     from content_factory.run_backend_facts import get_or_create_job_facts, save_job_facts
     try:
@@ -14302,8 +14304,11 @@ def _persist_web_article_billing_to_job(run, payload) -> None:
             cost_points = 0
 
         from content_factory.models import ContentFactoryJob
+        from roo.models import Ledger
 
         from .run_ownership import owns_backend_facts
+        if Ledger.objects.filter(kind="REFUND", refund_of_id=ledger_id_int).exists():
+            return  # The answer to an order can come after its points went back. They stay back.
         delivery_status = run.status or "queued"
         if owns_backend_facts(run):
             delivery_status = {"running": "generating", "failed": "error", "denied": "cancelled",
@@ -14476,7 +14481,9 @@ def _create_local_run_authorized(*, workflow, domain, github_repo="", actor_id="
         run.slack_user_id = run.slack_user_id or actor_id
         run.run_request = run.run_request or payload or {}
         update_fields = ["workflow", "domain", "github_repo", "slack_user_id", "run_request", "updated_at"]
-        if projection and not preserve_existing:
+        # The answer to its order doesn't start an article again that was stopped in the meantime.
+        stopped = run.status == ContentFactoryRunStatus.CANCELLED and run.workflow in ARTICLE_WORKFLOWS
+        if projection and not preserve_existing and not stopped:
             run.status = _normalize_remote_run_status(remote_data.get("status") or run.status)
             run.current_step = remote_data.get("current_step") or remote_data.get("step") or run.current_step or "queued"
             remote_result = _run_result_from_remote(remote_data)
@@ -15085,6 +15092,12 @@ def _fail_unconfirmed_dispatch_run(run, *, outcome, lookup_payload=None):
     from content_factory.section_issues import _safe_text
     from .run_reconciliation import authoritative_run
     if authoritative_run(run):
+        return run
+    if run.status == "cancelled":
+        # It was stopped, so it didn't fail. That its order went nowhere only means that nobody has to be told.
+        # What was recorded about the stop decides on its points (_settle_sweep_refunds).
+        if "article_terminal_refund" not in (run.result or {}):
+            _process_pending_dispatch_refund(run)
         return run
     run_request = dict(run.run_request) if isinstance(run.run_request, dict) else {}
     lookup_payload = lookup_payload or {}

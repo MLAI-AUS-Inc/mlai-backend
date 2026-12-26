@@ -1052,7 +1052,8 @@ def _settle_sweep_refunds(*, limit):
             Q(result__article_terminal_refund__status__isnull=True) |
             ~Q(result__article_terminal_refund__status__in=["needs_reconciliation", "deferred_to_goal"])).filter(legacy_event_rows())[:limit]:
         try:
-            if (run.run_request or {}).get("pending_billing_refund"):
+            # What was recorded about a stop decides on its points. Without it, only the order is known to have gone nowhere.
+            if (run.run_request or {}).get("pending_billing_refund") and "article_terminal_refund" not in (run.result or {}):
                 from .vibe_marketing_views import _process_pending_dispatch_refund
                 _process_pending_dispatch_refund(run)
             else:

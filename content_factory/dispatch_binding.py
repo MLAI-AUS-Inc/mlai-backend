@@ -83,14 +83,15 @@ def bind_dispatch_token_run(*, client_request_id, remote_run_id):
                 _rebind_billing_job(token, real)
                 return existing_real
             token_run.run_id = real
-            # The provisional record carries a blocked "dispatch unconfirmed"
-            # verdict; reset to queued so the next remote sync/callback is
-            # authoritative (local FAILED/BLOCKED otherwise refuses remote
-            # RUNNING states).
-            token_run.status = ContentFactoryRunStatus.QUEUED
-            token_run.current_step = "queued"
-            token_run.error = ""
-            token_run.result = {}
+            if token_run.status != ContentFactoryRunStatus.CANCELLED:
+                # The provisional record carries a blocked "dispatch unconfirmed"
+                # verdict; reset to queued so the next remote sync/callback is
+                # authoritative (local FAILED/BLOCKED otherwise refuses remote
+                # RUNNING states). One that was stopped stays stopped.
+                token_run.status = ContentFactoryRunStatus.QUEUED
+                token_run.current_step = "queued"
+                token_run.error = ""
+                token_run.result = {}
             token_run.save(update_fields=["run_id", "status", "current_step", "error", "result", "updated_at"])
         logger.warning(
             "content_factory_dispatch_token_bound token=%s run_id=%s workflow=%s",

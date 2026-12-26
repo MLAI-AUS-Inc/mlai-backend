@@ -89,8 +89,15 @@ except the ones that were denied or cancelled.
 - While points are on their way back, `pollAfterMs` is five seconds. That line is what a founder waits for then.
 - A start that content-factory turned down (`dispatch_rejected`) ends the same way. The sweep of `reconciliation.py` asks about
   a start that hasn't reported after a minute, because content-factory doesn't say it by itself.
-- An article that its founder stopped takes the older way of settling the points and sends no letter. Its page says that
-  they stopped it and what became of the points (`after_their_stop`), and the home page goes on with their next step.
+- A founder's Stop counts from the press on. When content-factory confirms it at once, its receipt settles the points the
+  older way (`article_cancellation_v1`), and an article that was finished by then keeps them. When it gives no word, because
+  it is away or its answer to the order got lost, the server decides alone (`stop_alone`): the points or the free article go
+  back within the minute, except a free article that was being written. That holds when content-factory says later that it
+  had finished, because the founder never sees that draft.
+- Nothing starts a stopped run again: not the late answer to its order, not the worker's first report. The order isn't sent
+  again either. `runs.collect` tells content-factory of the stop as soon as it can be reached, because it writes on until then.
+- A stop sends no letter. The article's page says that its founder stopped it and what became of the points
+  (`after_their_stop`), and the home page goes on with the next step.
 
 ### Drafts from before
 
