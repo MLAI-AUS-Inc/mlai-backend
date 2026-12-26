@@ -36,6 +36,7 @@ from integrations import http_client
 from integrations.services.article_generation import quote_content_factory_article
 from roo.models import Ledger
 from roo.services import PointsService
+from workflow_runs.models import ContentFactoryRun
 
 GROUPS = {"a startup from before": False, "a new founder": True}
 
@@ -484,6 +485,17 @@ class RefusedPressTests(_Pressed):
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(self.press(self.guest, **topic).status_code, 202)
         self.said(self.press(self.guest, **topic), 400, "topic_at_work")
+
+    def test_the_same_press_again_is_answered_with_the_article_that_it_started(self):
+        """By the time a phone sends it again, the writer has reported on the article and called it by a workflow of its own."""
+        order = {"client_request_id": f"press-{uuid4().hex}", "customTitle": "How to pick a street tree"}
+        run_id = self.press(self.guest, **order).data["run_id"]
+        for workflow in ("article_generation", "direct_generate"):
+            with self.subTest(workflow):
+                ContentFactoryRun.objects.filter(run_id=run_id).update(workflow=workflow, status="running")
+                again = self.press(self.guest, **order)
+                self.assertEqual((again.status_code, again.data.get("run_id"), again.data.get("status")), (202, run_id, "running"), again.data)
+        self.assertEqual((len(self.sent), Ledger.objects.filter(kind="SPEND").count()), (1, 1))
 
     def test_nobody_else_learns_anything_about_a_startup(self):
         stranger = User.objects.create_user(email=f"{uuid4().hex}@guest.example", email_verified_at=timezone.now())

@@ -123,8 +123,12 @@ def abilities(found: Mapping) -> Dict[str, Any]:
 
 
 def is_private(article: Article) -> bool:
-    """Whether nobody has published this article yet."""
-    return website.progress_of(article) is None
+    """Whether this article is only here: nobody has published it yet, or it didn't stay on the website."""
+    return _is_private(website.progress_of(article))
+
+
+def _is_private(progress: Optional[Mapping]) -> bool:
+    return progress is None or progress["state"] == "not_there"
 
 
 def listed(organization, *, limit: int, private_only: bool = False) -> List[Dict[str, Any]]:
@@ -132,7 +136,7 @@ def listed(organization, *, limit: int, private_only: bool = False) -> List[Dict
     found: List[Dict[str, Any]] = []
     for article in publishing.of(organization).filter(run__isnull=False).select_related("run", "organization").defer(None):
         progress = website.progress_of(article)
-        if not (private_only and progress):
+        if not private_only or _is_private(progress):
             found.append({"runId": article.run.run_id, "title": article.document["title"], "status": "completed",
                           "updatedAt": article.updated_at.isoformat(), "publishing": progress})
         if len(found) >= limit:

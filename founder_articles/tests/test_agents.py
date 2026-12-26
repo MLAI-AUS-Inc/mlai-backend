@@ -188,6 +188,13 @@ class PrivateConnectionTests(_WithAnAgent):
             self.assertEqual(tools.private_article_drafts(self.user, self.company, limit=20)["drafts"], [])
             self.assertEqual(tools.list_articles(self.user, self.company)["drafts"][0]["publishing"]["link"], "https://example.com/a")
 
+    def test_it_reaches_one_that_never_got_to_the_website(self):
+        ended = {"state": "not_there", "words": "This was closed on GitHub.", "link": ""}
+        with mock.patch.object(website, "progress_of", return_value=ended):
+            self.assertEqual(self.change(private_only=True, intro="One.")["revision"], "1")
+            self.assertEqual(len(tools.private_article_drafts(self.user, self.company, limit=20)["drafts"]), 1)
+            self.assertEqual(tools.list_articles(self.user, self.company)["drafts"][0]["publishing"], ended)
+
     def test_it_only_gets_text_it_may_see(self):
         found = connector.private_drafts.article_result(self.read(private_only=True))
         self.assertNotIn("hero.webp", str(found))

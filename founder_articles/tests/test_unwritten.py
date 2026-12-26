@@ -75,10 +75,17 @@ class UnwrittenTests(_OnNewPath):
         """How many runs the next minute closes."""
         return runs.collect(timezone.now() + timedelta(**later))["closed"]
 
-    def home(self, run=None):
+    def journey(self, run=None):
         cache.clear()
-        journey = project_founder_journey(self.organization, user=self.user, company=self.company, run_id=run and run.run_id)
+        return project_founder_journey(self.organization, user=self.user, company=self.company, run_id=run and run.run_id)
+
+    def home(self, run=None):
+        journey = self.journey(run)
         return journey["state"], journey["headline"], journey["body"], (journey["next"] or {}).get("label")
+
+    def asks_again(self, run):
+        """After how many milliseconds an app asks again that shows this article, and one that shows the home page."""
+        return self.journey(run)["pollAfterMs"], self.journey()["pollAfterMs"]
 
     def page(self, run):
         cache.clear()
@@ -103,7 +110,7 @@ class UnwrittenTests(_OnNewPath):
         self.given_up(run)
         self.assertEqual([self.closes(), self.closes(), self.balance(), self.topic()], [1, 0, 12, KeywordStatus.PENDING])
         for journey in (self.home(), self.home(run)):
-            self.assertEqual(journey, ("done", "We couldn't write this one", "Something went wrong on our side. Refunded 12 points.", "Try again"))
+            self.assertEqual(journey, (None, "We couldn't write this one", "Something went wrong on our side. Refunded 12 points.", "Try again"))
         self.assertEqual(self.page(run), ("failed", "stopped", REFUNDED, False, False))
         run.refresh_from_db()
         self.assertEqual(decide(run).action, "none")
@@ -113,17 +120,18 @@ class UnwrittenTests(_OnNewPath):
     def test_a_free_article_is_free_again(self):
         run = self.stopped(free=True, self_heal_v1=GIVEN_UP)
         self.assertEqual(self.closes(), 1)
-        self.assertEqual(self.home(), ("done", "We couldn't write this one", "Something went wrong on our side. Your free article is still waiting for you.",
+        self.assertEqual(self.home(), (None, "We couldn't write this one", "Something went wrong on our side. Your free article is still waiting for you.",
                                        "Write my first article · free"))
         self.assertEqual(self.page(run)[1:3], ("stopped", {"state": "no_charge", "points": None}))
         self.assertIs(evidence.refund_owns_charge(ContentFactoryRun.objects.get(pk=run.pk)), True)
         self.stopped(free=True, keyword="hedges", self_heal_v1=GIVEN_UP)        # The next one costs nothing either, and is the last.
         self.assertEqual(self.closes(), 1)
-        self.assertEqual(self.home(), ("done", "We couldn't write this one", "Something went wrong on our side. No charge.", "Try again"))
+        self.assertEqual(self.home(), (None, "We couldn't write this one", "Something went wrong on our side. No charge.", "Try again"))
 
     def test_a_founder_reads_why_and_needs_another_topic_only_when_it_was_the_topics_fault(self):
         for code, why, way_on in (
             ("INSUFFICIENT_SOURCE_SUPPORT", "There were too few good sources about this topic.", "Try another topic"),
+            ("invalid_prompt", "Our writing service wouldn't write about this topic.", "Try another topic"),
             ("DATAFORSEO_UNAVAILABLE", "Our search service didn't answer, so there was nothing to write from.", "Try again"),
             ("OPENAI_UNAVAILABLE", "Our writing service didn't answer for too long.", "Try again"),
             ("dispatch_rejected", "Something went wrong on our side.", "Try again"),
@@ -134,12 +142,37 @@ class UnwrittenTests(_OnNewPath):
                 self.assertEqual(self.closes(), 1)
                 body = f"{why} Refunded 12 points."
                 for journey in (self.home(), self.home(run)):
-                    self.assertEqual(journey, ("done", "We couldn't write this one", body, way_on))
+                    # Without a state no app writes one above it. The phone app wrote "Done".
+                    self.assertEqual(journey, (None, "We couldn't write this one", body, way_on))
+                # With a run the way on leads back to that article. There is none to go back to when it was the topic's fault.
+                back = run.run_id if way_on == "Try again" else None
+                self.assertEqual(self.journey(run)["next"]["runId"], back)
                 # The page of the run in the phone app draws its own last word from these.
                 self.assertEqual(self.get(f"vibe-marketing/runs/{run.run_id}").data["lastWord"],
-                                 {"headline": "We couldn't write this one", "body": body, "button": way_on})
+                                 {"headline": "We couldn't write this one", "body": body, "button": way_on, "runId": back})
                 self.assertEqual(founder_transitions._copy("article_stopped", {"run": ContentFactoryRun.objects.get(pk=run.pk)}, self.organization)[1],
                                  f"We couldn't write {unwritten.name_of(run)}. {body}")
+
+    def test_the_list_says_what_was_ordered_so_that_it_can_be_ordered_again(self):
+        brief = {"audience_id": "gardeners", "audience_version": 1, "country": "NZ", "conversion_intent": "offer", "offer_id": "walk", "offer_version": 2,
+                 "no_offer_reason": None, "reader_task": "Pick a tree", "distinct_contribution": "What our arborists see", "acceptance_criteria": ["Names three trees"]}
+        chosen = {"topic_candidate_id": "topic:run:r1:street-trees", "author_id": "mei", "editorial_brief": brief}
+        over = {"article_terminal_refund": {"settlement_reason": unwritten.REASON}}
+        run = self.run_(status="running", document=False, request=chosen)
+        self.run_(status="failed", document=False, keyword="hedges", marked=False, request=chosen, **over)
+        nothing = {"hedges": None, "street trees": None}
+
+        def listed():
+            return {card["targetKeyword"]: card.get("order") for card in views._recent_article_drafts(self.organization)}
+
+        # Its topic can't be chosen while it is being written, or may be tried again by itself.
+        self.assertEqual(listed(), nothing)
+        ContentFactoryRun.objects.filter(pk=run.pk).update(status="failed")
+        self.assertEqual(listed(), nothing)
+        ContentFactoryRun.objects.filter(pk=run.pk).update(result={**run.result, **over})
+        self.assertEqual(listed(), {**nothing, "street trees": {
+            "topicCandidateId": "topic:run:r1:street-trees", "authorId": "mei", "audienceId": "gardeners", "country": "NZ", "offerId": "walk",
+            "readerTask": "Pick a tree", "contribution": "What our arborists see", "criteria": ["Names three trees"]}})
 
     def test_a_run_that_was_held_back_ends_the_same_way_and_keeps_its_status(self):
         first, second = (self.stopped(status="blocked", self_heal_v1=GIVEN_UP) for _ in range(2))
@@ -202,8 +235,10 @@ class UnwrittenTests(_OnNewPath):
         refund.assert_called_once()
         self.assertEqual((self.home()[2], self.page(run)[2]),
                          ("Something went wrong on our side. We're checking the points for this article.", {"state": "pending", "points": None}))
+        self.assertEqual(self.asks_again(run), (5_000, 5_000))
         self.assertEqual((self.closes(), self.balance()), (0, 12))
         self.assertEqual(self.home()[2], "Something went wrong on our side. Refunded 12 points.")
+        self.assertEqual(self.asks_again(run), (30_000, 30_000))
 
     @override_settings(ARTICLES_SELF_HEAL_POLICY_ENABLED=False)
     def test_while_nothing_tries_a_run_again_founders_read_the_same_after_ten_minutes(self):
@@ -279,6 +314,8 @@ class UnwrittenTests(_OnNewPath):
             with self.subTest(facts=facts):
                 run = self.stopped(status="cancelled", **done, **facts)
                 self.assertEqual(self.home(run)[:3], (None, "You stopped this article", says))
+                # They wait for that line to change, so the app doesn't let half a minute go by.
+                self.assertEqual(self.asks_again(run)[0], 5_000 if "checking" in says else 30_000)
                 self.assertNotEqual(self.home()[1], "You stopped this article")
                 seen = self.get(f"vibe-marketing/runs/{run.run_id}").data
                 self.assertNotIn("copyId", seen)

@@ -17,14 +17,19 @@ from .models import Article
 logger = logging.getLogger(__name__)
 STOPPED = ("failed", "blocked")
 REASON = "not_written"
+# Its founder stopped it, and the writer couldn't confirm that then.
+STOPPED_ALONE = "stopped_without_the_writer"
 # With these, and as long as nothing is decided, MLAI still tries a stopped run again by itself.
 TRYING = (None, "wait", "retry", "resume")
 SETTLED = timedelta(minutes=10)
 # The next try is this late only when something is wrong on our side. The founder shouldn't wait for that too.
 LATE = timedelta(hours=1)
 # Why there is no article, in a founder's words. What isn't named here went wrong on our side.
-TOO_FEW_SOURCES = "INSUFFICIENT_SOURCE_SUPPORT"
-WHY = {TOO_FEW_SOURCES: "There were too few good sources about this topic.",
+ABOUT_THE_TOPIC = {
+    "INSUFFICIENT_SOURCE_SUPPORT": "There were too few good sources about this topic.",
+    # OpenAI's own filter stopped the same question twice. These are its names for that.
+    **dict.fromkeys(("invalid_prompt", "bio_policy", "misalignment_policy_violation"), "Our writing service wouldn't write about this topic.")}
+WHY = {**ABOUT_THE_TOPIC,
        "DATAFORSEO_UNAVAILABLE": "Our search service didn't answer, so there was nothing to write from.",
        "OPENAI_UNAVAILABLE": "Our writing service didn't answer for too long."}
 OURS = "Something went wrong on our side."
@@ -70,6 +75,42 @@ def closed(run) -> bool:
     return _receipt(run).get("settlement_reason") == REASON
 
 
+def stopped_alone(run) -> bool:
+    """Whether a founder stopped a run while its writer couldn't be reached, or didn't know the order by its name yet."""
+    return _receipt(run).get("settlement_reason") == STOPPED_ALONE
+
+
+def stop_alone(run, result: Mapping) -> Dict[str, Any]:
+    """The result of a run that its founder stops now, when the writer gave no word on it.
+
+    The stop counts from the press on: what was paid comes back, whatever the writer says later, because its founder never
+    sees that draft. The writer hears of it as soon as it can be reached (runs.collect), and writes on until then."""
+    from content_factory.article_publication_evidence import restart_reused_charge
+    from content_factory.billing_lineage import paid_article_request
+    from .runs import kept, marked
+
+    receipt, request = _mapping(result.get("article_terminal_refund")), _mapping(run.run_request)
+    decided = receipt.get("settlement_reason") in (REASON, STOPPED_ALONE) or receipt.get("status") in ("refunded", "not_required")
+    if (not marked(run) or kept(run) or decided or result.get("article_cancellation_v1")
+            or request.get("first_article_goal_operation_id")):
+        return dict(result)
+    owed = not restart_reused_charge(run)
+    return {**result, "reconciliation_refund_pending": owed, "article_terminal_refund": {
+        **receipt, "status": "pending" if owed else "not_required", "paid_obligation": paid_article_request(request),
+        "job_id": run.run_id, "settlement_reason": STOPPED_ALONE, "writer_knows": False}}
+
+
+def writer_knows(run) -> None:
+    """The writer heard that a run was stopped, or has nothing of it to stop."""
+    from workflow_runs.models import ContentFactoryRun
+
+    with transaction.atomic():
+        current = ContentFactoryRun.objects.select_for_update(of=("self",)).get(pk=run.pk)
+        if _receipt(current).get("writer_knows") is False:
+            current.result = {**current.result, "article_terminal_refund": {**_receipt(current), "writer_knows": True}}
+            current.save(update_fields=["result"])
+
+
 def paid_back(run) -> bool:
     """Whether the points of a run are back, whoever gave them back. A founder is told to press again then."""
     from content_factory.billing_lineage import original_article_spend_for_run
@@ -86,6 +127,30 @@ def over(run) -> bool:
 
     return closed(run) or (run.status in ("cancelled", "denied") and marked(run) and not kept(run)
                            and not is_owner_initiated_stop(run))
+
+
+def topic_at_fault(run) -> bool:
+    """Whether the topic was why there is no article. Only then does a founder need another one."""
+    from content_factory.founder_journey_alerts import run_stop_code
+
+    return run_stop_code(run.result) in ABOUT_THE_TOPIC
+
+
+def ordered(run) -> Dict[str, Any]:
+    """What a founder chose for an article beside its words, so that the apps can fill it in when it is written again.
+
+    It is said once the run is over. Until then its topic isn't among the topics to choose from, so an app whose list is
+    from before that finds no order in it, and reads the list anew."""
+    from .runs import marked
+
+    request = _mapping(run.run_request)
+    brief = _mapping(request.get("editorial_brief"))
+    if not (marked(run) and brief.get("audience_id") and over(run)):
+        return {}
+    return {"topicCandidateId": request.get("topic_candidate_id") or None, "authorId": request.get("author_id") or None,
+            "audienceId": brief["audience_id"], "country": brief.get("country"), "offerId": brief.get("offer_id"),
+            "readerTask": brief.get("reader_task"), "contribution": brief.get("distinct_contribution"),
+            "criteria": brief.get("acceptance_criteria")}
 
 
 def _to_close(run) -> bool:
@@ -168,14 +233,18 @@ def points(run) -> Dict[str, Any]:
 def last_word(run) -> Dict[str, Any]:
     """The step for a run that is over: why there is no article, what became of the points, and the way on.
 
-    Its topic is free again with the points. Only when the topic was at fault does a founder need another one."""
+    Its topic is free again with the points. Only when the topic was at fault does a founder need another one. Otherwise
+    the way on names the run, and the apps offer to write that article again."""
     from content_factory.founder_journey_alerts import run_stop_code
     from content_factory.founder_journey_p2 import line
 
-    code, said = run_stop_code(run.result), line("stopped", run=run, outcome=points(run))
-    said["body"] = f"{WHY.get(code, OURS)} {said['body']}"
-    if code != TOO_FEW_SOURCES and said["next"]["kind"] == "write_article":
-        said["next"]["label"] = "Try again"
+    outcome = points(run)
+    said = line("stopped", run=run, outcome=outcome)
+    said["body"] = f"{WHY.get(run_stop_code(run.result), OURS)} {said['body']}"
+    # There is no article, so it is no "Done", which is what the phone app writes above a state of that name.
+    said["state"], said["settling"] = None, outcome["state"] == "pending"
+    if not topic_at_fault(run) and said["next"]["kind"] == "write_article":
+        said["next"].update(label="Try again", runId=run.run_id)
     return said
 
 
@@ -188,4 +257,5 @@ def after_their_stop(run, decision: Mapping) -> Dict[str, Any]:
     body = f"This article used {outcome['points']} points." if outcome["state"] == "kept" else line("stopped", run=run, outcome=outcome)["body"]
     another = decision["state"] is None and further.get("kind") in ("write_article", "write_first_article")
     return {"stage": "first_article", "state": None, "headline": "You stopped this article", "body": body, "action": None,
-            "next": further if another else None, "holdingReason": None, "runId": run.run_id, "supportCode": None}
+            "next": further if another else None, "holdingReason": None, "runId": run.run_id, "supportCode": None,
+            "settling": outcome["state"] == "pending"}

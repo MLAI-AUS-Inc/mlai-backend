@@ -173,6 +173,25 @@ def _keep(run, document: Mapping) -> Optional[Article]:
     return article
 
 
+def _tell_of_stop(run) -> bool:
+    """Tell the writer of a stop that it didn't hear. True when it was told now."""
+    from content_factory.dispatch_binding import run_is_dispatch_token_keyed
+    from content_factory.dispatch_models import ContentFactoryDispatchOutbox
+
+    if not _wait(f"stop:{run.pk}", min(max(50.0, since_it_ended(run).total_seconds() / 4), 3_600)):
+        return False
+    if run_is_dispatch_token_keyed(run):
+        # The writer never gave this order a name of its own. As long as it may have the order, it is looked for.
+        heard = not ContentFactoryDispatchOutbox.objects.filter(
+            client_request_id=run.run_id, state__in=("pending", "delivering", "awaiting_resolution")).exists()
+    else:
+        heard = writer.stop(run.run_id, run.result.get("cancellation_reason"), run.result.get("cancelled_by"))
+    if heard:
+        unwritten.writer_knows(run)
+        logger.info("founder_article_stop_told run=%s after=%ss", run.run_id, int(since_it_ended(run).total_seconds()))
+    return heard
+
+
 def since_it_ended(run) -> timedelta:
     return timezone.now() - unwritten.ended_at(run)
 
@@ -185,13 +204,14 @@ def _started_by(run):
 
 
 def collect(now=None, *, clock=time.monotonic) -> Dict[str, Any]:
-    """Every minute: keep each draft that is finished, close the runs that will not bring one, bring in what founders asked
-    for before they left, and give the drafts from before a page once their startup's website is looked after here."""
+    """Every minute: keep each draft that is finished, close the runs that will not bring one, tell the writer of the stops
+    that it missed, bring in what founders asked for before they left, and give the drafts from before a page once their
+    startup's website is looked after here."""
     from content_factory.founder_journey_alerts import queue_founder_journey_alert
     from workflow_runs.models import ContentFactoryRun
 
     now, deadline = now or timezone.now(), clock() + SECONDS
-    saved = closed = settled = broken = 0
+    saved = closed = told = settled = broken = 0
     reason = "result__article_terminal_refund__settlement_reason"
     runs = ContentFactoryRun.objects.select_related("organization").filter(
         Q(**{f"{reason}__isnull": True}) | ~Q(**{reason: unwritten.REASON}) | Q(result__reconciliation_refund_pending=True),
@@ -213,6 +233,15 @@ def collect(now=None, *, clock=time.monotonic) -> Dict[str, Any]:
             # One startup's article never holds up the others.
             logger.exception("The article of run %s could not be looked after.", run.run_id)
             broken += 1
+    for run in ContentFactoryRun.objects.filter(result__article_terminal_refund__writer_knows=False, status="cancelled",
+                                                created_at__gte=now - FINDABLE).order_by("-created_at")[:200]:
+        if clock() >= deadline:
+            break
+        try:
+            told += _tell_of_stop(run)
+        except Exception:
+            logger.exception("The writer could not be told that run %s was stopped.", run.run_id)
+            broken += 1
     for article in Article.objects.select_related("organization", "run").exclude(working={}).order_by("pk")[:200]:
         if clock() >= deadline:
             break
@@ -226,7 +255,7 @@ def collect(now=None, *, clock=time.monotonic) -> Dict[str, Any]:
     except Exception:
         logger.exception("The drafts from before could not be looked at.")
         from_before = {"moved": 0, "broken": 1}
-    return {"status": "completed", "saved": saved, "closed": closed, "settled": settled, "moved": from_before["moved"],
+    return {"status": "completed", "saved": saved, "closed": closed, "told": told, "settled": settled, "moved": from_before["moved"],
             "broken": broken + from_before["broken"]}
 
 
@@ -246,7 +275,7 @@ def told(run, article: Optional[Article]) -> Dict[str, Any]:
     if article is None and unwritten.over(run):
         said = unwritten.last_word(run)
         words["copyId"], words["lastWord"] = "stopped", {
-            "headline": said["headline"], "body": said["body"], "button": said["next"]["label"]}
+            "headline": said["headline"], "body": said["body"], "button": said["next"]["label"], "runId": said["next"]["runId"]}
     if "copyId" in words or article is None and is_owner_initiated_stop(run):
         words["pointsOutcome"] = unwritten.points(run)
     return words

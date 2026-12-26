@@ -28,7 +28,7 @@ from content_factory.run_cancellation import DRAFT_DELETED_AT_KEY
 from content_factory.self_heal_testing import ALL_FLAGS_ON
 from content_factory.website_contract import CONNECTION_FIELDS
 from core.models import User
-from founder_articles import deletion, runs, unwritten, website, writer
+from founder_articles import deletion, progress, runs, unwritten, website, writer
 from founder_articles.models import Article
 from founder_articles.tests.sample import article
 from founder_tools import startup_team
@@ -385,6 +385,7 @@ class HomeCardTests(_OnNewPath):
                     ({"state": "publishing", "words": "", "link": ""}, "working", "Publishing…", ("next", "view_draft", here)),
                     ({"state": "needs_you", "words": "Press this.", "link": ""}, "your_turn", "Your article isn't online yet", ("action", "review_draft", here)),
                     ({"state": "on_us", "words": "We are on it.", "link": ""}, "working", "Your article isn't online yet", ("next", "view_draft", here)),
+                    ({"state": "not_there", "words": "This was closed on GitHub.", "link": ""}, "your_turn", "Your article isn't online", ("action", "review_draft", here)),
                     ({"state": "live", "words": "", "link": "https://example.test/blog/trees"}, "done", "Your article is live!", ("next", "view_article", "https://example.test/blog/trees")),
                     ({"state": "live", "words": "", "link": ""}, "done", "Your article is live!", ("next", "view_draft", here)),
                     (None, "your_turn", "Your draft is ready", ("action", "review_draft", here))):
@@ -455,8 +456,12 @@ class ProgressTests(_OnNewPath):
         self.at(run, over=5)
         run.steps.filter(status="completed").update(completed_at=now - timedelta(minutes=9))
         writing, waiting = "Writing it and checking the facts", "Waiting for its turn. Other articles are being written right now"
-        self.assertEqual(self.journey(run)["body"], f"{writing}.", "nobody else is writing, so there is no line")
-        ContentFactoryRun.objects.create(run_id="somebody-elses", workflow="article", status="running")
+        ContentFactoryRun.objects.create(run_id="a-research", workflow="auto_discovery", status="running")
+        others = ContentFactoryRun.objects.filter(pk=ContentFactoryRun.objects.create(
+            run_id="somebody-elses", workflow="confirmed_topic", status="running").pk)
+        others.update(updated_at=now - timedelta(days=2))
+        self.assertEqual(self.journey(run)["body"], f"{writing}.", "no other article is being written, and an old one that nobody closed is none")
+        others.update(updated_at=now - timedelta(minutes=20))
         for ended, at_work, doing in ((1, "", writing), (9, "", waiting), (9, "assemble_article", writing)):
             with self.subTest(ended=ended, at_work=at_work):
                 self.at(run, over=5, now=at_work)
@@ -535,6 +540,44 @@ class ProgressTests(_OnNewPath):
         ContentFactoryRun.objects.filter(pk=run.pk).update(status="completed", created_at=timezone.now())
         self.at(run, over=11)
         hears("We're writing your article", "Getting it ready for you to read.")        # Until the article can be opened.
+
+    def test_a_founder_reads_how_long_an_article_usually_takes(self):
+        others, now = make_named_legacy_org("talathrive").organization, timezone.now()
+
+        def took(*minutes):
+            """The articles that others got lately."""
+            cache.clear()
+            Article.objects.all().delete()
+            for each in minutes:
+                done = ContentFactoryRun.objects.create(run_id=uuid4().hex, workflow="article_generation", organization=others, status="completed")
+                ContentFactoryRun.objects.filter(pk=done.pk).update(created_at=now - timedelta(minutes=each))
+                Article.objects.create(organization=others, run=done, document=article())
+
+        def hears(headline, body, seconds):
+            for journey in (self.journey(), self.journey(run)):
+                self.assertEqual((journey["headline"], journey["body"], journey["etaSeconds"]), (headline, body, seconds))
+
+        took(1, 1, 1, 1, 1)
+        self.assertEqual(progress.usual_minutes(), 5)
+        took(14, 15, 16, 21)
+        run = self.run_(status="queued", document=False)
+        hears("Your article is on its way", "We're about to start.", None)        # Four say nothing about the next one.
+        took(14, 15, 16, 21, 100, *[9 * 24 * 60] * 20)      # The twenty are drafts from before, which were moved here.
+        with self.assertNumQueries(1):
+            self.assertEqual([progress.usual_minutes(), progress.usual_minutes()], [25, 25])
+        hears("Your article is on its way", "We're about to start. Usually about 25 minutes in all.", 1_500)
+        ContentFactoryRun.objects.filter(pk=run.pk).update(status="running")
+        self.at(run, over=4, now="plan_article")
+        # The time is named while it can still be true. An article is late when it takes half as long again, and never before half an hour.
+        for minutes, says in ((0, " Usually about 25 minutes in all."), (24, " Usually about 25 minutes in all."), (26, ""), (36, ""),
+                              (38, " This one takes a little longer than usual.")):
+            with self.subTest(minutes=minutes):
+                ContentFactoryRun.objects.filter(pk=run.pk).update(created_at=now - timedelta(minutes=minutes))
+                hears("We're writing your article", f"Planning the article.{says}", 1_500 if "in all" in says else None)
+        # Nobody knows how long a service of ours stays away.
+        ContentFactoryRun.objects.filter(pk=run.pk).update(created_at=now, status="failed", result={"failure": {"code": "OPENAI_UNAVAILABLE"}})
+        self.at(run, over=4, now="plan_article", state="failed")
+        hears("We're writing your article", "Waiting for our writing service. We keep trying by ourselves.", None)
 
     def test_a_founder_we_can_write_to_hears_that_a_letter_comes(self):
         self.run_(status="running", document=False)

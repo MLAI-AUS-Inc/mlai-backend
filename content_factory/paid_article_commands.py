@@ -145,7 +145,8 @@ def _replay(context, receipt):
             or run is None and row.run_id):
         raise PaidArticleCommandRefusal()
     if run is not None:
-        if (run.workflow != 'article_generation' or run.domain != request.get('domain')
+        # The writer's first report gives the run the name of its own workflow.
+        if (run.workflow not in ('article_generation', 'direct_generate', 'confirmed_topic') or run.domain != request.get('domain')
                 or row.run_id and row.run_id != run.run_id):
             raise PaidArticleCommandRefusal()
         from .run_ownership import WIRE_REQUEST_KEY, owner_receipt, wire_identity

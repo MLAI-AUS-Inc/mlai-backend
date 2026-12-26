@@ -9,6 +9,9 @@ a plain page. Publishing belongs to `website_adapter`, which asks `founder_artic
 | `Article` | each run that wrote a draft: the article as it is now, as typed parts, and what is being made for it |
 | `ArticleEdit` | each saved change, with the parts before and after. Rows are never altered: undo and redo are rows too |
 
+An article outlives the run that wrote it. It goes when its founder deletes it, or with the startup, so that whoever has the
+web address next doesn't read it (`founder_tools.services._purge_org_marketing_data`).
+
 ## From a request to a draft
 
 - Every startup is on this path. Only while the older code takes articles off its website, a new one is still written the
@@ -75,11 +78,26 @@ except the ones that were denied or cancelled.
   the topic is free again, and the founder gets one letter that names the article. The status of the run stays as it is.
 - `last_word` is what a founder reads then, in every app, in the letter and in the chat: why there is no article, what became
   of the points, and the way on. The topic is only given up when it was at fault ("Try another topic"), otherwise the same one
-  can be ordered again ("Try again"). A run says it as `lastWord: {headline, body, button}`.
+  can be ordered again ("Try again"). A run says it as `lastWord: {headline, body, button, runId}`. In a founder's journey it
+  has no `state`, because the phone app writes "Done" above a step that is `done`. `next.runId`, like that `runId`, names the
+  article that can be ordered again: without one there is nothing to go back to. What was ordered is in
+  `draftArticles[].order` of the bootstrap (topic, reader, author and plan), and the apps fill it in. It is there once the
+  article is over, because its topic isn't in `topicCandidates` before that: an app whose list names the article without an
+  `order` reads the list anew. Nothing is ordered before the founder presses with the price in sight. The card of a free
+  first article leads with the topic of the one that failed, also when it was an idea of the founder's own, and has a topic
+  that was at fault last.
+- While points are on their way back, `pollAfterMs` is five seconds. That line is what a founder waits for then.
 - A start that content-factory turned down (`dispatch_rejected`) ends the same way. The sweep of `reconciliation.py` asks about
   a start that hasn't reported after a minute, because content-factory doesn't say it by itself.
-- An article that its founder stopped takes the older way of settling the points and sends no letter. Its page says that
-  they stopped it and what became of the points (`after_their_stop`), and the home page goes on with their next step.
+- A founder's Stop counts from the press on. When content-factory confirms it at once, its receipt settles the points the
+  older way (`article_cancellation_v1`), and an article that was finished by then keeps them. When it gives no word, because
+  it is away or its answer to the order got lost, the server decides alone (`stop_alone`): the points or the free article go
+  back within the minute, except a free article that was being written. That holds when content-factory says later that it
+  had finished, because the founder never sees that draft.
+- Nothing starts a stopped run again: not the late answer to its order, not the worker's first report. The order isn't sent
+  again either. `runs.collect` tells content-factory of the stop as soon as it can be reached, because it writes on until then.
+- A stop sends no letter. The article's page says that its founder stopped it and what became of the points
+  (`after_their_stop`), and the home page goes on with the next step.
 
 ### Drafts from before
 
@@ -133,6 +151,12 @@ written, and `writing` holds six lines on how far that is (`progress.py`), each 
 a few places at content-factory: when one has waited for a place for two minutes between two steps, the line that it stands
 at says so. In a founder's journey the same lines are `article.progress`, and `url` of the step to review the draft is the
 address of the article in the apps.
+
+`body` of the journey also says how long an article usually takes in all, and so does `etaSeconds`, which the phone app writes
+out itself. It is the time by which three of the newest four could be read (`progress.usual_minutes`: the last 20 articles of
+all startups, at least five of them within 30 days, worked out once an hour). One that took three hours or more isn't
+counted: something held it up, or it is a draft from before the editor, which has the day of its last change. The number
+stays away once an article is over it, and while something holds the article up.
 
 For every website, `websiteStatus` says that no older setup step is left (`website.no_older_steps`), also for one that still
 waits for the press that brings it to the new path. Without it the apps put "Check your website" before the founder's article,

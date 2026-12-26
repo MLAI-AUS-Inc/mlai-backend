@@ -141,8 +141,10 @@ COPY = {
     "writing_retrying": ("Working on it", "Taking a little longer than usual.", "See progress"),
     # An article that gets a page of its own. {doing} is the line its progress page is at.
     "article_waiting": ("Your article is on its way", "You're {ordinal} in line.", "See progress"),
-    "article_starting": ("Your article is on its way", "We're about to start.", "See progress"),
-    "article_writing": ("We're writing your article", "{doing}.", "See progress"),
+    "article_starting": ("Your article is on its way", "We're about to start. Usually about {minutes} minutes in all.", "See progress"),
+    "article_starting_no_eta": ("Your article is on its way", "We're about to start.", "See progress"),
+    "article_writing": ("We're writing your article", "{doing}. Usually about {minutes} minutes in all.", "See progress"),
+    "article_writing_no_eta": ("We're writing your article", "{doing}.", "See progress"),
     "article_writing_slow": ("We're writing your article", "{doing}. This one takes a little longer than usual.", "See progress"),
     "review": ("Your draft is ready", "Tap anything to suggest a change, then copy it to your website.",
                "Review your draft"),
@@ -187,7 +189,7 @@ COPY = {
 # Bodies that carry the email clause when the draft-ready outbox can email.
 EMAIL_CLAUSE_CASES = frozenset({"writing_queued", "writing_queued_no_eta", "writing_running",
                                 "writing_running_no_eta", "writing_slow", "article_waiting", "article_starting",
-                                "article_writing", "article_writing_slow"})
+                                "article_starting_no_eta", "article_writing", "article_writing_no_eta", "article_writing_slow"})
 
 
 def api_enabled() -> bool:
@@ -515,6 +517,20 @@ def writing_facts(run, *, now) -> dict:
         eta = None
     return {"queuePosition": queue.get("queuePosition"), "etaSeconds": _rounded_eta(eta),
             "slow": retrying or elapsed > slow_after, "retrying": retrying}
+
+
+def _own_pace(run, writing, doing, *, now) -> dict:
+    """The same facts for an article with a page of its own, from how long such articles took lately.
+
+    ``etaSeconds`` is the time one usually takes in all, because what is left of it can't be known. It is named only while
+    it can still be true of this one: not when that time is over, and not while something holds the article up.
+    """
+    from founder_articles import progress
+    usual = 60 * (progress.usual_minutes() or 0)
+    late = (now - _run_started_at(run)).total_seconds() > max(SLOW_AFTER_CAP_SECONDS, 1.5 * usual)
+    fits = (now - run.created_at).total_seconds() < usual and (not doing or progress.moves(doing))
+    return {**writing, "slow": writing["retrying"] or late,
+            "etaSeconds": writing["etaSeconds"] if writing["queuePosition"] else usual if fits and not writing["retrying"] else None}
 
 
 # ---------------------------------------------------------------------------
@@ -1062,6 +1078,9 @@ def switch_topic_admissible(organization, *, user, company, run, config=None, no
 def _poll_after(decision) -> int:
     if decision["stage"] == "publishing":
         return POLL_AFTER_MS["publishing"]
+    if decision.get("settling"):
+        # The article is over, but its points are still on their way back. That is what its founder waits for.
+        return POLL_AFTER_MS["working"]
     return POLL_AFTER_MS.get(decision["state"], POLL_AFTER_MS[None])
 
 
@@ -1269,13 +1288,16 @@ def _writing_decision(run, facts, *, organization, user, company, config, first_
 
     writing, own_page = writing_facts(run, now=now), saved_articles.marked(run)
     doing = progress.doing(run) if own_page else ""
+    if own_page:
+        writing = _own_pace(run, writing, doing, now=now)
     facts["etaSeconds"], facts["queuePosition"] = writing["etaSeconds"], writing["queuePosition"]
     facts["switchTopicAvailable"] = bool(
         writing["slow"] and first_article["attemptsUsed"] < first_article["attemptsAllowed"]
         and switch_topic_admissible(organization, user=user, company=company, run=run, config=config, now=now))
     if own_page:
-        case = ("article_waiting" if writing["queuePosition"] else "article_starting" if not doing
-                else "article_writing_slow" if writing["slow"] else "article_writing")
+        timed = "" if writing["etaSeconds"] else "_no_eta"
+        case = ("article_waiting" if writing["queuePosition"] else f"article_starting{timed}" if not doing
+                else "article_writing_slow" if writing["slow"] else f"article_writing{timed}")
     elif writing["retrying"]:
         case = "writing_retrying"
     elif writing["slow"]:
@@ -1301,9 +1323,12 @@ def _published_article(run, article):
         return _decide("done", "done", "done_live", next_kind="view_article" if url else "view_draft", run_id=run.run_id, url=url)
     if found["state"] == "publishing":
         return _decide("publishing", "working", "publishing_article", next_kind="view_draft", run_id=run.run_id)
-    theirs = {"action": "review_draft"} if found["state"] == "needs_you" else {"next_kind": "view_draft"}
-    stopped = _decide("publishing", "your_turn" if found["state"] == "needs_you" else "working", "publishing_stopped", run_id=run.run_id, **theirs)
-    return {**stopped, "body": found["words"]}
+    asks = found["state"] in ("needs_you", "not_there")
+    theirs = {"action": "review_draft"} if asks else {"next_kind": "view_draft"}
+    stopped = _decide("publishing", "your_turn" if asks else "working", "publishing_stopped", run_id=run.run_id, **theirs)
+    # It may have been there before somebody took it out of the website's code.
+    headline = {"headline": "Your article isn't online"} if found["state"] == "not_there" else {}
+    return {**stopped, **headline, "body": found["words"]}
 
 
 def _files_only_delivery(organization, run):

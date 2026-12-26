@@ -414,8 +414,9 @@ def refund_reconciliation_reason(run):
     if getattr(run, "workflow", None) not in ARTICLE_WORKFLOWS:
         return None
     from founder_articles import unwritten
-    if unwritten.closed(run):
-        # It had no website, and its writer was asked for a draft: there is none, and none will come.
+    if unwritten.closed(run) or unwritten.stopped_alone(run):
+        # It had no website, and nothing of it reaches its founder any more: its writer has no draft and none will come,
+        # or it was stopped before anybody saw one.
         return "needs_reconciliation" if restart_reused_charge(run) else None
     if (run.status not in TERMINAL_REFUND_STATUSES or publication_state(run) in {"article", "unknown"} or useful_delivery(run)
             or restart_reused_charge(run)):

@@ -162,6 +162,13 @@ def _superseded_rule(row, request):
     return SUPERSEDED_UPGRADE
 
 
+def _stopped(row):
+    """Whether the run of this order was stopped before the worker had confirmed the order. It is not sent any more then.
+    The worker is only asked whether it has it, so that it can be told."""
+    from workflow_runs.models import ContentFactoryRun
+    return ContentFactoryRun.objects.filter(run_request__client_request_id=row.client_request_id, status="cancelled").exists()
+
+
 def _deliver(row):
     from .service_capabilities import require_writable
     require_writable()
@@ -314,7 +321,10 @@ def process_dispatch_outbox(*, limit=20, now=None):
         state, code, run_id = "failed" if refund_only else "pending", row.last_error, ""
         if not refund_only:
             try:
-                state, code, run_id = _resolve_exhausted_dispatch(row) if resolution_only else _deliver(row)
+                stopped = _stopped(row)
+                state, code, run_id = _resolve_exhausted_dispatch(row) if resolution_only or stopped else _deliver(row)
+                if stopped and state == "awaiting_resolution":
+                    state = "pending"
             except WebsiteAuthorityError as exc:
                 # Consent can disappear after an earlier ambiguous POST. Only
                 # key evidence may release that charge; authority denial alone
