@@ -16823,7 +16823,7 @@ def _serialize_learned_rule(record):
     )
     folded = promoted.get("folded_to_spec") if isinstance(promoted.get("folded_to_spec"), dict) else {}
     return {
-        "id": record.id,
+        "id": str(record.id),        # The web and the Mac app pass over a rule whose id is a number.
         "rule": str(distilled.get("rule") or hint.get("rule") or record.snippet_or_rule or "").strip(),
         "scope": _editorial_feedback_record_scope(record),
         "status": record.promotion_state,

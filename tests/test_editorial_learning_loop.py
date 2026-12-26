@@ -8,7 +8,7 @@ site's article-kit specs. Founders can list and retract learned rules.
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from content_factory.models import (
@@ -390,7 +390,7 @@ class LearnedRulesEndpointTests(EditorialLearningLoopBase):
         rules = response.data["rules"]
         self.assertEqual(len(rules), 1)
         rule = rules[0]
-        self.assertEqual(rule["id"], visible.id)
+        self.assertEqual(rule["id"], str(visible.id))
         self.assertEqual(rule["rule"], "Prefer brand illustrations over stock photography.")
         self.assertEqual(rule["scope"], "durable_preference")
         self.assertEqual(rule["appliesToComponentTypes"], ["ArticleHeroHeader"])
@@ -422,6 +422,34 @@ class LearnedRulesEndpointTests(EditorialLearningLoopBase):
         self.assertEqual(record.promotion_state, ContentFactoryHealingPromotionState.ARCHIVED)
         self.assertTrue(record.promoted_payload["retracted_at"])
         self.assertEqual(response.data["rule"]["status"], "archived")
+
+    @override_settings(ROO_API_KEY="the-writers-key")
+    def test_the_writer_gets_the_rules_that_the_founder_reads_until_they_take_them_back(self):
+        def record(body, *, state=ContentFactoryHealingPromotionState.PROMOTED, scope="durable_preference", rule=""):
+            made = self._candidate_for(self._comment(body=body))
+            ContentFactoryHealingRecord.objects.filter(pk=made.pk).update(promotion_state=state)
+            made.refresh_from_db()
+            return self._distill(made, scope=scope, rule=rule) if rule else made
+
+        def writer_reads():
+            answer = APIClient().get("/api/content-factory/org/config/", {"domain": "mlai.au"}, HTTP_X_API_KEY="the-writers-key")
+            self.assertEqual(answer.status_code, 200, answer.data)
+            return answer.data["editorial_feedback_hints"]
+
+        self.assertEqual(writer_reads(), [])
+        as_written = record("Say founders, not entrepreneurs.")
+        distilled = record("This hero looks like stock.", rule="Use pictures of real people.")
+        record("Only here: shorten this.", rule="Shorten this paragraph.", scope="one_off")
+        record("Not accepted yet.", state=ContentFactoryHealingPromotionState.CANDIDATE)
+        other = Organization.objects.create(name="Other", domain="other.com")
+        ContentFactoryHealingRecord.objects.create(organization=other, domain="other.com", failure_kind=FEEDBACK_KIND, failure_family_key="other",
+                                                   snippet_or_rule="Another startup's rule.", promotion_state=ContentFactoryHealingPromotionState.PROMOTED)
+        hero = {"component_type": "ArticleHeroHeader", "component_label": "Hero"}
+        self.assertEqual(writer_reads(), [
+            {"rule": "Use pictures of real people.", **hero},
+            {"rule": "For ArticleHeroHeader components like Hero, apply this reviewer guidance: Say founders, not entrepreneurs.", **hero}])
+        self.assertEqual(self.client.delete(f"/api/v1/vibe-marketing/learned-rules/{distilled.id}/").status_code, 200)
+        self.assertEqual([hint["rule"] for hint in writer_reads()], [as_written.snippet_or_rule])
 
     def test_retract_candidate_does_not_trigger_fold(self):
         record = self._distill(

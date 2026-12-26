@@ -268,6 +268,13 @@ article say what the startup offers with these words, and nobody else's. They ar
 read again for every run and can't be written here. A worker that doesn't know the
 key ignores it.
 
+## What a founder wants in every article
+
+The same `GET` answers with `editorial_feedback_hints`: the rules that the founder reads as "Learned editorial rules" in
+the app and can take back there, the newest twelve, each with `rule`, `component_type` and `component_label`
+(`founder_articles/learned.py`). Rules that were not accepted, were taken back or held for one article only are left out.
+The worker gives them to the planning and the writing of each new article. The list is empty for a founder without rules.
+
 ## Where a startup's readers are
 
 The same `GET` answers with `country`, and the order for a research of a startup's
