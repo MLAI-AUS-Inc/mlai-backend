@@ -36,6 +36,7 @@ from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import DatabaseError, OperationalError, connection, transaction
 from django.db.models import Count, Max, Prefetch, Q
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.utils.text import slugify
 from django.utils.dateparse import parse_datetime
@@ -7997,7 +7998,14 @@ class VibeMarketingRunCancelView(APIView):
         context, error_response = _resolve_context_or_response(request, require_domain=False)
         if error_response:
             return error_response
-        run = get_object_or_404(ContentFactoryRun, run_id=run_id)
+        try:
+            run = get_object_or_404(ContentFactoryRun, run_id=run_id)
+        except Http404:
+            # An order goes by its own name until the writer has given it one. The page of a founder who presses Stop
+            # may still know it by the first.
+            run = ContentFactoryRun.objects.filter(run_request__client_request_id=run_id).order_by("-id").first()
+            if run is None:
+                raise
         if not _run_belongs_to_context(run, context):
             return Response({"detail": "Run not found."}, status=status.HTTP_404_NOT_FOUND)
         return cancel_run(user=request.user, context=context, run=run, data=request.data)
