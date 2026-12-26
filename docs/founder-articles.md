@@ -118,7 +118,7 @@ give it one, it would lie over the words, so it scrolls away with the page (`men
 | Address, below `/api/v1/my-startup/` | |
 |---|---|
 | `GET articles` | every article of the startup, newest first, and `canDelete` |
-| `GET articles/<id>` | one article: `page` (`url`, a path on this server that works for 15 minutes, and `key`), `notice` (why the page doesn't look like their website, or nothing), `notes`, `number`, `undo`, `redo`, `working`, `failed`, `version`, `notReady`, `canDelete`, `canOpenBuilt` (there is a website to see it on) |
+| `GET articles/<id>` | one article: `page` (`url`, a path on this server that works for 15 minutes, and `key`), `notice` (why the page doesn't look like their website, or nothing), `notes`, `number`, `undo`, `redo`, `working`, `failed`, `version`, `notReady` (why Publish waits: a change is being made, there is nothing to read in it, or places still need a look), `canDelete`, `canOpenBuilt` (there is a website to see it on) |
 | `GET articles/<id>/copy` | the article for the clipboard: `html`, and `text` as Markdown |
 | `DELETE articles/<id>` | 204, or 409 with `detail` while the website has it. Only the owner may |
 | `POST articles/<id>/page/<verb>` | what the page asks for: `edits`, `undo`, `redo`, `latest`, `change`, `picture` (made for them, or their own) |

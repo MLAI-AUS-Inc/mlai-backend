@@ -8,9 +8,9 @@ from django.db.models.fields.json import KT
 
 from .document import current_notes
 from .models import Article
-from .package import package, version_of
+from .package import body_markdown, package, version_of
 
-_known: Dict[tuple, Tuple[str, int]] = {}
+_known: Dict[tuple, Tuple[str, int, bool]] = {}
 
 
 def package_of(article: Article) -> Dict[str, Any]:
@@ -18,14 +18,14 @@ def package_of(article: Article) -> Dict[str, Any]:
     return package(article.document, article_id=article.pk)
 
 
-def _worked_out(article: Article) -> Tuple[str, int]:
-    """The version, and how many places are marked. Once for each change, because lists ask for every article."""
+def _worked_out(article: Article) -> Tuple[str, int, bool]:
+    """The version, how many places are marked, and whether it has a body. Once for each change, because lists ask for every article."""
     key = (article.pk, article.number, article.updated_at)
     found = _known.get(key)
     if found is None:
         if len(_known) >= 5_000:
             _known.clear()
-        found = _known[key] = (version_of(article.document), len(current_notes(article.document)))
+        found = _known[key] = (version_of(article.document), len(current_notes(article.document)), bool(body_markdown(article.document)))
     return found
 
 
@@ -42,10 +42,13 @@ def marked_places(article: Article) -> int:
 def not_ready(article: Article) -> str:
     """Empty when the article may go live, else the one sentence the founder should read.
 
-    A marked sentence is settled by changing it or by saying that it is right, so nothing here can stop an article for good.
+    A marked sentence is settled by changing it or by saying that it is right, and an empty article by writing in it, so nothing here
+    can stop an article for good.
     """
     if any(not about.get("failed") for about in article.working.values()):
         return "A change you asked for is still being made."
+    if not _worked_out(article)[2]:
+        return "There is nothing to read in this article yet."
     marked = marked_places(article)
     if not marked:
         return ""
