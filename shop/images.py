@@ -5,6 +5,8 @@ import warnings
 
 from PIL import Image, ImageOps
 
+from core.still_pictures import moves
+
 MAX_BYTES = 10 * 1024 * 1024
 MAX_PIXELS = 40_000_000
 
@@ -26,8 +28,7 @@ def derivatives(upload):
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             with Image.open(upload, formats=("PNG", "JPEG", "WEBP")) as image:
-                if (image.width * image.height > MAX_PIXELS or max(image.size) > 16384
-                        or getattr(image, "n_frames", 1) != 1):
+                if image.width * image.height > MAX_PIXELS or max(image.size) > 16384 or moves(image):
                     raise ValueError("Choose a still photo up to 40 megapixels.")
                 image.draft("RGB", (1600, 1600))
                 photo = ImageOps.exif_transpose(image).convert("RGBA")
