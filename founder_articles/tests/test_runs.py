@@ -489,16 +489,22 @@ class ProgressTests(_OnNewPath):
 
     def test_a_founder_reads_why_an_article_stands_still_and_why_it_ended(self):
         def line(run):
-            return self.page(run)["progress"][1]["copy"]
+            return self.page(run)["progress"][at]["copy"]
 
-        for code, meanwhile, at_last in (
-            ("DATAFORSEO_UNAVAILABLE", "Waiting for our search service. We keep trying by ourselves", "Our search service didn't answer, so there was nothing to write from."),
-            ("INSUFFICIENT_SOURCE_SUPPORT", "Collecting facts and sources", "There were too few good sources about this topic."),
-            ("INTERNAL_ERROR", "Collecting facts and sources", "Something went wrong on our side."),
+        facts, words = (1, 3, "collect_research_bundle", "Collecting facts and sources"), (3, 5, "assemble_article", "Writing it and checking the facts")
+        for code, (at, over, step, usual), meanwhile, at_last in (
+            ("DATAFORSEO_UNAVAILABLE", facts, "Waiting for our search service. We keep trying by ourselves", "Our search service didn't answer, so there was nothing to write from."),
+            ("OPENAI_UNAVAILABLE", words, "Waiting for our writing service. We keep trying by ourselves", "Our writing service didn't answer for too long."),
+            ("INSUFFICIENT_SOURCE_SUPPORT", facts, facts[-1], "There were too few good sources about this topic."),
+            ("INTERNAL_ERROR", facts, facts[-1], "Something went wrong on our side."),
         ):
             with self.subTest(code=code):
-                run = self.run_(status="failed", document=False, error_code=code)
-                self.at(run, over=3, now="collect_research_bundle", state="failed")
+                # The run itself brings the first word of it. The code follows by a way of its own, up to a minute later.
+                run = self.run_(status="failed", document=False, failure={"code": code})
+                self.at(run, over=over, now=step, state="failed")
+                self.assertEqual((line(run)["headline"], line(run)["body"]), (meanwhile, "Now"))
+                run.result = {**run.result, "error_code": code}
+                run.save(update_fields=["result"])
                 self.assertEqual((line(run)["headline"], line(run)["body"]), (meanwhile, "Now"))
                 self.assertEqual((self.journey(run)["headline"], self.journey(run)["body"]), ("We're writing your article", f"{meanwhile}."))
                 self.assertNotIn(code, json.dumps(self.journey(run), default=str))       # What stopped it is our business.
@@ -506,7 +512,7 @@ class ProgressTests(_OnNewPath):
                 run.result = {**run.result, "self_heal_v1": {"last_action": "stop"}}
                 run.save(update_fields=["result"])
                 self.assertIs(unwritten.close(run), True)
-                self.assertEqual((line(run)["headline"], line(run)["body"]), ("Collecting facts and sources", "Stopped here"))
+                self.assertEqual((line(run)["headline"], line(run)["body"]), (usual, "Stopped here"))
                 self.assertTrue(self.journey(run)["body"].startswith(at_last), self.journey(run)["body"])
 
     def test_the_home_page_says_what_is_being_done_and_leads_there(self):
