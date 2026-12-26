@@ -29,12 +29,13 @@ gate.
 ## Sparse article profile
 
 An owner can request the first-article card with `profile_intake=1`. Its optional
-`profileIntake.missingFields` names the missing startup description, target
-audience or reader objective. The existing card route without the query
-retains its original response. The company-scoped
-`POST /api/v1/my-startup/first-article/profile-intake/` accepts the listed
-fields as `oneLiner`, `targetAudience` and `readerTask`. Each supplied answer
-is 3–280 characters after whitespace normalization. The response is the
+`profileIntake.missingFields` names the missing startup description or target
+audience. The reader objective is not asked for: without the owner's own answer
+it follows from the audience, as when an article is started in any other way.
+The existing card route without the query retains its original response. The
+company-scoped `POST /api/v1/my-startup/first-article/profile-intake/` accepts
+the answers as `oneLiner`, `targetAudience` and `readerTask`. Each supplied
+answer is 3–280 characters after whitespace normalization. The response is the
 refreshed card.
 
 Saving records the founder and timestamp for each supplied fact. Once the

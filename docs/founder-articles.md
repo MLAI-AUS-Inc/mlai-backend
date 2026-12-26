@@ -75,7 +75,10 @@ except the ones that were denied or cancelled.
   the topic is free again, and the founder gets one letter that names the article. The status of the run stays as it is.
 - `last_word` is what a founder reads then, in every app, in the letter and in the chat: why there is no article, what became
   of the points, and the way on. The topic is only given up when it was at fault ("Try another topic"), otherwise the same one
-  can be ordered again ("Try again"). A run says it as `lastWord: {headline, body, button}`.
+  can be ordered again ("Try again"). A run says it as `lastWord: {headline, body, button}`. In a founder's journey it has no
+  `state`, because the phone app writes "Done" above a step that is `done`, and `next.runId` names the article that can be
+  ordered again: without one there is nothing to go back to.
+- While points are on their way back, `pollAfterMs` is five seconds. That line is what a founder waits for then.
 - A start that content-factory turned down (`dispatch_rejected`) ends the same way. The sweep of `reconciliation.py` asks about
   a start that hasn't reported after a minute, because content-factory doesn't say it by itself.
 - An article that its founder stopped takes the older way of settling the points and sends no letter. Its page says that
@@ -133,6 +136,12 @@ written, and `writing` holds six lines on how far that is (`progress.py`), each 
 a few places at content-factory: when one has waited for a place for two minutes between two steps, the line that it stands
 at says so. In a founder's journey the same lines are `article.progress`, and `url` of the step to review the draft is the
 address of the article in the apps.
+
+`body` of the journey also says how long an article usually takes in all, and so does `etaSeconds`, which the phone app writes
+out itself. It is the time by which three of the newest four could be read (`progress.usual_minutes`: the last 20 articles of
+all startups, at least five of them within 30 days, worked out once an hour). One that took three hours or more isn't
+counted: something held it up, or it is a draft from before the editor, which has the day of its last change. The number
+stays away once an article is over it, and while something holds the article up.
 
 For every website, `websiteStatus` says that no older setup step is left (`website.no_older_steps`), also for one that still
 waits for the press that brings it to the new path. Without it the apps put "Check your website" before the founder's article,

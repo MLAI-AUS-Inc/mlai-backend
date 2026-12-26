@@ -171,14 +171,18 @@ def points(run) -> Dict[str, Any]:
 def last_word(run) -> Dict[str, Any]:
     """The step for a run that is over: why there is no article, what became of the points, and the way on.
 
-    Its topic is free again with the points. Only when the topic was at fault does a founder need another one."""
+    Its topic is free again with the points. Only when the topic was at fault does a founder need another one. Otherwise
+    the way on names the run, and the apps offer to write that article again."""
     from content_factory.founder_journey_alerts import run_stop_code
     from content_factory.founder_journey_p2 import line
 
-    code, said = run_stop_code(run.result), line("stopped", run=run, outcome=points(run))
+    code, outcome = run_stop_code(run.result), points(run)
+    said = line("stopped", run=run, outcome=outcome)
     said["body"] = f"{WHY.get(code, OURS)} {said['body']}"
+    # There is no article, so it is no "Done", which is what the phone app writes above a state of that name.
+    said["state"], said["settling"] = None, outcome["state"] == "pending"
     if code not in ABOUT_THE_TOPIC and said["next"]["kind"] == "write_article":
-        said["next"]["label"] = "Try again"
+        said["next"].update(label="Try again", runId=run.run_id)
     return said
 
 
@@ -191,4 +195,5 @@ def after_their_stop(run, decision: Mapping) -> Dict[str, Any]:
     body = f"This article used {outcome['points']} points." if outcome["state"] == "kept" else line("stopped", run=run, outcome=outcome)["body"]
     another = decision["state"] is None and further.get("kind") in ("write_article", "write_first_article")
     return {"stage": "first_article", "state": None, "headline": "You stopped this article", "body": body, "action": None,
-            "next": further if another else None, "holdingReason": None, "runId": run.run_id, "supportCode": None}
+            "next": further if another else None, "holdingReason": None, "runId": run.run_id, "supportCode": None,
+            "settling": outcome["state"] == "pending"}

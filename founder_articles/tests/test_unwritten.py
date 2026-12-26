@@ -75,10 +75,17 @@ class UnwrittenTests(_OnNewPath):
         """How many runs the next minute closes."""
         return runs.collect(timezone.now() + timedelta(**later))["closed"]
 
-    def home(self, run=None):
+    def journey(self, run=None):
         cache.clear()
-        journey = project_founder_journey(self.organization, user=self.user, company=self.company, run_id=run and run.run_id)
+        return project_founder_journey(self.organization, user=self.user, company=self.company, run_id=run and run.run_id)
+
+    def home(self, run=None):
+        journey = self.journey(run)
         return journey["state"], journey["headline"], journey["body"], (journey["next"] or {}).get("label")
+
+    def asks_again(self, run):
+        """After how many milliseconds an app asks again that shows this article, and one that shows the home page."""
+        return self.journey(run)["pollAfterMs"], self.journey()["pollAfterMs"]
 
     def page(self, run):
         cache.clear()
@@ -103,7 +110,7 @@ class UnwrittenTests(_OnNewPath):
         self.given_up(run)
         self.assertEqual([self.closes(), self.closes(), self.balance(), self.topic()], [1, 0, 12, KeywordStatus.PENDING])
         for journey in (self.home(), self.home(run)):
-            self.assertEqual(journey, ("done", "We couldn't write this one", "Something went wrong on our side. Refunded 12 points.", "Try again"))
+            self.assertEqual(journey, (None, "We couldn't write this one", "Something went wrong on our side. Refunded 12 points.", "Try again"))
         self.assertEqual(self.page(run), ("failed", "stopped", REFUNDED, False, False))
         run.refresh_from_db()
         self.assertEqual(decide(run).action, "none")
@@ -113,13 +120,13 @@ class UnwrittenTests(_OnNewPath):
     def test_a_free_article_is_free_again(self):
         run = self.stopped(free=True, self_heal_v1=GIVEN_UP)
         self.assertEqual(self.closes(), 1)
-        self.assertEqual(self.home(), ("done", "We couldn't write this one", "Something went wrong on our side. Your free article is still waiting for you.",
+        self.assertEqual(self.home(), (None, "We couldn't write this one", "Something went wrong on our side. Your free article is still waiting for you.",
                                        "Write my first article · free"))
         self.assertEqual(self.page(run)[1:3], ("stopped", {"state": "no_charge", "points": None}))
         self.assertIs(evidence.refund_owns_charge(ContentFactoryRun.objects.get(pk=run.pk)), True)
         self.stopped(free=True, keyword="hedges", self_heal_v1=GIVEN_UP)        # The next one costs nothing either, and is the last.
         self.assertEqual(self.closes(), 1)
-        self.assertEqual(self.home(), ("done", "We couldn't write this one", "Something went wrong on our side. No charge.", "Try again"))
+        self.assertEqual(self.home(), (None, "We couldn't write this one", "Something went wrong on our side. No charge.", "Try again"))
 
     def test_a_founder_reads_why_and_needs_another_topic_only_when_it_was_the_topics_fault(self):
         for code, why, way_on in (
@@ -135,7 +142,10 @@ class UnwrittenTests(_OnNewPath):
                 self.assertEqual(self.closes(), 1)
                 body = f"{why} Refunded 12 points."
                 for journey in (self.home(), self.home(run)):
-                    self.assertEqual(journey, ("done", "We couldn't write this one", body, way_on))
+                    # Without a state no app writes one above it. The phone app wrote "Done".
+                    self.assertEqual(journey, (None, "We couldn't write this one", body, way_on))
+                # With a run the way on leads back to that article. There is none to go back to when it was the topic's fault.
+                self.assertEqual(self.journey(run)["next"]["runId"], run.run_id if way_on == "Try again" else None)
                 # The page of the run in the phone app draws its own last word from these.
                 self.assertEqual(self.get(f"vibe-marketing/runs/{run.run_id}").data["lastWord"],
                                  {"headline": "We couldn't write this one", "body": body, "button": way_on})
@@ -203,8 +213,10 @@ class UnwrittenTests(_OnNewPath):
         refund.assert_called_once()
         self.assertEqual((self.home()[2], self.page(run)[2]),
                          ("Something went wrong on our side. We're checking the points for this article.", {"state": "pending", "points": None}))
+        self.assertEqual(self.asks_again(run), (5_000, 5_000))
         self.assertEqual((self.closes(), self.balance()), (0, 12))
         self.assertEqual(self.home()[2], "Something went wrong on our side. Refunded 12 points.")
+        self.assertEqual(self.asks_again(run), (30_000, 30_000))
 
     @override_settings(ARTICLES_SELF_HEAL_POLICY_ENABLED=False)
     def test_while_nothing_tries_a_run_again_founders_read_the_same_after_ten_minutes(self):
@@ -280,6 +292,8 @@ class UnwrittenTests(_OnNewPath):
             with self.subTest(facts=facts):
                 run = self.stopped(status="cancelled", **done, **facts)
                 self.assertEqual(self.home(run)[:3], (None, "You stopped this article", says))
+                # They wait for that line to change, so the app doesn't let half a minute go by.
+                self.assertEqual(self.asks_again(run)[0], 5_000 if "checking" in says else 30_000)
                 self.assertNotEqual(self.home()[1], "You stopped this article")
                 seen = self.get(f"vibe-marketing/runs/{run.run_id}").data
                 self.assertNotIn("copyId", seen)

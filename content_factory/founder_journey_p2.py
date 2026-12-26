@@ -220,7 +220,9 @@ def line(copy_id, *, run=None, count=None, notify=False, queue=None, outcome=Non
         "state": "your_turn" if ask else "done" if copy_id.startswith("done_") or copy_id == "stopped" else "working",
         "headline": headline, "body": body, "copyId": copy_id,
         "action": {"id": ask, "label": label, "url": None} if ask else None,
-        "next": {"kind": next_kind, "label": label, "runId": run_id, "url": None} if next_kind and label else None,
+        # With a run, "write an article" means that one again (founder_articles.unwritten). Here it is about another topic.
+        "next": {"kind": next_kind, "label": label, "runId": None if next_kind == "write_article" else run_id, "url": None}
+            if next_kind and label else None,
         "runId": run_id, "supportCode": None}
 
 

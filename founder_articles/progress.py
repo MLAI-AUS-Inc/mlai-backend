@@ -5,9 +5,15 @@ The writer's steps are our business. A founder sees the few things that happen t
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any, Dict, Iterable, List, Mapping
+import math
+from statistics import quantiles
+from typing import Any, Dict, Iterable, List, Mapping, Optional
 
+from django.core.cache import cache
+from django.db.models import F
 from django.utils import timezone
+
+from .models import Article
 
 # What happens to an article, in order, and the steps of the writer behind it.
 LINES = (
@@ -27,6 +33,9 @@ _HELD_UP = {"DATAFORSEO_UNAVAILABLE": "Waiting for our search service. We keep t
             "OPENAI_UNAVAILABLE": "Waiting for our writing service. We keep trying by ourselves"}
 _IN_LINE = "Waiting for its turn. Other articles are being written right now"
 _A_MOMENT = timedelta(minutes=2)        # Between two steps, before we say so.
+# An article takes longer while many are written at once, so what counts is how long the newest ones took. One that took hours
+# was held up, or it is a draft from before that was moved here and has the day of its last change.
+_NEWEST, _ENOUGH, _LATELY, _HELD_FOR_HOURS, _HOUR = 20, 5, timedelta(days=30), timedelta(hours=3), 3_600
 
 
 def lines(run) -> List[Dict[str, Any]]:
@@ -54,6 +63,25 @@ def held_up(run) -> str:
 def doing(run) -> str:
     """What is happening to the article at this moment. Empty while it waits for its turn to begin."""
     return next((line["copy"]["headline"] for line in lines(run) if line["status"] == "running"), "")
+
+
+def moves(doing: str) -> bool:
+    """Whether that is something that happens to an article, and not what it waits for."""
+    return any(doing == words for _, words, _ in LINES)
+
+
+def usual_minutes() -> Optional[int]:
+    """How long an article takes from its order until it can be read: by then three of four were ready lately. Rounded up
+    to five minutes, and None while too few are known."""
+    known = cache.get("founder-article:usual-minutes")
+    if known is None:
+        written = Article.objects.filter(created_at__gte=timezone.now() - _LATELY, created_at__lt=F("run__created_at") + _HELD_FOR_HOURS)
+        times = [(kept - ordered).total_seconds() for ordered, kept in
+                 written.order_by("-created_at").values_list("run__created_at", "created_at")[:_NEWEST]]
+        by_then = quantiles(times, n=4, method="inclusive")[2] if len(times) >= _ENOUGH else None
+        known = {"minutes": None if by_then is None else 5 * max(1, math.ceil(by_then / 300))}
+        cache.set("founder-article:usual-minutes", known, _HOUR)
+    return known["minutes"]
 
 
 def _in_line(run, rows: Iterable[tuple]) -> bool:
