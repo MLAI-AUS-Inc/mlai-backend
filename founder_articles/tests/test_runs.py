@@ -1,6 +1,5 @@
 """From asking for an article to its draft: starting it, keeping it, saying so once, and what older screens may still do."""
 from datetime import timedelta
-from itertools import product
 import json
 from types import SimpleNamespace
 from unittest import mock
@@ -9,21 +8,18 @@ from uuid import uuid4
 from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.utils import timezone
-from rest_framework.response import Response
 from rest_framework.test import APIClient
 
 from content_factory import failure_policy_engine, founder_journey, founder_notification_outbox as outbox, vibe_marketing_views as views
 from content_factory.article_editorial import ArticleEditorialConflict
 from content_factory.article_publication_evidence import useful_delivery
-from content_factory.article_review_views import remote_review
 from content_factory.content_first_article import website_gate_open
 from content_factory.founder_article_errors import article_error_envelope
 from content_factory.founder_journey import project_founder_journey
 from content_factory.founder_journey_testing import ALL_P1_FLAGS_ON, _article, _connect, make_named_legacy_org, make_new_journey_org
-from content_factory.founder_transitions import item_state
+from content_factory.founder_transitions import article_item_state
 from content_factory.models import KeywordStatus, ResearchedKeyword, WrittenArticle
 from content_factory.p2_foundation import STAMP_KEY
-from content_factory.publish_reviewed_draft import publish_offer
 from content_factory.run_cancellation import DRAFT_DELETED_AT_KEY
 from content_factory.self_heal_testing import ALL_FLAGS_ON
 from content_factory.website_contract import CONNECTION_FIELDS
@@ -34,7 +30,6 @@ from founder_articles.tests.sample import article
 from founder_tools import startup_team
 from founder_tools.services import FounderCompanyContext
 from startup_updates.models import StartupProfile
-from tests.website_fixtures import CallbackFixtureClient
 import website_adapter
 from workflow_runs.models import ContentFactoryRun
 
@@ -43,7 +38,7 @@ LONG_AGO = timedelta(minutes=30)
 
 def adapter(on=True, **more):
     """The connect stage as this app sees it, for a startup that is on the new path or not."""
-    return SimpleNamespace(on_new_path=lambda connection: on, comes_here=lambda connection: on, start_check=mock.Mock(return_value=None),
+    return SimpleNamespace(on_new_path=lambda connection: on, start_check=mock.Mock(return_value=None),
                            renew_look=mock.Mock(return_value=True), state_of=lambda connection: {"state": "ready", "words": "", "action": None}, **more)
 
 
@@ -140,7 +135,6 @@ class StartTests(_OnNewPath):
         self.assertEqual(home(), ("add_website", False, False))
         self.assertEqual(first_article().data["reason"], "website_not_connected")
         connection, _ = _connect(self.organization, self.made.config, repo="example/website")
-        connection.targets.update(verified_at=None)
         self.assertEqual(home(), ("write_first_article", True, True))
         self.adapter = adapter(on=False)
         self.assertEqual(home(), ("add_website", False, False))
@@ -174,26 +168,19 @@ class StartTests(_OnNewPath):
         deletion.delete(kept)
         self.start(topic=title)
 
-    def test_a_startup_on_the_older_path_starts_as_before(self):
-        self.adapter = adapter(on=False)
-        self.assertNotIn(runs.MARK, self.start(deliveryMode="content_only", deliveryModeConfirmed=True, deliveryModeExplicit=True))
-        self.adapter = None
-        self.assertNotIn(runs.MARK, self.start(deliveryMode="content_only", deliveryModeConfirmed=True, deliveryModeExplicit=True))
+    def test_an_older_run_takes_no_topic_away(self):
+        """It wrote for the older website setup, and nobody will see its article."""
+        title = "Which street trees survive a hot summer in the city"
+        self.run_(status="running", marked=False, request={"topic": title, "target_keyword": "street trees"}, document=False)
+        self.assertEqual(runs.being_written(self.organization), [])
+        self.start(topic=title)
+        run = self.run_(status="running", document=False)
+        self.assertEqual(runs.being_written(self.organization), [run])
 
-    def test_another_try_is_written_the_same_way(self):
-        def again(run):
-            return views._restart_article_payload_from_run(run=run, context=self.context(), config=self.made.config, actor_id="mlai_user:1")
-
-        self.made.config.github_repo = "example/website"
-        failed = self.run_(status="failed", document=False)
-        for path in (adapter(on=False), None):
-            self.adapter = path
-            asked = again(failed)
-            self.assertEqual((asked[runs.MARK], asked["github_repo"], asked["delivery_mode"]), (True, "", "content_only"))
-        older = self.run_(status="failed", marked=False, document=False)
-        self.assertNotIn(runs.MARK, again(older))
-        self.adapter = adapter()
-        self.assertIs(again(older)[runs.MARK], True)
+    def test_a_startup_whose_website_waits_for_its_press_writes_the_same_way(self):
+        for looks_after in (adapter(on=False), None):
+            self.adapter = looks_after
+            self.assertIs(self.start()[runs.MARK], True)
 
 
 class KeepingTests(_OnNewPath):
@@ -332,31 +319,15 @@ class NoticeTests(_OnNewPath):
         self.minute()
         self.assertEqual(len(self.sent), 1)
 
-    def test_the_switch_for_older_drafts_holds_back_only_those(self):
+    def test_a_run_from_before_is_never_announced(self):
         self.run_(marked=False)
-        outbox.enqueue_ready_drafts()        # Its notice waits, and then the switch goes off.
-        with override_settings(ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED=False):
-            self.minute()
-            self.assertEqual(self.sent, [])
-            self.run_(marked=False, keyword="lawns")
-            self.kept(keyword="hedges")
-            self.minute()
-            self.assertEqual(len(self.sent), 1)
-            self.assertIn("/my-startup/articles/", self.sent[0])
-            self.assertIs(outbox.can_notify(self.organization, self.user), True)
-            self.adapter = adapter(on=False)
-            self.assertIs(outbox.can_notify(self.organization, self.user), False)
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-            self.kept(keyword="roots")
-            self.minute()
-        self.assertEqual(len(self.sent), 1)
+        self.minute()
+        self.assertEqual(self.sent, [])
 
     def test_nothing_reminds_a_founder_to_read_and_a_run_without_a_draft_is_still_told(self):
-        def state(run):
-            return item_state(self.organization, run, config=self.made.config, now=timezone.now())["state"]
-
-        self.assertEqual([state(self.kept()), state(self.kept(status="failed", ended=LONG_AGO))], ["done", "done"])
-        self.assertNotEqual(state(self.run_(status="failed", document=False)), "done")
+        for run in (self.kept(), self.kept(status="failed", ended=LONG_AGO)):
+            self.assertEqual(article_item_state(run)["state"], "done")
+        self.assertEqual(article_item_state(self.run_(status="failed", document=False))["state"], "working")
 
 
 class HomeCardTests(_OnNewPath):
@@ -371,7 +342,6 @@ class HomeCardTests(_OnNewPath):
             with self.subTest(p2=flags is ALL_FLAGS_ON), override_settings(**flags):
                 card = self.card()
                 self.assertEqual((card["state"], card["action"]["id"], card["runId"], card["body"]), ("your_turn", "review_draft", run.run_id, runs.READY))
-                self.assertIsNone(card.get("publishOffer"))
         self.assertEqual((card["action"]["label"], card["claims"]), ("Read your article", {"count": 1}))
 
     def test_the_home_card_says_how_far_a_published_article_is(self):
@@ -584,15 +554,6 @@ class ProgressTests(_OnNewPath):
         with mock.patch("content_factory.founder_journey.draft_ready_notifications", return_value=True):
             self.assertEqual(self.journey()["body"], "Reading what others wrote about this topic. We'll email you when it's ready.")
 
-    def test_a_run_on_the_older_path_shows_its_steps_as_before(self):
-        run = self.run_(status="running", marked=False, document=False)
-        ContentFactoryRun.objects.filter(pk=run.pk).update(resume_available=True)
-        self.at(run, over=2, now="discover_research_landscape")
-        page = self.page(run)
-        self.assertEqual([line["id"] for line in page["progress"]], list(self.STEPS))
-        self.assertIs(page["resumeAvailable"], True)
-        self.assertEqual((self.journey()["headline"], self.journey()["copyId"]), ("Working on it", "working"))
-
 
 class TeamTests(_OnNewPath):
     @override_settings(**ALL_FLAGS_ON)
@@ -636,42 +597,27 @@ class OlderScreensTests(_OnNewPath):
         self.assertTrue(useful_delivery(run))
         self.assertIsNone(runs.article_of(run))
 
-    def test_older_steps_say_where_the_article_is(self):
-        run = self.kept()
-        sent = self.nothing_is_sent()
-        for action in ("approve", "publish-pr", "resume", "restart", "revise"):
-            answer = views.control_article_run(user=self.user, context=self.context(), run=run, action=action, data={})
-            self.assertEqual((answer.status_code, answer.data["code"], answer.data["articleId"]), (409, "article_moved", str(run.founder_article.pk)), action)
-        review = remote_review(run)
-        self.assertEqual((review.status_code, review.data["code"]), (409, "article_moved"))
-        self.assertEqual(self.get(f"vibe-marketing/runs/{run.run_id}/article-review").status_code, 409)
-        self.assertIsNone(publish_offer(run))
-        self.assertFalse(sent.called)
+    def test_no_setup_step_stands_before_the_article_whatever_the_website_waits_for(self):
+        def said():
+            cache.clear()
+            return self.get("vibe-marketing/bootstrap/").data.get("websiteStatus")
 
-    def test_no_older_setup_step_stands_before_the_article_whatever_the_website_waits_for(self):
+        self.assertIsNone(said(), "nothing is connected")
         connection, _ = _connect(self.organization, self.made.config, repo="example/website")
-        # The second one is real. To it, this website is from before and waits for its owner's press.
-        for older_steps, looks_after in product((True, False), (adapter(), website_adapter)):
-            with override_settings(ARTICLES_WEBSITE_STATUS_V1_ENABLED=older_steps):
-                self.adapter = looks_after
-                for path in ("vibe-marketing/bootstrap/", "vibe-marketing/website-connection/"):
-                    data = self.get(path).data
-                    said, journey = data["websiteStatus"], data["websiteJourney"]
-                    self.assertEqual((said["state"], said["action"], said["milestones"], "setupPlan" in said), ("done", None, [], False))
-                    # The apps turn down a status that is about another website, or an older version of this one.
-                    self.assertEqual([said[key] for key in ("companyId", "connectionId", "connectionGeneration", "configurationRevision")],
-                                     [journey[key] for key in ("companyId", "connectionId", "connectionGeneration", "configurationRevision")])
-                    self.assertEqual((said["connectionId"], said["operationId"]), (str(connection.pk), None))
-                self.adapter = adapter(on=False)
-                older = self.get("vibe-marketing/website-connection/").data.get("websiteStatus")
-                self.assertEqual(older and older["state"], "stopped" if older_steps else None)
+        # The last one is real. To it, this website is from before and waits for its owner's press.
+        for looks_after in (adapter(), adapter(on=False), website_adapter):
+            self.adapter = looks_after
+            status = said()
+            self.assertEqual((status["state"], status["action"], status["milestones"], status["operationId"]), ("done", None, [], None))
+            # Released apps turn down a status that is about another website, or an older version of this one.
+            self.assertEqual([status[key] for key in ("companyId", "connectionId", "connectionGeneration", "configurationRevision")],
+                             [str(self.company.pk), str(connection.pk), connection.generation, connection.configuration_version])
 
     def test_an_older_list_shows_it_as_ready_with_the_title_it_has_now(self):
         run = self.kept(status="blocked", ended=LONG_AGO, livePreview={"previewUnavailableReason": "content_only_no_render_artifact", "status": "not_available"})
         Article.objects.filter(run=run).update(document={**article(), "title": "My title"})
         card = next(card for card in views._recent_article_drafts(self.organization) if card["runId"] == run.run_id)
-        self.assertEqual((card["title"], card["status"], card["actionKind"], card["restartAvailable"], card["resumeAvailable"]),
-                         ("My title", "completed", "continue", False, False))
+        self.assertEqual((card["title"], card["status"], card["actionKind"]), ("My title", "completed", "continue"))
         self.assertEqual(ContentFactoryRun.objects.get(pk=run.pk).status, "blocked")
 
 
@@ -680,7 +626,7 @@ class ReportTests(_OnNewPath):
     """The writer's last report also puts the article into the older table, which knows an article by its address."""
 
     def report(self, run, slug="street-trees", title="Trees for hot streets", keyword="shade", **more):
-        client = CallbackFixtureClient()
+        client = APIClient()
         client.credentials(HTTP_X_API_KEY="synthetic-test-key")
         answer = client.put(f"/api/content-factory/runs/{run.run_id}/", {
             "run_id": run.run_id, "workflow": run.workflow, "domain": run.domain, "status": "completed", "current_step": "finalize",
@@ -815,8 +761,7 @@ class DeletingTests(_OnNewPath):
         self.assertEqual((self.hidden(first), self.hidden(second)), (True, False))
         self.assertNotIn(second.pk, {member.pk for member in views._article_draft_group_members(newer, self.organization)})
         row, _ = self.written(second)
-        with mock.patch.object(views, "refresh_publish_statuses"):
-            answer = self.client_.post(f"/api/v1/vibe-marketing/written-articles/{row.pk}/discard/", {"companyId": str(self.company.pk)}, format="json")
+        answer = self.client_.post(f"/api/v1/vibe-marketing/written-articles/{row.pk}/discard/", {"companyId": str(self.company.pk)}, format="json")
         self.assertEqual((answer.status_code, answer.data["discarded"], answer.data["cancelledRunIds"]), (200, True, [second.run_id]), answer.data)
         self.assertTrue(self.hidden(second))
         self.assertFalse(WrittenArticle.objects.filter(pk=row.pk).exists())

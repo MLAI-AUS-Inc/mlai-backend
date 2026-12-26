@@ -4,27 +4,7 @@
 
 The allowlist is `founder_tools/my_startup/registry.py`; its `urls.py` copies only those registered views. `community_chat/my_startup_urls.py` supplies explicit company-scoped facades before those aliases. The mixin preserves their permission and throttle behavior and adds authenticated Chat account requirements. Foreign explicit Authorization credentials cannot fall back to a Chat cookie. Cookie mutations retain the Chat session's exact-origin checks. Never add administrative or worker/service-key endpoints to the allowlist.
 
-Company identity is explicit in frontend queries. The existing business views still enforce ownership. Private preview resources additionally encode the company in `/api/v1/my-startup/companies/<uuid>/vibe-marketing/runs/<run-id>/live-preview/…`, so iframe subresources keep their company scope without custom headers. Conflicting query scope is rejected. Responses and handoff material use private/no-store and no-referrer policies.
-
-Article review clients can obtain a 15-minute, run- and company-bound read-only
-grant at the existing preview-lease endpoint. Its URL stays under the registered
-`/api/v1/vibe-marketing/article-preview/` route and includes `cfInspector=1`.
-For server-rendered article documents the grant preserves the rendered article,
-styles, media, structured data and comment inspector while removing the site's
-hydration and analytics scripts. When React streams an article behind a loading
-placeholder, the grant places completed HTML fragments into their page slots
-before removing those scripts. Reopening the review displays the saved copy.
-This prevents client routing at the capability
-path and storage errors in the opaque-origin sandbox. The sandbox continues to
-allow scripts without granting same-origin access. Text updates and approval
-still require the separate authenticated owner operations.
-
-Both that grant and the cookie-authenticated `live-preview/proxy/` route, which
-the phone app loads, also show a server-rendered React Router or Remix page as
-it arrived, without its scripts, whether or not it is an article. Their client
-router reads the browser address, finds the proxy path instead of a route of
-the site, and replaces the page with the site's own error screen. Every other
-page keeps its scripts on that route.
+Company identity is explicit in frontend queries. The existing business views still enforce ownership. Conflicting query scope is rejected. Responses and handoff material use private/no-store and no-referrer policies.
 
 ## Shared startup teams
 
@@ -95,8 +75,8 @@ workspace because those operations depend on its cookies.
 
 | Endpoint | Contract |
 | --- | --- |
-| `PUT /vibe-marketing/github/repository/` | Verify GitHub access before taking write locks, then recheck membership and the saved selection before committing. If the selection changes during verification, return `website_connection_changed` and let the caller reload. Re-saving the current repository preserves its setup. |
-| `GET/POST /vibe-marketing/website-connection`, `POST /vibe-marketing/website-connection/{pause\|disconnect\|reconnect\|reset\|cleanup}` | Require the owned selected company. Lifecycle mutations require the reviewed website connection tuple and delegate to the canonical handler, including generation changes, durable cancellation, repository projection invalidation and separately approved cleanup. Reset retains company/editorial data and history; cleanup never receives approval from reset. Both trailing-slash forms are accepted. |
+| `website/`, `publishing/`, `leaving/`, `articles/` | A startup's website and its articles: [website-adapter.md](website-adapter.md) and [founder-articles.md](founder-articles.md). |
+| `/vibe-marketing/{website-connection,github,scan,article-system-setup,article-setup,website-metrics,…}` | What the older screens of installed apps still ask for. One answer for all of it until 1 July 2027: `409 {code: "update_app"}` (`content_factory.older_pages`). |
 | `POST /connectors/<provider>/connect/` | Initiate Google Search Console, Google Analytics or Slack OAuth as the Chat user; require an owned company and a return URL under the configured Chat `/my-startup` origin. Provider callbacks stay at the existing backend URLs. |
 | `DELETE /integrations/sources/connections/<id>?company_id=<uuid>` | Require an owned selected company, its organization and the user's Google Analytics or Slack connection before disconnecting. |
 | `POST /points/me/purchases/` | Preserve existing packs/terms/checkout behavior and tag the purchase with the My startup surface. |
@@ -118,7 +98,7 @@ Disable those switches to roll back future link generation. Keep both route fami
 
 ## Verification
 
-Run `python scripts/test_my_startup.py` with Python 3.11 and the backend dependencies. It suppresses dotenv loading, uses controlled test settings and fails any attempted database connection. This contract suite checks credential isolation, origins, path allowlisting, preview scoping, link rewriting, handoff identity, ownership calls and purchase/connector adapters.
+Run `python scripts/test_my_startup.py` with Python 3.11 and the backend dependencies. It suppresses dotenv loading, uses controlled test settings and fails any attempted database connection. This contract suite checks credential isolation, origins, path allowlisting, link rewriting, handoff identity, ownership calls and purchase/connector adapters.
 
 Eight real-record ownership tests in `founder_tools/my_startup/test_database.py` passed on 19 September 2026 after explicit approval of the 346 existing migrations listed in `docs/my-startup-test-migrations.md`. The run checked that the available and applied migration sets exactly matched that inventory, used a fresh temporary SQLite database, disabled dotenv loading and external network access, and removed the database after testing. Django system checks reported no issues. The tests cover company reuse and isolation, explicit domainless startup selection, preview scope, purchases, connector ownership and research handoff.
 
@@ -136,53 +116,7 @@ Roo link issuance; that import is fixed and the new destination regression
 exercises the real API. Production already has migration 0024; this feature
 still introduces no migration.
 
-## Website cleanup status
-
-The current website operation includes a disconnect only while the website is
-disconnected. If a connected website has outstanding cleanup from an older
-disconnect, its current preparation can present its own next action.
-
-When an unapproved staff-recovered preview has a verified older source, the
-connecting founder can refresh it on the latest observed source. The
-`websiteJourney.operation.receipt.refresh_setup` object binds the parent
-operation and attempt, saved run, preview revision and latest source. Echo it
-with the ordinary company and connection scope in a `POST` to
-`website-connection/prepare`. The backend rechecks ownership and the exact
-current GitHub source, retires the old execution through cancellation, and
-queues a fresh scan. One replacement is allowed for the accepted attempt and
-source while all previous setup dispatches remain counted.
-
-The company-scoped `websiteJourney` response includes optional `historicalCleanup`
-entries alongside the current operation. Each bounded entry contains `id`,
-`action`, `state`, `generation`, and `needsAttention`. It exposes no provider
-responses or retry/publication authority. The current operation is excluded;
-an older cleanup never replaces current preparation progress.
-
-Cleanup receipts retain closed per-step failures in `cleanup_step_failures`,
-including a canonical code, safe HTTP status when available, and retryability.
-Permanent repository-access failures wait for prerequisite repair while original
-refunds and service preview cleanup can continue. A newer connection supersedes
-old repository-removal work with an explicit retained outcome; it does not lend
-new consent to that old work. Original cleanup deadlines remain in force.
-
-When setup approval's response is lost, preparation can reconcile the same
-approved setup run's existing pull request. Its saved company, connection,
-generation, immutable repository, branch and root must still match. The parent
-clears the resolved active error and records a bounded `resolved_setup_approval`
-reference, retaining failure counters and the original retry window. Existing
-review, check and merge policy still decides the next action; reconciliation
-does not send another approval or create another setup run.
-
-An active current preparation may also include `receipt.preview_build` with
-`runId`, `phase`, a safe build-check URL and the last confirmed progress time.
-Phases distinguish a runner wait, building, a pending callback and a terminal
-build failure. This optional projection reads only the original child's
-observation endpoint; it cannot start or recover a preview. Reads are cached
-and bounded, and an older worker's 404 leaves the ordinary preparation status
-intact. The frontend links to the owned setup run and keeps provider links in
-staff details. A successful build observation never establishes readiness.
-
-### Email invitations
+## Email invitations
 
 `cutover_startup_email_invites --company <uuid>` inspects a saved startup. An
 authorized operator can pass `--apply` after shipping the capable clients.

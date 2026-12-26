@@ -3,11 +3,11 @@ Contract test against contracts/run-statuses.json.
 
 The status vocabulary crossing the mlai<->content-factory seam lives in ONE
 schema artifact, vendored byte-identically in both repos. This test pins this
-repo's enums and wizard classification sets to that artifact:
+repo's enums to that artifact:
 
 - a status added/removed here without updating the contract fails this test;
 - a status added on the content-factory side arrives via the synced contract
-  file and fails this test until it is classified here (historically one new
+  file and fails this test until it is known here (historically one new
   cf status cost five PRs across two repos to chase down).
 
 content-factory's mirror test lives at backend/tests/test_status_contract.py
@@ -81,86 +81,3 @@ class RunStatusContractTests(SimpleTestCase):
                 expected_targets,
                 f"external label {label!r} should normalize to one of {sorted(expected_targets)}",
             )
-
-
-class SetupStatusContractTests(SimpleTestCase):
-    """The wizard-ownership classification must cover the factory vocabulary."""
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        cls.contract = _contract()
-        cls.factory = set(cls.contract["setup_statuses_factory"])
-        cls.platform = set(cls.contract["setup_statuses_platform"])
-
-    def test_factory_and_platform_vocabularies_are_disjoint(self):
-        self.assertEqual(self.factory & self.platform, set())
-
-    def test_every_factory_status_is_classified(self):
-        # THE seam guard: when content-factory adds a setup status (and the
-        # synced contract file gains it), this fails until the wizard
-        # explicitly decides whether that status holds ownership.
-        from content_factory.vibe_marketing_views import (
-            ARTICLE_SYSTEM_SETUP_BLOCKING_STATUSES,
-            ARTICLE_SYSTEM_SETUP_NONBLOCKING_STATUSES,
-        )
-
-        classified = (
-            ARTICLE_SYSTEM_SETUP_BLOCKING_STATUSES | ARTICLE_SYSTEM_SETUP_NONBLOCKING_STATUSES
-        )
-        unclassified = self.factory - classified
-        self.assertEqual(
-            unclassified,
-            set(),
-            "content-factory can emit setup statuses the wizard does not "
-            f"classify as blocking or non-blocking: {sorted(unclassified)}. "
-            "Add each to ARTICLE_SYSTEM_SETUP_BLOCKING_STATUSES or "
-            "ARTICLE_SYSTEM_SETUP_NONBLOCKING_STATUSES in "
-            "content_factory/vibe_marketing_views.py.",
-        )
-
-    def test_classification_sets_contain_no_unknown_statuses(self):
-        from content_factory.vibe_marketing_views import (
-            ARTICLE_SYSTEM_SETUP_BLOCKING_STATUSES,
-            ARTICLE_SYSTEM_SETUP_MERGED_STATUSES,
-            ARTICLE_SYSTEM_SETUP_NONBLOCKING_STATUSES,
-            ARTICLE_SYSTEM_SETUP_REVIEWABLE_STATUSES,
-        )
-
-        vocabulary = self.factory | self.platform
-        for name, status_set in (
-            ("ARTICLE_SYSTEM_SETUP_BLOCKING_STATUSES", ARTICLE_SYSTEM_SETUP_BLOCKING_STATUSES),
-            ("ARTICLE_SYSTEM_SETUP_NONBLOCKING_STATUSES", ARTICLE_SYSTEM_SETUP_NONBLOCKING_STATUSES),
-            ("ARTICLE_SYSTEM_SETUP_REVIEWABLE_STATUSES", ARTICLE_SYSTEM_SETUP_REVIEWABLE_STATUSES),
-            ("ARTICLE_SYSTEM_SETUP_MERGED_STATUSES", ARTICLE_SYSTEM_SETUP_MERGED_STATUSES),
-        ):
-            unknown = set(status_set) - vocabulary
-            self.assertEqual(
-                unknown,
-                set(),
-                f"{name} contains statuses missing from contracts/run-statuses.json: "
-                f"{sorted(unknown)}. Add them to the contract (both repos, in lockstep) "
-                "or remove them here.",
-            )
-
-    def test_blocking_and_nonblocking_are_disjoint(self):
-        from content_factory.vibe_marketing_views import (
-            ARTICLE_SYSTEM_SETUP_BLOCKING_STATUSES,
-            ARTICLE_SYSTEM_SETUP_NONBLOCKING_STATUSES,
-        )
-
-        self.assertEqual(
-            ARTICLE_SYSTEM_SETUP_BLOCKING_STATUSES & ARTICLE_SYSTEM_SETUP_NONBLOCKING_STATUSES,
-            set(),
-        )
-
-    def test_reviewable_statuses_all_block(self):
-        from content_factory.vibe_marketing_views import (
-            ARTICLE_SYSTEM_SETUP_BLOCKING_STATUSES,
-            ARTICLE_SYSTEM_SETUP_REVIEWABLE_STATUSES,
-        )
-
-        self.assertEqual(
-            ARTICLE_SYSTEM_SETUP_REVIEWABLE_STATUSES - ARTICLE_SYSTEM_SETUP_BLOCKING_STATUSES,
-            set(),
-        )

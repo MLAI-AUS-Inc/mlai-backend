@@ -116,12 +116,6 @@ jobs:
         else
           python scripts/check_failure_contract.py --remote
         fi
-        python scripts/check_site_fingerprint_contract.py --remote
-        python scripts/check_staff_safety_recheck_contract.py --remote
-        python scripts/check_publishing_inputs_contract.py --remote
-        python scripts/check_sealed_verifier_contract.py --remote
-        python scripts/check_native_inventory_summary_contract.py --remote
-        python -m unittest tests.test_native_inventory_summary_contract -q
 
     - name: Test Pulse source selection, recovery and alert boundaries
       run: python scripts/test_without_database.py startup_updates.tests_generation_reliability.SelectionMatrixTests startup_updates.tests_generation_reliability.CachedAccountScopeTests startup_updates.tests_generation_reliability.SourceRetryRecoveryTests content_factory.tests_founder_journey_alerts.PulseStructuredOutputAlertTests startup_updates.tests_pulse_recovery_unit agent_runtime.tests.test_pulse_agent_identity
@@ -175,7 +169,7 @@ jobs:
       run: python scripts/test_without_database.py integrations.test_studio_payment_rules integrations.test_studio_treasury_sources
 
     - name: Run isolated refactor checks without database access
-      run: python scripts/test_without_database.py content_factory.tests_hosting_retirement_unit content_factory.tests_staff_quality_recheck_unit content_factory.tests_staff_safety_verification_unit content_factory.tests_hosted_safety_presentation_unit content_factory.tests_quality_staff_fixing_unit content_factory.tests_ws5_final_check_unit content_factory.tests_run_sync_authority_unit content_factory.tests_snapshot_meaning_unit content_factory.tests_run_events_unit content_factory.tests_run_job_parity_unit content_factory.tests_pulse_sync_unit content_factory.tests_pulse_read_projection_unit startup_updates.tests_evidence_pages_unit startup_updates.tests_source_throughput_unit startup_updates.tests_pulse_drafting_unit startup_updates.tests_update_quality_unit content_factory.tests_current_connection_unit content_factory.tests_journey_saved_access_unit content_factory.tests_setup_doctor_unit tests.test_refactor_unit tests.test_refactor_django_unit tests.test_refactor_migration_inventory roo.test_event_ticket_price
+      run: python scripts/test_without_database.py content_factory.tests_hosting_retirement_unit content_factory.tests_author_bio_check_unit content_factory.tests_snapshot_meaning_unit content_factory.tests_run_events_unit content_factory.tests_run_job_parity_unit content_factory.tests_pulse_sync_unit content_factory.tests_pulse_read_projection_unit startup_updates.tests_evidence_pages_unit startup_updates.tests_source_throughput_unit startup_updates.tests_pulse_drafting_unit startup_updates.tests_update_quality_unit tests.test_refactor_unit tests.test_refactor_django_unit tests.test_refactor_migration_inventory roo.test_event_ticket_price
 
     - name: Check Roo Points GST and Xero capture contracts without database access
       run: python scripts/test_without_database.py roo.tests_native_boost_recaps_unit roo.tests_purchase_tax_unit roo.tests_purchase_authentication_unit vibe_raising.tests_update_media_unit roo.tests_startup_update_benefits_unit tests.test_xero_capture_backoff_unit
@@ -262,7 +256,6 @@ jobs:
           content_factory.tests_author_photos_unit \
           content_factory.tests_startup_words_unit \
           content_factory.tests_copy_author_photos_unit \
-          content_factory.tests_article_website_preview_unit \
           content_factory.tests_founder_incident_delivery_unit \
           founder_tools.tests_profile_fields_unit \
           founder_articles.tests.test_words \
@@ -293,7 +286,6 @@ jobs:
           startup_updates.tests_mcp_articles_unit \
           content_factory.tests_mcp_operations_unit \
           content_factory.tests_research_dispatch_unit \
-          content_factory.tests_research_authority_contract \
           community_chat.tests.test_mlai_mcp_community \
           community_chat.tests.test_mlai_mcp_catch_up \
           community_chat.tests.test_startup_publication \
@@ -322,45 +314,25 @@ jobs:
           content_factory.tests_editorial_catalog_api_unit \
           content_factory.tests_offer_page_checks_unit \
           content_factory.tests_editorial_snapshot_unit \
-          content_factory.tests_editorial_revision_unit \
           content_factory.tests_article_admission_notice_unit \
           content_factory.test_reliability_contract \
-          content_factory.tests_hosted_quality_issues_unit \
           content_factory.tests_editorial_superseded_restart_unit \
           content_factory.tests_editorial_superseded_paths_unit \
           content_factory.tests_editorial_default_brief_unit
 
-    - name: Check manual setup example preparation actions without database access
-      run: python scripts/test_without_database.py content_factory.tests_setup_example_action_unit
-
-    - name: Check scoped app-folder website review without database access
-      run: python scripts/test_without_database.py content_factory.tests_website_nested_review_unit
-
-    - name: Check verified setup recovery without database access
-      run: python scripts/test_without_database.py content_factory.tests_staff_verified_setup_recovery_unit content_factory.tests_website_verified_setup_publication_unit
-
     - name: Check Articles failure taxonomy without database access
-      run: python scripts/test_without_database.py content_factory.tests_failure_contract_unit content_factory.tests_failure_registry_rules_unit content_factory.tests_website_staff_fixing_unit content_factory.tests_website_content_files_unit content_factory.tests_website_model_led_setup_unit content_factory.tests_website_model_led_publication_unit content_factory.tests_website_setup_preview_unit content_factory.tests_article_live_evidence_unit content_factory.tests_website_cms_content_unit content_factory.tests_website_capability_record_unit content_factory.tests_run_command_conflicts_unit content_factory.tests_run_terminal_transport_unit content_factory.tests_run_writer_retirement_unit
+      run: python scripts/test_without_database.py content_factory.tests_failure_contract_unit content_factory.tests_failure_registry_rules_unit
 
     - name: Check generated run-status module without database access
       run: |
         python scripts/generate_run_status_contract.py --check
         python scripts/test_without_database.py content_factory.tests_run_status_contract_unit
 
-    - name: Check article recovery controller policy without database access
-      run: python scripts/test_without_database.py content_factory.tests_website_article_recovery_unit
-
-    - name: Check shared article publication policy without database access
-      run: python scripts/test_without_database.py content_factory.tests_article_publication_policy_unit
-
-    - name: Check preview domain claims without database access
-      run: python scripts/test_without_database.py content_factory.tests_preview_domain_claim_unit
+    - name: Check mailbox proof of a domain without database access
+      run: python scripts/test_without_database.py founder_tools.tests_mailbox_proof_unit
 
     - name: Check website journey and lifecycle contracts without database access
-      run: python scripts/test_without_database.py content_factory.tests_website_goal_unit content_factory.tests_website_goal_chain_unit content_factory.tests_website_status_unit content_factory.tests_one_click_operations_unit content_factory.tests_articles_phase_a_unit content_factory.tests_dispatch_outcomes_unit content_factory.tests_prepare_observability_unit content_factory.tests_prepare_journey_unit content_factory.tests_website_setup_restart_unit content_factory.tests_website_preview_progress_unit content_factory.tests_prepare_permissions_unit content_factory.tests_cancel_receipts_unit content_factory.tests_article_publication_evidence_unit content_factory.tests_system_cancel_refund_unit content_factory.tests_article_publication_observation_unit content_factory.tests_setup_revision_status_unit content_factory.tests_reconciliation_unit content_factory.tests_ops_dm_delivery content_factory.tests_website_articles_reliability_unit content_factory.tests_portable_run_controls_unit content_factory.tests_portable_workflow_progress_unit content_factory.tests_incident_guards_unit content_factory.tests_publish_child_review_identity_unit content_factory.tests_website_operation_recovery_unit content_factory.tests_setup_pr_failure_unit content_factory.tests_setup_merge_verification_unit content_factory.tests_source_reverify_target_unit content_factory.tests_verification_refresh_unit content_factory.tests_live_marker_routes_unit content_factory.tests_setup_pr_changes_unit content_factory.tests_setup_merge_policy_unit content_factory.tests_setup_pr_return_unit content_factory.tests_stopped_prepare_source_unit content_factory.tests_source_check_owns_push_unit content_factory.tests_prepare_sticky_stop_unit content_factory.tests_superseded_setup_cleanup_unit content_factory.tests_owner_setup_merge_unit content_factory.tests_setup_post_merge_unit content_factory.tests_setup_delivery_unit content_factory.test_reliability_contract content_factory.tests_private_preview_document_unit content_factory.tests_editorial_dispatch_unit content_factory.tests_cancel_preview_stop_unit content_factory.tests_website_cancel_retirement_unit content_factory.tests_prepare_transient_authorization_unit content_factory.tests_site_fingerprint_unit content_factory.tests_website_first_article_unit content_factory.tests_website_first_article_topics_unit content_factory.tests_website_first_article_billing_unit content_factory.tests_website_first_article_settlement_unit content_factory.tests_website_notification_delivery_unit content_factory.tests_website_goal_notifications_unit content_factory.tests_website_deployment_unit content_factory.tests_website_hosted_verification_unit content_factory.tests_website_hosted_build_unit content_factory.tests_website_environment_recovery_unit content_factory.tests_website_setup_consent_unit content_factory.tests_website_doctor_unit content_factory.tests_website_wakeups_unit content_factory.tests_website_strategy_budget_unit content_factory.tests_website_usage_settlement_unit content_factory.tests_website_cost_usage_unit content_factory.tests_website_cost_ledger_unit content_factory.tests_website_cost_recovery_unit content_factory.tests_website_operational_alerts_unit content_factory.tests_website_repair_alerts_unit content_factory.tests_website_stage_stalls_unit content_factory.tests_website_preview_cleanup_budget_unit content_factory.tests_publishing_inputs_unit content_factory.tests_sealed_verification_unit content_factory.tests_sealed_candidate_unit content_factory.tests_sealed_workflow_unit content_factory.tests_sealed_settlement_integration_unit content_factory.tests_sealed_provenance_unit content_factory.tests_draft_pull_request_cleanup_unit content_factory.tests_website_goal_audit_unit content_factory.tests_website_review_action_audit_unit content_factory.tests_website_comment_action_audit_unit content_factory.tests_website_zoo_scope_unit content_factory.tests_website_rollout_inspection_unit content_factory.tests_website_runtime_observation_unit content_factory.tests_native_inventory_summary_unit content_factory.tests_hosted_postmerge_lineage_unit content_factory.tests_source_recheck_journey_unit content_factory.tests_website_readiness_unit content_factory.tests_readiness_channel_options_unit content_factory.tests_readiness_recheck_rules_unit
-
-    - name: Test independent cleanup failure and supersession receipts without a database
-      run: python scripts/test_without_database.py content_factory.tests_website_cleanup_failures_unit
+      run: python scripts/test_without_database.py content_factory.tests_one_click_operations_unit content_factory.tests_dispatch_outcomes_unit content_factory.tests_article_publication_evidence_unit content_factory.tests_system_cancel_refund_unit content_factory.tests_reconciliation_unit content_factory.tests_ops_dm_delivery content_factory.tests_portable_run_controls_unit content_factory.test_reliability_contract content_factory.tests_editorial_dispatch_unit content_factory.tests_website_notification_delivery_unit content_factory.tests_older_pages content_factory.tests_website_contract_unit content_factory.tests_website_live_fetch_unit integrations.tests_github_app_unit
 
     - name: Test instant mentor scheduling and personal Google calendars without a database
       run: python scripts/test_without_database.py mentoring.tests.test_calendar_sync_unit mentoring.tests.test_calendar_protection_unit mentoring.tests.test_instant_scheduling_unit mentoring.tests.test_instant_booking_unit mentoring.tests.test_personal_google_unit community_chat.tests.test_mentoring_calendar_views_unit community_chat.tests.test_mentoring_booking_views_unit
@@ -378,7 +350,7 @@ jobs:
       run: python scripts/test_without_database.py content_factory.tests_island_regions_unit content_factory.tests_island_refresh_domain_unit content_factory.tests_island_research_unit content_factory.tests_island_research_cancel_unit content_factory.tests_island_removal_unit content_factory.tests_custom_islands_unit content_factory.tests_editorial_catalog_unit
 
     - name: Run formerly unassigned database-free suites
-      run: python scripts/test_without_database.py content_factory.tests_preserve_publish_targets content_factory.tests_connection_contract_schema content_factory.tests_single_source_resolver content_factory.tests_scaffold_accept core.tests.test_observability core.tests.test_email_aliases_unit core.tests.test_profile_avatar_uploads generic_hackathons.tests_smart_home generic_hackathons.tests_credits_unit integrations.tests_valley_harness tests.test_article_system_registry tests.test_customerio_template_docs tests.test_github_app_credentials_command tests.test_jobs_public_pages tests.test_jobs_sources tests.test_jobs_startup_boards tests.test_scan_force_refresh vibe_raising.tests_acn_validators
+      run: python scripts/test_without_database.py content_factory.tests_connection_contract_schema core.tests.test_observability core.tests.test_email_aliases_unit core.tests.test_profile_avatar_uploads generic_hackathons.tests_smart_home generic_hackathons.tests_credits_unit integrations.tests_valley_harness tests.test_article_system_registry tests.test_customerio_template_docs tests.test_github_app_credentials_command tests.test_jobs_public_pages tests.test_jobs_sources tests.test_jobs_startup_boards vibe_raising.tests_acn_validators
 
     - name: Scan tracked source for credentials
       run: python scripts/check_secrets.py
@@ -466,25 +438,25 @@ jobs:
       run: python manage.py validate_prod_urls
 
     - name: Run founder journey API tests
-      run: python manage.py test content_factory.tests_content_first_article content_factory.tests_article_profile_intake content_factory.tests_founder_journey_api content_factory.tests_founder_journey_integration content_factory.tests_founder_journey_unit content_factory.tests_article_roo_alerts_unit content_factory.tests_founder_alert_threads_unit content_factory.tests_founder_outcomes_unit content_factory.tests_founder_setup_state content_factory.tests_founder_funnel_setup content_factory.tests_startup_onboarding --noinput --verbosity 2
+      run: python manage.py test content_factory.tests_content_first_article content_factory.tests_article_profile_intake content_factory.tests_founder_journey_api content_factory.tests_founder_journey_unit content_factory.tests_founder_alert_threads_unit content_factory.tests_founder_outcomes_unit content_factory.tests_founder_setup_state content_factory.tests_founder_funnel_setup content_factory.tests_startup_onboarding --noinput --verbosity 2
 
     - name: Verify private Slack delivery payloads without database access
       run: python -m unittest integrations.tests_slack_dm_payload_contract integrations.tests_slack_catalog_queries integrations.tests_slack_history_scheduling integrations.tests_slack_recent_activity -v
 
-    - name: Run live URL verification and owner click tests
-      run: python manage.py test content_factory.tests_bind_website_defaults content_factory.tests_live_url_verification content_factory.tests_new_journey_setup_merge content_factory.tests_author_photo_records --noinput --verbosity 2
+    - name: Run author photo record tests
+      run: python manage.py test content_factory.tests_author_photo_records --noinput --verbosity 2
 
     - name: Check My startup account contracts without database access
       run: python scripts/test_without_database.py founder_tools.my_startup.tests
 
-    - name: Check optional content read and export boundaries without database access
-      run: python scripts/test_without_database.py tests.test_content_service_read_only community_chat.tests.test_my_startup_article_download_unit
+    - name: Check optional content read boundaries without database access
+      run: python scripts/test_without_database.py tests.test_content_service_read_only
 
-    - name: Verify founder display and native return boundaries without database access
-      run: python scripts/test_without_database.py content_factory.tests_founder_display_copy community_chat.tests.test_startup_return
+    - name: Verify native return boundaries without database access
+      run: python scripts/test_without_database.py community_chat.tests.test_startup_return
 
     - name: Run GitHub callback reason tests
-      run: python manage.py test content_factory.tests_new_journey_binding integrations.tests_github_callback_reasons content_factory.tests_repository_identity_refresh integrations.tests_github_owner_requests --noinput --verbosity 2
+      run: python manage.py test integrations.tests_github_callback_reasons integrations.tests_github_owner_requests --noinput --verbosity 2
 
     - name: Check message coverage and content workflow contracts without database access
       run: |
@@ -494,21 +466,18 @@ jobs:
           tests.test_daily_research_policy_unit \
           tests.test_vibe_marketing_bootstrap_performance \
           tests.test_articles_bootstrap_summary \
-          tests.test_articles_bootstrap_read_path \
           tests.test_bootstrap_single_flight \
           tests.test_bootstrap_run_lifetime \
-          tests.test_articles_bootstrap_draft_reuse \
-          tests.test_articles_bootstrap_progress_cache \
-          tests.test_bootstrap_setup_merge_fact
+          tests.test_articles_bootstrap_draft_reuse
 
     - name: Run draft ready and copy tests
-      run: python manage.py test content_factory.tests_founder_draft_export content_factory.tests_article_preview_recovery content_factory.tests_reviewed_article_pr content_factory.tests_founder_draft_tools content_factory.tests_founder_notification_outbox content_factory.tests_article_voice_reshape --noinput --verbosity 2
+      run: python manage.py test content_factory.tests_founder_notification_outbox content_factory.tests_article_voice_reshape --noinput --verbosity 2
 
     - name: Check chat background retries and preview failure caches without database access
       run: python scripts/test_without_database.py integrations.tests_community_bridge_backoff integrations.tests_slack_voice_bridge community_chat.tests.test_preview_failure_cache
 
     - name: Run copy-ready start tests
-      run: python manage.py test content_factory.tests_copy_ready_before_verification content_factory.tests_founder_staff_view content_factory.tests_no_website_articles content_factory.tests_setup_owner_click_hooks content_factory.tests_setup_owner_consent content_factory.tests_setup_publish_end_to_end --noinput --verbosity 2
+      run: python manage.py test content_factory.tests_copy_ready_before_verification content_factory.tests_no_website_articles --noinput --verbosity 2
 
     - name: Check current API contracts without database access
       run: |
@@ -516,10 +485,6 @@ jobs:
           community_chat.tests.test_connection_oauth_handoffs \
           community_chat.tests.test_slack_message_actions \
           content_analytics.tests_article_health_evidence_unit \
-          content_factory.tests_article_review_unit \
-          content_factory.tests_article_review_update_unit \
-          content_factory.tests_article_review_compat_unit \
-          content_factory.tests_section_issues_unit \
           content_factory.tests_baseline_metrics_unit \
           content_factory.tests_topic_metrics_unit \
           integrations.tests_slack_content
@@ -527,32 +492,8 @@ jobs:
     - name: Run one-field start and first profile tests
       run: python manage.py test content_factory.tests_founder_journey_bootstrap content_factory.tests_startup_first_profile founder_tools.tests_company_create_idempotency founder_tools.tests_website_leads founder_tools.tests_website_preflight founder_tools.tests_website_lead_reminders content_factory.tests_research_minimum_balance content_factory.tests_seed_backfill --noinput --verbosity 2
 
-    - name: Check setup merge observation without database access
-      run: python scripts/test_without_database.py content_factory.tests_setup_merge_observation_unit
-
     - name: Run one-screen join and desktop sign-in tests
       run: python manage.py test community_chat.tests.test_device_auth_v2 community_chat.tests.test_invite_tokens community_chat.tests.test_one_step_join community_chat.tests.test_pending_member_access community_chat.tests.test_review_cleared_email community_chat.tests.test_channel_sections community_chat.tests.test_slack_channel_mirror --noinput --verbosity 2
-
-    - name: Check article draft review contracts without database access
-      run: python scripts/test_article_review.py
-
-    - name: Check setup review receipt reconciliation without database access
-      run: python scripts/test_without_database.py content_factory.tests_setup_review_receipt_reconciliation content_factory.tests_website_moved_feedback
-
-    - name: Run setup merge regression tests
-      run: |
-        python manage.py test \
-          content_factory.tests_website_connections.WebsiteLifecycleTests \
-          content_factory.tests_setup_merge \
-          tests.test_vibe_marketing_component_comments.VibeMarketingComponentCommentTests.test_setup_merge_asks_content_factory_to_verify_blocked_article_parents \
-          tests.test_vibe_marketing_component_comments.VibeMarketingComponentCommentTests.test_setup_merge_without_local_parent_ids_defers_to_content_factory_lineage \
-          tests.test_vibe_marketing_component_comments.VibeMarketingComponentCommentTests.test_setup_merge_verification_acceptance_is_idempotent \
-          tests.test_vibe_marketing_component_comments.VibeMarketingComponentCommentTests.test_setup_merge_verification_transport_failure_retries_on_later_refresh \
-          tests.test_vibe_marketing_component_comments.VibeMarketingComponentCommentTests.test_late_parent_poll_retries_setup_after_benign_no_parent_skip \
-          tests.test_vibe_marketing_component_comments.VibeMarketingComponentCommentTests.test_nonbenign_setup_parent_skip_is_projected_to_blocked_article \
-          tests.test_vibe_marketing_component_comments.VibeMarketingComponentCommentTests.test_refresh_setup_pr_status_detects_manual_github_merge_without_rescan \
-          tests.test_vibe_marketing_component_comments.VibeMarketingComponentCommentTests.test_merge_setup_pr_marks_setup_merged_and_daily_ready \
-          --noinput --verbosity=2 --failfast
 
     - name: Run founder journey cohort tests
       run: python manage.py test content_factory.tests_founder_journey_cohort content_factory.tests_founder_journey_cors content_factory.tests_founder_journey_sweeps --noinput --verbosity 2
@@ -651,71 +592,31 @@ jobs:
           tests.test_linear_deployment_wiring \
           tests.test_health_check \
           tests.test_content_factory_org_config \
-          content_factory.tests_website_connections content_factory.tests_setup_merge content_factory.tests_website_setup_preview content_factory.tests_website_articles_reliability_database \
           content_factory.tests_one_click_database.OneClickPersistenceTests \
           content_factory.tests_one_click_database.MCPResearchPersistenceTests \
-          integrations.tests_github_workflow_permissions \
-          integrations.tests_github_ci_evidence \
-          content_factory.tests_activation_connections \
           content_factory.tests_founder_journey_alerts \
           content_factory.tests_background_alert_audience \
           content_factory.tests_golden_alert_scenarios \
           content_factory.tests_self_heal_class_before_wall \
-          content_factory.tests_self_heal_history_commands \
-          content_factory.tests_staff_operation_actions \
+          content_factory.tests_staff_escalation_unit \
           content_factory.tests_founder_stuck_alerts \
-          content_factory.tests_stand_in_preview_approval_unit \
-          content_factory.tests_website_live_status \
-          content_factory.tests_deploy_link \
-          content_factory.tests_repository_selection_unit \
-          content_factory.tests_setup_merge_proof \
-          content_factory.tests_setup_doctor \
-          content_factory.tests_setup_doctor_repairs \
-          content_factory.tests_callback_contract_from_run \
-          content_factory.tests_connection_code_split \
           content_factory.tests_no_generic_stop \
-          content_factory.tests_website_source_carry \
-          content_factory.tests_website_readiness_database \
-          content_factory.tests_readiness_recheck_rules_database \
-          content_factory.tests_setup_merge_transitions \
-          content_factory.tests_website_source_sync \
-          content_factory.tests_website_connection_lifecycle \
-          content_factory.tests_website_reset_recheck \
-          content_factory.tests_website_removal \
-          content_factory.tests_website_connection_invariants \
-          content_factory.tests_system_stopped_runs \
-          content_factory.tests_replay_corpus \
-          content_factory.tests_replay_export \
-          content_factory.tests_prepare_setup_cap \
-          content_factory.tests_staff_cap_reset_window \
-          content_factory.tests_prepare_sticky_stop \
-          content_factory.tests_worker_target_projection \
           content_factory.tests_article_flags \
           content_factory.tests_cancellation_reason \
           content_factory.tests_founder_funnel_report \
           content_factory.tests_founder_reengagement \
           content_factory.tests_founder_test_orgs \
           content_factory.tests_founder_health_report \
-          content_factory.tests_hosted_articles \
-          content_factory.tests_preview_domain_claim \
-          content_factory.tests_website_static_setup_review \
-          content_factory.tests_website_model_led_setup_database \
+          founder_tools.tests_mailbox_proof \
           content_factory.tests_website_portable \
           content_factory.tests_website_portable_wire \
-          content_factory.tests_website_health \
-          content_factory.tests_website_health_unit \
-          content_factory.tests_website_rollout_unit \
           tests.test_island_research_contract \
           tests.test_new_endpoints.EndpointTests \
           tests.test_new_endpoints.ContentFactoryCallbackTests \
           tests.test_content_factory_callback_idempotency \
           tests.test_content_factory_reconciliation \
           tests.test_content_factory_status_contract \
-          content_factory.tests_section_issues_unit \
-          content_factory.tests_article_publish_approval_unit \
-          tests.test_vibe_marketing_component_comments \
-          tests.test_vibe_marketing_workflow_progress_unit \
-          content_factory.tests_admin_metrics \
+          tests.test_article_topics_unit \
           tests.test_community_bridge_adapter_url \
           roo.tests_native_points_requests \
           roo.tests_manual_time \
@@ -923,12 +824,11 @@ jobs:
           integrations.tests_humanitix \
           integrations.tests_monthly_reconciliation_budget \
           integrations.tests_xero_reconciliation \
-          integrations.tests_smart_scan \
           integrations.tests_http_client \
           integrations.tests_linear_meeting_actions \
           integrations.tests_studio_treasury \
           tests.test_teardown_company \
-          tests.test_editorial_learning_loop \
+          tests.test_learned_rules \
           startup_updates.tests_monthly_update_reminders \
           startup_updates.tests_roo_update_reminders_unit \
           roo.tests_startup_update_benefits_unit \
@@ -1096,20 +996,11 @@ jobs:
     - name: Verify Founder recovery policy and authority on PostgreSQL
       run: |
         python manage.py test \
-          content_factory.tests_staff_setup_recovery \
-          content_factory.tests_website_readiness_locking \
-          content_factory.tests_article_preview_recovery.SavedPreviewRecoveryTests.test_postgres_authority_locks_only_the_historical_run_and_selected_operation \
           content_factory.tests_p2_registry_alerts \
           content_factory.tests_p2_registry_contract \
           content_factory.tests_p2_registry_foundation \
           content_factory.tests_p2_registry_runtime \
-          content_factory.tests_p2_registry_website_status \
-          content_factory.tests.test_p2_authority_connections \
           content_factory.tests.test_p2_authority_events \
-          content_factory.tests.test_p2_authority_lineage \
-          content_factory.tests.test_p2_authority_repin \
-          content_factory.tests.test_p2_publish_reviewed \
-          content_factory.tests_p2_merge_worker \
           content_factory.tests_p2_policy \
           content_factory.tests_p2_policy_review \
           content_factory.tests_p2_notify \
@@ -1117,9 +1008,7 @@ jobs:
           content_factory.tests_founder_funnel_journey \
           content_factory.tests_founder_funnel_review \
           content_factory.tests_founder_funnel_report \
-          content_factory.tests_founder_website_checks \
           content_factory.tests_free_baseline_reservations \
-          content_factory.tests_p3_website_check_boundaries \
           content_factory.tests_p3_dispatch_identity_boundary \
           content_factory.tests_p3_improvements \
           roo.tests_startup_checkout_return \
@@ -1138,7 +1027,6 @@ jobs:
           founder_articles.tests.test_runs \
           founder_articles.tests.test_unwritten \
           founder_articles.tests.test_stopped \
-          founder_articles.tests.test_older \
           founder_articles.tests.test_agents \
           founder_tools.tests_startup_team --exclude-tag=p2_performance --noinput --verbosity 2
 
@@ -1304,12 +1192,9 @@ jobs:
           community_chat.tests.test_slack_dm_registration_ledger.SlackDmDeliveryLeaseTransactionTests \
           integrations.tests_slack_connector_authority.SlackConnectorAuthorityPostgresTests \
           integrations.tests_startup_updates.StartupUpdateSlackLineagePostgresTests \
-          content_factory.tests_website_connections.WebsiteConcurrentDisconnectTests \
           content_factory.tests_one_click_database \
           content_factory.tests_first_article_entitlement \
           content_factory.tests_free_setup_research \
-          content_factory.tests_website_goal_audit_database \
-          content_factory.tests_website_reentry \
           --verbosity 2
 
   # org_memory.tests.test_migrations rewinds the org_memory graph to 0001 and
@@ -1387,83 +1272,20 @@ jobs:
       run: |
         python -m pip install --only-binary=:all: --require-hashes -r .github/requirements-ci.lock
 
-    - name: Verify reviewed Run lifecycle writer contexts
-      run: python scripts/check_run_writer_retirement.py
-
-    - name: Verify admitted Run ownership and retired legacy writers on PostgreSQL
+    - name: Verify a founder's repeated commands on PostgreSQL
       run: |
         python manage.py test \
-          content_factory.tests_run_ownership \
-          content_factory.tests_run_backend_facts \
-          content_factory.tests_run_fact_guards \
-          content_factory.tests_run_fact_framework \
-          content_factory.tests_run_dispatch_admission \
-          content_factory.tests_run_event_authority \
-          content_factory.tests_run_event_authority_unit \
-          content_factory.tests_run_execution_control \
-          content_factory.tests_run_execution_control_api \
-          content_factory.tests_run_nightly_authority \
-          content_factory.tests_run_control_transport_unit \
-          content_factory.tests_run_owned_cancellation \
           startup_updates.tests_valley_job_concurrency \
-          content_factory.tests_run_reconciliation \
-          content_factory.tests_run_reconciliation_unit \
-          content_factory.tests_run_dispatch_settlement \
-          content_factory.tests_run_dispatch_settlement_unit \
-          content_factory.tests_run_billing_lineage_owned \
-          content_factory.tests_run_article_charge \
-          content_factory.tests_run_refund_boundary \
-          content_factory.tests_run_publish_approval \
-          content_factory.tests_run_current_review \
-          content_factory.tests_founder_review_commands \
-          content_factory.tests_run_closed_execution_authority \
-          content_factory.tests_run_terminal_settlement \
-          content_factory.tests_run_topic_benefit \
-          content_factory.tests_run_topic_producer \
-          content_factory.tests_run_topic_delivery_unit \
           content_factory.tests_first_article_commands \
           content_factory.tests_paid_article_http_replay \
           content_factory.tests_first_article_switch_commands \
-          content_factory.tests_founder_run_commands \
           content_factory.tests_catalog_commands \
           content_factory.tests_catalog_brief_commands \
           content_factory.tests_founder_library_commands \
           content_factory.tests_library_schema_http \
-          content_factory.tests_run_cancellation_tuple \
-          content_factory.tests_run_review_metadata_clocks \
           content_factory.tests_founder_article_contract \
           content_factory.tests_founder_article_controls \
-          content_factory.tests_founder_article_preferences \
-          content_factory.tests_founder_portable_review_wire \
-          content_factory.tests_founder_article_review_contract \
-          content_factory.tests_founder_receipt_concurrency \
-          content_factory.tests_run_artifact_observations_unit \
-          content_factory.tests_run_verified_delivery \
-          content_factory.tests_run_retired_writers \
-          content_factory.tests_run_standalone_setup_boundary \
-          content_factory.tests_r3_standalone_setup_boundary \
-          content_factory.tests_run_provider_boundaries \
-          content_factory.tests_run_publish_observations \
-          content_factory.tests_run_user_stop \
-          content_factory.tests_run_staff_support \
-          content_factory.tests_run_legacy_source \
-          content_factory.tests_run_legacy_binding_fence \
-          content_factory.tests_run_legacy_scan_child \
-          content_factory.tests_run_goal_authority \
-          content_factory.tests_run_policy_retirement \
-          content_factory.tests_r3_admission_budget \
-          content_factory.tests_r3_child_admission \
-          content_factory.tests_r3_confirmed_article_facts \
-          content_factory.tests_r3_event_callback \
-          content_factory.tests_r3_named_admission \
-          content_factory.tests_r3_source_operation_control \
-          content_factory.tests_r3_user_resume \
-          content_factory.tests_r3_revision_child_admission \
-          content_factory.tests_r3_publish_child_admission \
-          content_factory.tests_r3_legacy_publication_roundtrip \
-          content_factory.tests_website_connections.WebsiteReviewRegressionTests.test_reconnect_requires_reviewed_binding \
-          content_factory.tests_website_connections.WebsiteReviewRegressionTests.test_choosing_the_same_repository_brings_a_website_over_once \
-          content_factory.tests_website_connections.WebsiteReviewRegressionTests.test_a_paused_website_goes_on_the_new_way \
+          content_factory.tests_dispatch_token_binding \
           --noinput --verbosity 2
 
     # Exercise the article chain before the expensive graph-rewind regressions,
@@ -1475,8 +1297,8 @@ jobs:
     - name: Verify the company-scoped research reset and callback fences
       run: python manage.py test content_factory.tests_research_workspace_database --noinput --verbosity 2
 
-    - name: Run first-article, setup visual and bootstrap-budget PostgreSQL tests
-      run: python manage.py test content_factory.tests_website_first_article_database content_factory.tests_website_setup_preview content_factory.tests_website_sealed_database content_factory.tests_article_publication_observation_database content_factory.tests_dispatch_admission_database content_factory.tests_website_cost_database content_factory.tests_website_cost_recovery_database content_factory.tests_website_operational_alerts_database content_factory.tests_website_repair_alerts_database content_factory.tests_website_stage_stalls_database content_factory.tests_website_preview_cleanup_budget_database content_factory.tests_website_cleanup_failures_database tests.test_articles_bootstrap_endpoint_budget --verbosity 2
+    - name: Run bootstrap-budget PostgreSQL tests
+      run: python manage.py test tests.test_articles_bootstrap_endpoint_budget --verbosity 2
 
     - name: Run formerly unassigned and partially selected Django suites
       run: |
@@ -1490,22 +1312,16 @@ jobs:
           community_chat.tests.test_home_facades \
           community_chat.tests.test_onboarding \
           community_chat.tests.test_onboarding_names_unit \
-          content_factory.tests_article_repo_review_capable \
-          content_factory.tests_auto_publish_flag \
           content_factory.tests_autofill_company_scoping \
           content_factory.tests_baseline_article_citations \
           content_factory.tests_baseline_history_and_connect \
-          content_factory.tests_component_reuse_roundtrip \
+          content_factory.tests_writer_startup_words \
           content_factory.tests_github_webhook \
           content_factory.tests_org_config_tenancy \
-          content_factory.tests_purge_mirrored_test_runs \
           content_factory.tests_run_authorization \
-          content_factory.tests_scaffold_self_register \
-          content_factory.tests_serialize_run_setup_refs \
           content_factory.tests_service_config \
           content_factory.tests_vibe_marketing_topic_selection \
           content_factory.tests_website_baseline_serialization \
-          content_factory.tests_website_content_files_fence \
           core.tests.test_admin_user_creation \
           core.tests.test_hackathon_admin \
           core.tests.test_password_readiness \
@@ -1526,14 +1342,11 @@ jobs:
           hospital.tests \
           hospital.tests_onboarding \
           integrations.test_luma_cover \
-          integrations.tests \
           integrations.tests_article \
           integrations.tests_connection_org_scoping \
           integrations.tests_source_accounts \
           integrations.tests_connector_company_scoping \
-          integrations.tests_github_callback \
           integrations.tests_github_installations \
-          integrations.tests_github_reconnect \
           integrations.tests_gmail_oauth \
           integrations.tests_gmail_org_scoping \
           integrations.tests_gmail_service \
@@ -1544,7 +1357,6 @@ jobs:
           integrations.tests_reconciliation \
           integrations.tests_reconciliation_knowledge \
           integrations.tests_reconciliation_reporting \
-          integrations.tests_services \
           integrations.tests_startup_updates \
           integrations.tests_xero_all_account_capture \
           integrations.tests_xero_bill_intake \
@@ -1565,37 +1377,22 @@ jobs:
           startup_updates.tests_data_deletion_authz \
           startup_updates.tests_monthly_dispatch \
           tests.test_article_performance_reports \
-          tests.test_article_readiness_rollup \
           tests.test_article_report_api \
           tests.test_article_report_notifications \
           tests.test_article_report_scheduler \
-          tests.test_article_review_preview_events \
-          tests.test_article_setup_dangling_run_ref \
-          tests.test_article_setup_reset_cleanup \
-          tests.test_article_setup_reset_durable \
-          tests.test_article_system_readiness \
-          tests.test_confirm_endpoint \
           tests.test_content_factory_healing_records \
-          tests.test_content_factory_learning_entries \
           tests.test_content_island_bootstrap \
           tests.test_content_island_contract \
           tests.test_content_island_ledger_reference \
           tests.test_content_islands \
           tests.test_coworking_cost \
           tests.test_dispatch_idempotency_seam \
-          tests.test_empty_id_setup_fallback \
           tests.test_financial_sync_domain_fallback \
-          tests.test_github_repo_operable \
-          tests.test_live_preview_serializer \
           tests.test_new_endpoints \
           tests.test_notification_channels \
           tests.test_report_digest \
-          tests.test_roo_points_revision_authorization \
           tests.test_run_billing_link_persistence \
           tests.test_run_status_missing \
-          tests.test_scan_callback_audit_only \
-          tests.test_scheduled_discovery \
-          tests.test_setup_publish_card_state \
           tests.test_slack_preview \
           tests.test_startup_data_status \
           tests.test_topic_difficulty_metrics \
@@ -1715,8 +1512,6 @@ jobs:
     - name: Deploy
       env:
         APP_RELEASE: ${{ github.sha }}
-        WEBSITE_CONNECTION_WRITE_MODE: ${{ vars.WEBSITE_CONNECTION_WRITE_MODE || 'disabled' }}
-        WEBSITE_CONNECTION_CANARY_DOMAINS: ${{ vars.WEBSITE_CONNECTION_CANARY_DOMAINS || '' }}
         APPROVED_MIGRATION_PLAN_SHA256: ${{ vars.APPROVED_MIGRATION_PLAN_SHA256 || '' }}
         MLAI_ARCADE_WELCOME_SHADOW: ${{ vars.MLAI_ARCADE_WELCOME_SHADOW || 'false' }}
         MLAI_ARCADE_WELCOME_PERCENT: ${{ vars.MLAI_ARCADE_WELCOME_PERCENT || '0' }}
@@ -1978,7 +1773,6 @@ jobs:
         TWILIO_MESSAGING_SERVICE_SID: ${{ vars.TWILIO_MESSAGING_SERVICE_SID || '' }}
         ARTICLES_FREE_SETUP_RESEARCH_ENABLED: ${{ vars.ARTICLES_FREE_SETUP_RESEARCH_ENABLED || '' }}
         ARTICLES_FREE_FIRST_ARTICLE_ENABLED: ${{ vars.ARTICLES_FREE_FIRST_ARTICLE_ENABLED || '' }}
-        ARTICLES_FIRST_ARTICLE_GOAL_ENABLED: ${{ vars.ARTICLES_FIRST_ARTICLE_GOAL_ENABLED || '' }}
         ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED: ${{ vars.ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED || '' }}
         ARTICLES_FREE_SETUP_AUTOFILL_DAILY_CAP: ${{ vars.ARTICLES_FREE_SETUP_AUTOFILL_DAILY_CAP || '' }}
         ARTICLES_FREE_SETUP_BASELINE_DAILY_CAP: ${{ vars.ARTICLES_FREE_SETUP_BASELINE_DAILY_CAP || '' }}
@@ -1997,10 +1791,6 @@ jobs:
         ARTICLES_WORKSHOP_WINDOWS: ${{ vars.ARTICLES_WORKSHOP_WINDOWS || '' }}
         CONTENT_FACTORY_READ_ONLY: ${{ vars.CONTENT_FACTORY_READ_ONLY || '' }}
         ARTICLES_RUN_JOB_DUAL_WRITE_ENABLED: ${{ vars.ARTICLES_RUN_JOB_DUAL_WRITE_ENABLED || '' }}
-        ARTICLES_RUN_JOB_SHADOW_READ_ENABLED: ${{ vars.ARTICLES_RUN_JOB_SHADOW_READ_ENABLED || '' }}
-        ARTICLES_RUN_JOB_READ_ENABLED: ${{ vars.ARTICLES_RUN_JOB_READ_ENABLED || '' }}
-        MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED: ${{ vars.MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED || '' }}
-        MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED: ${{ vars.MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED || '' }}
         COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED: ${{ vars.COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED || '' }}
         COMMUNITY_CHAT_INVITE_TOKENS_ENABLED: ${{ vars.COMMUNITY_CHAT_INVITE_TOKENS_ENABLED || '' }}
         MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED: ${{ vars.MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED || '' }}
@@ -2010,75 +1800,28 @@ jobs:
         MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED: ${{ vars.MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED || '' }}
         MY_STARTUP_ONBOARDING_V3_ENABLED: ${{ vars.MY_STARTUP_ONBOARDING_V3_ENABLED || '' }}
         ARTICLES_FIRST_ARTICLE_CARD_ENABLED: ${{ vars.ARTICLES_FIRST_ARTICLE_CARD_ENABLED || '' }}
-        ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED: ${{ vars.ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED || '' }}
-        ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED: ${{ vars.ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED || '' }}
-        ARTICLES_COPY_WITHOUT_PREVIEW_ENABLED: ${{ vars.ARTICLES_COPY_WITHOUT_PREVIEW_ENABLED || '' }}
-        ARTICLES_DRAFT_TOOLS_ENABLED: ${{ vars.ARTICLES_DRAFT_TOOLS_ENABLED || '' }}
-        ARTICLES_LIVE_URL_VERIFICATION_ENABLED: ${{ vars.ARTICLES_LIVE_URL_VERIFICATION_ENABLED || '' }}
-        MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED: ${{ vars.MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED || '' }}
         # Whole staff console and existing alert ack timing; empty keeps the host value.
         MY_STARTUP_STAFF_CONSOLE_ENABLED: ${{ vars.MY_STARTUP_STAFF_CONSOLE_ENABLED || '' }}
         STARTUP_PORTFOLIO_TEST_COMPANY_IDS: ${{ vars.STARTUP_PORTFOLIO_TEST_COMPANY_IDS || '' }}
         STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS: ${{ vars.STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS || '' }}
         # Every other founder Articles switch; empty keeps the host value.
         ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED: ${{ vars.ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED || '' }}
-        ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED: ${{ vars.ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED || '' }}
         ARTICLES_FOUNDER_ALERT_THREADS_ENABLED: ${{ vars.ARTICLES_FOUNDER_ALERT_THREADS_ENABLED || '' }}
         ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED: ${{ vars.ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED || '' }}
-        ARTICLES_ROO_ESCALATION_SHADOW_ENABLED: ${{ vars.ARTICLES_ROO_ESCALATION_SHADOW_ENABLED || '' }}
-        ARTICLES_SINGLE_SOURCE_RESOLVER_ENABLED: ${{ vars.ARTICLES_SINGLE_SOURCE_RESOLVER_ENABLED || '' }}
-        ARTICLES_STAFF_HOLD_ALERTS_ENABLED: ${{ vars.ARTICLES_STAFF_HOLD_ALERTS_ENABLED || '' }}
-        ARTICLES_READINESS_SHADOW_ENABLED: ${{ vars.ARTICLES_READINESS_SHADOW_ENABLED || '' }}
-        ARTICLES_READINESS_READS_ENABLED: ${{ vars.ARTICLES_READINESS_READS_ENABLED || '' }}
-        ARTICLES_READINESS_RECHECK_RULES_ENABLED: ${{ vars.ARTICLES_READINESS_RECHECK_RULES_ENABLED || '' }}
-        ARTICLES_READINESS_PIN_ENABLED: ${{ vars.ARTICLES_READINESS_PIN_ENABLED || '' }}
-        ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED: ${{ vars.ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED || '' }}
         ARTICLES_VOICE_RESHAPE_ENABLED: ${{ vars.ARTICLES_VOICE_RESHAPE_ENABLED || '' }}
-        ARTICLES_READINESS_DOMAINS: ${{ vars.ARTICLES_READINESS_DOMAINS || '' }}
-        ARTICLES_REPOSITORY_IDENTITY_REFRESH_ENABLED: ${{ vars.ARTICLES_REPOSITORY_IDENTITY_REFRESH_ENABLED || '' }}
-        MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED: ${{ vars.MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED || '' }}
         ARTICLES_GITHUB_OWNER_APPROVAL_PICKUP_ENABLED: ${{ vars.ARTICLES_GITHUB_OWNER_APPROVAL_PICKUP_ENABLED || '' }}
-        ARTICLES_STAND_IN_PREVIEW_APPROVAL_ENABLED: ${{ vars.ARTICLES_STAND_IN_PREVIEW_APPROVAL_ENABLED || '' }}
-        ARTICLES_READY_ON_MERGE_ENABLED: ${{ vars.ARTICLES_READY_ON_MERGE_ENABLED || '' }}
-        ARTICLES_NO_WORKFLOW_ALL_COHORTS_ENABLED: ${{ vars.ARTICLES_NO_WORKFLOW_ALL_COHORTS_ENABLED || '' }}
         ARTICLES_STAFF_ALERT_RULES_ENABLED: ${{ vars.ARTICLES_STAFF_ALERT_RULES_ENABLED || '' }}
         ARTICLES_STAFF_ESCALATION_LADDER_ENABLED: ${{ vars.ARTICLES_STAFF_ESCALATION_LADDER_ENABLED || '' }}
         ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE: ${{ vars.ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE || '' }}
-        ARTICLES_PORTABLE_START_ALL_COHORTS_ENABLED: ${{ vars.ARTICLES_PORTABLE_START_ALL_COHORTS_ENABLED || '' }}
         ARTICLES_FAILURE_POLICY_V2_ENABLED: ${{ vars.ARTICLES_FAILURE_POLICY_V2_ENABLED || '' }}
         ARTICLES_SELF_HEAL_POLICY_ENABLED: ${{ vars.ARTICLES_SELF_HEAL_POLICY_ENABLED || '' }}
         ARTICLES_SELF_HEAL_CLASS_BEFORE_WALL_ENABLED: ${{ vars.ARTICLES_SELF_HEAL_CLASS_BEFORE_WALL_ENABLED || '' }}
         ARTICLES_SELF_HEAL_PRESERVE_CODE_ENABLED: ${{ vars.ARTICLES_SELF_HEAL_PRESERVE_CODE_ENABLED || '' }}
         ARTICLES_DISPATCH_RELIABILITY_ENABLED: ${{ vars.ARTICLES_DISPATCH_RELIABILITY_ENABLED || '' }}
-        ARTICLES_NO_CODELESS_TERMINAL_ENABLED: ${{ vars.ARTICLES_NO_CODELESS_TERMINAL_ENABLED || '' }}
         ARTICLES_NO_GENERIC_STOP_ENABLED: ${{ vars.ARTICLES_NO_GENERIC_STOP_ENABLED || '' }}
-        ARTICLES_REGISTRY_REFUNDS_ENABLED: ${{ vars.ARTICLES_REGISTRY_REFUNDS_ENABLED || '' }}
-        ARTICLES_CHANNEL_SWITCH_ENABLED: ${{ vars.ARTICLES_CHANNEL_SWITCH_ENABLED || '' }}
-        ARTICLES_SOURCE_REPIN_ENABLED: ${{ vars.ARTICLES_SOURCE_REPIN_ENABLED || '' }}
-        ARTICLES_SOURCE_FOLLOW_ENABLED: ${{ vars.ARTICLES_SOURCE_FOLLOW_ENABLED || '' }}
-        ARTICLES_PROOF_CARRY_FORWARD_ENABLED: ${{ vars.ARTICLES_PROOF_CARRY_FORWARD_ENABLED || '' }}
-        ARTICLES_CALLBACK_CONTRACT_FROM_RUN_ENABLED: ${{ vars.ARTICLES_CALLBACK_CONTRACT_FROM_RUN_ENABLED || '' }}
-        ARTICLES_SOURCE_CHECK_OWNS_PUSH_ENABLED: ${{ vars.ARTICLES_SOURCE_CHECK_OWNS_PUSH_ENABLED || '' }}
-        ARTICLES_PREPARE_STICKY_STOP_ENABLED: ${{ vars.ARTICLES_PREPARE_STICKY_STOP_ENABLED || '' }}
-        ARTICLES_SOURCE_SYNC_ENABLED: ${{ vars.ARTICLES_SOURCE_SYNC_ENABLED || '' }}
-        ARTICLES_MODEL_LED_READY_ENABLED: ${{ vars.ARTICLES_MODEL_LED_READY_ENABLED || '' }}
-        ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED: ${{ vars.ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED || '' }}
-        ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED: ${{ vars.ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED || '' }}
-        ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED: ${{ vars.ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED || '' }}
-        ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS: ${{ vars.ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS || '' }}
         ARTICLES_FOUNDER_HEALTH_REPORT_ENABLED: ${{ vars.ARTICLES_FOUNDER_HEALTH_REPORT_ENABLED || '' }}
         MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED: ${{ vars.MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED || '' }}
-        ARTICLES_SOURCE_SYNC_DAILY_SCAN_CAP: ${{ vars.ARTICLES_SOURCE_SYNC_DAILY_SCAN_CAP || '' }}
-        ARTICLES_CLOSE_SUPERSEDED_SETUP_PRS_ENABLED: ${{ vars.ARTICLES_CLOSE_SUPERSEDED_SETUP_PRS_ENABLED || '' }}
         CONTENT_FACTORY_EDITORIAL_SUPERSEDED_OK: ${{ vars.CONTENT_FACTORY_EDITORIAL_SUPERSEDED_OK || '' }}
-        ARTICLES_PREPARE_SETUP_DISPATCH_LIMIT: ${{ vars.ARTICLES_PREPARE_SETUP_DISPATCH_LIMIT || '' }}
-        ARTICLES_CONNECTION_REFUSAL_CODES_ENABLED: ${{ vars.ARTICLES_CONNECTION_REFUSAL_CODES_ENABLED || '' }}
-        ARTICLES_MERGE_WORKER_ENABLED: ${{ vars.ARTICLES_MERGE_WORKER_ENABLED || '' }}
-        ARTICLES_DEPLOYMENT_WATCH_SWEEP_ENABLED: ${{ vars.ARTICLES_DEPLOYMENT_WATCH_SWEEP_ENABLED || '' }}
-        ARTICLES_GITHUB_INSTALLATION_WAKES_ENABLED: ${{ vars.ARTICLES_GITHUB_INSTALLATION_WAKES_ENABLED || '' }}
-        ARTICLES_SETUP_EXAMPLE_AUTO_REMOVE_ENABLED: ${{ vars.ARTICLES_SETUP_EXAMPLE_AUTO_REMOVE_ENABLED || '' }}
-        ARTICLES_PUBLISH_REVIEWED_DRAFT_ENABLED: ${{ vars.ARTICLES_PUBLISH_REVIEWED_DRAFT_ENABLED || '' }}
-        MY_STARTUP_CANONICAL_ACTION_IDS_ENABLED: ${{ vars.MY_STARTUP_CANONICAL_ACTION_IDS_ENABLED || '' }}
         MY_STARTUP_IDEMPOTENT_PROFILE_SAVE_ENABLED: ${{ vars.MY_STARTUP_IDEMPOTENT_PROFILE_SAVE_ENABLED || '' }}
         MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED: ${{ vars.MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED || '' }}
         MY_STARTUP_TURN_REMINDERS_ENABLED: ${{ vars.MY_STARTUP_TURN_REMINDERS_ENABLED || '' }}
@@ -2086,47 +1829,7 @@ jobs:
         MY_STARTUP_EMAIL_INVITES_ENABLED: ${{ vars.MY_STARTUP_EMAIL_INVITES_ENABLED || '' }}
         MY_STARTUP_TEAM_DOMAIN_AUTO_JOIN_ENABLED: ${{ vars.MY_STARTUP_TEAM_DOMAIN_AUTO_JOIN_ENABLED || '' }}
         MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED: ${{ vars.MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED || '' }}
-        MY_STARTUP_WEBSITE_CHECKS_BACKGROUND_ENABLED: ${{ vars.MY_STARTUP_WEBSITE_CHECKS_BACKGROUND_ENABLED || '' }}
         MY_STARTUP_DELIVERY_LINKS_ENABLED: ${{ vars.MY_STARTUP_DELIVERY_LINKS_ENABLED || '' }}
-        ARTICLES_RUN_OWNERSHIP_ENABLED: ${{ vars.ARTICLES_RUN_OWNERSHIP_ENABLED || '' }}
-        ARTICLES_RUN_FACT_AUTHORITY_ENABLED: ${{ vars.ARTICLES_RUN_FACT_AUTHORITY_ENABLED || '' }}
-        ARTICLES_RUN_EVENT_AUTHORITY_ENABLED: ${{ vars.ARTICLES_RUN_EVENT_AUTHORITY_ENABLED || '' }}
-        ARTICLES_RUN_SDK_CONTROL_ENABLED: ${{ vars.ARTICLES_RUN_SDK_CONTROL_ENABLED || '' }}
-        ARTICLES_RUN_CONTROL_MODEL_USD: ${{ vars.ARTICLES_RUN_CONTROL_MODEL_USD || '' }}
-        ARTICLES_RUN_CONTROL_MODEL_TOKENS: ${{ vars.ARTICLES_RUN_CONTROL_MODEL_TOKENS || '' }}
-        ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS: ${{ vars.ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS || '' }}
-        ARTICLES_ARTICLE_RECOVERY_ENABLED: ${{ vars.ARTICLES_ARTICLE_RECOVERY_ENABLED || '' }}
-        ARTICLES_HOSTED_VERIFICATION_ENABLED: ${{ vars.ARTICLES_HOSTED_VERIFICATION_ENABLED || '' }}
-        ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED: ${{ vars.ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED || '' }}
-        ARTICLES_HOSTED_ENVIRONMENT_RECOVERY_ENABLED: ${{ vars.ARTICLES_HOSTED_ENVIRONMENT_RECOVERY_ENABLED || '' }}
-        ARTICLES_HOSTED_ATTESTATION_ENABLED: ${{ vars.ARTICLES_HOSTED_ATTESTATION_ENABLED || '' }}
-        ARTICLES_PUBLISHING_INPUTS_V3_ENABLED: ${{ vars.ARTICLES_PUBLISHING_INPUTS_V3_ENABLED || '' }}
-        ARTICLES_DEPLOYMENT_DETECTION_ENABLED: ${{ vars.ARTICLES_DEPLOYMENT_DETECTION_ENABLED || '' }}
-        ARTICLES_SITE_FINGERPRINT_ENABLED: ${{ vars.ARTICLES_SITE_FINGERPRINT_ENABLED || '' }}
-        ARTICLES_EXISTING_INVENTORY_DISPLAY_ENABLED: ${{ vars.ARTICLES_EXISTING_INVENTORY_DISPLAY_ENABLED || '' }}
-        ARTICLES_GOAL_NOTIFICATIONS_ENABLED: ${{ vars.ARTICLES_GOAL_NOTIFICATIONS_ENABLED || '' }}
-        ARTICLES_SETUP_CONSENT_ENABLED: ${{ vars.ARTICLES_SETUP_CONSENT_ENABLED || '' }}
-        ARTICLES_AUTO_PAGE_ENABLED: ${{ vars.ARTICLES_AUTO_PAGE_ENABLED || '' }}
-        ARTICLES_WEBSITE_STRATEGY_ENABLED: ${{ vars.ARTICLES_WEBSITE_STRATEGY_ENABLED || '' }}
-        ARTICLES_WEBSITE_GOAL_BUDGETS_ENABLED: ${{ vars.ARTICLES_WEBSITE_GOAL_BUDGETS_ENABLED || '' }}
-        ARTICLES_COST_ACCOUNTING_ENABLED: ${{ vars.ARTICLES_COST_ACCOUNTING_ENABLED || '' }}
-        ARTICLES_OPERATIONAL_ALERTS_ENABLED: ${{ vars.ARTICLES_OPERATIONAL_ALERTS_ENABLED || '' }}
-        ARTICLES_WEBSITE_EVENT_WAKES_ENABLED: ${{ vars.ARTICLES_WEBSITE_EVENT_WAKES_ENABLED || '' }}
-        ARTICLES_WEBSITE_DOCTOR_ENABLED: ${{ vars.ARTICLES_WEBSITE_DOCTOR_ENABLED || '' }}
-        ARTICLES_WEBSITE_STATUS_V1_ENABLED: ${{ vars.ARTICLES_WEBSITE_STATUS_V1_ENABLED || '' }}
-        ARTICLES_WEBSITE_LIFECYCLE_ENABLED: ${{ vars.ARTICLES_WEBSITE_LIFECYCLE_ENABLED || '' }}
-        ARTICLES_WEBSITE_REMOVAL_ENABLED: ${{ vars.ARTICLES_WEBSITE_REMOVAL_ENABLED || '' }}
-        ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED: ${{ vars.ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED || '' }}
-        ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION: ${{ vars.ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION || '' }}
-        ARTICLES_WEBSITE_CONSISTENCY_ENABLED: ${{ vars.ARTICLES_WEBSITE_CONSISTENCY_ENABLED || '' }}
-        ARTICLES_WEBSITE_GOAL_RUNNER_ENABLED: ${{ vars.ARTICLES_WEBSITE_GOAL_RUNNER_ENABLED || '' }}
-        ARTICLES_FAILURE_TAXONOMY_OBSERVE_ENABLED: ${{ vars.ARTICLES_FAILURE_TAXONOMY_OBSERVE_ENABLED || '' }}
-        ARTICLES_FAILURE_TAXONOMY_POLICY_ENABLED: ${{ vars.ARTICLES_FAILURE_TAXONOMY_POLICY_ENABLED || '' }}
-        CONTENT_FACTORY_WORKFLOW_ORDER_FORMATTING_ADMISSION_ENABLED: ${{ vars.CONTENT_FACTORY_WORKFLOW_ORDER_FORMATTING_ADMISSION_ENABLED || '' }}
-        CONTENT_FACTORY_SETUP_DELIVERY_V1_APPLY_ENABLED: ${{ vars.CONTENT_FACTORY_SETUP_DELIVERY_V1_APPLY_ENABLED || '' }}
-        CONTENT_FACTORY_SETUP_DELIVERY_RECONCILIATION_ENABLED: ${{ vars.CONTENT_FACTORY_SETUP_DELIVERY_RECONCILIATION_ENABLED || '' }}
-        CONTENT_FACTORY_ARTICLE_DELIVERY_V1_APPLY_ENABLED: ${{ vars.CONTENT_FACTORY_ARTICLE_DELIVERY_V1_APPLY_ENABLED || '' }}
-        WEBSITE_VERIFICATION_PAGE_REFRESH_ENABLED: ${{ vars.WEBSITE_VERIFICATION_PAGE_REFRESH_ENABLED || '' }}
         WEBSITE_ADAPTER_DAILY_USD: ${{ vars.WEBSITE_ADAPTER_DAILY_USD || '' }}
         COMMUNITY_CHAT_INVITE_TOKEN_DEFAULT_TTL_HOURS: ${{ vars.COMMUNITY_CHAT_INVITE_TOKEN_DEFAULT_TTL_HOURS || '' }}
         COMMUNITY_CHAT_INVITE_TOKEN_MAX_TTL_HOURS: ${{ vars.COMMUNITY_CHAT_INVITE_TOKEN_MAX_TTL_HOURS || '' }}

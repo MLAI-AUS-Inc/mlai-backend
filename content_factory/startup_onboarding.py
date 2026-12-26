@@ -10,9 +10,9 @@ same locked update as the website read. No migration.
 
 A startup is *unconfirmed* (the journey asks ``confirm_profile``) when:
 
-- the setting is on and the organisation is in the new journey;
+- the setting is on;
 - it has no ``confirmedAt``;
-- it has no article run, no setup run and no website connection; and
+- it never had an article run and has no website connection; and
 - it was created at or after ``MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT``, or it
   has no one-liner yet.
 """
@@ -71,18 +71,18 @@ def is_confirmed(config) -> bool:
     return bool(_first_profile(config).get(CONFIRMED_KEY))
 
 
-def is_unconfirmed(organization, *, config, run, setup_run, connection, one_liner: str) -> bool:
+def is_unconfirmed(organization, *, config, connection, one_liner: str) -> bool:
     """Whether this startup should be asked to check its details (see the module docstring)."""
-    from . import founder_journey_cohort as cohorts
-    if not enabled() or organization is None or not cohorts.is_new_journey(organization):
+    if not enabled() or organization is None or is_confirmed(config) or connection is not None:
         return False
-    if is_confirmed(config) or run is not None or setup_run is not None or connection is not None:
-        return False
-    if not one_liner:
-        return True
-    launch = launched_at()
-    created = getattr(organization, "created_at", None)
-    return bool(launch is not None and created is not None and created >= launch)
+    if one_liner:
+        launch = launched_at()
+        created = getattr(organization, "created_at", None)
+        if launch is None or created is None or created < launch:
+            return False
+    from workflow_runs.models import ContentFactoryRun
+    from .run_state import ARTICLE_WORKFLOWS
+    return not ContentFactoryRun.objects.filter(organization_id=organization.pk, workflow__in=ARTICLE_WORKFLOWS).exists()
 
 
 def confirm(organization, user=None) -> dict | None:

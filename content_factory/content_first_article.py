@@ -1,7 +1,7 @@
 """P1.6 and P1.7: the "Your first article" card and its one-press start (IF-P1-09).
 
-For a new-journey startup the card always has a topic and, once the founder
-has given a one-line description, an audience. One press then saves the
+The card always has a topic and, once the founder has given a one-line
+description, an audience. One press then saves the
 founder's edits, approves the audience (decision 1: the press is the owner's
 approval) and, when the website has a call to action on its own domain, an
 offer for it, builds the editorial brief, and starts a copy-ready
@@ -10,13 +10,14 @@ offer for it, builds the editorial brief, and starts a copy-ready
 Nothing here dispatches work on a read: the card only reads the catalogue,
 the profile, the free topic batch already researched and the entitlement.
 
-Behind ``ARTICLES_FIRST_ARTICLE_CARD_ENABLED`` and ``is_new_journey`` (else the
-views return 404). Error bodies use ``detail`` and ``reason`` only.
+Behind ``ARTICLES_FIRST_ARTICLE_CARD_ENABLED`` (else the views return 404).
+Error bodies use ``detail`` and ``reason`` only.
 """
 from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import re
 import secrets
 from contextlib import contextmanager
@@ -82,8 +83,8 @@ def card_enabled() -> bool:
 
 
 def applies(organization, config=None) -> bool:
-    """The card, start and switch-topic apply: the flag is on and the org is new-journey."""
-    return organization is not None and card_enabled() and cohorts.is_new_journey(organization, config)
+    """The card, start and switch-topic apply: the flag is on."""
+    return organization is not None and card_enabled()
 
 
 def _mapping(value):
@@ -263,12 +264,11 @@ def call_to_action(organization, config) -> dict | None:
 
 def approved_card_action(organization, config, audience, country):
     """In a private first draft, only show a previously approved offer to its approved audience."""
-    from .portable_drafts import portable_starts_for_all
     cta = call_to_action(organization, config)
     from .article_profile_intake import KEY as intake_key
     intake = _mapping(_strategy(config).get(intake_key))
     intake_audience = bool(audience and audience.get("id") and intake.get("draftAudienceId") == audience["id"])
-    if not cta or not (portable_starts_for_all() or intake_audience):
+    if not cta or not intake_audience:
         return cta
     if not audience or audience.get("status") != "approved":
         return None
@@ -370,11 +370,20 @@ def description_topics(facts, audience) -> list[dict]:
     return topics
 
 
+def _number(value, default=0):
+    """A number of a researched candidate, which may be saved as text; the default for anything else."""
+    if type(value) is str and len(value) <= 32:
+        try:
+            value = float(value)
+        except ValueError:
+            return default
+    return value if type(value) in {int, float} and math.isfinite(value) and value >= 0 else default
+
+
 def research_topics(organization, config) -> list[dict]:
     """Uncovered researched candidates (the free topic batch), best first. Never dispatches anything."""
     if not cohorts.organization_has_website(organization):
         return []
-    from .website_first_article_topics import _number
     try:
         from .vibe_marketing_views import _topic_selection_candidate_pool
         pool = _topic_selection_candidate_pool(organization, config)
@@ -480,18 +489,15 @@ def _public_topic(topic) -> dict:
 
 def requires_connected_website() -> bool:
     """True when ``ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE`` is on (code default off)."""
-    from .portable_drafts import portable_starts_for_all
-    # This card requests a private content-only article; it never grants repo authority.
-    return bool(getattr(settings, "ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE", False)) and not portable_starts_for_all()
+    return bool(getattr(settings, "ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE", False))
 
 
 def website_gate_open(organization) -> bool:
     """Whether a first article may be written: the gate is off, or the website is connected.
 
-    Connected means a GitHub website connection whose current generation has a
-    verified articles target (:func:`founder_journey_cohort.has_connected_website`),
-    or a website on the new path, which is prepared while the article is written.
-    MLAI never hosts founder blogs, so an article needs a website to go to.
+    It may still be on its way: a website is prepared while the article is
+    written. MLAI never hosts founder blogs, so an article needs a website to
+    go to.
     """
     from founder_articles import website
     return (not requires_connected_website() or cohorts.has_connected_website(organization)
@@ -549,8 +555,7 @@ def card_payload(context, user, config=None, *, include_profile_intake=False) ->
                     "authorName": facts["authorName"]},
         "firstArticle": first_article,
         **intake,
-        **({"access": {"canStart": _first_article_write_allowed(user, organization, config)}}
-            if cohorts.is_new_journey(organization, config) else {}),
+        **{"access": {"canStart": _first_article_write_allowed(user, organization, config)}},
     })
 
 
@@ -705,6 +710,25 @@ def _new_audience_option(audience, taken) -> dict:
             "approved_by": None, "approved_at": None}
 
 
+def _offer_brief(strategy, topic_title, audience_id, country) -> dict | None:
+    """The brief for this topic, this approved customer and the first approved offer for them, or None."""
+    from .editorial_catalog import article_brief_for_catalog, catalog_payload
+    catalog = catalog_payload(strategy)
+    audience = next((item for item in catalog["audience_options"]
+                     if item["status"] == "approved" and item["id"] == audience_id), None)
+    offer = next((item for item in catalog["cta_options"]
+                  if item["status"] == "approved" and audience_id in item["audience_ids"] and item["countries"]), None)
+    if audience is None or offer is None:
+        return None
+    if country not in offer["countries"]:
+        country = "AU" if "AU" in offer["countries"] else sorted(offer["countries"])[0]
+    return article_brief_for_catalog(strategy, {"editorial_brief": {
+        "audience_id": audience["id"], "audience_version": audience["version"], "reader_task": audience["reader_task"],
+        "distinct_contribution": f"Answer {topic_title} with evidence and concrete examples for this reader task.",
+        "acceptance_criteria": [audience["reader_task"], *audience.get("constraints", [])[:8]],
+        "conversion_intent": "offer", "offer_id": offer["id"], "offer_version": offer["version"], "country": country}})
+
+
 def _approve_with_offer(context, user, config, audience, cta, *, country, topic_title):
     """One catalogue mutation: activate the audience, then a new offer for the call to action.
 
@@ -713,7 +737,6 @@ def _approve_with_offer(context, user, config, audience, cta, *, country, topic_
     """
     from .editorial_catalog import review_payload
     from .editorial_views import mutate_catalog_response
-    from .website_first_article_topics import _brief as topic_brief
     current = _catalog(config)
     if current is None:
         return None
@@ -756,14 +779,10 @@ def _approve_with_offer(context, user, config, audience, cta, *, country, topic_
     config.refresh_from_db()
     try:
         review_payload(_strategy(config))
-        brief = topic_brief(_strategy(config), {"title": topic_title},
-                            {"preferred_audience_id": audience_id, "editorial_brief": {"country": country}})
+        return _offer_brief(_strategy(config), topic_title, audience_id, country)
     except ValueError:
         logger.info("first_article_offer_brief_refused org=%s", context.organization.pk)
         return None
-    if not brief or brief.get("conversion_intent") != "offer":
-        return None
-    return brief
 
 
 def _customer_refused(response):
@@ -1072,13 +1091,6 @@ def _approve(context, user, config, prepared) -> dict:
         config.refresh_from_db()
     if brief is None:
         brief = _approve_without_offer(context, user, config, prepared["audience"], country=prepared["country"])
-    from .portable_drafts import portable_starts_for_all
-    if portable_starts_for_all() and brief.get("conversion_intent") == "none":
-        from .editorial_catalog import article_brief_for_catalog
-        brief = article_brief_for_catalog(config.pillar_strategy, {"editorial_brief": {**brief,
-            "acceptance_criteria": [*brief["acceptance_criteria"],
-                "Support company-specific claims with founder-confirmed facts or a cited source. "
-                "Leave unsupported capabilities, results and offers out of the article."]}})
     return _with_existing_posts(brief, config)
 
 

@@ -1,13 +1,13 @@
 """P1.6 (IF-P1-08): a startup with no website still writes copy-ready articles.
 
 A company saved without a domain has the placeholder organisation
-``startup-{pk}.invalid``. While the founder journey and
-``MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED`` are on, that startup:
+``startup-{pk}.invalid``. While ``MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED`` is
+on, that startup:
 
 - may write portable (copy-ready) articles from its one-line description, and
   is never sent to the repository step;
-- is told to add its website, without any GitHub state being minted or any
-  topic research being dispatched, when it asks for GitHub or topics.
+- is told to add its website, without any topic research being dispatched,
+  when it asks for topics.
 
 Every other organisation (a real website, or a switch off) keeps today's
 behaviour: :func:`applies` is the only gate and is false for them.
@@ -18,9 +18,6 @@ from django.conf import settings
 
 FLAG = "MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED"
 
-# Founder copy (contract section 11.7 and IF-P1-07). P1 refusals carry a
-# closed ``reason`` enum, never a failure code.
-NO_WEBSITE_GITHUB_REFUSAL = {"detail": "Add your website before connecting GitHub.", "reason": "no_website"}
 NO_WEBSITE_TOPICS_REFUSAL = {"detail": "Add your website first.", "reason": "no_website"}
 # What the capabilities say instead of today's GitHub step ("Connect GitHub to
 # get started."): there is no GitHub step for a startup with no website.
@@ -39,9 +36,8 @@ def applies(organization, config=None) -> bool:
     """
     if organization is None or not no_website_articles_enabled():
         return False
-    from .founder_journey_cohort import is_new_journey, organization_has_website
-    from .portable_drafts import portable_starts_for_all
-    return not organization_has_website(organization) and (portable_starts_for_all() or is_new_journey(organization, config))
+    from .founder_journey_cohort import organization_has_website
+    return not organization_has_website(organization)
 
 
 def one_line_description(organization) -> str:
@@ -92,43 +88,30 @@ def resolve_no_website_context(request):
     return context
 
 
-def _portable_run_of(organization, run_id) -> bool:
-    from workflow_runs.models import ContentFactoryRun
-    from .portable_drafts import original_portable_run
-    run = ContentFactoryRun.objects.filter(run_id=str(run_id)).only("run_id", "organization_id", "run_request").first()
-    return bool(run is not None and run.organization_id == organization.pk and original_portable_run(run))
-
-
-def portable_no_website_context(request, *, run_id=None):
+def portable_no_website_context(request):
     """The founder context when the domain requirement is waived for this request, else None.
 
-    It is waived only for a startup with no website
-    (:func:`applies`), and only for an explicit, confirmed portable request
-    or for an operation on one of its original portable runs. With the switch
-    off this returns None before any read, so the caller's own resolution runs
-    exactly as today.
+    It is waived only for a startup with no website (:func:`applies`), and only
+    for an explicit, confirmed portable request. With the switch off this
+    returns None before any read, so the caller's own resolution runs.
     """
     if not no_website_articles_enabled():
         return None
     from .portable_drafts import explicit_portable_request
     data = getattr(request, "data", None)
-    portable = explicit_portable_request(data) if hasattr(data, "get") else False
-    if not (portable or run_id):
+    if not hasattr(data, "get") or not explicit_portable_request(data):
         return None
-    context = resolve_no_website_context(request)
-    if context is not None and (portable or _portable_run_of(context.organization, run_id)):
-        return context
-    return None
+    return resolve_no_website_context(request)
 
 
-def resolve_portable_context_or_response(request, *, run_id=None):
+def resolve_portable_context_or_response(request):
     """``(context, error)`` for an owner operation that may run without a website.
 
     :func:`portable_no_website_context` decides the waiver. Everything else
-    resolves exactly as ``_resolve_context_or_response`` does today, with the
-    same error responses.
+    resolves exactly as ``_resolve_context_or_response`` does, with the same
+    error responses.
     """
-    context = portable_no_website_context(request, run_id=run_id)
+    context = portable_no_website_context(request)
     if context is not None:
         return context, None
     from .vibe_marketing_views import _resolve_context_or_response

@@ -10,7 +10,7 @@ from django.test import SimpleTestCase
 from PIL import Image
 from rest_framework.exceptions import ValidationError
 
-from content_factory.editorial_catalog import merge_strategy, public_strategy
+from content_factory.editorial_catalog import public_strategy
 from content_factory.models import OrganizationContentConfig
 from founder_tools import profile_fields as fields
 from founder_tools.logo_images import encode_company_logo, MAX_LOGO_BYTES
@@ -27,6 +27,13 @@ class ProfileFieldsTests(SimpleTestCase):
             self.assertNotIn(key, serializer.validated_data)
         self.assertEqual(fields.validate_profile_fields({"hasRevenue": "", "founderProfiles": []}),
                          {"hasRevenue": "", "founderProfiles": [], "founderNames": []})
+
+    def test_the_company_form_takes_no_repository_and_no_way_of_delivery(self):
+        older = {"githubRepo": "acme/site", "github_repo": "acme/site",
+                 "articleDeliveryMode": "publish_code", "article_delivery_mode": "publish_code"}
+        serializer = FounderCompanyUpsertSerializer(data={"name": "Acme", **older})
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertFalse(older.keys() & serializer.validated_data.keys())
 
     def test_structured_founders_and_revenue_round_trip_without_erasing_other_namespaces(self):
         profile = {"founderProfiles": [{"name": "Ada", "linkedinUrl": "https://www.linkedin.com/in/ada"}], "hasRevenue": "No"}
@@ -73,12 +80,9 @@ class ProfileFieldsTests(SimpleTestCase):
             organization__content_config__pillar_strategy__startup_profile_details__researchDraft=True)
         queryset.exclude.assert_called_once_with(pk__in=queryset.filter.return_value.values.return_value)
 
-    def test_scan_merge_cannot_replace_or_export_profile_and_brand_metadata(self):
-        saved = {"startup_profile_details": {"hasRevenue": "No"}, "startup_branding": {"avatarUrl": "saved"}}
-        updated = merge_strategy(saved, {"startup_branding": {"avatarUrl": "forged"}, "topics": ["new"]})
-        self.assertEqual(updated["startup_branding"], saved["startup_branding"])
-        self.assertEqual(updated["startup_profile_details"], saved["startup_profile_details"])
-        self.assertEqual(public_strategy(updated), {"topics": ["new"]})
+    def test_what_others_read_of_a_strategy_leaves_profile_and_brand_out(self):
+        saved = {"startup_profile_details": {"hasRevenue": "No"}, "startup_branding": {"avatarUrl": "saved"}, "topics": ["new"]}
+        self.assertEqual(public_strategy(saved), {"topics": ["new"]})
 
     def test_removed_canonical_logo_does_not_resurrect_legacy_company_avatar(self):
         company = Obj(organization_id=5, organization=Obj(pk=5), avatar_url="legacy")

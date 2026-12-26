@@ -174,29 +174,16 @@ class StartPathWiringTests(unittest.TestCase):
         self.assertIn("start.ask_payload()", source)
         self.assertNotIn("editorial_brief = article_brief_for_catalog(config.pillar_strategy, command.data)", source)
 
-    def test_the_eight_call_sites_are_classified(self):
+    def test_every_call_site_is_classified(self):
         sites = (_callers("content_factory/vibe_marketing_views.py", "_refresh_article_editorial_payload")
-                 + _callers("content_factory/dispatch_outbox.py", "_refresh_article_editorial_payload")
-                 + _callers("content_factory/staff_console.py", "_refresh_article_editorial_payload"))
-        by_site = {}
-        for name, rule in sites:
-            by_site.setdefault(name, set()).add(rule)
-        self.assertEqual(set(by_site), {
-            "_revision_editorial_payload_from_run", "_charge_roo_points_for_article", "_restart_article_run",
-            "_queue_content_factory_run_authorized", "_call_content_factory_component_revision", "post",
-            "_deliver", "_start_copy_ready"})
-        keep = "'keep'"
-        self.assertEqual(by_site["_revision_editorial_payload_from_run"], {keep})
-        self.assertEqual(by_site["_call_content_factory_component_revision"], {keep})
-        self.assertEqual(by_site["post"], {keep})
-        self.assertEqual(by_site["_deliver"], {"_superseded_rule(row, request)"})
-        # Owner starts, Restart (A8 upgrades before this check) and staff keep the exact rule.
-        for name in ("_charge_roo_points_for_article", "_restart_article_run",
-                     "_queue_content_factory_run_authorized", "_start_copy_ready"):
-            self.assertEqual(by_site[name], {None}, name)
+                 + _callers("content_factory/dispatch_outbox.py", "_refresh_article_editorial_payload"))
+        # Who presses now gets the exact rule. Only a start that waited may follow its profile to the newer version.
+        self.assertEqual(dict(sites), {"_charge_roo_points_for_article": None, "_queue_content_factory_run": None,
+                                       "_deliver": "_superseded_rule(row, request)"})
+        self.assertEqual(len(sites), 3)
         documented = (ROOT / "content_factory/editorial_default_brief.py").read_text()
-        for name in by_site:
-            self.assertIn(name if name != "post" else "VibeMarketingRunCommentsSubmitView.post", documented)
+        for name, _rule in sites:
+            self.assertIn(name, documented)
 
 
 if __name__ == "__main__":

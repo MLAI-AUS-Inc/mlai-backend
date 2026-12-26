@@ -104,24 +104,6 @@ def upsert_written_article(*, organization, slug, defaults, source_run_id=None,
             run = ContentFactoryRun.objects.filter(organization=organization, run_id=source_run_id).first()
             if not run or run.workflow not in ARTICLE_WORKFLOWS:
                 raise ArticleEditorialConflict("Source writing run is unavailable; retry after run synchronization")
-            request = run.run_request if isinstance(run.run_request, dict) else {}
-            # Publishing children must retain the source writing decision.
-            result = getattr(run, "result", None)
-            result = result if isinstance(result, dict) else {}
-            mode = request.get("delivery_mode") or request.get("resolved_delivery_mode") or result.get("resolved_delivery_mode") or result.get("delivery_mode")
-            if run.workflow != "article_revision" and parent_run_id(run) and mode in {"publish_code", "publish_webflow"}:
-                parent = ContentFactoryRun.objects.filter(organization=organization, run_id=parent_run_id(run)).first()
-                if parent is None:
-                    raise ArticleEditorialConflict("Source run is unavailable")
-                # Discovery ancestry is research input to a new writing run.
-                # Only another writing run can supply a publish child's identity.
-                if parent.workflow in ARTICLE_WORKFLOWS:
-                    parent_request = parent.run_request if isinstance(parent.run_request, dict) else {}
-                    child_brief = request.get("editorial_brief") or request.get("editorialBrief")
-                    parent_brief = parent_request.get("editorial_brief") or parent_request.get("editorialBrief")
-                    if child_brief and child_brief != parent_brief:
-                        raise ArticleEditorialConflict("A publish child cannot change its parent's writing decision")
-                    run = parent
             saved_request = run.run_request if isinstance(run.run_request, dict) else {}
             expected_id = saved_request.get("analytics_article_id") or saved_request.get("analyticsArticleId")
             if expected_id and analytics_id and str(expected_id) != str(analytics_id):
@@ -138,7 +120,7 @@ def upsert_written_article(*, organization, slug, defaults, source_run_id=None,
             raise ArticleEditorialConflict("Slug belongs to another article")
         article = article or by_slug
         if article:
-            from .website_removal_manifest import inactive_placements
+            from .article_placements import inactive_placements
             if str(article.pk) in inactive_placements(organization):
                 # A delayed callback cannot replace the archived copy or restore a placement.
                 if article.source_run_id == source_run_id:
@@ -162,7 +144,7 @@ def upsert_written_article(*, organization, slug, defaults, source_run_id=None,
                 if not _is_descendant(run, previous, organization):
                     raise ArticleEditorialConflict("An unrelated writing run cannot replace this article")
             if article.editorial_snapshot and not snapshot:
-                # Sparse legacy/publishing observers cannot rewrite known content.
+                # An observer without the writing decision cannot rewrite known content.
                 allowed = {"pr_url", "pr_number", "article_url", "content_path", "publish_status"}
                 defaults = {k: v for k, v in defaults.items() if k in allowed}
             if snapshot and article.editorial_snapshot and previous == run.run_id and snapshot != article.editorial_snapshot:

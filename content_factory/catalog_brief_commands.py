@@ -136,17 +136,14 @@ def _read_response(result):
 
 
 def suggestion_response(context, user_id, body, *, key, remote, headers):
-    """Return a retained v2 suggestion response, or None for the legacy path."""
+    """Return the kept answer to a keyed request for a suggestion, or None when it has no key."""
     import requests
-    from .p2_foundation import p2_applies
     if key is None:
         return None
     stored = OrganizationContentConfig.objects.filter(organization=context.organization).first()
     initial = stored.pillar_strategy if stored else {}
     if not isinstance(initial, dict):
         return Response({"error": "Stored catalogue requests cannot be verified."}, status=409)
-    if not p2_applies(context.organization) and KEY not in initial:
-        return None
     try:
         topic, country, version, audience = _validate_body(body)
         if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key):
@@ -173,8 +170,6 @@ def suggestion_response(context, user_id, body, *, key, remote, headers):
                     raise CatalogCommandConflict("The catalogue changed; request a new suggestion explicitly.")
                 _validate_response(previous["response"], body, strategy)
                 return Response(deepcopy(previous["response"]), headers={"Idempotent-Replayed": "true"})
-            if not p2_applies(org):
-                raise CatalogCommandConflict("New suggestion commands are currently unavailable.")
             if not remote["enabled"]:
                 return Response({"error": "Brief suggestions are unavailable; enter the brief manually."}, status=503)
             if len(records) >= MAX_COMMANDS or sum(r["action"] == "brief_suggestion" for r in records.values()) >= MAX_SUGGESTIONS:

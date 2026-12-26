@@ -1,4 +1,4 @@
-"""Delayed dispatch and revisions accept a superseded brief; saves name open runs (plan B9).
+"""A delayed dispatch accepts a superseded brief; saves name open runs (plan B9).
 
 Run with scripts/test_without_database.py. The view helpers run from their
 unmodified function AST in vibe_marketing_views.py with stub model managers, so
@@ -73,10 +73,10 @@ class SupersededRefreshTests(unittest.TestCase):
         error, _ = self.refresh(None)
         self.assertEqual((error.status_code, error.data["code"]), (400, "editorial_brief_invalid"))
 
-    def test_revision_paths_keep_the_original_brief(self):
+    def test_a_start_that_already_has_its_run_keeps_the_original_brief(self):
         error, payload = self.refresh("keep")
         self.assertIsNone(error)
-        # The worker compares a revision with its source brief and admission; the brief is unchanged.
+        # The worker compares the start with the run's own brief and admission; the brief is unchanged.
         self.assertEqual(payload["editorial_brief"], NO_OFFER_BRIEF)
 
     def test_delayed_dispatch_upgrades_to_the_current_approved_version(self):
@@ -130,9 +130,7 @@ class DelayedDispatchRuleTests(unittest.TestCase):
     def test_unbound_request_carries_the_brief_to_the_newer_approved_version(self):
         self.assertEqual(self.rule({"editorial_brief": NO_OFFER_BRIEF}), "upgrade")
 
-    def test_admission_bound_or_provisional_requests_keep_the_exact_rule(self):
-        from .run_ownership import WIRE_REQUEST_KEY
-        self.assertEqual(self.rule({"editorial_brief": NO_OFFER_BRIEF, WIRE_REQUEST_KEY: {}}), "keep")
+    def test_a_request_with_a_provisional_run_keeps_the_exact_rule(self):
         self.assertEqual(self.rule({"editorial_brief": NO_OFFER_BRIEF}, provisional=True), "keep")
 
     def test_deliver_passes_the_rule_to_the_policy_recheck(self):

@@ -1,6 +1,5 @@
 """Real PostgreSQL ledger/rights tests with all outbound delivery mocked."""
 from django.db import connections
-from contextlib import contextmanager
 from copy import deepcopy
 from datetime import timedelta
 from html import escape
@@ -23,7 +22,7 @@ from . import founder_journey as journeys, founder_journey_p2 as projection, fou
 from . import founder_notification_outbox as drafts, website_notification_transport as transport
 REAL_POST_EMAIL = transport.post_email
 from .models import ContentFactoryCallbackEvent, OrganizationContentConfig
-from .self_heal_testing import ALL_FLAGS_ON, make_p2_org, make_named_legacy_org, make_stamped_run, make_unstamped_run, fake_member_context, fake_provider
+from .self_heal_testing import ALL_FLAGS_ON, make_p2_org, make_stamped_run, fake_member_context, fake_provider
 from .website_models import WebsiteConnection
 
 
@@ -73,28 +72,6 @@ class TopicHandoffNoticeTests(SimpleTestCase):
         source.return_value = SimpleNamespace(status="completed")
         self.assertIsNone(discovery_handoff.pending_selection(cfg))
         choices.assert_not_called()
-
-    def test_authoritative_source_exposes_only_the_current_verified_choices(self):
-        from . import vibe_marketing_views as views
-        from workflow_runs.models import ContentFactoryRun
-        organization = SimpleNamespace(pk=3, domain="example.test")
-        config = SimpleNamespace(pillar_strategy={})
-        row = SimpleNamespace(run_id="source", workflow="auto_discovery", status="awaiting_confirmation",
-            run_request={}, result={"options": [{"keyword": "borrowed snapshot", "volume": 500}]})
-        query = self.enterContext(patch.object(ContentFactoryRun.objects, "filter"))
-        query.return_value.first.return_value = row
-        self.enterContext(patch("content_factory.run_reconciliation.authoritative_run", return_value=True))
-        principal = self.enterContext(patch("content_factory.run_execution_control.require_current_principal"))
-        proof = self.enterContext(patch("content_factory.run_topic_delivery.verified_topic_delivery", return_value=None))
-        self.enterContext(patch.object(views, "list_topic_feedback", return_value=[]))
-        self.enterContext(patch.object(views, "_enrich_topic_candidates", side_effect=lambda org, options, **kwargs: options))
-        self.assertEqual(views._topic_selection_candidates_for_source(organization, config, row.run_id), [])
-        proof.return_value = {"payload": {"selection": {"options": [{"keyword": "verified choice", "volume": 500}]}}}
-        actual = views._topic_selection_candidates_for_source(organization, config, row.run_id)
-        self.assertEqual([(c["keyword"], c["sourceRunId"]) for c in actual], [("verified choice", "source")])
-        proof.assert_called_with(row, current=True)
-        principal.side_effect = ValueError("revoked")
-        self.assertEqual(views._topic_selection_candidates_for_source(organization, config, row.run_id), [])
 
     def test_guided_article_replay_returns_original_child_without_starting_or_charging_again(self):
         from . import discovery_handoff, vibe_marketing_views as views
@@ -205,7 +182,7 @@ class TransitionEmailRenderingTests(SimpleTestCase):
         self.assertIn("Read your article", payload["html"])
         self.assertIn(f'href="{escape(self.link)}"', payload["html"])
         self.checkpoint.assert_called_once_with(self.config, self.row, self.notice)
-        self.post_email.assert_called_once_with(payload, self.notice["key"], exact_key=True)
+        self.post_email.assert_called_once_with(payload, self.notice["key"])
 
     def test_retry_sends_preexisting_plain_payload_under_the_same_key(self):
         payload = {
@@ -218,7 +195,7 @@ class TransitionEmailRenderingTests(SimpleTestCase):
             self.assertEqual(transitions._deliver(self.row, self.config, self.notice, now=timezone.now()), "sent")
         render.assert_not_called()
         self.checkpoint.assert_not_called()
-        self.post_email.assert_called_once_with(expected, self.notice["key"], exact_key=True)
+        self.post_email.assert_called_once_with(expected, self.notice["key"])
 
     def _topics(self):
         return [{"rank": index + 1, "title": f"Topic {index + 1}", "keyword": f"keyword {index + 1}",
@@ -252,25 +229,6 @@ class TransitionEmailRenderingTests(SimpleTestCase):
         self.assertIn("**1. Topic 1**", text)
         self.assertIn(f"[See all your topics]({self.link})", text)
 
-    def test_setup_run_awaiting_the_founder_is_never_called_a_draft(self):
-        org = SimpleNamespace(pk=194)
-        config = SimpleNamespace(website_connection=None)
-        with patch.object(projection, "run_decision", return_value=None):
-            for workflow, expected in (("article_system_setup", "approve_setup"),
-                                       ("hosted_native_verification", "approve_setup"),
-                                       ("article_generation", "review_draft")):
-                run = SimpleNamespace(run_id="run", workflow=workflow, status="approval_required", approval_state="pending",
-                                      result={}, run_request={"self_heal_policy_v1": {"cohort": "p2"}})
-                self.assertEqual(transitions.item_state(org, run, config=config, now=timezone.now())["ask"], expected)
-
-    def test_draft_notice_shows_the_article_screenshot(self):
-        shot = "https://firebasestorage.googleapis.com/v0/b/x/o/shot.png?alt=media&token=t"
-        self.notice["screenshot"] = shot
-        self.assertEqual(transitions._deliver(self.row, self.config, self.notice, now=timezone.now()), "sent")
-        self.assertIn(f'src="{escape(shot)}"', self.notice["payload"]["html"])
-        self.assertIn("Read your article", self.notice["payload"]["html"])
-        self.assertIn(f"![Screenshot of your article]({shot})", transitions._chat_text(self.notice))
-
 
 @override_settings(**FLAGS)
 class NotificationTests(TransactionTestCase):
@@ -288,44 +246,53 @@ class NotificationTests(TransactionTestCase):
         self.enterContext(patch.object(transport, "post_email", side_effect=self.send))
         self.enterContext(patch.object(drafts, "_devices", return_value=[]))
         self.enterContext(patch.object(journeys, "terms_out_of_date", return_value=False))
-        self.enterContext(patch.object(journeys, "_website_journey_facts", return_value={}))
         self.enterContext(patch.object(journeys, "article_price_and_balance", return_value=(12, 20)))
 
-    def send(self, payload, key, **kwargs):
+    def send(self, payload, key):
         self.assertFalse(connection.in_atomic_block)
-        self.assertTrue(kwargs.get("exact_key"))
         self.assertLessEqual(len(key), 256)
         self.sent.append((deepcopy(payload), key))
         return "synthetic-message"
 
     def make_run(self, result=None, *, status="blocked", workflow="article_generation"):
-        return make_stamped_run(self.org, status=status, workflow=workflow, result=result or {}, run_request={"delivery_mode": "review_draft"})
+        return make_stamped_run(self.org, status=status, workflow=workflow, result=result or {}, run_request={"saved_article": True})
 
-    def reserve(self, run, *, event=None, ask="review_draft", item=None):
-        from organizations.models import Organization
+    def stopped(self):
+        """An article that could not be written, closed and settled: the one thing about an article that is told here."""
+        return self.make_run({"error_code": "IMAGE_GENERATION_FAILED", "article_terminal_refund": {
+            "settlement_reason": "not_written", "status": "not_required"}}, status="failed")
+
+    def observe(self, item, state, *, at=None, budget=None):
+        """What one sweep queues for one item."""
         with transaction.atomic():
-            Organization.objects.select_for_update().get(pk=self.org.pk)
             config = OrganizationContentConfig.objects.select_for_update().get(pk=self.fixture.config.pk)
             config.organization = self.org
-            state = {"state": "your_turn", "ask": ask, "run_id": run.run_id, "run": run}
-            if event:return transitions._reserve(config, item or "article:" + run.run_id, event, state, now=self.now)
-            return transitions.observe(config, item or "article:" + run.run_id, state, now=self.now)
+            return transitions.observe(config, item, state, now=at or self.now, budget=budget)
 
-    def ready(self):
-        return self.make_run({"draft_ready_v1": {"version": 1, "at": self.now.isoformat(), "revision": "review-1"}}, status="running")
+    def tell(self, run, **how):
+        return self.observe("article:" + run.run_id, transitions.article_item_state(run), **how)
+
+    def ask(self, item, ask, *, since=None, **how):
+        return self.observe(item, {"state": "your_turn", "ask": ask, "run_id": None, "since": since}, **how)
+
+    def queued(self):
+        outbox = transitions.mapping(transitions.mapping(OrganizationContentConfig.objects.get(
+            pk=self.fixture.config.pk).pillar_strategy.get("founder_notices")).get("outbox"))
+        return outbox.values()
 
     def test_two_members_get_individual_keys_and_no_cross_recipient_email(self):
         a = User.objects.create_user(email="member-a@synthetic.example", email_verified_at=self.now)
         b = User.objects.create_user(email="member-b@synthetic.example", email_verified_at=self.now)
-        run = self.ready()
+        run = self.stopped()
         with fake_member_context(members=(a.pk, b.pk), owner_ids=(self.owner.pk,)):
-            self.assertEqual(self.reserve(run), 6)
-            self.assertEqual(self.reserve(run), 0)
+            self.assertEqual(self.tell(run), 6)
+            self.assertEqual(self.tell(run), 0)
             self.assertEqual(transitions.drain(self.now)["sent"], 3)
             self.assertEqual(transitions.drain(self.now)["sent"], 0)
         self.assertEqual(len({key for _, key in self.sent}), 3)
         self.assertEqual({p["to"][0] for p, _ in self.sent}, {self.owner.email, a.email, b.email})
         for payload, key in self.sent:
+            self.assertEqual(payload["subject"], "We couldn't write this one")
             self.assertEqual(len(payload["to"]), 1)
             self.assertNotIn("cc", payload)
             self.assertNotIn("bcc", payload)
@@ -334,19 +301,89 @@ class NotificationTests(TransactionTestCase):
 
     def test_removed_member_is_dropped_at_send_time_and_owner_ask_is_owner_only(self):
         member = User.objects.create_user(email="removed@synthetic.example", email_verified_at=self.now)
-        run = self.ready()
         with fake_member_context(members=(member.pk,), owner_ids=(self.owner.pk,)):
-            self.reserve(run)
+            self.assertEqual(self.tell(self.stopped()), 4)
         with fake_member_context(owner_ids=(self.owner.pk,)):
             transitions.drain(self.now)
         self.assertEqual([payload["to"] for payload, _ in self.sent], [[self.owner.email]])
-        self.sent.clear()
         with fake_member_context(members=(member.pk,), owner_ids=(self.owner.pk,)):
-            self.assertEqual(self.reserve(run, ask="approve_setup", item="website:" + str(self.org.pk)), 2)
+            self.assertEqual(self.ask(f"website:{self.org.pk}", "authorize_github"), 2)
+
+    def test_many_old_asks_at_once_send_at_most_the_cap(self):
+        items = [f"research:{index}" for index in range(transitions.FIRST_RUN_SEND_CAP + 3)]
+        long_ago, budget = self.now - timedelta(days=10), transitions.first_run_budget()
+        for item in items:
+            self.ask(item, "choose_research_topic", since=long_ago, budget=budget)
+        self.assertEqual(len({notice["item"] for notice in self.queued()}), transitions.FIRST_RUN_SEND_CAP)
+        self.assertEqual(budget["deferred"], 3)
+        # The next sweep's allowance picks up the rest; nothing is sent twice.
+        later = transitions.first_run_budget()
+        for item in items:
+            self.ask(item, "choose_research_topic", since=long_ago, at=self.now + timedelta(minutes=5), budget=later)
+        self.assertEqual({notice["item"] for notice in self.queued()}, set(items))
+        self.assertEqual(len(self.queued()), 2 * len(items))
+
+    def test_reminders_switched_on_late_send_one_catch_up_within_the_cap(self):
+        fresh = [f"research:{index}" for index in range(transitions.FIRST_RUN_SEND_CAP + 2)]
+        with self.settings(MY_STARTUP_TURN_REMINDERS_ENABLED=False):
+            for item in fresh:
+                self.ask(item, "choose_research_topic", since=self.now)
+        budget = transitions.first_run_budget()
+        late = self.now + timedelta(hours=100)
+        for item in fresh:
+            self.ask(item, "choose_research_topic", at=late, budget=budget)
+        reminders = [notice for notice in self.queued() if notice["event"].startswith("your_turn_reminder")]
+        # The 24 h rung was overtaken: only the 72 h rung, once per ask, within the cap.
+        self.assertEqual({notice["event"] for notice in reminders}, {"your_turn_reminder_72h"})
+        self.assertEqual(len({notice["item"] for notice in reminders}), transitions.FIRST_RUN_SEND_CAP)
+        self.assertEqual(budget["deferred"], 2)
+        for item in fresh:
+            self.ask(item, "choose_research_topic", at=late + timedelta(hours=200), budget=transitions.first_run_budget())
+        reminders = [notice for notice in self.queued() if notice["event"].startswith("your_turn_reminder")]
+        self.assertEqual({notice["item"] for notice in reminders}, set(fresh))
+        self.assertEqual(len(reminders), 2 * len(fresh))
+
+    def test_a_new_ask_on_the_same_item_gets_its_own_reminder(self):
+        item, later = f"{transitions.OWNER_REQUEST_ITEM}{self.org.pk}", self.now + timedelta(hours=30)
+        with patch.object(transitions, "_owner_request_status", return_value={"user_id": self.owner.pk}):
+            self.ask(item, "waiting_github_owner_approval", since=self.now)
+            self.assertEqual(self.ask(item, "waiting_github_owner_approval", at=self.now + timedelta(hours=24)), 2)
+            self.ask(item, "choose_repository", at=later)
+            self.assertEqual(self.ask(item, "choose_repository", at=later + timedelta(hours=24)), 2)
+        self.assertEqual({notice["ask"] for notice in self.queued() if notice["event"] == "your_turn_reminder_24h"},
+                         {"waiting_github_owner_approval", "choose_repository"})
+
+    def test_the_first_letters_about_old_stopped_articles_spend_the_cap(self):
+        from workflow_runs.models import ContentFactoryRun
+        budget = transitions.first_run_budget()
+        for _ in range(transitions.FIRST_RUN_SEND_CAP + 2):
+            run = self.stopped()
+            ContentFactoryRun.objects.filter(pk=run.pk).update(updated_at=self.now - timedelta(days=30))
+            run.refresh_from_db()
+            self.tell(run, budget=budget)
+        self.assertEqual(budget["deferred"], 2)
+        self.assertEqual(len({notice["item"] for notice in self.queued()}), transitions.FIRST_RUN_SEND_CAP)
+
+    def test_a_finished_article_queues_nothing_here(self):
+        """``founder_notification_outbox`` says once that a draft can be read."""
+        self.assertEqual(self.tell(self.make_run(status="completed")), 0)
+        self.assertEqual(len(self.queued()), 0)
+
+    def test_nobody_is_written_to_about_an_article_from_before(self):
+        """Only an article that is kept in MLAI Chat has letters. Whatever state an older run was left in is history."""
+        closed = self.stopped().result
+        for status, result in (("failed", closed), ("blocked", {"error_code": "IMAGE_GENERATION_FAILED"}),
+                               ("awaiting_approval", {}), ("completed", {})):
+            make_stamped_run(self.org, status=status, result=result, run_request={"delivery_mode": "review_draft"})
+        self.assertEqual(transitions.run_transition_sweep(now=self.now, limit=500)["queued"], 2)
+        # The one letter is about the article that is kept here.
+        [notice] = [notice for notice in self.queued() if notice["channel"] == "email"]
+        self.assertEqual(notice["event"], "article_stopped")
+        self.assertEqual([payload["to"] for payload, _ in self.sent], [[self.owner.email]])
 
     def test_unverified_email_is_skipped_and_p1_requester_does_not_fall_back_after_removal(self):
-        run = self.ready()
-        self.reserve(run)
+        run = self.stopped()
+        self.tell(run)
         self.owner.email_verified_at = None
         self.owner.save(update_fields=["email_verified_at"])
         transitions.drain(self.now)
@@ -355,119 +392,8 @@ class NotificationTests(TransactionTestCase):
         run.run_request["roo_points_requested_by_user_id"] = member.pk
         self.assertEqual(drafts.recipient(run, self.org), (None, None))
 
-    def test_reminders_are_once_at_24_and_72_hours_and_reproject_before_send(self):
-        run = self.ready()
-        self.reserve(run)
-        transitions.drain(self.now)
-        self.fixture.config.refresh_from_db()
-        with transaction.atomic():
-            config = OrganizationContentConfig.objects.select_for_update().get(pk=self.fixture.config.pk)
-            config.organization = self.org
-            state = {"state": "your_turn", "ask": "review_draft", "run_id": run.run_id, "run": run}
-            self.assertEqual(transitions.observe(config, "article:" + run.run_id, state, now=self.now + timedelta(hours=24)), 2)
-            self.assertEqual(transitions.observe(config, "article:" + run.run_id, state, now=self.now + timedelta(hours=72)), 2)
-            self.assertEqual(transitions.observe(config, "article:" + run.run_id, state, now=self.now + timedelta(hours=73)), 0)
-        run.status = "cancelled"
-        run.save(update_fields=["status"])
-        for row in ContentFactoryCallbackEvent.objects.filter(event_type=transitions.EVENT_TYPE, processed_at__isnull=True):
-            ContentFactoryCallbackEvent.objects.filter(pk=row.pk).update(created_at=row.emitted_at)
-        transitions.drain(self.now + timedelta(hours=73))
-        self.assertEqual(len(self.sent), 1)
-
-    def observe_at(self, run, at, *, budget=None, ask="review_draft"):
-        with transaction.atomic():
-            config = OrganizationContentConfig.objects.select_for_update().get(pk=self.fixture.config.pk)
-            config.organization = self.org
-            state = {"state": "your_turn", "ask": ask, "run_id": run.run_id, "run": run}
-            return transitions.observe(config, "article:" + run.run_id, state, now=at, budget=budget)
-
-    def old_ready(self, days=10):
-        from workflow_runs.models import ContentFactoryRun
-        run = self.ready()
-        ContentFactoryRun.objects.filter(pk=run.pk).update(updated_at=self.now - timedelta(days=days))
-        run.refresh_from_db()
-        return run
-
-    def queued_items(self):
-        outbox = transitions.mapping(transitions.mapping(OrganizationContentConfig.objects.get(
-            pk=self.fixture.config.pk).pillar_strategy.get("founder_notices")).get("outbox"))
-        return outbox.values()
-
-    def test_turning_reminders_on_for_a_cohort_of_old_asks_sends_at_most_the_cap(self):
-        runs = [self.old_ready() for _ in range(transitions.FIRST_RUN_SEND_CAP + 3)]
-        budget = transitions.first_run_budget()
-        for run in runs:
-            self.observe_at(run, self.now, budget=budget)
-        items = {notice["item"] for notice in self.queued_items()}
-        self.assertEqual(len(items), transitions.FIRST_RUN_SEND_CAP)
-        self.assertEqual(budget["deferred"], 3)
-        # The next sweep's allowance picks up the rest; nothing is sent twice.
-        later = transitions.first_run_budget()
-        for run in runs:
-            self.observe_at(run, self.now + timedelta(minutes=5), budget=later)
-        self.assertEqual(len({notice["item"] for notice in self.queued_items()}), len(runs))
-        self.assertEqual(len(self.queued_items()), 2 * len(runs))
-
-    def test_a_backlog_ask_gets_one_follow_up_only(self):
-        run = self.old_ready()
-        self.assertEqual(self.observe_at(run, self.now, budget=transitions.first_run_budget()), 2)
-        self.assertEqual(self.observe_at(run, self.now + timedelta(hours=24)), 2)
-        self.assertEqual(self.observe_at(run, self.now + timedelta(hours=72)), 0)
-        self.assertEqual(sorted(notice["event"] for notice in self.queued_items()),
-            ["your_turn", "your_turn", "your_turn_reminder_24h", "your_turn_reminder_24h"])
-
-    def test_reminders_switched_on_late_send_one_catch_up_within_the_cap(self):
-        fresh = [self.ready() for _ in range(transitions.FIRST_RUN_SEND_CAP + 2)]
-        with self.settings(MY_STARTUP_TURN_REMINDERS_ENABLED=False):
-            for run in fresh:
-                self.observe_at(run, self.now)
-        budget = transitions.first_run_budget()
-        late = self.now + timedelta(hours=100)
-        for run in fresh:
-            self.observe_at(run, late, budget=budget)
-        reminders = [notice for notice in self.queued_items() if notice["event"].startswith("your_turn_reminder")]
-        # The 24 h rung was overtaken: only the 72 h rung, once per ask, within the cap.
-        self.assertEqual({notice["event"] for notice in reminders}, {"your_turn_reminder_72h"})
-        self.assertEqual(len({notice["item"] for notice in reminders}), transitions.FIRST_RUN_SEND_CAP)
-        self.assertEqual(budget["deferred"], 2)
-        for run in fresh:
-            self.observe_at(run, late + timedelta(hours=200), budget=transitions.first_run_budget())
-        reminders = [notice for notice in self.queued_items() if notice["event"].startswith("your_turn_reminder")]
-        self.assertEqual(len({notice["item"] for notice in reminders}), len(fresh))
-        self.assertEqual(len(reminders), 2 * len(fresh))
-
-    def test_a_new_ask_on_the_same_item_gets_its_own_reminder(self):
-        run = self.ready()
-        self.observe_at(run, self.now)
-        self.assertEqual(self.observe_at(run, self.now + timedelta(hours=24)), 2)
-        later = self.now + timedelta(hours=30)
-        self.observe_at(run, later, ask="approve_on_github")
-        self.assertEqual(self.observe_at(run, later + timedelta(hours=24), ask="approve_on_github"), 2)
-        reminders = [(notice["event"], notice["ask"]) for notice in self.queued_items()
-                     if notice["event"].startswith("your_turn_reminder")]
-        self.assertIn(("your_turn_reminder_24h", "approve_on_github"), reminders)
-
-    def test_first_notices_of_old_live_articles_spend_the_cap(self):
-        from workflow_runs.models import ContentFactoryRun
-        runs = []
-        for _ in range(transitions.FIRST_RUN_SEND_CAP + 2):
-            run = self.make_run({"deploy_v1": {"url": "https://synthetic.example/post"}}, status="completed")
-            ContentFactoryRun.objects.filter(pk=run.pk).update(updated_at=self.now - timedelta(days=30))
-            run.refresh_from_db()
-            runs.append(run)
-        budget = transitions.first_run_budget()
-        for run in runs:
-            with transaction.atomic():
-                config = OrganizationContentConfig.objects.select_for_update().get(pk=self.fixture.config.pk)
-                config.organization = self.org
-                transitions.observe(config, "article:" + run.run_id, {"state": "done", "ask": None,
-                    "run_id": run.run_id, "run": run}, now=self.now, budget=budget)
-        self.assertEqual(budget["deferred"], 2)
-        self.assertLessEqual(len({notice["item"] for notice in self.queued_items()}), transitions.FIRST_RUN_SEND_CAP)
-
     def test_lost_provider_ack_retries_exact_frozen_payload_and_key(self):
-        run = self.ready()
-        self.reserve(run)
+        self.tell(self.stopped())
         attempts = []
         def lost(payload, key, **kwargs):
             attempts.append((deepcopy(payload), key))
@@ -481,8 +407,7 @@ class NotificationTests(TransactionTestCase):
     def test_lost_dm_ack_replays_the_same_saved_signed_event_and_rechecks_devices(self):
         from agent_runtime import native_crypto
         from uuid import uuid4
-        run = self.ready()
-        self.reserve(run)
+        self.tell(self.stopped())
         key = native_crypto.signing_key("01" * 32)
         device = native_crypto.public_key(native_crypto.signing_key("02" * 32))
         events = []
@@ -498,7 +423,7 @@ class NotificationTests(TransactionTestCase):
     def test_dm_claim_lost_during_open_prevents_publish_and_keeps_notice_recoverable(self):
         from agent_runtime import native_crypto
         from uuid import uuid4
-        self.reserve(self.ready())
+        self.tell(self.stopped())
         key = native_crypto.signing_key("01" * 32)
         device = native_crypto.public_key(native_crypto.signing_key("02" * 32))
         def open_dm(*args):
@@ -510,61 +435,16 @@ class NotificationTests(TransactionTestCase):
         self.assertEqual(ContentFactoryCallbackEvent.objects.filter(event_type=transitions.EVENT_TYPE, processed_at__isnull=True).count(), 1)
 
     def test_exact_provider_key_bounded_representations_and_frozen_email_change(self):
-        full = transitions.logical_key(10**19, "article:" + "r" * 100, "your_turn_reminder_72h", "approve_on_github", 10**19, "email")
+        full = transitions.logical_key(10**19, "article:" + "r" * 100, "your_turn_reminder_72h", "waiting_github_owner_approval", 10**19, "email")
         self.assertGreater(len(full), 100)
         self.assertEqual(transitions.bounded_key(full, 100), transitions.bounded_key(full, 100))
         self.assertLessEqual(len(transitions.bounded_key(full + "x" * 200, 256)), 256)
-        run = self.ready()
-        self.reserve(run)
+        self.tell(self.stopped())
         with patch.object(transport, "post_email", side_effect=transport.NotificationTransportError("email_response_unavailable")):
             transitions.drain(self.now)
         User.objects.filter(pk=self.owner.pk).update(email="changed@synthetic.example")
         transitions.drain(self.now + timedelta(minutes=3))
         self.assertEqual(self.sent, [])
-
-    def test_journey_precedence_rules_a_to_j_and_completed_channel_evidence(self):
-        cases = [
-            # B10: an unregistered terminal code is never a generic stop; it reads "fixing".
-            ({"error_code": "UNREGISTERED_EXAMPLE"}, "failed", "fixing"),
-            ({"strict_pass_v1": {"claims": 1}}, "running", "ask_check_highlighted"),
-            ({"draft_ready_v1": {"version": 1, "at": self.now.isoformat(), "revision": "r1"}}, "running", "ask_review_draft"),
-            ({"error_code": "SITE_TEST_CHANGE_REQUIRED"}, "blocked", "ask_approve_on_github_site_test"),
-            ({"error_code": "BRANCH_PROTECTION_APPROVAL_REQUIRED"}, "blocked", "ask_approve_on_github_protected"),
-            ({"error_code": "DEPLOYMENT_NOT_DETECTED"}, "completed", "working_website_update"),
-            ({"publish_pr_v1": {"kind": "article"}}, "completed", "working_publishing"),
-            ({"error_code": "SYNC_FAILED", "self_heal_v1": {"capped": True}, "points_v1": {"state": "refunded", "points": 12}}, "failed", "stopped"),
-            # B23: VALIDATION_ERROR is the founder's add-seed-topics ask now, refunded or not.
-            ({"error_code": "VALIDATION_ERROR", "self_heal_v1": {"capped": True}, "points_v1": {"state": "refunded", "points": 12}}, "failed", "ask_add_seed_topics"),
-        ]
-        for result, status, copy_id in cases:
-            run = self.make_run(result, status=status)
-            decision = projection.run_decision(self.org, run, config=self.fixture.config, user=self.owner, now=self.now)
-            self.assertEqual(decision["copyId"], copy_id, result)
-        # A run that Clear saved setup (reset) stopped is not ours to fix: no P2 line.
-        run = self.make_run({"cancellation_reason": "system_stop", "cancelled_by": "system",
-                             "cancellation_transition": "reset"}, status="cancelled")
-        self.assertIsNone(projection.run_decision(self.org, run, config=self.fixture.config, user=self.owner, now=self.now))
-        run = self.make_run(status="queued")
-        decision = projection.run_decision(self.org, run, config=self.fixture.config, user=self.owner, now=self.now, queue={"queuePosition": 2, "etaSeconds": 180})
-        self.assertEqual(decision["copyId"], "working_queue")
-        self.assertIn("2nd", decision["body"])
-        run = self.make_run({"channel_v1": {"version": 1, "channel": "copy_ready", "waiting_to_publish": True, "dispatch_state": "accepted"}}, status="completed")
-        self.assertIsNone(projection.run_decision(self.org, run, config=self.fixture.config, user=self.owner, now=self.now))
-        run.result.update(channel_switch_cf_v1={"version": 1, "run_id": run.run_id, "key": run.run_id + ":copy-ready", "delivery_mode": "content_only", "state": "completed"}, content_package={"article_markdown": "Exact saved body"})
-        self.assertEqual(projection.run_decision(self.org, run, config=self.fixture.config, user=self.owner, now=self.now)["copyId"], "done_copy_ready_strategy")
-
-    def test_revocation_live_deploy_claims_and_developer_note_are_safe(self):
-        from .website_failure_contract import load_registry
-        revoked = next(code for code, value in load_registry()["by_code_v2"].items() if value.get("founder_copy_id") == "ask_authorize_github_revoked")
-        run = self.make_run({"error_code": revoked})
-        self.assertEqual(projection.run_decision(self.org, run, config=self.fixture.config, user=self.owner, now=self.now)["copyId"], "ask_authorize_github_revoked")
-        run.result = {"deploy_v1": {"live_at": self.now.isoformat(), "url": "https://public.example/blog/article", "provider": "vercel"}}
-        self.assertEqual(projection.run_decision(self.org, run, config=self.fixture.config, user=self.owner, now=self.now)["state"], "done")
-        run.result = {"failing_check": "https://internal.example/token=secret", "failure_fingerprint": "member@example.test", "pr_url": "https://github.com/org/repo/pull/1?token=secret"}
-        note = projection.developer_note(self.org, run)
-        self.assertNotIn("secret", json.dumps(note))
-        self.assertNotIn("@", json.dumps(note))
-        self.assertIsNone(projection.claims_count(run))
 
     def test_team_pending_owner_member_fields_connected_by_and_staff_legacy_exception(self):
         self.owner.is_staff = True
@@ -583,74 +463,19 @@ class NotificationTests(TransactionTestCase):
         self.assertEqual(body["viewerRole"], "member")
         self.assertNotIn("team", body)
 
-    def test_every_startups_sends_are_owned_here(self):
-        # Plan E7 (D14, D15): the goal notifier stands down for all of them.
-        for name in ("la_vie", "talathrive", "vyavos", "pawshare", "mlai"):
-            self.assertTrue(transitions.owns_notifications(make_named_legacy_org(name).organization))
-
-    def test_nobody_is_written_to_about_a_run_from_before_p2(self):
-        """P2 did not apply to its startup when it was started, so whatever state it was left in is history."""
-        waiting = {"draft_ready_v1": {"version": 1, "at": self.now.isoformat(), "revision": "review-1"}}
-        runs = [make_unstamped_run(self.org, status=status, result=result, run_request={"delivery_mode": "review_draft"})
-                for status, result in (("running", waiting), ("failed", {"error_code": "SOURCE_CHANGED"}),
-                                       ("awaiting_approval", {}), ("completed", {"delivery_mode": "review_draft"}))]
-        for run in runs:
-            with self.subTest(status=run.status):
-                self.assertIsNone(transitions.item_state(self.org, run, config=self.fixture.config, now=self.now))
-        self.assertEqual(transitions.run_transition_sweep(now=self.now, limit=500)["queued"], 0)
-        self.assertEqual(self.sent, [])
-        self.assertFalse(ContentFactoryCallbackEvent.objects.filter(event_type=transitions.EVENT_TYPE).exists())
-        # Of a run with the stamp the same state is told.
-        self.make_run(waiting, status="running")
-        transitions.run_transition_sweep(now=self.now, limit=500)
-        self.assertEqual([payload["to"] for payload, _ in self.sent], [[self.owner.email]])
-
-    def test_a_reminder_for_a_run_from_before_p2_is_dropped_before_it_is_sent(self):
-        run = self.ready()
-        self.reserve(run)
-        run.run_request.pop("self_heal_policy_v1")
-        run.save(update_fields=["run_request"])
-        self.assertEqual(transitions.drain(self.now)["sent"], 0)
-        self.assertEqual(self.sent, [])
-
     def test_flagoff_and_two_actual_claims_cannot_send_twice(self):
         with override_settings(MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=False):
             self.assertEqual(transitions.run_transition_sweep(), {"skipped": "flag_off"})
-        run = self.ready()
-        self.reserve(run)
+        self.tell(self.stopped())
         row = ContentFactoryCallbackEvent.objects.filter(event_type=transitions.EVENT_TYPE, event_id__endswith=":email").first()
         ContentFactoryCallbackEvent.objects.filter(pk=row.pk).update(claimed_at=self.now)
         self.assertEqual(transitions.drain(self.now)["sent"], 0)
         self.assertEqual(transitions.drain(self.now + timedelta(minutes=11))["sent"], 1)
 
-    def test_p2_ready_receipt_is_announceable_and_draft_export_can_precede_preview(self):
-        from .founder_draft_views import founder_draft_review
-        run = self.ready()
-        self.assertTrue(drafts._announceable(run, self.now))
-        kwargs, founder = founder_draft_review(context=SimpleNamespace(organization=self.org), run=run, user=self.owner)
-        self.assertTrue(kwargs["allow_preview_pending"])
-        self.assertTrue(founder["copyWhilePreviewPending"])
-        run.result["draft_ready_v1"]["at"] = "not-a-time"
-        self.assertFalse(drafts._announceable(run, self.now))
-
-    def test_website_without_cf_run_uses_current_revocation_and_verified_target(self):
-        from .website_models import WebsiteConnectionTarget
-        website = WebsiteConnection.objects.create(organization=self.org, repository_id=42, github_repo="fixture/site", installation_id="99", authorized_by=self.owner, state="revoked")
-        self.fixture.config.website_connection = website
-        self.fixture.config.save(update_fields=["website_connection"])
-        transitions.run_transition_sweep(now=timezone.now(), limit=500)
-        self.assertEqual(self.sent[-1][0]["subject"], "MLAI needs access to your website on GitHub")
-        website.state = "connected"
-        website.save(update_fields=["state"])
-        WebsiteConnectionTarget.objects.create(connection=website, generation=website.generation,
-            target_key="blog", verified_at=timezone.now())
-        transitions.run_transition_sweep(now=timezone.now(), limit=500)
-        self.assertEqual(self.sent[-1][0]["subject"], "Your blog page is live")
-
-    def test_actual_transport_uses_exact_key_without_legacy_prefix(self):
+    def test_the_transport_uses_the_key_as_it_is(self):
         from agent_runtime.webhook_transport import WebhookResponse
         with patch.object(transport, "post_webhook", return_value=WebhookResponse(200, b'{"id":"12345678-1234-1234-1234-123456789012"}')) as post:
-            REAL_POST_EMAIL({"to": [self.owner.email]}, "founder-transition:exact", exact_key=True)
+            REAL_POST_EMAIL({"to": [self.owner.email]}, "founder-transition:exact")
         self.assertEqual(post.call_args.args[2]["Idempotency-Key"], "founder-transition:exact")
 
     def test_staff_batch_matches_single_receipts_due_times_redaction_and_replay(self):
@@ -885,26 +710,8 @@ class NotificationTests(TransactionTestCase):
         self.assertNotIn("ops_alerts", self.fixture.config.pillar_strategy)
         self.assertEqual(run.result, {"callback_nonce": "keep"})
 
-    def test_reviewed_child_live_projection_keeps_original_article_identity(self):
-        source = self.ready()
-        digest = "a" * 64
-        child = self.make_run({"article_approval_v1": {"source": "publish_reviewed", "approved_body_sha256": digest},
-            "publish_reviewed_v1": {"source_run_id": source.run_id, "approved_body_sha256": digest}}, status="running")
-        child.run_request.update(source_run_id=source.run_id, approved_body_sha256=digest)
-        child.save(update_fields=["run_request"])
-        source.result["publish_offer_v1"] = {"run_id": child.run_id}
-        decision = projection.run_decision(self.org, source, config=self.fixture.config, user=self.owner, now=self.now)
-        self.assertEqual(decision["copyId"], "working_publishing")
-        child.result["deploy_v1"] = {"live_at": self.now.isoformat(), "url": "https://" + self.org.domain + "/blog/article"}
-        child.save(update_fields=["result"])
-        decision = projection.run_decision(self.org, source, config=self.fixture.config, user=self.owner, now=self.now)
-        self.assertEqual((decision["headline"], decision["runId"]), ("Your article is live!", source.run_id))
-        child.run_request["source_run_id"] = "foreign"
-        child.save(update_fields=["run_request"])
-        self.assertEqual(projection.run_decision(self.org, source, config=self.fixture.config, user=self.owner, now=self.now)["copyId"], "ask_review_draft")
-
     def test_actual_concurrent_drains_claim_each_recipient_once(self):
-        self.reserve(self.ready())
+        self.tell(self.stopped())
         def drain():
             close_old_connections()
             try:return transitions.drain(self.now)
@@ -913,16 +720,6 @@ class NotificationTests(TransactionTestCase):
             results = list(pool.map(lambda _: drain(), range(2)))
         self.assertEqual(sum(result["sent"] for result in results), 1)
         self.assertEqual(len(self.sent), 1)
-
-    def test_copy_ready_done_never_sends_article_live_and_real_deploy_does(self):
-        run = self.ready()
-        with transaction.atomic():
-            config = OrganizationContentConfig.objects.select_for_update().get(pk=self.fixture.config.pk)
-            config.organization = self.org
-            state = {"state": "done", "ask": None, "copyId": "done_copy_ready_strategy", "run": run, "run_id": run.run_id}
-            self.assertEqual(transitions.observe(config, "article:" + run.run_id, state, now=self.now), 0)
-            run.result["deploy_v1"] = {"url": "https://" + self.org.domain + "/blog/article", "live_at": self.now.isoformat()}
-            self.assertEqual(transitions.observe(config, "article:" + run.run_id, state, now=self.now), 2)
 
     def test_join_seams_send_only_current_member_or_owner_and_reminders_use_request_identity(self):
         member = User.objects.create_user(email="joined@synthetic.example", first_name="Jo", email_verified_at=self.now)
@@ -961,7 +758,7 @@ class NotificationTests(TransactionTestCase):
             pillar_strategy=deepcopy(self.fixture.config.pillar_strategy)) for org in additional])
         ContentFactoryRun.objects.bulk_create([ContentFactoryRun(organization=org, domain=org.domain,
             run_id=f"pending-{org.pk}", workflow="article_generation", status="blocked",
-            run_request={"self_heal_policy_v1": {"version": 1, "cohort": "p2", "failure_policy": "v2"}},
+            run_request={"saved_article": True, "self_heal_policy_v1": {"version": 1, "cohort": "p2", "failure_policy": "v2"}},
             result={"error_code": "UNKNOWN_SYNTHETIC_FAILURE"}) for org in orgs])
         started = time.monotonic()
         from . import self_heal_sweeps
@@ -1000,8 +797,7 @@ class NotificationTests(TransactionTestCase):
         transitions.drain(timezone.now())
         self.assertEqual(self.sent[-1][0]["to"], [member.email])
         self.sent.clear()
-        run = self.ready()
-        self.assertEqual(self.reserve(run), 4)
+        self.assertEqual(self.tell(self.stopped()), 4)
         config = OrganizationContentConfig.objects.get(organization=self.org)
         row = next(row for row in config.pillar_strategy["startup_team"]["members"] if row["user_id"] == member.pk)
         team.update_member(organization=self.org, user=self.owner, member_id=row["memberId"], remove=True)

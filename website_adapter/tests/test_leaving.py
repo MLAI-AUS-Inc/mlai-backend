@@ -10,11 +10,9 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 import website_adapter
-from content_factory.models import OrganizationContentConfig
-from content_factory.website_connections import contract_for, offboard_website_connections, transition_connection
+from content_factory.models import NotificationChannel, OrganizationContentConfig, ResearchAutomation
 from content_factory.website_models import WebsiteConnection
-from content_factory.website_reconciliation import process_website_connection_operations
-from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
+from founder_tools.models import VibeRaisingCompany
 from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun
 
@@ -99,6 +97,8 @@ class Choices(_OnTheirWebsite, TestCase):
         self.assertIn("Your website stays connected, and you still have your articles here.", self.way("remove_all")["words"])
         WebsiteChange.objects.filter(pk=self.rows[str(self.one.pk)]).update(imported=True)
         self.assertIn("Your newer articles stay here, and the older ones stay in the history of your code on GitHub.", self.way("remove_all")["words"])
+        for does in ("remove_all", "disconnect_take_out"):
+            self.assertTrue(self.way(does)["words"].startswith("Up to 3 pages will stop working: 2 articles and your articles page."), "nobody opened its page to see whether it is still there")
         WebsiteChange.objects.filter(pk__in=self.rows.values()).update(imported=True)
         self.assertIn("Your website stays connected. The articles stay in the history of your code on GitHub.", self.way("remove_all")["words"])
 
@@ -490,9 +490,15 @@ class Disconnecting(_OnTheirWebsite, TestCase):
 
     def setUp(self):
         self.begin()
+        # A founder's own keys to GitHub, as the older setup saved them.
+        OrganizationContentConfig.objects.update(github_token_encrypted="theirs", github_refresh_token_encrypted="theirs")
 
     def connection(self):
         return WebsiteConnection.objects.get(pk=self.website.pk)
+
+    def lose_access(self):
+        """The founder takes our app out of their account on GitHub."""
+        website_adapter.heard_from_github("installation", {"action": "deleted", "installation": {"id": 123}})
 
     def test_keeping_the_articles(self):
         self.record(change("article_edit", article_id=str(self.one.pk), article_version="v2"))
@@ -518,17 +524,12 @@ class Disconnecting(_OnTheirWebsite, TestCase):
     def assert_disconnected(self):
         connection, config = self.connection(), OrganizationContentConfig.objects.get()
         setup = WebsiteSetup.objects.get()
-        self.assertEqual((connection.state, config.auto_publish, config.publish_targets), ("disconnected", False, []))
+        self.assertEqual((connection.state, config.github_token_encrypted, config.github_refresh_token_encrypted), ("disconnected", "", ""))
         self.assertEqual((setup.facts, setup.method, setup.method_version, setup.notes), ({}, {}, 0, ""), "connecting again starts clean")
         self.assertTrue(website_adapter.on_new_path(connection))
         self.assertEqual((self.app.see()["website"]["state"], self.app.leaving()["ways"], self.app.leaving()["now"]), ("not_connected", [], None))
         self.assertEqual((self.app.see(self.one)["button"]["does"], self.app.leave("disconnect_keep").status_code), ("link", 409))
         self.assertIsNone(self.worker.claim())
-        older = self.app.http.get("/api/v1/my-startup/vibe-marketing/website-connection/", {"company_id": str(self.company.pk)}).json()["websiteJourney"]
-        self.assertIsNone(older["operation"], "it is over for the founder, whatever is still being tidied up")
-        for _ in range(3):
-            process_website_connection_operations(now=timezone.now() + timedelta(days=1))
-        self.assertEqual({(operation.action, operation.state) for operation in connection.operations.all()}, {("disconnect", "completed")})
 
     def test_taking_everything_out(self):
         self.app.leave("disconnect_take_out")
@@ -608,33 +609,39 @@ class Disconnecting(_OnTheirWebsite, TestCase):
 
     # --- other ways a connection ends
 
-    def test_another_website_or_the_end_of_the_startup(self):
-        for action in ("disconnect", "purge"):
-            queue.ask(self.website, "check", about=["another:v1"])
-            setup = WebsiteSetup.objects.get()
-            setup.facts, setup.method_version = {"host": "vercel"}, 3
-            setup.save()
-            connection = self.connection()
-            transition_connection(OrganizationContentConfig.objects.get(), action=action, expected=contract_for(connection))
-            setup.refresh_from_db()
-            self.assertEqual((setup.facts, setup.method_version, queue.unfinished(connection)), ({}, 0, []), action)
-            self.assertEqual(WebsiteChange.objects.filter(state="live").count(), 3)
-            WebsiteConnection.objects.update(state="connected")
+    def test_another_website_that_they_chose(self):
+        research = self.daily_research()
+        queue.ask(self.website, "check", about=["another:v1"])
+        ending.let_go(self.connection())
+        setup = WebsiteSetup.objects.get()
+        self.assertEqual((self.connection().state, setup.facts, setup.method_version, queue.unfinished(self.website)), ("disconnected", {}, 0, []))
+        self.assertEqual(WebsiteChange.objects.filter(state="live").count(), 3)
+        self.assertEqual(self.researches(research), (True, "active"), "it goes on for the other one")
 
     def test_a_startup_that_is_deleted(self):
+        """All that we know goes at once. The pictures go when our storage answers, and until then an empty row says so."""
+        self.look()
+        self.storage.files.append(another := "website-adapter/another/website/home.jpg")
         self.app.leave("remove_all")
-        self.worker.claim()
-        queue.ask(self.website, "check", about=["another:v1"])
-        offboard_website_connections(self.website.organization, purge=True)
-        self.assertEqual([(job.kind, job.stop) for job in queue.unfinished(self.connection())], [("remove", "cancel")], "a worker is asked to stop")
-        self.connection().delete()
+        job = self.worker.claim()
+        website_adapter.startup_deleted(self.website.organization)
         self.assertFalse(WebsiteChange.objects.exists() or WebsiteJob.objects.exists() or WebsiteSetup.objects.exists())
+        self.assertEqual({self.worker.beat(job).status_code, self.worker.finish(job, "done", result=self.told(self.one, self.two)).status_code}, {409}, "whoever is at work there stops")
+        self.storage.away = True
+        with self.assertLogs(leaving.logger, "ERROR"):
+            leaving.sweep()
+        self.assertEqual((len(self.storage.files), self.connection().state, self.connection().github_repo), (6, "disconnected", ""))
+        self.storage.away = False
+        leaving.sweep()
+        self.assertEqual((self.storage.files, WebsiteConnection.objects.exists()), ([another], False))
 
     def test_losing_access_on_github_forgets_nothing(self):
+        research = self.daily_research()
         waiting = queue.ask(self.website, "check", about=["another:v1"])
-        transition_connection(OrganizationContentConfig.objects.get(), action="revoke", expected=contract_for(self.connection()))
+        self.lose_access()
         waiting.refresh_from_db()
-        self.assertEqual((WebsiteSetup.objects.get().method_version, waiting.state), (1, "queued"))
+        self.assertEqual((self.connection().state, WebsiteSetup.objects.get().method_version, waiting.state), ("revoked", 1, "queued"))
+        self.assertEqual(self.researches(research), (True, "active"))
         self.assertEqual([way["does"] for way in self.app.leaving()["ways"]], ["remove_all", "disconnect_keep", "disconnect_take_out"], "they can still leave")
         self.app.leave("disconnect_keep")
         self.turn("done", result={"kept": 2})
@@ -644,12 +651,14 @@ class Disconnecting(_OnTheirWebsite, TestCase):
         self.assertEqual((self.connection().state, WebsiteSetup.objects.get().facts), ("disconnected", {}))
 
     def test_a_startup_that_has_another_website_by_now(self):
+        research = self.daily_research()
         self.app.leave("disconnect_keep")
         job = self.worker.claim()
         other = WebsiteConnection.objects.create(organization=self.website.organization, github_repo="ada/other", repository_id=43)
         OrganizationContentConfig.objects.update(website_connection=other)
         self.assertEqual(self.worker.finish(job, "done", result={"kept": 2}).status_code, 200)
         self.assertEqual((self.connection().state, WebsiteConnection.objects.get(pk=other.pk).state), ("disconnected", "connected"))
+        self.assertEqual(self.researches(research), (True, "active"), "it goes on for the other one")
 
     def test_the_same_code_under_another_address_brings_its_list_along(self):
         def connect(**values):
@@ -723,10 +732,10 @@ class Disconnecting(_OnTheirWebsite, TestCase):
 
     def test_losing_access_on_github_keeps_the_pictures(self):
         self.look()
-        transition_connection(OrganizationContentConfig.objects.get(), action="revoke", expected=contract_for(self.connection()))
+        self.lose_access()
         leaving.sweep()
         self.assertEqual(len(self.storage.files), 5)
-        offboard_website_connections(self.website.organization, purge=True)
+        website_adapter.startup_deleted(self.website.organization)
         leaving.sweep()
         self.assertEqual(self.storage.files, [], "the startup is gone")
 
@@ -738,35 +747,33 @@ class Disconnecting(_OnTheirWebsite, TestCase):
         WebsiteJob.objects.update(created_at=timezone.now() - timedelta(minutes=11))
         self.assertEqual((leaving.sweep()["ended"], self.connection().state, self.app.leaving()["now"]), (0, "connected", None))
 
-    # --- an app from before
+    # --- what they pay for
 
-    def test_the_press_of_an_older_app_leaves_the_same_way(self):
-        VibeRaisingProfile.objects.update(role="founder")
-        VibeRaisingCompany.objects.update(domain=self.company.organization.domain)
+    def daily_research(self):
+        """Every day MLAI looks for what they could write about, and sends them the topics."""
+        OrganizationContentConfig.objects.update(daily_discovery_enabled=True)
+        channel = NotificationChannel.objects.create(organization=self.website.organization, user=self.founder, channel_type="email", route_id="ada@example.test", consent_state="active")
+        return ResearchAutomation.objects.create(organization=self.website.organization, user=self.founder, notification_channel=channel)
 
-        def press(**body):
-            connection = self.connection()
-            return self.app.http.post("/api/v1/my-startup/vibe-marketing/website-connection/disconnect", {
-                "company_id": str(self.company.pk), "website_connection_id": str(connection.pk), "connection_generation": connection.generation, **body}, format="json")
+    def researches(self, automation):
+        automation.refresh_from_db()
+        return OrganizationContentConfig.objects.get().daily_discovery_enabled, automation.status
 
-        answer = press(remove_setup=True)
-        self.assertEqual(answer.status_code, 200, answer.content)
-        self.assertEqual(WebsiteJob.objects.get().about, ["take_out"])
-        self.assertEqual((press(remove_setup=False).status_code, self.connection().state), (200, "connected"))
+    def test_daily_research_stops_with_the_website(self):
+        research = self.daily_research()
+        self.app.leave("disconnect_keep")
+        self.assertEqual(self.researches(research), (True, "active"), "the press alone ends nothing")
         self.turn("done", result={"kept": 2})
-        self.assertEqual(self.connection().state, "disconnected")
-        self.assertEqual((press().status_code, press().json()["detail"]), (409, "Your website isn't connected."))
+        self.assertEqual(self.researches(research), (False, "paused"))
 
-    # --- work that was paid for
-
-    def test_work_that_was_going_on_ends_too(self):
-        run = ContentFactoryRun.objects.create(run_id="run-1", organization=self.website.organization, workflow="article_generation", status="running", github_repo="ada/site",
-                                               run_request={"website_connection_id": str(self.website.pk), "connection_generation": 1})
+    def test_an_article_that_is_being_written_is_finished(self):
+        """It is kept in MLAI Chat, and needs no website."""
+        run = ContentFactoryRun.objects.create(run_id="run-1", organization=self.website.organization, workflow="article_generation", status="running",
+                                               run_request={"saved_article": True, "delivery_mode": "content_only", "delivery_mode_confirmed": True})
         self.app.leave("disconnect_keep")
         self.turn("done", result={"kept": 2})
         run.refresh_from_db()
-        self.assertEqual(run.status, "cancelled")
-        self.assertEqual(self.connection().operations.get(action="disconnect").payload["refund_run_ids"], ["run-1"])
+        self.assertEqual(run.status, "running")
 
     @skipUnlessDBFeature("has_select_for_no_key_update")
     def test_the_end_and_a_report_of_the_writer_do_not_wait_for_each_other(self):
@@ -880,7 +887,6 @@ class Afterwards(_OnTheirWebsite, TestCase):
         self.app.leave("disconnect_take_out")
         self.turn("cancelled", result={"stayed": True})
         self.assertEqual(len(self.letters()), 1)
-
 
     def test_letters_about_all_of_them_and_about_the_page_alone(self):
         for articles, waits, over in ((2, "Your articles are still on your website", ("Your articles are off your website", "2 articles are no longer on ada.github.io/site.")),

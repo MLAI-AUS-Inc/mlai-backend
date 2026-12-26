@@ -35,7 +35,7 @@ class State(TestCase):
         site = website(self.founder)
         self.assertTrue(website_adapter.on_new_path(site))
         site.website_setup.delete()
-        self.assertFalse(website_adapter.on_new_path(site))
+        self.assertFalse(website_adapter.on_new_path(site) or website_adapter.on_new_path(WebsiteConnection()))
         for none in (site, None):
             self.assertEqual(website_adapter.state_of(none), {"state": "not_connected", "words": "", "action": None})
 
@@ -63,12 +63,6 @@ class State(TestCase):
         self.assertEqual(self.after("disconnect")["state"], "leaving")
         self.assertEqual(self.after("disconnect", {"state": "needs_founder", "problem": "needs_review_on_github"})["state"], "needs_you")
         self.assertEqual(self.after("disconnect", {"state": "needs_founder", "problem": "host_is_full"})["state"], "we_are_on_it", "it goes on tomorrow without them")
-
-    def test_every_website_comes_here(self):
-        site = website(self.founder)
-        self.assertEqual((website_adapter.comes_here(None), website_adapter.comes_here(site), website_adapter.comes_here(WebsiteConnection())), (True, True, False))
-        WebsiteSetup.objects.all().delete()
-        self.assertEqual((website_adapter.on_new_path(site), website_adapter.comes_here(site)), (False, True), "one from before does with its owner's next press")
 
     def test_every_problem_has_one_plain_sentence(self):
         for problem in words.PROBLEMS:

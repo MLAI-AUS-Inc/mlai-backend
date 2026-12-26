@@ -1,6 +1,5 @@
 import json
 import logging
-from datetime import date as calendar_date
 
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
@@ -12,22 +11,12 @@ from core.slack_founder_link_retention import (
 )
 from content_analytics.services.report_scheduler import run_daily_article_report_scheduler
 from content_factory.founder_journey_alerts import run_founder_journey_alert_sweep
-from content_factory.staff_hold_alerts import run_staff_hold_alert_sweep
 from content_factory.founder_stuck_alerts import run_founder_stuck_alert_sweep
-from content_factory.website_setup_doctor_repairs import run_setup_doctor_repair_sweep
-from content_factory.system_stopped_runs import run_system_stopped_run_sweep
-from content_factory.website_connection_invariants import run_connection_invariant_sweep
 from content_factory.founder_journey_sweeps import scheduled_founder_journey_sweeps
 from founder_articles.runs import collect as collect_founder_articles
 from startup_updates.pulse_notifications import scheduled_pulse_sweeps
-from content_factory.founder_website_checks import scheduled_founder_website_checks
 from content_factory.self_heal_sweeps import scheduled_self_heal_sweeps
 from content_factory.reconciliation import run_content_factory_reconciliation_sweep
-from content_factory.run_reconciliation import run_authoritative_reconciliation_sweep
-from content_factory.run_terminal_settlement import run_terminal_settlement_sweep
-from content_factory.website_reconciliation import process_website_connection_operations
-from content_factory.website_live_status import run_live_status_sweep
-from content_factory.website_deploy_link import run_article_live_sweep
 from content_factory.dispatch_outbox import process_dispatch_outbox
 from content_factory.services.island_refresh_scheduler import run_island_refresh_scheduler
 from crm.arcade_delivery import run_arcade_prize_delivery
@@ -45,10 +34,6 @@ from crm.engagement_refresh import run_engagement_refresh_scheduler
 from crm.deliverability.lifecycle import run_lifecycle_refresh
 from crm.deliverability.transactional import run_transactional_monitor
 from crm.deliverability.import_hygiene import run_domain_hygiene
-from integrations.services.daily_discovery import (
-    enqueue_scheduled_discovery,
-    run_daily_discovery_scheduler,
-)
 from integrations.services.github_installations import (
     run_github_installation_reconciliation_sweep,
 )
@@ -72,55 +57,14 @@ from startup_updates.monthly_update_reminders import run_monthly_update_reminder
 from startup_updates.portfolio_reminders import dispatch_queued
 from founder_tools.portfolio_snapshots import scheduled_refresh
 
-from content_factory.website_consistency import run_website_consistency_sweep
 
 logger = logging.getLogger(__name__)
 
 
 class Command(BaseCommand):
-    help = "Run the scheduled daily discovery selector or enqueue one specific replay target."
-
-    def add_arguments(self, parser):
-        parser.add_argument("--domain", help="Specific domain to enqueue.")
-        parser.add_argument("--slack-user-id", help="Specific Slack user ID to enqueue.")
-        parser.add_argument(
-            "--local-date",
-            help="Override target local date using YYYY-MM-DD.",
-        )
-        parser.add_argument(
-            "--force",
-            action="store_true",
-            help="Replay an existing terminal dispatch for the same user/domain/local date.",
-        )
+    help = "Run every scheduled runner once."
 
     def handle(self, *args, **options):
-        domain = options.get("domain")
-        slack_user_id = options.get("slack_user_id")
-        local_date_raw = options.get("local_date")
-        force = bool(options.get("force"))
-
-        if bool(domain) != bool(slack_user_id):
-            raise CommandError("--domain and --slack-user-id must be provided together.")
-
-        local_date = None
-        if local_date_raw:
-            try:
-                local_date = calendar_date.fromisoformat(str(local_date_raw))
-            except ValueError as exc:
-                raise CommandError("--local-date must use YYYY-MM-DD format.") from exc
-
-        if domain and slack_user_id:
-            result = enqueue_scheduled_discovery(
-                domain=domain,
-                slack_user_id=slack_user_id,
-                local_date=local_date,
-                force=force,
-            )
-            self.stdout.write(json.dumps(result, sort_keys=True))
-            if result.get("status") == "failed":
-                raise CommandError(result.get("error") or "Scheduled discovery enqueue failed.")
-            return
-
         heartbeat, _ = ScheduledDiscoveryHeartbeat.objects.get_or_create(
             name="scheduled_discovery",
         )
@@ -129,7 +73,6 @@ class Command(BaseCommand):
         heartbeat.save(update_fields=["last_started_at", "last_error", "updated_at"])
 
         results, failures = run_runners((
-            ("daily_discovery", run_daily_discovery_scheduler),
             ("jobs", run_daily_jobs_scheduler),
             # Roo's daily grants scan for 1-2 startups. Off unless
             # STARTUP_GRANTS_ENABLED; one short submit/poll step per tick.
@@ -140,10 +83,6 @@ class Command(BaseCommand):
             # Closes runs whose content-factory callbacks were permanently
             # lost (outbox retries exhaust after ~2h) and dispatch ghosts.
             # Self-throttling per run, so it is safe to tick every loop.
-            # Explicit backend event admission owns every workflow and
-            # nonterminal status, even after new admission is switched off.
-            ("authoritative_run_reconciliation", run_authoritative_reconciliation_sweep),
-            ("authoritative_terminal_settlement", run_terminal_settlement_sweep),
             ("content_factory_reconciliation", run_content_factory_reconciliation_sweep),
             # Tells ops once per stuck founder (run stopped or blocked, no
             # draft 24 h after a startup is created, Your turn for 72 h), for
@@ -154,34 +93,17 @@ class Command(BaseCommand):
             # per intro, recent intros only; COMMUNITY_CHAT_INTRO_WELCOME_ENABLED.
             ("chat_intro_welcomes", run_chat_intro_welcome_sweep),
             ("founder_journey_alerts", run_founder_journey_alert_sweep),
-            # Workstream 5: an article held for staff, and still held at 24 h.
-            # Off unless ARTICLES_STAFF_HOLD_ALERTS_ENABLED is true.
-            ("staff_hold_alerts", run_staff_hold_alert_sweep),
-            # One "founder stuck" alert for every cohort: a stopped website
-            # setup, a website step retrying too long, or a latest run stopped
-            # with no next action. On unless ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED
-            # is false; at most one bounded pass every 10 minutes.
+            # One "founder stuck" alert for an article that stopped and that its
+            # founder can do nothing about. On unless
+            # ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED is false; at most one bounded
+            # pass every 10 minutes.
             ("founder_stuck_alerts", run_founder_stuck_alert_sweep),
-            # Setup doctor repairs: re-open a setup that stopped on a failure of
-            # ours, once per stop, at most three a pass and one pass every 10
-            # minutes. Off unless ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED is true.
-            ("setup_doctor_repairs", run_setup_doctor_repair_sweep),
-            # B22: one staff alert per website connection in a state that
-            # should never happen (Ready with a scan blocker, an old open
-            # operation on a Ready site, ...). Local reads only, once an hour;
-            # honours ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED.
-            ("connection_invariants", run_connection_invariant_sweep),
-            # B24: an article run a connection or operation transition stopped
-            # is restarted once (connected, consent unchanged) or keeps its
-            # draft card with one Restart notice. A founder's cancel gives nothing.
-            ("system_stopped_runs", run_system_stopped_run_sweep),
             ("security_review_notifications", drain_security_review_notifications),
             # Keeps each finished draft, so that the notice below finds it, and
             # settles changes that founders asked for before they left.
             ("founder_articles", collect_founder_articles),
             # P1 founder-journey sweeps (first profile, draft-ready outbox).
-            # Runs only while MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED is on;
-            # each sweep checks its own flag and never raises.
+            # Each sweep checks its own flag and never raises.
             ("founder_journey_sweeps", scheduled_founder_journey_sweeps),
             # Pulse: release the next month a founder queued once the one
             # before it ends (a backstop for the immediate release), and tell
@@ -192,27 +114,13 @@ class Command(BaseCommand):
             # revocation. Both are off until their existing flags are enabled.
             ("chat_deletion_cleanup", scheduled_cleanup),
             ("chat_deletion_notices", scheduled_notices),
-            ("founder_website_checks", scheduled_founder_website_checks),
             # Prunes stale GitHub App installations (founder uninstalled the
             # App) from the founder registry so dead rows stop poisoning the
             # "registry exists" guards. Self-throttling (min-age + probe
             # interval + batch cap), so it is safe to tick every loop.
             ("github_installation_reconciliation", run_github_installation_reconciliation_sweep),
-            ("website_connection_operations", process_website_connection_operations),
-            # Whether each Ready website's host shows its merged articles setup:
-            # a background status with a staff alert after 24 h, never a lock.
-            # Off only with ARTICLES_READY_ON_MERGE_ENABLED=false; one bounded
-            # pass every 5 minutes.
-            ("website_live_status", run_live_status_sweep),
-            # Plan C14: merged articles not yet on the live site are re-checked
-            # and alert staff once past the bound; never a gate on a draft.
-            # Off unless ARTICLES_LIVE_URL_VERIFICATION_ENABLED; one bounded
-            # pass every 10 minutes.
-            ("article_live_checks", run_article_live_sweep),
-            ("website_consistency", run_website_consistency_sweep),
             ("article_dispatch_outbox", process_dispatch_outbox),
-            # P2 self-heal sweeps (policy, refunds, merge worker, notifications,
-            # alert rules). Not gated by the founder-journey switch: each sweep
+            # P2 self-heal sweeps (policy, notifications, alert rules). Each sweep
             # checks its own flag, and a missing or failing one never stops the next.
             ("self_heal_sweeps", scheduled_self_heal_sweeps),
             # Paid booking recovery continues even when new instant admission is off.

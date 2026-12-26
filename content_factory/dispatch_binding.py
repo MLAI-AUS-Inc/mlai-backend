@@ -14,12 +14,12 @@ rename that keeps steps, pk, and history intact.
 """
 import logging
 from copy import deepcopy
-from types import SimpleNamespace
 
 from django.db import transaction
 
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStatus
 from content_factory.editorial_run_state import BRIEF_KEYS, merge_editorial_run_snapshot
+from content_factory.vibe_marketing_workflows import ARTICLE_WORKFLOWS, RETIRED_WORKFLOWS
 
 logger = logging.getLogger(__name__)
 
@@ -56,17 +56,8 @@ def bind_dispatch_token_run(*, client_request_id, remote_run_id):
             )
             if token_run is None or not run_is_dispatch_token_keyed(token_run):
                 return None
-            from .run_ownership import owner_receipt
-            if owner_receipt(token_run) is not None:
-                # The admitted router validates scope/version before binding.
-                # This legacy helper may neither clear nor delete its history.
-                return None
             existing_real = ContentFactoryRun.objects.select_for_update().filter(run_id=real).first()
             if existing_real is not None:
-                if owner_receipt(existing_real) is not None:
-                    # An old callback/lookup cannot turn its separate legacy
-                    # token into input for an already admitted canonical row.
-                    return None
                 real_org = getattr(existing_real, "organization_id", None)
                 token_org = getattr(token_run, "organization_id", None)
                 if ((real_org is not None and token_org is not None and real_org != token_org)
@@ -171,41 +162,27 @@ def bind_portable_dispatch_snapshot(*, remote_run_id, payload):
         return bound
 
 
-def sent_portable_revision(*, remote_run_id, payload):
-    """The change to a draft without a website that a founder just asked for, when its first report comes before our row.
+def require_our_article(run, payload):
+    """What the writer says about an article counts only when we asked for that article, and only as we asked for it.
 
-    The worker reports a revision while our request for it still waits for its answer, and the row is written only after
-    that answer. Without this, the report was refused for want of a website and the founder waited for a change that was
-    never made. The report proves nothing by itself. Our own records do: the draft it names never had a website, and
-    exactly this batch was sent for it and has no other run. What comes back stands for the row, so that the report is
-    then checked like every later one.
+    Every article is reserved here before the writer hears of it. A run that we don't know was changed, paid back or
+    deleted meanwhile, and the writer stops on this refusal.
     """
-    from content_factory.models import VibeMarketingComponentComment, VibeMarketingComponentCommentStatus
-    from .portable_drafts import original_portable_run
-    request = payload.get("run_request") if isinstance(payload, dict) else None
-    if not remote_run_id or not isinstance(request, dict) or payload.get("workflow") != "article_revision":
-        return None
-    batch = str(request.get("feedback_batch_id") or "")
-    parent = ContentFactoryRun.objects.filter(run_id=str(request.get("source_run_id") or "")).first() if batch else None
-    if parent is None or not original_portable_run(parent):
-        return None
-    update = ((parent.result or {}).get("article_review_updates") or {}).get(batch) or {}
-    if update.get("revisionRunId") not in (None, "", remote_run_id):
-        return None
-    if update.get("status") != "submitted" and not VibeMarketingComponentComment.objects.filter(
-            run=parent, batch_id=batch, status=VibeMarketingComponentCommentStatus.SUBMITTED).exists():
-        return None
-    return SimpleNamespace(run_id=remote_run_id, domain=parent.domain, workflow="article_revision",
-                           github_repo=parent.github_repo, run_request=parent.run_request)
+    from .portable_drafts import original_portable_run, portable_run_update_allowed
+    from .website_contract import WebsiteAuthorityError
+    if run is None:
+        ours = payload.get("workflow") not in ARTICLE_WORKFLOWS | RETIRED_WORKFLOWS
+    else:
+        ours = (run.workflow not in ARTICLE_WORKFLOWS or not original_portable_run(run)
+                or portable_run_update_allowed(run, payload))
+    if not ours:
+        raise WebsiteAuthorityError("portable_dispatch_intent_changed", "This draft request is no longer current. Start a new reviewed attempt.")
 
 
 def _merge_provisional_into_real(token_run, real_run) -> None:
     """Copy what only the provisional record knows (the dispatch payload with
     its billing lineage) onto the callback-materialized run, without touching
     remote-authoritative fields."""
-    from .run_ownership import owner_receipt, RunOwnershipConflict
-    if owner_receipt(token_run) is not None or owner_receipt(real_run) is not None:
-        raise RunOwnershipConflict("Legacy dispatch merging cannot mutate admitted history.")
     update_fields = []
     token_request = token_run.run_request if isinstance(token_run.run_request, dict) else {}
     real_request = real_run.run_request if isinstance(real_run.run_request, dict) else {}

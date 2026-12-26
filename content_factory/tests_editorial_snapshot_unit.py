@@ -9,7 +9,9 @@ import traceback
 from unittest.mock import Mock
 
 from .tests_editorial_dispatch_unit import selected_brief  # Isolated dummy settings, no app/DB setup.
+from .dispatch_binding import require_our_article
 from .editorial_run_state import BRIEF_KEYS, EditorialRunConflict, merge_editorial_run_snapshot
+from .website_contract import WebsiteAuthorityError
 from .run_state import ACTIVE_RUN_STATUSES, ARTICLE_WORKFLOWS, active_retry_signal, clear_obsolete_active_run_blockers, stale_execution_event, merge_reliability_fields
 from django.db import OperationalError
 from rest_framework import status
@@ -190,7 +192,7 @@ class EditorialSnapshotPersistenceSeamTests(unittest.TestCase):
         self.assertNotIn("roo_points_authorized", self.existing.run_request)
 
     def test_first_worker_snapshot_cannot_create_a_charge_or_authorization(self):
-        response = self.put({"workflow": "article_generation", "status": "running", "run_request": {
+        response = self.put({"workflow": "auto_discovery", "status": "running", "run_request": {
             "worker_only": True, "roo_points_ledger_id": "forged", "roo_points_authorized": True,
         }}, run_id="worker-created")
         self.assertEqual(response.status_code, 201)
@@ -232,12 +234,7 @@ class EditorialSnapshotPersistenceSeamTests(unittest.TestCase):
         self.model.objects.select_for_update.return_value.filter.side_effect = self.locked_query
         self.model.objects.filter.side_effect = self.query
         self.model.objects.update_or_create.side_effect = self.save_snapshot
-        # Website consent is exercised with real DB row locks in
-        # tests_website_connections; this AST harness isolates editorial policy.
         self.ns = {
-            "guarded_owner_operation": lambda *args, **kwargs: lambda method: method,
-            "guarded_service_write": lambda *args, **kwargs: lambda method: method,
-            "REPOSITORY_WORKFLOWS": frozenset(),
             "__name__": "content_factory.service_views", "__package__": "content_factory",
             "transaction": SimpleNamespace(atomic=self.atomic), "ContentFactoryRun": self.model,
             "ContentFactoryRunStep": self.steps, "ContentFactoryRunStepAttempt": self.attempts,
@@ -255,53 +252,37 @@ class EditorialSnapshotPersistenceSeamTests(unittest.TestCase):
             "OperationalError": OperationalError, "connection": SimpleNamespace(vendor="sqlite"),
             "_is_retryable_sqlite_lock": lambda exc: "locked" in str(exc), "time": SimpleNamespace(sleep=Mock()),
             "_is_terminal_run_status": lambda value: value in {"completed", "cancelled", "failed", "denied", "blocked"},
-            "_article_system_setup_snapshot_is_current_retry": lambda **kwargs: False,
+            "_attach_p2_editorial_conflict": lambda *args, **kwargs: None,
             "_serialize_content_factory_run": lambda run: {"run_id": run.run_id, "run_request": deepcopy(run.run_request)},
+            # A first report whose run we don't know yet: nothing of ours waits for it.
+            "bind_portable_dispatch_snapshot": lambda **report: None,
+            "require_our_article": require_our_article, "WebsiteAuthorityError": WebsiteAuthorityError,
         }
         import sys
         from types import ModuleType
         from unittest.mock import patch
         island = ModuleType("content_factory.island_research")
         island.refund_empty_or_failed_research = Mock()
-        # Use the real pure routing predicate without importing the receiver's
-        # Django models. Versioned delivery has its own endpoint/receipt suite.
         root = Path(__file__).resolve().parent
-        delivery = ModuleType("content_factory.setup_delivery_receiver")
-        receiver_tree = ast.parse((root / "setup_delivery_receiver.py").read_text())
-        predicate = next(n for n in receiver_tree.body if isinstance(n, ast.FunctionDef) and n.name == "is_setup_delivery")
-        exec(compile(ast.Module(body=[predicate], type_ignores=[]), "delivery-routing-under-test", "exec"), delivery.__dict__)
-        delivery.receive_setup_delivery = Mock(side_effect=AssertionError("Editorial snapshots must use the legacy receiver"))
-        seam = patch.dict(sys.modules, {"content_factory.island_research": island,
-                                      "content_factory.setup_delivery_receiver": delivery})
-        seam.start()
-        self.addCleanup(seam.stop)
-        # The real R3 selector now reads the same retained rows before handing
-        # unmarked snapshots to this legacy persistence seam. Keep that read
-        # truthful; do not replace the ownership predicate or its decision.
-        model_seam = patch("workflow_runs.models.ContentFactoryRun", self.model)
-        model_seam.start()
-        self.addCleanup(model_seam.stop)
-        owner_atomic = patch("content_factory.run_ownership.transaction", SimpleNamespace(atomic=self.atomic))
-        owner_atomic.start()
-        self.addCleanup(owner_atomic.stop)
-        names = {"_apply_run_snapshot", "_sync_content_factory_run_snapshot", "_content_factory_run_snapshot_unchanged", "_merge_django_owned_run_result", "_merge_django_owned_run_request", "_legacy_setup_review_worker_request", "_run_fields", "_step_fields", "_attempt_fields", "_assign_changed_fields", "_parse_optional_datetime"}
+        for seam in (patch.dict(sys.modules, {"content_factory.island_research": island}),
+                     patch("workflow_runs.models.ContentFactoryRun", self.model)):
+            seam.start()
+            self.addCleanup(seam.stop)
+        names = {"_apply_run_snapshot", "_sync_content_factory_run_snapshot", "_content_factory_run_snapshot_unchanged", "_merge_django_owned_run_result", "_merge_django_owned_run_request", "_run_fields", "_step_fields", "_attempt_fields", "_assign_changed_fields", "_parse_optional_datetime"}
         tree = ast.parse((root / "service_views.py").read_text())
         nodes = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in names) or
-                 (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and (t.id.startswith("_DJANGO_OWNED_RUN_RESULT_") or
-                     t.id == "_SETUP_REVIEW_OWNED_REQUEST_FIELDS") for t in n.targets))]
+                 (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id.startswith("_DJANGO_OWNED_RUN_RESULT_") for t in n.targets))]
         view = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "ContentFactoryRunView")
-        put = next(n for n in view.body if isinstance(n, ast.FunctionDef) and n.name == "put")
-        put.name = "_snapshot_put_under_test"
-        nodes.append(put)
-        legacy_put = next(n for n in view.body if isinstance(n, ast.FunctionDef) and n.name == "_put_legacy")
-        legacy_put.name = "_snapshot_put_legacy_under_test"
-        nodes.append(legacy_put)
+        for name in ("put", "_apply"):
+            method = next(n for n in view.body if isinstance(n, ast.FunctionDef) and n.name == name)
+            method.name = f"_snapshot{'_' * (not name.startswith('_'))}{name}_under_test"
+            nodes.append(method)
         bind_tree = ast.parse((root / "dispatch_binding.py").read_text())
         nodes.extend(n for n in bind_tree.body if isinstance(n, ast.FunctionDef) and n.name in {"bind_dispatch_token_run", "run_is_dispatch_token_keyed", "_merge_provisional_into_real"})
         nodes.insert(0, ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0))
         exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), "snapshot-functions-under-test", "exec"), self.ns)
-        self.view = SimpleNamespace(_put_legacy=lambda request, **kwargs:
-                                    self.ns["_snapshot_put_legacy_under_test"](None, request, **kwargs))
+        self.view = SimpleNamespace(_apply=lambda request, run_id, payload:
+                                    self.ns["_snapshot_apply_under_test"](None, request, run_id, payload))
         self.existing = self.add_row("run-1", snapshot())
 
     @contextmanager
@@ -374,11 +355,11 @@ class EditorialSnapshotPersistenceSeamTests(unittest.TestCase):
         self.assertEqual(result.result["snapshot_drift_v1"]["fields"], {"run_request.editorial_brief": 1})
 
     def test_active_callback_keeps_brief_and_clears_only_obsolete_blockers(self):
-        self.existing.result = {"error": "Old error", "publish_child_run_id": "child"}
+        self.existing.result = {"error": "Old error", "cancellation_reason": "founder"}
         result, _ = self.sync({"workflow": "article_generation", "domain": "example.test", "status": "running", "run_request": {}, "result": {"error": "Old error"}})
         self.assertEqual(result.run_request["editorial_brief"], selected_brief())
         self.assertNotIn("error", result.result)
-        self.assertEqual(result.result["publish_child_run_id"], "child")
+        self.assertEqual(result.result["cancellation_reason"], "founder")
 
     def test_binding_keeps_brief_when_callback_record_is_already_nonempty(self):
         token = self.add_row("dispatch-key", snapshot())
@@ -410,42 +391,36 @@ class EditorialSnapshotPersistenceSeamTests(unittest.TestCase):
                 self.assertEqual(response.data["run_request"]["editorial_brief"], selected_brief())
                 self.assertEqual(self.existing.domain, "example.test")
 
-    def test_first_seen_and_legacy_rows_keep_created_response_and_exact_retry(self):
-        for run_id, payload in (("new-editorial", snapshot()), ("new-legacy", {"workflow": "repo_scan", "status": "running"})):
-            with self.subTest(run_id=run_id):
-                response = self.put(payload, run_id)
-                self.assertEqual(response.status_code, 201)
-                self.assertEqual(response.data["sync_status"], "created")
-                response = self.put(payload, run_id)
-                self.assertEqual(response.status_code, 200)
-                self.assertEqual(response.data["sync_status"], "unchanged")
+    def test_a_first_report_creates_its_run_and_the_same_one_again_changes_nothing(self):
+        payload = {**snapshot(False), "workflow": "auto_discovery"}
+        response = self.put(payload, "new")
+        self.assertEqual((response.status_code, response.data["sync_status"]), (201, "created"))
+        response = self.put(payload, "new")
+        self.assertEqual((response.status_code, response.data["sync_status"]), (200, "unchanged"))
+
+    def test_a_first_report_brings_no_article_that_nobody_here_asked_for(self):
+        for workflow in (*ARTICLE_WORKFLOWS, "repo_scan", "article_system_setup"):
+            with self.subTest(workflow=workflow):
+                response = self.put({**snapshot(), "workflow": workflow}, "unknown")
+                self.assertEqual((response.status_code, response.data["code"], response.data["retryable"]), (409, "portable_dispatch_intent_changed", False))
+                self.assertNotIn("unknown", self.rows)
 
     def test_invalid_first_seen_brief_is_rejected_before_row_creation(self):
-        incoming = snapshot()
+        incoming = {**snapshot(), "workflow": "auto_discovery"}
         incoming["run_request"]["editorial_brief"] = {"country": "AU"}
         response = self.put(incoming, "new-invalid")
         self.assertEqual(response.status_code, 409)
         self.assertNotIn("new-invalid", self.rows)
         self.model.objects.select_for_update.return_value.prefetch_related.return_value.get_or_create.assert_not_called()
 
-    def test_first_unowned_snapshot_cannot_establish_setup_review_candidate(self):
-        run_id = "unsolicited-review"
-        response = self.put({"workflow": "article_system_setup", "status": "running", "run_request": {
-            "setup_review_candidate_v1": {"candidate_sha": "b" * 40}}}, run_id)
-        self.assertEqual(response.status_code, 201)
-        self.assertNotIn("setup_review_candidate_v1", self.rows[run_id].run_request)
-
-    def test_creation_race_rechecks_the_winning_rows_brief(self):
+    def test_creation_race_keeps_what_the_winning_row_knows(self):
         def another_callback_wins(*, run_id, defaults):
-            changed = snapshot()
-            changed["run_request"]["editorial_brief"]["country"] = "NZ"
-            return self.add_row(run_id, changed), False
+            return self.add_row(run_id, {"workflow": "auto_discovery", "run_request": {"client_request_id": "dispatch-key", "roo_points_cost": 3}}), False
 
         self.model.objects.select_for_update.return_value.prefetch_related.return_value.get_or_create.side_effect = another_callback_wins
-        response = self.put(snapshot(), "race-run")
-        # The winning row's brief is kept; the losing snapshot only counts as drift.
+        response = self.put({"workflow": "auto_discovery", "domain": "example.test", "status": "running", "run_request": {"worker_only": 1}}, "race-run")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(self.rows["race-run"].run_request["editorial_brief"]["country"], "NZ")
+        self.assertEqual(self.rows["race-run"].run_request, {"client_request_id": "dispatch-key", "roo_points_cost": 3, "worker_only": 1})
 
     def test_by_meaning_put_accepts_charge_spelling_and_keeps_saved_values(self):
         self.existing.run_request.update(roo_points_ledger_id="123", roo_points_cost=6)
@@ -575,3 +550,76 @@ class EditorialSnapshotPersistenceSeamTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.existing.error, "Offer retired")
         self.assertEqual(self.existing.run_request["editorial_brief"], selected_brief())
+
+
+class SavedIdentityTests(unittest.TestCase):
+    """Whose run it is and how its article is handed over never comes from the worker."""
+
+    def merge(self, saved, incoming):
+        from .service_views import _merge_django_owned_run_request
+        return _merge_django_owned_run_request(saved, incoming)
+
+    def test_sparse_snapshots_preserve_and_cannot_replace_saved_connection_identity(self):
+        original = {"website_connection_id": "11111111-1111-1111-1111-111111111111",
+                    "connection_generation": 2, "repository_id": 42, "connection_target_id": "articles"}
+        self.assertEqual(self.merge(original, {}), original)
+        for key in original:
+            with self.subTest(key=key), self.assertRaises(EditorialRunConflict):
+                self.merge(original, {key: None})
+
+    def test_content_only_snapshot_reporting_null_repository_matches_saved_blank(self):
+        # Django saves a content-only draft with github_repo "" and the worker
+        # snapshot reports it as null (PawShare run 1433c2cf, 29 Oct 2026).
+        original = {"github_repo": "", "delivery_mode": "content_only", "delivery_mode_confirmed": True,
+                    "client_request_id": "vibe-article-job:1"}
+        self.assertEqual(self.merge(original, {**original, "github_repo": None}), original)
+        for saved, reported in (("", "owner/site"), ("owner/site", None), ("owner/site", "")):
+            with self.subTest(saved=saved, reported=reported), self.assertRaises(EditorialRunConflict):
+                self.merge({**original, "github_repo": saved}, {"github_repo": reported})
+
+
+class LookedUpRunIdentityTests(unittest.TestCase):
+    """What the sweep reads at the worker about a run may leave out whose run it is, and never changes it."""
+
+    def setUp(self):
+        # Before the fixture, which takes modules that were loaded under it back out.
+        from importlib import import_module
+        self.reconciliation = import_module("content_factory.reconciliation")
+        self.service_views = import_module("content_factory.service_views")
+        self.fixture = EditorialSnapshotPersistenceSeamTests()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        self.run_row = self.fixture.existing
+        self.run_row.github_repo = "fixture/site"
+        self.run_row.slack_user_id = "fixture-actor"
+        self.run_row.run_request.update(github_repo="fixture/site", repository_id=42)
+        self.run_row.result.update(generation=1, state_version=10)
+        self.original = deepcopy(self.run_row.run_request)
+        self.answer = {"workflow": "article_generation", "status": "running", "generation": 1,
+                       "state_version": 11, "result": {"message": "Worker checkpoint"}}
+
+    def adopt(self, answer):
+        from unittest.mock import patch
+        with patch.object(self.service_views, "_sync_content_factory_run_snapshot",
+                          self.fixture.ns["_sync_content_factory_run_snapshot"]):
+            return self.reconciliation._adopt_remote_payload(self.run_row, answer)
+
+    def test_a_sparse_answer_keeps_the_domain_the_repository_and_the_founder(self):
+        self.assertEqual(self.adopt(self.answer), "running")
+        self.assertEqual((self.run_row.github_repo, self.run_row.domain, self.run_row.slack_user_id),
+                         ("fixture/site", "example.test", "fixture-actor"))
+        self.assertEqual(self.run_row.run_request, self.original)
+        self.assertEqual(self.run_row.result["state_version"], 11)
+
+    def test_an_answer_about_somebody_else_changes_nothing(self):
+        for change in ({"domain": "other.example"}, {"run_request": {"github_repo": "other/site"}},
+                       {"run_request": {"domain": "other.example"}}):
+            with self.subTest(change=change), self.assertRaises(EditorialRunConflict):
+                self.adopt({**self.answer, **change})
+            self.assertEqual(self.run_row.run_request, self.original)
+            self.assertEqual(self.run_row.result["state_version"], 10)
+
+    def test_an_older_answer_changes_nothing(self):
+        self.adopt({**self.answer, "state_version": 9})
+        self.assertEqual(self.run_row.result["state_version"], 10)
+        self.assertNotIn("message", self.run_row.result)

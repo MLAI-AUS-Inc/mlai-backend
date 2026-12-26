@@ -2,12 +2,10 @@ from __future__ import annotations
 
 from django.conf import settings
 from django.utils import timezone
-from django.utils.text import slugify
 from urllib.parse import urlsplit
 
 from content_analytics.models import AnalyticsProvisionStatus, AnalyticsSite
 from content_analytics.services.umami import UmamiClient, normalize_domain
-from content_factory.models import ArticlePublishStatus, WrittenArticle
 
 
 TRACKING_EVENTS = {
@@ -17,56 +15,6 @@ TRACKING_EVENTS = {
     "cta_impression": "cf_cta_impression",
     "cta_click": "cf_cta_click",
 }
-ARTICLE_ANALYTICS_MANIFEST_MAX_ENTRIES = 500
-
-
-def analytics_article_manifest(organization, *, limit: int | None = None) -> list[dict[str, str]]:
-    """Return a bounded, public-safe identity map for existing articles.
-
-    Article-system setup uses this to backfill the generated registry when
-    analytics is added to an existing site. Live rows take priority if an
-    unusually large account reaches the manifest cap.
-    """
-
-    configured_limit = int(
-        limit
-        if limit is not None
-        else getattr(settings, "CONTENT_ANALYTICS_ARTICLE_MANIFEST_LIMIT", 500)
-    )
-    effective_limit = min(max(configured_limit, 0), ARTICLE_ANALYTICS_MANIFEST_MAX_ENTRIES)
-    if not effective_limit:
-        return []
-    # Setup reads the repository's default branch. PR-open and written-only
-    # articles normally are not present there, so including them would produce
-    # a permanently partial manifest and falsely mark a healthy live scaffold
-    # stale. Merged and sitemap-confirmed live rows are the eligible set.
-    queryset = WrittenArticle.objects.filter(
-        organization=organization,
-        publish_status__in=[ArticlePublishStatus.LIVE, ArticlePublishStatus.MERGED],
-    ).exclude(slug="")
-    live_rows = list(
-        queryset.filter(publish_status=ArticlePublishStatus.LIVE)
-        .order_by("-created_at", "slug")
-        .values_list("slug", "category", "analytics_id")[:effective_limit]
-    )
-    remaining = effective_limit - len(live_rows)
-    merged_rows = []
-    if remaining:
-        merged_rows = list(
-            queryset.filter(publish_status=ArticlePublishStatus.MERGED)
-            .order_by("-created_at", "slug")
-            .values_list("slug", "category", "analytics_id")[:remaining]
-        )
-    manifest = []
-    for raw_slug, raw_category, analytics_id in [*live_rows, *merged_rows]:
-        article_slug = str(raw_slug or "").strip().strip("/")
-        if "/" not in article_slug:
-            category_slug = slugify(str(raw_category or "")) or "featured"
-            article_slug = f"{category_slug}/{article_slug}"
-        manifest.append(
-            {"slug": article_slug, "analytics_article_id": str(analytics_id)}
-        )
-    return manifest
 
 
 def umami_is_configured() -> bool:

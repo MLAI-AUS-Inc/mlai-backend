@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
@@ -36,6 +37,18 @@ class HTTPClientTests(SimpleTestCase):
         # Ceiling raised from 30 to 90 for long-running Content Factory calls
         # (PR #243); pin it so the next change is a conscious one.
         self.assertEqual(http_client.MAX_READ_TIMEOUT_SECONDS, 90)
+
+    def test_another_service_is_never_asked_while_we_hold_a_transaction_open(self):
+        def inside(*blocks):
+            return patch("django.db.transaction.get_connection", return_value=SimpleNamespace(atomic_blocks=blocks))
+
+        with inside():
+            http_client.require_unlocked_remote_call()
+        with inside(SimpleNamespace(_from_testcase=True)):
+            http_client.require_unlocked_remote_call()
+        with inside(SimpleNamespace(_from_testcase=True), SimpleNamespace(_from_testcase=False)), \
+                self.assertRaisesMessage(RuntimeError, "outside database transactions"):
+            http_client.require_unlocked_remote_call()
 
     def test_explicit_split_timeout_is_preserved(self):
         with patch("integrations.http_client.requests.request", return_value=_FakeResponse()) as mock_request:

@@ -14,8 +14,7 @@ web address next doesn't read it (`founder_tools.services._purge_org_marketing_d
 
 ## From a request to a draft
 
-- Every startup is on this path. Only while the older code takes articles off its website, a new one is still written the
-  older way (`website_adapter.comes_here`, asked by `founder_articles.website.writes_on_new_path`).
+- Every startup is on this path, and there is no other one.
 - Such a run carries `run_request["saved_article"]` and never names a website. Content Factory writes it, and once it has a
   draft no later failure takes the draft away.
 - A press on "Write an article" is one request, also when it says for the first time whom the article is for:
@@ -54,14 +53,15 @@ web address next doesn't read it (`founder_tools.services._purge_org_marketing_d
 - `runs.collect` runs every minute. It fetches each finished draft once, keeps it, and brings in changes that founders asked
   for before they left. A kept draft counts as delivered everywhere: for refunds, for the free first article and for retries.
 - The founder gets one notice, by email and as a chat message, once the article can be opened
-  (`founder_notification_outbox`). `ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED` is only about drafts of the older path:
-  these notices go out without it.
-- Screens that are too old for the article's page get 409 with `code: "article_moved"` and the article's id.
+  (`founder_notification_outbox`). No switch turns it off. An article that was ordered in a letter of the daily research is
+  told where that letter went.
+- Screens that are too old for the article's page get 409 with `code: "update_app"` and one sentence that asks to update the
+  app (`content_factory.older_pages`), until 1 July 2027.
 
 ### An article that can't be written
 
-`unwritten.py` alone decides what becomes of a run that stopped. The older ways of giving points back leave these runs to it,
-except the ones that were denied or cancelled.
+`unwritten.py` alone decides what becomes of a run that stopped by itself. One that was cancelled settles its points in
+`reconciliation.py`.
 
 - A stopped run counts as being written as long as MLAI may try it again by itself: until the engine of
   `failure_policy_engine` gives it up, or until an hour after the last planned try. For founders whose runs are never tried
@@ -99,30 +99,12 @@ except the ones that were denied or cancelled.
 - A stop sends no letter. The article's page says that its founder stopped it and what became of the points
   (`after_their_stop`), and the home page goes on with the next step.
 
-### Drafts from before
+### Articles from before
 
-The pages for drafts of the older way go away with it. So `older.py` gives each draft a page of its own here, in the minute
-sweep: at once when one of the startup's runs has ended, and otherwise within the hour. It needs no website for that, and only
-waits while the older code takes articles off one.
-
-- What moves is what the older lists show as a draft, each article once, in its newest finished version. A change that was
-  asked for the older way is a run of its own, so an article is known by its first run, not by its topic. A try that stopped
-  halfway moves only when there is nothing better, and when Content Factory has its words.
-- A draft that waits for its founder's approval is finished. It moves and waits no more, because here an article is published
-  from its own page. Until then it outlives whatever happens to the website (`waits_for_its_founder`, asked by
-  `transition_connection`). Only a purge takes it.
-- How it was meant to reach the website doesn't matter. What is live, or in a pull request that is open or was merged, stays
-  as it is, so that nothing turns up twice. GitHub is asked about each pull request that a run or the older table names, twice
-  an hour at most. When it doesn't answer, the draft stays as long as the website is connected.
-- A finished draft moves at any age, and a try that stopped when it is younger than 90 days.
-- A draft waits while a change to it is being written, for a day at most. What was deleted, or put online by its founder,
-  stays as it is.
-- The run gets the mark of this path, so everything that leads to an article finds it: lists, letters, links and older apps.
-  Its row in the older table (`WrittenArticle`) names the same run. Nobody is told again that the draft is ready, and the
-  article keeps the day of its last change.
-- The older way also asked how to deliver an article, before it wrote anything. That question ends with the older setup of the
-  website, and the article is then written here, for the points that were paid (`system_stopped_runs`).
-- A draft whose words Content Factory has thrown away can't move. A copy of them is in the `result` of its run.
+Until 25 December 2026 there was an older way to write and publish an article. Every draft of it was moved here then. An
+article that was on a website by that day, or in a pull request, is a row in the older table (`WrittenArticle`) only: the lists
+show it, with the way to the page or the pull request, and it can't be changed here. A run without
+`run_request["saved_article"]` is history. Nobody asks the writer about it any more (`vibe_marketing_workflows.is_living`).
 
 ## The page
 
@@ -292,13 +274,13 @@ The article tools of the MLAI connector (`content_factory.mcp_operations`) work 
 - `revise_article_draft` saves its edits, all or none, as one change that the founder can undo. A field whose text is no
   longer `originalValue` refuses the request. `expectedRevision` is not needed for that, so an edit of another field is no
   reason to refuse. A blank line makes a new paragraph, and an empty value takes a line or a paragraph out.
-- `generate_article` needs no `websiteConnection` for a startup on this path.
-- `prepare_article_publication` and `publish_article` say that the founder publishes it. An agent can't.
+- `prepare_article_publication` says where an article stands on the website. Publishing is the founder's own press: there is
+  no tool for it.
 
 A connection for private drafts only never reaches an article that has been published.
 
 ## Tests
 
 - `founder_articles.tests.test_words`, `test_document` and `test_page` need no database.
-- `founder_articles.tests.test_store`, `test_runs`, `test_older`, `test_unwritten`, `test_agents` and `test_built` need PostgreSQL.
+- `founder_articles.tests.test_store`, `test_runs`, `test_unwritten`, `test_agents` and `test_built` need PostgreSQL.
   `test_unwritten` runs with the switch values that founders have today.

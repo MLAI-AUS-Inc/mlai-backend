@@ -1,9 +1,8 @@
 """P1.9: the draft-ready outbox (IF-P1-11).
 
-A content_only draft of a startup with no website connection gets exactly one
-"Your draft is ready" email (and one Chat DM when the founder has a verified
-device), however often the sweeps run and even when a send is replayed. With
-the flag off, and for old runs, there are no rows at all (G9).
+An article that is kept in MLAI Chat gets exactly one "Your draft is ready"
+email (and one Chat DM when the founder has a verified device), however often
+the sweeps run and even when a send is replayed. No other run has a row.
 """
 import json
 from datetime import timedelta
@@ -17,13 +16,16 @@ from django.utils import timezone
 from agent_runtime import native_crypto
 from agent_runtime.webhook_transport import WebhookResponse
 from community_chat.models import CommunityChatDevice, DeviceBindingStatus
+from founder_articles import deletion, store
+from founder_articles.runs import READY
+from founder_articles.tests.sample import article
 from workflow_runs.models import ContentFactoryRun
 
 from . import founder_notification_outbox as outbox
 from . import website_notification_transport as transport
 from .founder_journey_sweeps import run_founder_journey_sweeps
 from .founder_journey_testing import ALL_P1_FLAGS_ON, make_named_legacy_org, make_new_journey_org
-from .models import ContentFactoryCallbackEvent, OrganizationContentConfig
+from .models import ContentFactoryCallbackEvent
 from .website_models import WebsiteConnection
 
 KEY = "01" * 32  # Synthetic local signing fixture, never a deployed key.
@@ -32,8 +34,6 @@ DELIVERY = {"ARTICLES_GOAL_NOTIFIER_PRIVATE_KEY": KEY, "COMMUNITY_CHAT_RELAY_URL
             "RESEND_API_KEY": "synthetic", "RESEND_FROM_EMAIL": "Roo <notifications@example.test>",
             "COMMUNITY_CHAT_FRONTEND_URL": "https://chat.staging.example/"}
 FLAGS = {**ALL_P1_FLAGS_ON, **DELIVERY}
-FLAG_OFF = {**FLAGS, "ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED": False}
-V2_OFF = {**FLAGS, "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED": False}
 
 
 class FakeProviders:
@@ -59,12 +59,15 @@ class FakeProviders:
         return [event for event in self.events if event["kind"] == 9]
 
 
-def _draft(org, *, created_at=None, status="completed", requested_by=None, workflow="article_generation"):
+def _draft(org, *, created_at=None, status="completed", requested_by=None, workflow="article_generation", kept=True, **asked):
+    """An article's run, with the article that it handed over."""
     run = ContentFactoryRun.objects.create(
         run_id=f"run-{uuid4().hex[:12]}", workflow=workflow, domain=org.domain, organization=org, status=status,
-        run_request={"delivery_mode": "content_only", "delivery_mode_confirmed": True,
+        run_request={"delivery_mode": "content_only", "delivery_mode_confirmed": True, "saved_article": True, **asked,
                      **({"roo_points_requested_by_user_id": requested_by} if requested_by else {})},
         result={"delivery_mode": "content_only"})
+    if kept:
+        store.keep(run, article())
     if created_at is not None:
         ContentFactoryRun.objects.filter(pk=run.pk).update(created_at=created_at)
         run.refresh_from_db()
@@ -83,7 +86,7 @@ def _sweep(now=None, times=1):
 
 class DraftReadyEmailRenderingTests(SimpleTestCase):
     def test_sender_uses_the_format_pinned_to_the_callback(self):
-        run = SimpleNamespace(run_id="draft-email-test")
+        run = SimpleNamespace(run_id="draft-email-test", founder_article=SimpleNamespace(pk=uuid4()))
         company = SimpleNamespace(pk=uuid4())
         org = SimpleNamespace()
         user = SimpleNamespace(email="founder@example.test")
@@ -113,7 +116,7 @@ class DraftReadyOutboxTests(TestCase):
                                                   status=DeviceBindingStatus.VERIFIED, verified_at=timezone.now())
 
     @override_settings(**FLAGS)
-    def test_one_email_for_a_content_only_draft_with_no_connection_even_when_replayed(self):
+    def test_one_email_for_an_article_even_when_replayed_and_without_a_website(self):
         self.assertFalse(WebsiteConnection.objects.filter(organization=self.org).exists())
         run = _draft(self.org, requested_by=self.owner.pk)
         with self.assertLogs("content_factory.founder_notification_outbox", "INFO") as logs:
@@ -130,7 +133,7 @@ class DraftReadyOutboxTests(TestCase):
         payload = self.providers.emails[0][0]
         self.assertEqual(payload["to"], [self.owner.email])
         self.assertEqual(payload["subject"], "Your draft is ready")
-        self.assertTrue(payload["text"].startswith("Tap to review it and copy it to your website.\n\n"))
+        self.assertTrue(payload["text"].startswith(f"{READY}\n\n"))
         self.assertIn("Review your draft", payload["html"])
         self.assertEqual(payload["from"], "MLAI <notifications@example.test>")
         self.assertEqual(self.providers.messages(), [])  # no verified device: the DM is skipped
@@ -142,7 +145,7 @@ class DraftReadyOutboxTests(TestCase):
         run = _draft(self.org)
         _sweep()
         link = self.providers.emails[0][0]["text"].split("\n\n")[-1]
-        self.assertEqual(link, f"https://chat.staging.example/my-startup/runs/{run.run_id}/draft?company_id={self.built.company.pk}")
+        self.assertEqual(link, f"https://chat.staging.example/my-startup/articles/{run.founder_article.pk}?company_id={self.built.company.pk}")
         self.assertNotIn(self.owner.email, link)
         self.assertNotIn("@", link)
         self.assertNotIn("cohort", link)
@@ -159,8 +162,8 @@ class DraftReadyOutboxTests(TestCase):
         self.assertEqual(len({event["id"] for event in messages}), 1)
         self.assertIn(["h", self.providers.channel], messages[0]["tags"])
         self.assertIn(["p", DEVICE], messages[0]["tags"])
-        self.assertIn(f"/my-startup/runs/{run.run_id}/draft?company_id=", messages[0]["content"])
-        self.assertTrue(messages[0]["content"].startswith("Your draft is ready\n\nTap to review it"))
+        self.assertIn(f"/my-startup/articles/{run.founder_article.pk}?company_id=", messages[0]["content"])
+        self.assertTrue(messages[0]["content"].startswith(f"Your draft is ready\n\n{READY}\n\n"))
 
     @override_settings(**FLAGS)
     def test_the_run_starter_gets_it_and_the_owner_is_the_fallback(self):
@@ -176,30 +179,25 @@ class DraftReadyOutboxTests(TestCase):
         self.assertEqual(sorted(payload["to"][0] for payload, _ in self.providers.emails), sorted([member.email, self.owner.email]))
 
     @override_settings(**FLAGS)
-    def test_copied_posted_old_discarded_and_revision_runs_are_not_announced(self):
-        copied, posted = _draft(self.org), _draft(self.org)
+    def test_what_is_old_unfinished_deleted_or_told_elsewhere_is_not_announced(self):
         _draft(self.org, created_at=timezone.now() - timedelta(hours=49))
         _draft(self.org, workflow="article_revision")
-        _draft(self.org, status="running")
-        discarded = _draft(self.org)
-        ContentFactoryRun.objects.filter(pk=discarded.pk).update(result={"draft_deleted_at": timezone.now().isoformat()})
-        config = OrganizationContentConfig.objects.get(organization=self.org)
-        config.pillar_strategy = {**config.pillar_strategy, "founder_posted_articles": {
-            copied.run_id: {"copiedAt": "2026-10-30T00:00:00+00:00", "copiedRevision": "r"},
-            posted.run_id: {"url": "https://medium.com/@me/x", "check": "skipped"}}}
-        config.save(update_fields=["pillar_strategy", "updated_at"])
+        _draft(self.org, status="running", kept=False)
+        _draft(self.org, kept=False)  # From before articles were kept in MLAI Chat.
+        # Asked for in a daily research letter, whose own channels say when it is ready.
+        _draft(self.org, notification_context={"automation_id": "7", "channel_type": "email"})
+        deletion.delete(_draft(self.org).founder_article)
         _sweep()
         self.assertFalse(_rows().exists())
         self.assertEqual(self.providers.emails, [])
 
     @override_settings(**FLAGS)
-    def test_a_draft_copied_after_enqueue_is_not_sent(self):
-        run = _draft(self.org)
+    def test_an_article_that_goes_before_its_letter_does_is_not_told(self):
+        deleted, gone = _draft(self.org), _draft(self.org)
         outbox.enqueue_ready_drafts()
-        config = OrganizationContentConfig.objects.get(organization=self.org)
-        config.pillar_strategy = {**config.pillar_strategy, "founder_posted_articles": {
-            run.run_id: {"copiedAt": "2026-10-30T00:00:00+00:00", "copiedRevision": "r"}}}
-        config.save(update_fields=["pillar_strategy", "updated_at"])
+        self.assertEqual(_rows().count(), 4)
+        deletion.delete(deleted.founder_article)
+        gone.founder_article.delete()
         outbox.drain()
         self.assertEqual(self.providers.emails, [])
         self.assertFalse(_rows().filter(processed_at__isnull=True).exists())
@@ -263,17 +261,6 @@ class DraftReadyOutboxTests(TestCase):
         self.assertFalse(_rows().filter(processed_at__isnull=True).exists())
         self.assertEqual(len(self.providers.emails), 2)
 
-    def test_nothing_is_enqueued_with_the_flag_or_v2_off(self):
-        _draft(self.org)
-        for flags in (FLAG_OFF, V2_OFF):
-            with self.subTest(v2=flags["MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED"]), override_settings(**flags):
-                # With only the flag off the sweeps still look for articles kept in founder_articles (its own tests).
-                self.assertEqual(outbox.enqueue_ready_drafts().get("created", 0), 0)
-                self.assertEqual(outbox.drain().get("sent", 0), 0)
-                run_founder_journey_sweeps()
-        self.assertFalse(_rows().exists())
-        self.assertEqual(self.providers.emails, [])
-
     @override_settings(**FLAGS)
     def test_the_minute_sweeps_run_both_functions(self):
         _draft(self.org)
@@ -287,8 +274,6 @@ class DraftReadyOutboxTests(TestCase):
         no_email = type("NoEmail", (), {"email": ""})()
         cases = (
             (FLAGS, self.org, self.owner, True),
-            (FLAG_OFF, self.org, self.owner, True),              # A new article is kept in founder_articles, for everybody.
-            (V2_OFF, self.org, self.owner, False),
             ({**FLAGS, "RESEND_API_KEY": ""}, self.org, self.owner, False),
             (FLAGS, self.org, no_email, False),
             (FLAGS, self.org, None, False),

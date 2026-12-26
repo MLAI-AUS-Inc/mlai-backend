@@ -610,7 +610,6 @@ class SlackFounderActorReferenceMigrationTests(TransactionTestCase):
             self.user_pk,
         )
 
-        from integrations.services.github_connections import get_owned_org_configs
         self.assertEqual(
             _resolve_historical_actor(self.apps, self.legacy_actor_id).pk,
             self.user_pk,
@@ -618,14 +617,6 @@ class SlackFounderActorReferenceMigrationTests(TransactionTestCase):
         self.assertEqual(
             _resolve_historical_actor(self.apps, self.canonical_actor_id).pk,
             self.user_pk,
-        )
-        self.assertEqual(
-            list(
-                get_owned_org_configs(
-                    [self.legacy_actor_id, self.canonical_actor_id]
-                ).values_list("pk", flat=True)
-            ),
-            [self.config_pk],
         )
         self.assertEqual(
             MigratedConfig.objects.get(
@@ -2800,27 +2791,16 @@ class SlackFounderLinkApiTests(APITestCase):
         self.assertEqual(response.data["code"], "invalid_token")
 
     def test_content_factory_internal_actor_resolves_without_slack_registration(self):
-        from integrations.services.article_generation import (
-            _ensure_content_factory_user,
-        )
-        from roo.models import PointsAccount
+        from integrations.services.github_installations import resolve_user_for_actor_id
 
-        actor_id = f"mlai_user:{self.founder_user.pk}"
         original_user_count = User.objects.count()
 
-        resolved_user = _ensure_content_factory_user(
-            actor_id,
-            {
-                "requested_by_slack_user_id": actor_id,
-                "user_email": self.founder_user.email,
-            },
-        )
+        resolved_user = resolve_user_for_actor_id(f"mlai_user:{self.founder_user.pk}")
 
         self.assertEqual(resolved_user.pk, self.founder_user.pk)
         self.founder_user.refresh_from_db()
         self.assertIsNone(self.founder_user.slack_id)
         self.assertEqual(User.objects.count(), original_user_count)
-        self.assertTrue(PointsAccount.objects.filter(user=self.founder_user).exists())
 
     @patch("integrations.services.article_generation._charge_content_factory_user")
     def test_authenticated_content_factory_actor_charges_existing_user(
@@ -2828,7 +2808,7 @@ class SlackFounderLinkApiTests(APITestCase):
         mock_charge,
     ):
         from integrations.services.article_generation import (
-            _charge_content_factory_request,
+            charge_content_factory_request_for_user,
         )
 
         self.founder_user.slack_id = "UFOUNDER123"
@@ -2836,14 +2816,14 @@ class SlackFounderLinkApiTests(APITestCase):
         actor_id = f"mlai_user:{self.founder_user.pk}"
         mock_charge.return_value = (self.founder_user, None, 0)
 
-        _charge_content_factory_request(
-            actor_id,
-            {
+        charge_content_factory_request_for_user(
+            user=self.founder_user,
+            actor_id=actor_id,
+            article_request={
                 "requested_by_slack_user_id": actor_id,
                 "client_request_id": "authenticated-founder-request",
             },
-            "founder.example",
-            billing_user=self.founder_user,
+            resolved_domain="founder.example",
         )
 
         self.assertEqual(

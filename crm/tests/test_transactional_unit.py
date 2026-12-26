@@ -31,21 +31,17 @@ class TransactionalUnitTests(SimpleTestCase):
 
     @override_settings(MLAI_SYSTEM_FROM_EMAIL='MLAI <system@notify.example.test>', RESEND_FROM_EMAIL='Roo <legacy@example.test>')
     def test_existing_system_payload_builders_keep_the_configured_legacy_sender(self):
-        from content_factory import founder_notification_outbox as founder, website_notification_transport as website
+        from content_factory import founder_notification_outbox as founder
         self.assertEqual(system_mail.sender(), 'Roo <legacy@example.test>')
         self.assertEqual(founder._sender(), 'MLAI <legacy@example.test>')
         self.assertEqual(founder.email_payload('recipient@example.test', 'https://example.test')['from'], 'MLAI <legacy@example.test>')
-        self.assertEqual(website.email_payload(SimpleNamespace(route_id='recipient@example.test'),
-            {'subject': 'Synthetic', 'text': 'Synthetic', 'link': 'https://example.test'})['from'], 'Roo <legacy@example.test>')
 
     @override_settings(MLAI_SYSTEM_FROM_EMAIL='MLAI <system@notify.example.test>', RESEND_FROM_EMAIL='')
     def test_unset_legacy_sender_keeps_mains_verified_default_never_the_notify_identity(self):
-        from content_factory import founder_notification_outbox as founder, website_notification_transport as website
+        from content_factory import founder_notification_outbox as founder
         from community_chat import onboarding_admin
         self.assertEqual(system_mail.sender(), 'Roo <notifications@mlai.au>')
         self.assertEqual(founder._sender(), 'MLAI <notifications@mlai.au>')
-        self.assertEqual(website.email_payload(SimpleNamespace(route_id='recipient@example.test'),
-            {'subject': 'Synthetic', 'text': 'Synthetic', 'link': 'https://example.test'})['from'], 'Roo <notifications@mlai.au>')
         self.assertEqual(onboarding_admin.REVIEW_CLEARED_FROM, 'MLAI <notifications@mlai.au>')
         for value in (system_mail.sender(), founder._sender(), onboarding_admin.REVIEW_CLEARED_FROM):
             self.assertNotIn('notify.', value)

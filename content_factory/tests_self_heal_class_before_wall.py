@@ -4,7 +4,7 @@
   for the engine and every alert producer; candidates stop at the alerts'
   history horizon; the wall counts from the run's own failure; class before
   wall: a founder ask waits with no wall, a transient item still stops at the
-  wall; a refunded run is terminal with "start again" (D16).
+  wall; a run whose points went back is never tried again (D16).
 - B2: a capped stop never overwrites ``error_code``; the stop is recorded under
   ``self_heal_v1.stop`` and the alert carries both codes.
 - B5: ``self_heal_capped`` and ``run_terminal`` share one slot per (workflow,
@@ -17,20 +17,19 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from django.core.cache import cache
-from django.db import transaction
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from roo.services import PointsService
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStep
 from . import failure_policy_engine as engine, founder_journey_alerts as alerts
-from . import background_job_digest as digest, no_delivery_refunds as refunds
+from . import background_job_digest as digest
 from .models import OrganizationContentConfig
 from .self_heal_testing import ALL_FLAGS_ON, make_p2_org, make_run
 
 CHANNEL = "C0000000000"
 SLACK = "integrations.services.slack.SlackService.get_client"
-FOUNDER = {"request_source": "roo_slackbot"}
+# An article that MLAI Chat keeps: any other article run is from the older setup, and history.
+FOUNDER = {"request_source": "roo_slackbot", "saved_article": True}
 SCHEDULER = {"request_source": "mlai_backend_scheduler", "include_expansion": False}
 NEEDS_USER = "AUTH_REQUIRED"
 TRANSIENT = "REVIEW_PROVIDER_UNAVAILABLE"
@@ -91,10 +90,9 @@ class SelfHealFixture(TestCase):
         now = now or self.now
         run.refresh_from_db()
         decision = engine.decide(run, now=now)
-        with patch(EXECUTE_ACTION) as action, patch("content_factory.channel_switch.switch_to_copy_ready") as switch:
+        with patch(EXECUTE_ACTION) as action:
             engine.apply(run, decision, now=now)
         action.assert_not_called()
-        switch.assert_not_called()
         run.refresh_from_db()
         return decision
 
@@ -204,85 +202,21 @@ class ClassBeforeWallTests(SelfHealFixture):
                 self.assertEqual((decision.action, decision.cap), walled)
 
 
-@override_settings(ARTICLES_REGISTRY_REFUNDS_ENABLED=True)
-class RefundedRunTests(SelfHealFixture):
-    def paid(self, code=NEEDS_USER, age=timedelta(hours=49)):
-        from integrations.services.article_generation import _ledger_reference_id
-        from . import dispatch_outbox
-        PointsService.credit_purchased_topup(user=self.fixture.owner, delta=100, description="Fixture funding",
-                                             idempotency_key="fund-" + uuid4().hex)
-        key = uuid4().hex
-        spend, _ = PointsService.spend(user=self.fixture.owner, delta=12, source="CONTENT_FACTORY",
-            description="Fixture article", created_by_slack_id="fixture",
-            idempotency_key="content_factory:charge:" + key, reference_type="CONTENT_FACTORY",
-            reference_id=_ledger_reference_id(key))
-        request = {**FOUNDER, "client_request_id": key, "domain": self.org.domain, "roo_points_ledger_id": spend.pk,
-                   "roo_points_cost": 12, "roo_points_billing_user_id": self.fixture.owner.pk,
-                   "roo_points_billing_status": "charged"}
-        with transaction.atomic():
-            dispatch_outbox.reserve_dispatch(organization=self.org, payload=request, billing_user_id=self.fixture.owner.pk)
-        run = ContentFactoryRun.objects.create(run_id="run-" + uuid4().hex, organization=self.org, domain=self.org.domain,
-            workflow="article_generation", status="failed", run_request=request, result={"error_code": code})
-        ContentFactoryRun.objects.filter(pk=run.pk).update(created_at=self.now - age, updated_at=self.now - age)
-        run.refresh_from_db()
-        return run, spend
-
-    def test_refund_sweep_still_refunds_a_needs_user_run_at_48_hours(self):
-        run, spend = self.paid()
-        self.run_engine(run)
-        self.assertEqual(run.result["self_heal_v1"]["last_action"], "await_owner")
-        outcome = refunds.apply_refund_decision(run, refunds.refund_decision(run, now=self.now), now=self.now)
-        self.assertEqual(outcome["state"], "refunded")
-        self.assertEqual(spend.service_refunds.count(), 1)
-        # Before the 48 hours the awaited ask keeps its charge.
-        young, _ = self.paid(age=timedelta(hours=2))
-        self.run_engine(young)
-        self.assertEqual(refunds.refund_decision(young, now=self.now)["why"], "retry_pending")
-
-    def refunded(self):
-        run, _ = self.paid()
-        self.run_engine(run)
-        refunds.apply_refund_decision(run, refunds.refund_decision(run, now=self.now), now=self.now)
-        run.refresh_from_db()
-        self.assertEqual(run.result["points_v1"]["state"], "refunded")
-        return run
-
-    def test_a_refunded_run_is_terminal_for_self_heal(self):
-        run = self.refunded()
-        decision = engine.decide(run, now=self.now + timedelta(days=1))
+class ClosedRunTests(SelfHealFixture):
+    def test_a_run_whose_points_went_back_is_never_tried_again(self):
+        closed = {"article_terminal_refund": {"status": "refunded", "settlement_reason": "not_written"}}
+        run = self.make(failed_for=timedelta(minutes=5), result=closed)
+        self.assertEqual(engine.decide(self.make(failed_for=timedelta(minutes=5)), now=self.now).action, "retry")
+        decision = self.run_engine(run)
         self.assertEqual((decision.action, decision.reason), ("none", "terminal"))
-        engine.apply(run, decision, now=self.now + timedelta(days=1))
-        run.refresh_from_db()
         self.assertEqual(run.result["self_heal_v1"]["last_action"], "none")
         self.assertNotIn(run.pk, {row.pk for row in engine._candidates(self.now + timedelta(days=2), 500)})
-
-    def test_founder_resume_of_a_refunded_run_is_refused(self):
-        run = self.refunded()
-        from .vibe_marketing_views import control_article_run
-        with patch(EXECUTE_ACTION) as action:
-            response = control_article_run(user=self.fixture.owner, context=None, run=run, action="resume", data={})
-        action.assert_not_called()
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.data["code"], "run_refunded_start_again")
-        run.refresh_from_db()
-        self.assertEqual(run.status, "failed")
-        self.assertEqual(run.result["points_v1"]["state"], "refunded")
-
-    def test_the_founders_ask_becomes_start_again(self):
-        from .founder_journey_p2 import run_decision
-        run = self.refunded()
-        decision = run_decision(self.org, run, config=None, user=self.fixture.owner, now=self.now)
-        self.assertEqual(decision["copyId"], "stopped")
-        self.assertIsNone(decision["action"])
-        self.assertEqual(decision["next"]["kind"], "write_article")
-        self.assertIn("Refunded 12 points", decision["body"])
 
 
 class PreserveCodeTests(SelfHealFixture):
     def capped(self, code=TRANSIENT):
         run = self.make(code, failed_for=timedelta(hours=49), age=timedelta(hours=49))
-        with patch("content_factory.no_delivery_refunds.apply_refund_decision", return_value={}):
-            decision = self.run_engine(run)
+        decision = self.run_engine(run)
         self.assertEqual((decision.action, decision.cap), ("stop", "wall"))
         return run
 
@@ -337,7 +271,7 @@ class PreserveCodeTests(SelfHealFixture):
 
 class IncidentSlotTests(SelfHealFixture):
     def test_nine_failed_runs_with_one_code_give_one_alert(self):
-        runs = [self.make("PUBLISH_MERGE_FAILED", age=timedelta(days=day, hours=2)) for day in range(9)]
+        runs = [self.make("IMAGE_GENERATION_FAILED", age=timedelta(days=day, hours=2)) for day in range(9)]
         outcome, texts = self.founder_sweep()
         self.assertEqual(outcome["queued_by_reason"]["run_terminal"], 1)
         self.assertEqual(len([text for text in texts if "(run_terminal)" in text]), 1)
@@ -349,7 +283,7 @@ class IncidentSlotTests(SelfHealFixture):
         outcome, texts = self.founder_sweep(now=self.now + timedelta(minutes=10))
         self.assertEqual((outcome["queued"], texts), (0, []))
         # Another workflow or another code is another alert.
-        self.make("PUBLISH_MERGE_FAILED", workflow="article_revision")
+        self.make("IMAGE_GENERATION_FAILED", workflow="confirmed_topic")
         self.make("REVIEW_PROVIDER_UNAVAILABLE")
         outcome, _ = self.founder_sweep(now=self.now + timedelta(minutes=20))
         self.assertEqual(outcome["queued_by_reason"]["run_terminal"], 2)

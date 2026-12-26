@@ -19,7 +19,7 @@ def _call(method: str, path: str, body: Optional[Mapping] = None) -> Answer:
     import requests
 
     from content_factory.vibe_marketing_views import _content_factory_headers, _content_factory_remote_config
-    from content_factory.website_connections import require_unlocked_remote_call
+    from integrations.http_client import require_unlocked_remote_call
 
     require_unlocked_remote_call()
     config = _content_factory_remote_config()

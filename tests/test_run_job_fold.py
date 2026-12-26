@@ -1,8 +1,8 @@
-"""Robustness Phase 3: fold ContentFactoryJob into ContentFactoryRun (R7 5.1-5.3).
+"""Robustness Phase 3: fold ContentFactoryJob into ContentFactoryRun (R7 5.1-5.2).
 
-Dual write mirrors every Job write onto the run's backend columns, the
-backfill fills older runs, and Job reads can be shadowed or served from the
-run. Every switch defaults off, and the flag-off tests pin today's behaviour.
+Dual write mirrors every Job write onto the run's backend columns and the
+backfill fills older runs. Everything still reads the Job. The switch defaults
+off, and the flag-off tests pin that behaviour.
 """
 import ast
 from concurrent.futures import ThreadPoolExecutor
@@ -20,8 +20,8 @@ from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_
 from django.utils import timezone
 
 from content_factory.dispatch_binding import bind_dispatch_token_run
-from content_factory.job_mirror import RUN_JOB_COLUMN_DEFAULTS, RUN_JOB_COLUMNS, mirror_job_to_run, mirror_jobs_to_runs
-from content_factory.job_view import IncompleteRunJobIdentity, RunJobView, job_field_mismatches, job_view
+from content_factory.job_mirror import RUN_JOB_COLUMN_DEFAULTS, RUN_JOB_COLUMNS, mirror_job_to_run, mirror_jobs_to_runs, run_for_job_id
+from content_factory.job_view import IncompleteRunJobIdentity, RunJobView, job_field_mismatches
 from content_factory.models import ContentFactoryJob, WrittenArticle
 from content_factory.run_job_backfill import (
     BACKFILL_RESULT_KEY, backfill_run_job_fields, compare_run_job_fields, infer_workflow, undo_backfill,
@@ -33,8 +33,6 @@ User = get_user_model()
 ROOT = Path(__file__).resolve().parents[1]
 DOMAIN = "example.com"
 DUAL_WRITE = override_settings(ARTICLES_RUN_JOB_DUAL_WRITE_ENABLED=True)
-SHADOW = override_settings(ARTICLES_RUN_JOB_SHADOW_READ_ENABLED=True)
-READ = override_settings(ARTICLES_RUN_JOB_READ_ENABLED=True)
 
 
 def _run(run_id, **fields):
@@ -59,6 +57,14 @@ def _job(job_id, **fields):
     return ContentFactoryJob.objects.create(job_id=job_id, **defaults)
 
 
+def job_view(run_or_job_id):
+    """The Job as its run carries it; None where no run carries that Job."""
+    run = run_or_job_id if isinstance(run_or_job_id, ContentFactoryRun) else run_for_job_id(
+        run_or_job_id, queryset=ContentFactoryRun.objects.exclude(delivery_phase=""))
+    carried = run is not None and run.delivery_phase and (run is run_or_job_id or run_or_job_id == (run.legacy_job_id or run.run_id))
+    return RunJobView(run) if carried else None
+
+
 def _run_columns(run):
     run.refresh_from_db()
     return {column: getattr(run, column) for column in RUN_JOB_COLUMNS}
@@ -75,13 +81,11 @@ class DeliveryPhaseChoicesTest(SimpleTestCase):
 
 
 class FlagOffTest(TestCase):
-    """With every switch off, Job writes and reads behave exactly as before."""
+    """With the switch off, a Job write reaches no run."""
 
-    def test_settings_default_off(self):
+    def test_the_switch_defaults_to_off(self):
         from django.conf import settings
-        for name in ("ARTICLES_RUN_JOB_DUAL_WRITE_ENABLED", "ARTICLES_RUN_JOB_SHADOW_READ_ENABLED",
-                     "ARTICLES_RUN_JOB_READ_ENABLED"):
-            self.assertIs(getattr(settings, name), False, name)
+        self.assertIs(settings.ARTICLES_RUN_JOB_DUAL_WRITE_ENABLED, False)
 
     def test_job_writes_leave_run_columns_blank(self):
         run = _run("run-off-1")
@@ -105,20 +109,6 @@ class FlagOffTest(TestCase):
         self.assertEqual(bound.pk, run.pk)
         self.assertTrue(ContentFactoryJob.objects.filter(job_id="cf-real-off").exists())
         self.assertEqual(_run_columns(bound), _blank())
-
-    def test_thread_and_billing_reads_never_touch_runs(self):
-        from content_factory.content_views import _resolve_confirm_job_for_thread
-        from content_factory.billing_lineage import _same_company_charge
-        from content_factory.first_article_entitlement import is_established_publisher
-        _job("run-off-3", status="blocked")
-        organization = Organization.objects.create(domain=DOMAIN, name="Synthetic")
-        with patch("content_factory.job_view.job_runs", side_effect=AssertionError("run read with flags off")):
-            payload = _resolve_confirm_job_for_thread(slack_user_id="U_FOUNDER", slack_channel_id="C_SYNTH",
-                                                      slack_thread_ts="100.1")
-            self.assertEqual(payload["job_id"], "run-off-3")
-            self.assertFalse(_same_company_charge(type("L", (), {"pk": 999, "user_id": 1})(),
-                                                  organization_id=organization.pk, domain=DOMAIN, key="missing"))
-            self.assertTrue(is_established_publisher(organization))
 
 
 @DUAL_WRITE
@@ -215,18 +205,20 @@ class DualWriteMirrorTest(TestCase):
         self.assertFalse(ContentFactoryRun.objects.filter(run_id="run-dw-missing").exists())
 
     def test_service_write_paths_keep_parity(self):
-        from integrations.services.article_generation import _store_job_tracking_record, attach_progress_message
+        from integrations.services.article_generation import _store_job_tracking_record
         _run("run-dw-5")
-        _store_job_tracking_record("run-dw-5", domain=DOMAIN, slack_user_id="U_FOUNDER",
-                                   request_meta={"topic": "A"}, slack_channel_id="C_SYNTH", slack_thread_ts="5.1",
-                                   client_request_id="key-5", billing_source_job_id="run-dw-5", billing_amount=6,
-                                   billing_status="charged")
+        started = {"domain": DOMAIN, "slack_user_id": "U_FOUNDER", "client_request_id": "key-5",
+                   "billing_source_job_id": "run-dw-5", "billing_amount": 4, "billing_status": "charged",
+                   "billing_ledger_id": None}
+        _store_job_tracking_record("run-dw-5", request_meta={"requested_topic_count": 3}, **started)
         self.assertParity("run-dw-5")
-        _store_job_tracking_record("run-dw-5", domain=DOMAIN, slack_user_id="U_FOUNDER",
-                                   request_meta={"publish_stage": "ready"}, billing_status="reused")
-        attach_progress_message("run-dw-5", progress_message_ts="5.2", slack_channel_id="C_SYNTH",
-                                slack_thread_ts="5.1")
-        self.assertParity("run-dw-5")
+        # A second look at the same start says less, and takes nothing back.
+        _store_job_tracking_record("run-dw-5", request_meta={"daily_topic_policy": "fresh"}, **{
+            **dict.fromkeys(started), "domain": "", "slack_user_id": "", "billing_status": "reused"})
+        job, _ = self.assertParity("run-dw-5")
+        self.assertEqual((job.domain, job.slack_user_id, job.client_request_id, job.billing_source_job_id, job.billing_amount,
+                          job.billing_status, job.status), (DOMAIN, "U_FOUNDER", "key-5", "run-dw-5", 4, "reused", "queued"))
+        self.assertEqual(job.request_meta, {"requested_topic_count": 3, "daily_topic_policy": "fresh"})
 
     def test_research_ledger_stamp_becomes_the_run_carrier(self):
         from roo.services import PointsService
@@ -382,7 +374,6 @@ class JobUpdateCallSiteGuardTest(SimpleTestCase):
         ("integrations/services/article_generation.py", "_refund_content_factory_request"),
         ("content_factory/dispatch_binding.py", "_rebind_billing_job"),
     }
-    RUN_OUTPUT_SITES = {("content_factory/run_backend_facts.py", "_project")}
     SIGNAL_SKIPPING = {"update", "bulk_update", "bulk_create", "_update"}
     SKIP_PARTS = {".git", "node_modules", "venv", ".venv", "site-packages", "__pycache__", "migrations", "tests"}
 
@@ -448,22 +439,12 @@ class JobUpdateCallSiteGuardTest(SimpleTestCase):
         for relative, path in self._source_files():
             for site_path, function, line in self.job_write_sites(path.read_text(), relative):
                 found.setdefault((site_path, function), []).append(line)
-        self.assertFalse(set(found) - self.MIRRORED_SITES - self.RUN_OUTPUT_SITES,
-                         "A Job queryset write needs its explicit legacy mirror or canonical Run output owner.")
-        self.assertTrue(self.RUN_OUTPUT_SITES <= set(found))
+        self.assertEqual(set(found), self.MIRRORED_SITES, "A Job queryset write needs its explicit mirror.")
         for relative, function in self.MIRRORED_SITES:
             tree = ast.parse((ROOT / relative).read_text())
             node = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == function)
             calls = {getattr(n.func, "id", getattr(n.func, "attr", "")) for n in ast.walk(node) if isinstance(n, ast.Call)}
             self.assertTrue(calls & {"mirror_jobs_to_runs", "mirror_job_to_run"}, (relative, function))
-            self.assertTrue((relative, function) in found or "update_job_facts" in calls,
-                            "A migrated legacy adapter must route its patch through the typed owner API.")
-        for relative, function in self.RUN_OUTPUT_SITES:
-            tree = ast.parse((ROOT / relative).read_text())
-            node = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == function)
-            calls = {getattr(n.func, "id", getattr(n.func, "attr", "")) for n in ast.walk(node) if isinstance(n, ast.Call)}
-            self.assertIn("backend_fact_projection", calls)
-            self.assertFalse(calls & {"mirror_jobs_to_runs", "mirror_job_to_run"})
 
     def test_guard_catches_new_write_shapes(self):
         source = '''
@@ -683,12 +664,6 @@ class BackfillTest(TestCase):
         created.refresh_from_db()
         self.assertEqual(_run_columns(created), _blank())
 
-    @READ
-    def test_undo_refuses_while_reads_come_from_runs(self):
-        from django.core.management.base import CommandError
-        with self.assertRaises(CommandError):
-            self._call("--undo", "--apply")
-
     def test_compare_counts_mismatches_by_field_only(self):
         backfill_run_job_fields(apply=True)
         ContentFactoryJob.objects.filter(pk=self.matched_job.pk).update(status="completed", billing_amount=12)
@@ -714,7 +689,7 @@ class BackfillTest(TestCase):
 
 
 @DUAL_WRITE
-class JobViewAndShadowReadTest(TestCase):
+class JobViewTest(TestCase):
     def setUp(self):
         now = timezone.now()
         # Run timestamps run opposite to the Jobs', proving view recency is separate.
@@ -734,11 +709,6 @@ class JobViewAndShadowReadTest(TestCase):
             ContentFactoryRun.objects.filter(pk=run.pk).update(created_at=now - (stamp - now),
                                                                updated_at=now - (stamp - now))
 
-    def _confirm(self, **kwargs):
-        from content_factory.content_views import _resolve_confirm_job_for_thread
-        return _resolve_confirm_job_for_thread(slack_user_id="U_FOUNDER", slack_channel_id="C_SYNTH",
-                                               slack_thread_ts=kwargs.pop("thread", "200.1"), **kwargs)
-
     def test_view_has_job_parity_for_every_field_and_is_read_only(self):
         for job in ContentFactoryJob.objects.all():
             view = job_view(job.job_id)
@@ -754,135 +724,6 @@ class JobViewAndShadowReadTest(TestCase):
         self.assertIsNone(job_view("run-without-job"))
         self.assertIsNone(job_view(ContentFactoryRun.objects.get(run_id="run-without-job")))
         self.assertIsInstance(job_view(ContentFactoryRun.objects.get(run_id="run-tr-source")), RunJobView)
-
-    def test_confirm_thread_routing_picks_the_same_job_in_every_mode(self):
-        cases = ({}, {"source_job_id": "run-tr-source"}, {"source_job_id": "run-tr-other"}, {"domain": DOMAIN},
-                 {"thread": "200.0"})
-        for kwargs in cases:
-            baseline = self._confirm(**dict(kwargs))
-            with SHADOW, self.assertNoLogs("content_factory.job_view", level="WARNING"):
-                self.assertEqual(self._confirm(**dict(kwargs)), baseline, kwargs)
-            with READ:
-                self.assertEqual(self._confirm(**dict(kwargs)), baseline, kwargs)
-        self.assertEqual(self._confirm()["job_id"], "run-tr-child-mode")  # child first, then the status rank
-        self.assertEqual(self._confirm(source_job_id="run-tr-other")["job_id"], "run-tr-other")
-
-    def test_timestamp_ties_use_job_recency_even_when_run_recency_is_reversed(self):
-        now = timezone.now()
-        for suffix, job_stamp, run_stamp in (("older", now - timedelta(days=2), now),
-                                              ("newer", now - timedelta(days=1), now - timedelta(days=3))):
-            run_id = f"run-tie-{suffix}"
-            run = _run(run_id, domain="other.authority", slack_user_id="U_AUTHORITY")
-            job = _job(run_id, status="awaiting_delivery_mode", slack_thread_ts="tie.thread",
-                       request_meta={"requested_by_slack_user_id": "U_FOUNDER"})
-            ContentFactoryJob.objects.filter(pk=job.pk).update(created_at=job_stamp, updated_at=job_stamp)
-            mirror_jobs_to_runs(ContentFactoryJob.objects.filter(pk=job.pk))
-            ContentFactoryRun.objects.filter(pk=run.pk).update(created_at=run_stamp, updated_at=run_stamp)
-        baseline = self._confirm(thread="tie.thread", domain=DOMAIN)
-        self.assertEqual(baseline["job_id"], "run-tie-newer")
-        with SHADOW, self.assertNoLogs("content_factory.job_view", level="WARNING"):
-            self.assertEqual(self._confirm(thread="tie.thread", domain=DOMAIN), baseline)
-        with READ:
-            self.assertEqual(self._confirm(thread="tie.thread", domain=DOMAIN), baseline)
-
-    def test_same_second_routing_ties_preserve_job_queryset_order_in_every_mode(self):
-        from content_factory.content_views import _resolve_publishable_job_for_thread
-
-        second = timezone.now().replace(microsecond=0)
-        for suffix, micros, run_days in (("older", 100000, 2), ("newer", 800000, 1)):
-            run_id = f"run-subsecond-{suffix}"
-            run = _run(run_id)
-            job = _job(run_id, status="awaiting_delivery_mode", slack_thread_ts="subsecond.thread",
-                       request_meta={"requested_by_slack_user_id": "U_FOUNDER", "publish_stage": "content_ready"})
-            job_stamp = second + timedelta(microseconds=micros)
-            ContentFactoryJob.objects.filter(pk=job.pk).update(created_at=job_stamp, updated_at=job_stamp)
-            mirror_jobs_to_runs(ContentFactoryJob.objects.filter(pk=job.pk))
-            ContentFactoryRun.objects.filter(pk=run.pk).update(updated_at=second + timedelta(days=run_days))
-
-        resolvers = (
-            lambda: self._confirm(thread="subsecond.thread", domain=DOMAIN),
-            lambda: _resolve_publishable_job_for_thread(slack_user_id="U_FOUNDER", slack_channel_id="C_SYNTH",
-                                                       slack_thread_ts="subsecond.thread", domain=DOMAIN),
-        )
-        for resolve in resolvers:
-            baseline = resolve()
-            self.assertEqual(baseline["job_id"], "run-subsecond-newer")
-            with SHADOW, self.assertNoLogs("content_factory.job_view", level="WARNING"):
-                self.assertEqual(resolve(), baseline)
-            with READ:
-                self.assertEqual(resolve(), baseline)
-
-    def test_publishable_thread_routing_matches_in_every_mode(self):
-        from content_factory.content_views import _resolve_publishable_job_for_thread
-        source = ContentFactoryJob.objects.get(job_id="run-tr-source")
-        source.request_meta = {**source.request_meta, "publish_stage": "promotion_requested",
-                               "promoted_publish_job_id": "run-tr-done"}
-        source.save(update_fields=["request_meta"])
-        done = ContentFactoryJob.objects.get(job_id="run-tr-done")
-        done.request_meta = {**done.request_meta, "publish_stage": "pr_opened"}
-        done.save(update_fields=["request_meta"])
-
-        def resolve():
-            return _resolve_publishable_job_for_thread(slack_user_id="U_FOUNDER", slack_channel_id="C_SYNTH",
-                                                       slack_thread_ts="200.1", domain=DOMAIN)
-        baseline = resolve()
-        self.assertEqual(baseline["resolution"], "in_progress")
-        with SHADOW, self.assertNoLogs("content_factory.job_view", level="WARNING"):
-            self.assertEqual(resolve(), baseline)
-        with READ:
-            self.assertEqual(resolve(), baseline)
-
-    def test_shadow_serves_the_job_and_logs_field_names_only(self):
-        ContentFactoryRun.objects.filter(run_id="run-tr-child-mode").update(delivery_phase="completed",
-                                                                             job_error_message="founder@example.com")
-        baseline_job = "run-tr-child-mode"
-        with SHADOW, self.assertLogs("content_factory.job_view", level="WARNING") as logs:
-            self.assertEqual(self._confirm()["job_id"], baseline_job)
-        message = "\n".join(logs.output)
-        self.assertIn("site=confirm_thread", message)
-        self.assertIn("fields=", message)
-        for private in ("founder@example.com", DOMAIN, "U_FOUNDER", "C_SYNTH"):
-            self.assertNotIn(private, message)
-        with READ:
-            self.assertNotEqual(self._confirm()["job_id"], baseline_job)  # read mode serves the run
-
-    def test_shadow_read_failure_never_changes_the_served_value(self):
-        baseline = self._confirm()
-        with SHADOW, patch("content_factory.job_view.thread_runs", side_effect=RuntimeError("synthetic")), \
-                self.assertLogs("content_factory.job_view", level="WARNING"):
-            self.assertEqual(self._confirm(), baseline)
-
-    def test_billing_flag_reads_follow_the_switches(self):
-        from content_factory.job_view import read_job_flag
-        from integrations.services.article_generation import CONTENT_FACTORY_BILLING_STATUS_REFUNDED
-        ContentFactoryJob.objects.filter(job_id="run-tr-other").update(billing_status=CONTENT_FACTORY_BILLING_STATUS_REFUNDED)
-
-        def refunded():
-            return read_job_flag(
-                "billing_key_refunded",
-                from_job=lambda: ContentFactoryJob.objects.filter(client_request_id="key-run-tr-other",
-                                                                  billing_status="refunded").first(),
-                from_run=lambda: ContentFactoryRun.objects.filter(client_request_id="key-run-tr-other",
-                                                                  billing_status="refunded").exists())
-        self.assertTrue(refunded())
-        with SHADOW, self.assertLogs("content_factory.job_view", level="WARNING") as logs:
-            self.assertTrue(refunded())
-        self.assertIn("fields=value count=1", logs.output[0])
-        with READ:
-            self.assertFalse(refunded())  # the queryset update was never mirrored
-
-    def test_refunded_key_guard_reads_the_run_in_read_mode(self):
-        from integrations.services import article_generation
-        from integrations.services.article_generation import ArticleGenerationError
-        ContentFactoryRun.objects.filter(run_id="run-tr-other").update(billing_status="refunded")
-        user = User.objects.create_user(email="guard@example.com", password="password")
-        request = {"client_request_id": "key-run-tr-other", "expected_cost_points": 6}
-        with READ, patch.object(article_generation, "_original_article_admission_points", return_value=6), \
-                patch.object(article_generation, "_article_billing_user", return_value=user):
-            with self.assertRaisesRegex(ArticleGenerationError, "already refunded"):
-                article_generation._charge_content_factory_user(
-                    user=user, created_by_slack_id="U_FOUNDER", article_request=dict(request),
-                    resolved_domain=DOMAIN, prevalidated_admission=True)
 
 
 @DUAL_WRITE
@@ -904,10 +745,7 @@ class JobIdentityBillingReadTest(TestCase):
             return _same_company_charge(ledger, organization_id=org.pk, domain=DOMAIN, key="identity-billing")
 
         self.assertTrue(same_company())
-        with SHADOW, self.assertNoLogs("content_factory.job_view", level="WARNING"):
-            self.assertTrue(same_company())
-        with READ:
-            self.assertTrue(same_company())
+        self.assertFalse(_same_company_charge(ledger, organization_id=org.pk, domain=DOMAIN, key="missing"))
         run.refresh_from_db()
         self.assertEqual((run.domain, run.slack_user_id), ("run.authority", "U_AUTHORITY"))
 
@@ -923,34 +761,8 @@ class JobIdentityBillingReadTest(TestCase):
             mirror_jobs_to_runs(ContentFactoryJob.objects.filter(pk=job.pk))
             ContentFactoryRun.objects.filter(pk=run.pk).update(created_at=now - timedelta(minutes=index))
         self.assertFalse(is_established_publisher(org))  # the article is outside Job's newest 50
-        with SHADOW, self.assertNoLogs("content_factory.job_view", level="WARNING"):
-            self.assertFalse(is_established_publisher(org))
-        with READ:
-            self.assertFalse(is_established_publisher(org))
         ContentFactoryJob.objects.filter(job_id="run-entitlement-0").update(created_at=now + timedelta(days=1))
-        mirror_jobs_to_runs(ContentFactoryJob.objects.filter(job_id="run-entitlement-0"))
         self.assertTrue(is_established_publisher(org))
-        with READ:
-            self.assertTrue(is_established_publisher(org))
-
-
-class JobViewLogPrivacyTest(TestCase):
-    def test_mismatch_log_has_names_and_counts_only(self):
-        from content_factory.job_view import read_job_facts
-        with SHADOW, self.assertLogs("content_factory.job_view", level="WARNING") as logs:
-            value = read_job_facts("synthetic", from_job=lambda: {"email": "founder@example.com", "a": 1},
-                                   from_run=lambda: {"email": "other@example.com", "a": 1})
-        self.assertEqual(value["email"], "founder@example.com")
-        self.assertEqual(logs.output, ["WARNING:content_factory.job_view:content_factory_run_job_shadow_mismatch "
-                                       "site=synthetic fields=email count=1"])
-
-    def test_flags_off_reads_only_the_job(self):
-        from content_factory.job_view import read_job_facts
-        calls = []
-        self.assertEqual(read_job_facts("synthetic", from_job=lambda: "job",
-                                        from_run=lambda: calls.append(1) or "run"), "job")
-        self.assertEqual(calls, [])
-
 
 
 @override_settings(ROO_API_KEY="test-run-job-fold-key")

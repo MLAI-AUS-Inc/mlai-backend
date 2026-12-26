@@ -36,15 +36,8 @@ def _registry():
     }
 
 
-def _facts(**changes):
-    facts = {"founder_asks": {"authorize_github", "approve_setup", "buy_points", "choose_articles_page"},
-             "retired": {"choose_articles_page", "remove_setup_example"},
-             "ask_copy": {"ask_authorize_github", "ask_approve_setup"},
-             "copy_strings": {"ask_authorize_github", "ask_approve_setup", "ask_buy_points", "working_slow", "stopped"},
-             "legacy_wire": {"approve_setup": "review_setup", "buy_points": "buy_points"},
-             "legacy_rendered": {"authorize_github", "review_setup", "buy_points", "choose_articles_page"}}
-    facts.update(changes)
-    return facts
+# What the founder's home page can ask for, in this small tree.
+ASKS = {"authorize_github", "buy_points"}
 
 
 class RealTreeTests(SimpleTestCase):
@@ -59,13 +52,10 @@ class RealTreeTests(SimpleTestCase):
         self.assertEqual(rules["ratchets"]["grandfathered_sweeps"],
                          sum(1 for entry in rules["sweeps"].values() if entry.get("grandfathered")))
 
-    def test_the_page_choice_ask_is_rendered_in_both_journeys(self):
-        """Plan 4.7: ask the founder for the page; the pre-P2 view asks, and both journeys render it."""
-        registry = json.loads((ROOT / "contracts/failure-codes.json").read_text())
-        overlay = json.loads((ROOT / checker.OVERLAY_PATH).read_text())
-        self.assertIn("articles_page_choice_required", checker.ask_actions(registry, overlay)["choose_articles_page"])
-        gaps = checker.render_gaps(registry, overlay, checker.journey_facts(ROOT))
-        self.assertFalse({gap for gap in gaps if gap[1] == "choose_articles_page"})
+    def test_the_asks_come_from_the_founders_home_page(self):
+        from .founder_journey import FOUNDER_ASKS
+        self.assertEqual(checker.founder_asks(ROOT), set(FOUNDER_ASKS))
+        self.assertFalse(checker.founder_asks(ROOT) & checker.OLDER_SETUP_ASKS)
 
     def test_the_rules_file_is_required(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -74,61 +64,50 @@ class RealTreeTests(SimpleTestCase):
 
 
 class FounderStateRuleTests(SimpleTestCase):
-    """Rule 3: every code resolves to one founder state, and every ask is rendered."""
+    """Rule 3: every code resolves to one founder state, and the home page can make every ask."""
+
+    REVIEWED = [{"action": "buy_points", "reason": "A reviewed reason long enough."}]
+
+    def points_code(self):
+        registry = _registry()
+        registry["codes"][0].update(action_id="buy_points", founder_copy_id="ask_buy_points")
+        return registry
 
     def test_every_state_resolves(self):
         registry = _registry()
         self.assertEqual([checker.founder_state(registry, entry)[0] for entry in registry["codes"]],
                          ["ask", "working", "fixing"])
-        self.assertEqual(checker.founder_state_errors(registry, _facts()), [])
+        self.assertEqual(checker.founder_state_errors(registry), [])
 
     def test_working_copy_paired_with_a_non_retryable_stop_fails(self):
         registry = _registry()
         registry["codes"][2]["founder_copy_id"] = "working_website_update"
-        errors = checker.founder_state_errors(registry, _facts(copy_strings=_facts()["copy_strings"] | {"working_website_update"}))
-        self.assertEqual(errors, ["STOP_CODE: no single founder state (working copy paired with a non-retryable stop)"])
+        self.assertEqual(checker.founder_state_errors(registry),
+                         ["STOP_CODE: no single founder state (working copy paired with a non-retryable stop)"])
 
-    def test_copy_no_journey_renders_fails(self):
-        registry = _registry()
-        registry["codes"][1]["founder_copy_id"] = "working_queue"
-        self.assertEqual(checker.founder_state_errors(registry, _facts()), [
-            "WORKING_CODE: founder copy working_queue is not rendered by content_factory/founder_journey_p2.py"])
-
-    def test_an_ask_the_legacy_journey_does_not_render_fails(self):
-        registry = _registry()
-        registry["codes"][0].update(action_id="buy_points", founder_copy_id="ask_buy_points")
-        facts = _facts(legacy_rendered={"authorize_github", "review_setup"})
-        self.assertEqual(checker.render_gaps(registry, {}, facts), {("legacy_journey", "buy_points")})
-        errors = checker.render_gap_errors(registry, {}, facts, [], 0)
+    def test_an_ask_the_home_page_cannot_make_fails(self):
+        registry = self.points_code()
+        self.assertEqual(checker.render_gaps(registry, {}, ASKS), set())
+        self.assertEqual(checker.render_gaps(registry, {}, {"authorize_github"}), {"buy_points"})
+        errors = checker.render_gap_errors(registry, {}, {"authorize_github"}, [], 0)
         self.assertEqual(len(errors), 1)
-        self.assertIn("ask buy_points: not rendered in the legacy journey", errors[0])
-        reviewed = [{"journey": "legacy_journey", "action": "buy_points", "reason": "A reviewed reason long enough."}]
-        self.assertEqual(checker.render_gap_errors(registry, {}, facts, reviewed, 1), [])
+        self.assertIn("ask buy_points: the founder's home page can't ask it", errors[0])
+        self.assertEqual(checker.render_gap_errors(registry, {}, {"authorize_github"}, self.REVIEWED, 1), [])
 
-    def test_an_ask_the_new_journey_does_not_send_fails(self):
-        registry = _registry()
-        facts = _facts(founder_asks={"approve_setup"})
-        self.assertEqual(checker.render_gaps(registry, {}, facts), {("new_journey", "authorize_github")})
-
-    def test_a_pre_p2_ask_counts_and_aliases_resolve_first(self):
+    def test_what_only_the_older_setup_asked_is_no_gap(self):
         registry = _registry()
         overlay = {"WORKING_CODE": {"failure_class": "needs_user", "action_id": "review_setup"}}
         self.assertEqual(checker.ask_actions(registry, overlay)["approve_setup"], {"WORKING_CODE"})
-        self.assertEqual(checker.render_gaps(registry, overlay, _facts()), set())
-        missing = _facts(legacy_rendered={"authorize_github"})
-        self.assertEqual(checker.render_gaps(registry, overlay, missing), {("legacy_journey", "approve_setup")})
+        self.assertEqual(checker.render_gaps(registry, overlay, ASKS), set())
 
-    def test_an_id_less_legacy_ask_uses_the_fallback_card(self):
-        registry = _registry()
-        registry["codes"][0].update(action_id="approve_setup")
-        facts = _facts(legacy_wire={"approve_setup": None}, legacy_rendered=set())
-        self.assertEqual(checker.render_gaps(registry, {}, facts), set())
+    def test_a_gap_that_is_closed_is_stale(self):
+        errors = checker.render_gap_errors(self.points_code(), {}, ASKS, self.REVIEWED, 0)
+        self.assertIn("contracts/backend-registry-rules.json: stale render gap buy_points (it can be asked now)", errors)
 
-    def test_a_render_gap_that_is_fixed_is_stale(self):
-        reviewed = [{"journey": "legacy_journey", "action": "authorize_github", "reason": "A reviewed reason long enough."}]
-        errors = checker.render_gap_errors(_registry(), {}, _facts(), reviewed, 0)
-        self.assertIn("contracts/backend-registry-rules.json: stale render gap legacy_journey authorize_github "
-                      "(it is rendered now)", errors)
+    def test_an_entry_without_a_reason_fails(self):
+        errors = checker.render_gap_errors(self.points_code(), {}, {"authorize_github"},
+                                           [{"action": "buy_points", "reason": "short"}], 0)
+        self.assertIn("contracts/backend-registry-rules.json: a render_gaps entry needs an action and a reason", errors)
 
 
 class OperatorOnlyRuleTests(SimpleTestCase):

@@ -4,9 +4,9 @@ A paid article's run is synced from content-factory without the web `roo_points_
 is recorded on the matching ContentFactoryJob. `_merge_job_billing_into_run_request` mirrors that charge
 onto the run's run_request at materialization, so the revision flow can verify the payment.
 """
-from types import SimpleNamespace
 
 from django.test import TestCase, override_settings
+from rest_framework.test import APIClient
 
 from content_factory.vibe_marketing_views import (
     _create_local_run,
@@ -184,17 +184,6 @@ class PersistWebArticleBillingToJobTests(TestCase):
         _persist_web_article_billing_to_job(run, {"domain": PAID_DOMAIN})  # no roo_points_*
         self.assertFalse(ContentFactoryJob.objects.filter(job_id="web-run-4").exists())
 
-    def test_revision_lineage_resolves_after_stamp(self):
-        """End-to-end: after stamping, the revision lineage lookup finds the charge."""
-        from content_factory.vibe_marketing_views import _reusable_content_factory_charge_for_run
-        led = self._charge_ledger("vibe-article-job:web5")
-        run = self._run("web-run-5")
-        self.assertIsNone(_reusable_content_factory_charge_for_run(run))  # orphaned before
-
-        _persist_web_article_billing_to_job(run, self._web_payload(led, "vibe-article-job:web5"))
-
-        self.assertEqual(_reusable_content_factory_charge_for_run(run), led.id)
-
 
 @override_settings(ROO_API_KEY="synthetic-test-key", INTERNAL_API_KEY="synthetic-test-key")
 class WorkerReportsBeforeItsAnswerTests(TestCase):
@@ -211,8 +200,7 @@ class WorkerReportsBeforeItsAnswerTests(TestCase):
                 "roo_points_ledger_id": str(charge.pk)}
 
     def _report(self, workflow, request, status, **more):
-        from tests.website_fixtures import CallbackFixtureClient
-        client = CallbackFixtureClient()
+        client = APIClient()
         client.credentials(HTTP_X_API_KEY="synthetic-test-key")
         return client.put(f"/api/content-factory/runs/{RUN}/", {
             "run_id": RUN, "workflow": workflow, "domain": PAID_DOMAIN, "slack_user_id": "mlai_user:648",

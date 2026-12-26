@@ -34,11 +34,6 @@ def research_request_key(organization_id, user_id, nonce, brief):
 
 def refund_empty_or_failed_research(run):
     """Refund the recorded payer once, including when the browser has closed."""
-    from .run_reconciliation import authoritative_run
-    if authoritative_run(run):
-        # Typed failure/cancelled/completed events are never no-effect proof.
-        # Exact original dispatch settlement is owned by reconciliation.
-        return
     request = run.run_request if isinstance(run.run_request, dict) else {}
     result = run.result if isinstance(run.result, dict) else {}
     if request.get("dispatch_pending_resolution"):
@@ -90,12 +85,11 @@ def refund_failed_topic_research(run) -> int:
     the worker's failure message settle it: one of them can get lost, or come before the payment is saved with the
     run. The ledger's keys make it happen once. A daily automation's research keeps its own rules.
     """
-    from .run_reconciliation import authoritative_run
     request = run.run_request if isinstance(run.run_request, dict) else {}
     key = request.get("client_request_id")
     # Blocked research counts too: the app says "try again", and that is a new search with a new payment.
     if (run.status not in {"failed", "blocked", "denied"} or not key or request.get("dispatch_pending_resolution")
-            or not topic_research_by_founder(run) or authoritative_run(run)):
+            or not topic_research_by_founder(run)):
         return 0
     from integrations.services.article_generation import refund_content_factory_topic_generation_for_user
     from roo.models import Ledger

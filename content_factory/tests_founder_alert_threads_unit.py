@@ -28,11 +28,10 @@ class ProductTests(SimpleTestCase):
     def test_products(self):
         self.assertEqual(alerts.incident_product({"alert_reason": "run_terminal"}, "startup_monthly_update"),
                          "monthly_update")
-        self.assertEqual(alerts.incident_product({"alert_reason": "run_terminal"}, "article_system_setup"), "website")
-        self.assertEqual(alerts.incident_product({"alert_reason": "connection_invariant"}), "website")
+        self.assertEqual(alerts.incident_product({"alert_reason": "website_work_needs_us"}), "website")
         self.assertEqual(alerts.incident_product({"alert_reason": "founder_stuck", "details": {"item": "website"}}),
                          "website")
-        self.assertEqual(alerts.incident_product({"alert_reason": "ask_waiting", "details": {"ask": "approve_setup"}}),
+        self.assertEqual(alerts.incident_product({"alert_reason": "ask_waiting", "details": {"ask": "authorize_github"}}),
                          "website")
         self.assertEqual(alerts.incident_product({"alert_reason": "run_terminal"}, "article_generation"), "articles")
         self.assertEqual(alerts.incident_product({"alert_reason": "no_draft_24h"}), "articles")

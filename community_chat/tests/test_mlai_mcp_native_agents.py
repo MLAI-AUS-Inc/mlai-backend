@@ -249,13 +249,13 @@ class NativeConsentBoundaryTests(SimpleTestCase):
 
 @override_settings(**PILOT_SETTINGS)
 class NativeCatalogueBoundaryTests(SimpleTestCase):
-    def test_existing_unified_grants_keep_the_original_twenty_tools(self):
+    def test_existing_unified_grants_keep_the_ordinary_tools(self):
         value = oauth.Principal(Obj(pk=7), grant(
             resource=config.mlai_url(), scopes=sorted(config.ALL_SCOPES - DOT_SCOPES)))
         definitions = registry.catalogue(value)
-        self.assertEqual(len(definitions), 20)
+        self.assertEqual(len(definitions), 19)
         names = {item["name"] for item in definitions}
-        self.assertEqual(len(names), 20)
+        self.assertEqual(len(names), 19)
         self.assertNotIn("get_agent_account", names)
         self.assertNotIn("reply_to_invocation", names)
 
@@ -585,12 +585,12 @@ class NativePrivateAdapterTests(SimpleTestCase):
         self.assertGreater(self.credential.expires_at, timezone.now())
         self.credential.save.assert_called_once_with(update_fields=("expires_at",))
 
-    def test_mixed_catalogue_keeps_twenty_existing_tools_and_adds_bounded_native_tools(self):
+    def test_mixed_catalogue_keeps_the_ordinary_tools_and_adds_bounded_native_tools(self):
         self.value.grant["scopes"] = sorted(config.ALL_SCOPES)
         definitions = registry.catalogue(self.value)
         native_names = set(self.adapter.NAMES)
         names = {item["name"] for item in definitions}
-        self.assertEqual(len(definitions), 20 + len(native_names))
+        self.assertEqual(len(definitions), 19 + len(native_names))
         self.assertEqual(len(names), len(definitions))
         self.assertTrue(native_names <= names)
         profile = next(item for item in definitions if item["name"] == "get_agent_account")
@@ -611,7 +611,7 @@ class NativePrivateAdapterTests(SimpleTestCase):
         self.credential.revoked_at = timezone.now()
         self.assertEqual(self.adapter.available_tools(self.value), [])
         self.assertFalse(self.adapter.supports_events(self.value))
-        self.assertEqual(len(registry.catalogue(self.value)), 20)
+        self.assertEqual(len(registry.catalogue(self.value)), 19)
 
     def test_revoked_native_tool_returns_a_permission_error_without_executing(self):
         self.credential.revoked_at = timezone.now()

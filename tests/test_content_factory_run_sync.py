@@ -4,21 +4,22 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.db import OperationalError
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 from rest_framework import status
-from tests.website_fixtures import CallbackFixtureClient
+from rest_framework.test import APIClient
 
-from content_factory.models import ContentFactoryJob, OrganizationContentConfig
 from organizations.models import Organization
 from startup_updates.models import UserStartupBinding
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStatus
 
 User = get_user_model()
+# What a founder's article is asked for with: written, and kept in MLAI Chat.
+DRAFT = {"delivery_mode": "content_only", "delivery_mode_confirmed": True, "saved_article": True}
 
 
 class ContentFactoryRunSyncTests(TestCase):
     def setUp(self):
-        self.client = CallbackFixtureClient()
+        self.client = APIClient()
         self.api_key = "test_roo_key"
         os.environ["ROO_API_KEY"] = self.api_key
         os.environ["INTERNAL_API_KEY"] = self.api_key
@@ -30,19 +31,14 @@ class ContentFactoryRunSyncTests(TestCase):
         self.client.credentials(HTTP_X_API_KEY=self.api_key)
         self.user = User.objects.create_user(email="test@example.com", password="password")
 
-    def _scope_for_run(self, run):
-        scope = self.client._bound_payload({"run_id": run.run_id})
-        run.refresh_from_db()
-        return scope
-
     def test_run_sync_accepts_reduced_or_extended_payload(self):
         payload = {
             "run_id": "run-sync-1",
-            "workflow": "repo_scan",
+            "workflow": "auto_discovery",
             "status": "queued",
-            "current_step": "load_repo_context",
+            "current_step": "load_context",
             "artifact_root": "/tmp/content-factory-runs/run-sync-1",
-            "step_order": ["load_repo_context", "finalize"],
+            "step_order": ["load_context", "finalize"],
             "started_at": "2026-03-08T09:05:57+00:00",
             "updated_at": "2026-03-08T09:05:58+00:00",
             "acceptance_summary": {"build_verified": False},
@@ -51,11 +47,11 @@ class ContentFactoryRunSyncTests(TestCase):
             "resume_available": True,
             "error": None,
             "result": None,
-            "run_request": {"domain": "mlai.au", "github_repo": "MLAI-AUS-Inc/mlai-au"},
+            "run_request": {"domain": "mlai.au"},
             "run_request_path": "/tmp/content-factory-runs/run-sync-1/RUN_REQUEST.json",
             "step_states": {
-                "load_repo_context": {
-                    "name": "load_repo_context",
+                "load_context": {
+                    "name": "load_context",
                     "required": True,
                     "status": "completed",
                     "attempts": 1,
@@ -72,27 +68,24 @@ class ContentFactoryRunSyncTests(TestCase):
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         run = ContentFactoryRun.objects.get(run_id="run-sync-1")
-        self.assertEqual(run.workflow, "repo_scan")
+        self.assertEqual(run.workflow, "auto_discovery")
         self.assertEqual(run.run_request.get("domain"), "mlai.au")
 
-    def test_run_sync_preserves_django_owned_revision_and_publish_state(self):
+    def test_what_we_note_about_a_run_outlives_what_the_worker_says_of_it(self):
+        """What a founder chose of a research, what we paid back and who was told: the worker knows nothing of it."""
+        ours = {
+            "island_research_selection": {"selected_ids": ["native-plants"]},
+            "island_research_refunded": True,
+            "refunded_points": 2,
+            "ops_alerts": {"run_terminal": {"state": "sent"}},
+        }
         run = ContentFactoryRun.objects.create(
-            run_id="run-sync-revision-lineage-1",
-            workflow="article_revision",
+            run_id="run-with-our-notes-1",
+            workflow="auto_discovery",
             domain="mlai.au",
-            status=ContentFactoryRunStatus.APPROVAL_REQUIRED,
-            current_step="await_review",
-            result={
-                "status": "preview_ready",
-                "component_feedback_latest_batch": {
-                    "id": "batch-2",
-                    "revisionRunId": "revision-2",
-                    "status": "accepted",
-                },
-                "component_feedback_revision_run_id": "revision-2",
-                "publish_child_run_id": "publish-revision-2",
-                "publish_handoff_status": "blocked",
-            },
+            status=ContentFactoryRunStatus.AWAITING_CONFIRMATION,
+            current_step="rank_topics",
+            result={"status": "awaiting_confirmation", **ours},
         )
         payload = {
             "run_id": run.run_id,
@@ -100,10 +93,7 @@ class ContentFactoryRunSyncTests(TestCase):
             "domain": run.domain,
             "status": run.status,
             "current_step": run.current_step,
-            "result": {
-                "status": "preview_ready",
-                "preview_url": "https://preview.example/revision-1",
-            },
+            "result": {"status": "awaiting_confirmation", "topic_candidates": [{"id": "0", "title": "First"}], "ops_alerts": {}},
             "step_states": {},
         }
 
@@ -116,11 +106,8 @@ class ContentFactoryRunSyncTests(TestCase):
         first_updated_at = run.updated_at
 
         self.assertEqual(first.status_code, status.HTTP_200_OK)
-        self.assertEqual(run.result["preview_url"], "https://preview.example/revision-1")
-        self.assertEqual(run.result["component_feedback_revision_run_id"], "revision-2")
-        self.assertEqual(run.result["component_feedback_latest_batch"]["revisionRunId"], "revision-2")
-        self.assertEqual(run.result["publish_child_run_id"], "publish-revision-2")
-        self.assertEqual(run.result["publish_handoff_status"], "blocked")
+        self.assertEqual(run.result["topic_candidates"][0]["title"], "First")
+        self.assertEqual({key: run.result.get(key) for key in ours}, ours)
 
         second = self.client.put(
             f"/api/content-factory/runs/{run.run_id}/",
@@ -141,18 +128,13 @@ class ContentFactoryRunSyncTests(TestCase):
                 "workflow": run.workflow,
                 "status": run.status,
                 "current_step": run.current_step,
-                "result": {
-                    "status": "preview_ready",
-                    "preview_url": "https://preview.example/status-poll",
-                },
+                "result": {"status": "awaiting_confirmation", "topic_candidates": [{"id": "0", "title": "Second"}]},
             },
         )
         run.refresh_from_db()
 
-        self.assertEqual(run.result["preview_url"], "https://preview.example/status-poll")
-        self.assertEqual(run.result["component_feedback_revision_run_id"], "revision-2")
-        self.assertEqual(run.result["component_feedback_latest_batch"]["revisionRunId"], "revision-2")
-        self.assertEqual(run.result["publish_child_run_id"], "publish-revision-2")
+        self.assertEqual(run.result["topic_candidates"][0]["title"], "Second")
+        self.assertEqual({key: run.result.get(key) for key in ours}, ours)
 
     def test_run_sync_accepts_active_article_retry_and_clears_resolved_blocker_fields(self):
         run = ContentFactoryRun.objects.create(
@@ -160,12 +142,13 @@ class ContentFactoryRunSyncTests(TestCase):
             workflow="confirmed_topic",
             domain="coworkadelaide.com.au",
             status=ContentFactoryRunStatus.BLOCKED,
-            current_step="precondition_failed",
-            error="Article system setup is required.",
+            current_step="collect_research_bundle",
+            error="Too few sources could be read.",
+            run_request=DRAFT,
             result={
-                "status": "precondition_failed",
-                "error_code": "ARTICLE_SYSTEM_SETUP_REQUIRED",
-                "blocking_reason": "The cached setup contract is stale.",
+                "status": "blocked",
+                "error_code": "INSUFFICIENT_SOURCE_SUPPORT",
+                "blocking_reason": "The search service did not answer.",
                 "repair_status": "required",
                 "requires_user_action": True,
                 "next_action": "resume",
@@ -179,20 +162,16 @@ class ContentFactoryRunSyncTests(TestCase):
                 "workflow": run.workflow,
                 "domain": run.domain,
                 "status": "running",
-                "current_step": "research_topic",
-                "error": "Article system setup is required.",
+                "current_step": "plan_article",
+                "error": "Too few sources could be read.",
                 "result": {
                     "status": "running",
                     "precondition_recovered": True,
-                    "error_code": "ARTICLE_SYSTEM_SETUP_REQUIRED",
-                    "blocking_reason": "The cached setup contract is stale.",
+                    "error_code": "INSUFFICIENT_SOURCE_SUPPORT",
+                    "blocking_reason": "The search service did not answer.",
                     "repair_status": "required",
                     "requires_user_action": True,
                     "next_action": "resume",
-                    "article_system_readiness": {
-                        "status": "precondition_failed",
-                        "blocking_reason": "The cached setup contract is stale.",
-                    },
                 },
                 "step_states": {},
             },
@@ -203,7 +182,7 @@ class ContentFactoryRunSyncTests(TestCase):
         self.assertEqual(response.data["sync_status"], "updated")
         run.refresh_from_db()
         self.assertEqual(run.status, ContentFactoryRunStatus.RUNNING)
-        self.assertEqual(run.current_step, "research_topic")
+        self.assertEqual(run.current_step, "plan_article")
         self.assertEqual(run.error, "")
         for key in (
             "error_code",
@@ -211,19 +190,18 @@ class ContentFactoryRunSyncTests(TestCase):
             "repair_status",
             "requires_user_action",
             "next_action",
-            "article_system_readiness",
         ):
             self.assertNotIn(key, run.result)
 
     def test_run_sync_does_not_resurrect_unrelated_workflow_with_article_recovery_signal(self):
         run = ContentFactoryRun.objects.create(
-            run_id="scan-stale-recovery-sync-1",
-            workflow="repo_scan",
+            run_id="research-stale-recovery-sync-1",
+            workflow="auto_discovery",
             domain="coworkadelaide.com.au",
             status=ContentFactoryRunStatus.BLOCKED,
-            current_step="scan_repository",
-            error="Repository scan failed.",
-            result={"status": "blocked", "error_code": "REPO_SCAN_FAILED"},
+            current_step="collect_sources",
+            error="Research found no viable opportunities.",
+            result={"status": "blocked", "error_code": "NO_OPPORTUNITIES"},
         )
 
         response = self.client.put(
@@ -233,7 +211,7 @@ class ContentFactoryRunSyncTests(TestCase):
                 "workflow": run.workflow,
                 "domain": run.domain,
                 "status": "running",
-                "current_step": "scan_repository",
+                "current_step": "collect_sources",
                 "result": {"status": "running", "precondition_recovered": True},
                 "step_states": {},
             },
@@ -244,8 +222,8 @@ class ContentFactoryRunSyncTests(TestCase):
         self.assertEqual(response.data["sync_status"], "ignored_terminal_state")
         run.refresh_from_db()
         self.assertEqual(run.status, ContentFactoryRunStatus.BLOCKED)
-        self.assertEqual(run.error, "Repository scan failed.")
-        self.assertEqual(run.result["error_code"], "REPO_SCAN_FAILED")
+        self.assertEqual(run.error, "Research found no viable opportunities.")
+        self.assertEqual(run.result["error_code"], "NO_OPPORTUNITIES")
 
     def test_run_sync_does_not_resurrect_article_from_legacy_retry_markers(self):
         legacy_payloads = (
@@ -263,9 +241,10 @@ class ContentFactoryRunSyncTests(TestCase):
                     workflow="confirmed_topic",
                     domain="coworkadelaide.com.au",
                     status=ContentFactoryRunStatus.BLOCKED,
-                    current_step="precondition_failed",
-                    error="Article system setup is required.",
-                    result={"status": "precondition_failed", "error_code": "ARTICLE_SYSTEM_SETUP_REQUIRED"},
+                    current_step="collect_research_bundle",
+                    error="Too few sources could be read.",
+                    run_request=DRAFT,
+                    result={"status": "blocked", "error_code": "INSUFFICIENT_SOURCE_SUPPORT"},
                 )
                 response = self.client.put(
                     f"/api/content-factory/runs/{run.run_id}/",
@@ -274,7 +253,7 @@ class ContentFactoryRunSyncTests(TestCase):
                         "workflow": run.workflow,
                         "domain": run.domain,
                         "status": "running",
-                        "current_step": "research_topic",
+                        "current_step": "plan_article",
                         "result": {"status": "running", **legacy_marker},
                         "step_states": {},
                     },
@@ -285,58 +264,7 @@ class ContentFactoryRunSyncTests(TestCase):
                 self.assertEqual(response.data["sync_status"], "ignored_terminal_state")
                 run.refresh_from_db()
                 self.assertEqual(run.status, ContentFactoryRunStatus.BLOCKED)
-                self.assertEqual(run.result["error_code"], "ARTICLE_SYSTEM_SETUP_REQUIRED")
-
-    def test_repo_scan_status_serialization_includes_scan_progress(self):
-        from content_factory.vibe_marketing_views import _serialize_run
-
-        run = ContentFactoryRun.objects.create(
-            run_id="scan-progress-serializer-1",
-            workflow="repo_scan",
-            domain="statdoctor.app",
-            github_repo="DrAnuG1995/website",
-            status=ContentFactoryRunStatus.RUNNING,
-            current_step="scan_structure",
-            result={
-                "scan_progress": {
-                    "phase_key": "generate_components",
-                    "phase_label": "Generating components",
-                    "phase_index": 8,
-                    "phase_count": 9,
-                    "percent": 78,
-                    "message": "Completed 12 of 30 components",
-                    "detail": {"completed": 12, "total": 30},
-                    "current_step": "scan_structure",
-                    "updated_at": "2026-05-29T22:50:30+00:00",
-                }
-            },
-        )
-
-        payload = _serialize_run(run, mode="status")
-
-        self.assertEqual(payload["scanProgress"]["phaseKey"], "generate_components")
-        self.assertEqual(payload["scanProgress"]["phaseCount"], 9)
-        self.assertEqual(payload["scanProgress"]["percent"], 78)
-        self.assertEqual(payload["scanProgress"]["detail"], {"completed": 12, "total": 30})
-        self.assertEqual(payload["scan_progress"]["phase_key"], "generate_components")
-        self.assertEqual(payload["scan_progress"]["phase_count"], 9)
-
-    def test_article_run_status_serialization_does_not_invent_scan_progress(self):
-        from content_factory.vibe_marketing_views import _serialize_run
-
-        run = ContentFactoryRun.objects.create(
-            run_id="article-status-no-scan-progress-1",
-            workflow="article",
-            domain="statdoctor.app",
-            status=ContentFactoryRunStatus.RUNNING,
-            current_step="draft_section",
-            result={"status": "running"},
-        )
-
-        payload = _serialize_run(run, mode="status")
-
-        self.assertIsNone(payload["scanProgress"])
-        self.assertIsNone(payload["scan_progress"])
+                self.assertEqual(run.result["error_code"], "INSUFFICIENT_SOURCE_SUPPORT")
 
     def test_research_shortfall_serialization_is_honest_and_not_resumable(self):
         from content_factory.vibe_marketing_views import _serialize_run
@@ -402,31 +330,31 @@ class ContentFactoryRunSyncTests(TestCase):
             "/api/content-factory/runs/run-sync-nul-1/",
             {
                 "run_id": "run-sync-nul-1",
-                "workflow": "article_system_setup",
+                "workflow": "auto_discovery",
                 "status": "blocked",
-                "current_step": "verify_directory_build",
-                "error": "Preview failed near \x00vite-plugin",
+                "current_step": "collect_sources",
+                "error": "A page could not be read near \x00heading",
                 "result": {
-                    "status": "preview_failed",
-                    "logs": "[plugin vite:reporter] (!) \x00virtual-module and literal \\u0000 marker",
-                    "article_system_setup": {"error": "Rollup module \x00entry failed"},
+                    "status": "blocked",
+                    "logs": "(!) \x00virtual-page and literal \\u0000 marker",
+                    "diagnostics": {"error": "Page \x00entry failed"},
                 },
-                "step_order": ["verify_directory_build"],
+                "step_order": ["collect_sources"],
                 "step_states": {
-                    "verify_directory_build": {
-                        "name": "verify_directory_build",
+                    "collect_sources": {
+                        "name": "collect_sources",
                         "required": True,
                         "status": "blocked",
                         "attempts": 1,
-                        "message": "Reporter saw \x00vite/reporter",
-                        "error": "Unable to compile \\u0000virtual",
-                        "artifacts": ["logs/\x00build.txt"],
+                        "message": "Reader saw \x00page/heading",
+                        "error": "Unable to read \\u0000page",
+                        "artifacts": ["logs/\x00sources.txt"],
                         "attempt_history": [
                             {
                                 "attempt": 1,
                                 "status": "blocked",
-                                "message": "Attempt saw \x00plugin",
-                                "error": "Attempt failed at \\u0000module",
+                                "message": "Attempt saw \x00page",
+                                "error": "Attempt failed at \\u0000page",
                                 "artifacts": [{"path": "logs/\x00attempt.txt"}],
                             }
                         ],
@@ -438,7 +366,7 @@ class ContentFactoryRunSyncTests(TestCase):
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         run = ContentFactoryRun.objects.get(run_id="run-sync-nul-1")
-        step = run.steps.get(step_key="verify_directory_build")
+        step = run.steps.get(step_key="collect_sources")
         attempt = step.attempt_history.get(attempt=1)
         persisted = json.dumps(
             {
@@ -455,167 +383,48 @@ class ContentFactoryRunSyncTests(TestCase):
 
         self.assertNotIn("\x00", persisted)
         self.assertNotIn("\\u0000", persisted.lower())
-        self.assertIn("[NUL]virtual-module", run.result["logs"])
-        self.assertIn("[NUL]vite/reporter", step.message)
-        self.assertIn("[NUL]module", attempt.error)
-
-    def test_run_sync_accepts_running_article_setup_retry_over_terminal_local_state(self):
-        ContentFactoryRun.objects.create(
-            run_id="setup-retry-sync-1",
-            workflow="article_system_setup",
-            domain="mlai.au",
-            github_repo="MLAI-AUS-Inc/mlai-au",
-            status=ContentFactoryRunStatus.BLOCKED,
-            current_step="preview_failed",
-            error="Hosted preview failed.",
-            result={
-                "status": "preview_failed",
-                "error": "Hosted preview failed.",
-                "article_system_setup": {
-                    "status": "preview_failed",
-                    "setup_run_id": "setup-retry-sync-1",
-                    "error": "Hosted preview failed.",
-                },
-            },
-        )
-
-        response = self.client.put(
-            "/api/content-factory/runs/setup-retry-sync-1/",
-            {
-                "run_id": "setup-retry-sync-1",
-                "workflow": "article_system_setup",
-                "domain": "mlai.au",
-                "github_repo": "MLAI-AUS-Inc/mlai-au",
-                "status": "running",
-                "current_step": "verify_directory_build",
-                "result": {
-                    "status": "running",
-                    "current_step": "verify_directory_build",
-                    "resume_generation": 2,
-                    "is_current_attempt": True,
-                    "article_system_setup": {
-                        "status": "running",
-                        "setup_run_id": "setup-retry-sync-1",
-                        "current_step": "verify_directory_build",
-                        "resume_generation": 2,
-                        "is_current_attempt": True,
-                    },
-                },
-                "step_states": {
-                    "verify_directory_build": {
-                        "name": "verify_directory_build",
-                        "required": True,
-                        "status": "running",
-                        "attempts": 2,
-                    }
-                },
-            },
-            format="json",
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data["sync_status"], "updated")
-        run = ContentFactoryRun.objects.get(run_id="setup-retry-sync-1")
-        self.assertEqual(run.status, ContentFactoryRunStatus.RUNNING)
-        self.assertEqual(run.current_step, "verify_directory_build")
-        self.assertEqual(run.error, "")
-        self.assertEqual(run.result["article_system_setup"]["status"], "running")
-        self.assertNotIn("error", run.result["article_system_setup"])
-
-    def test_status_poll_sync_accepts_running_article_setup_retry(self):
-        from content_factory.vibe_marketing_views import _sync_local_run_from_remote
-
-        run = ContentFactoryRun.objects.create(
-            run_id="setup-poll-sync-1",
-            workflow="article_system_setup",
-            domain="mlai.au",
-            github_repo="MLAI-AUS-Inc/mlai-au",
-            status=ContentFactoryRunStatus.BLOCKED,
-            current_step="preview_failed",
-            error="Hosted preview failed.",
-            result={
-                "status": "preview_failed",
-                "error": "Hosted preview failed.",
-                "retry_available": True,
-                "article_system_setup": {
-                    "status": "preview_failed",
-                    "setup_run_id": "setup-poll-sync-1",
-                    "error": "Hosted preview failed.",
-                },
-            },
-        )
-
-        synced = _sync_local_run_from_remote(
-            run,
-            {
-                **self._scope_for_run(run),
-                "run_id": "setup-poll-sync-1",
-                "workflow": "article_system_setup",
-                "status": "processing",
-                "current_step": "verify_directory_build",
-                "result": {
-                    "status": "running",
-                    "current_step": "verify_directory_build",
-                    "resume_generation": 4,
-                    "is_current_attempt": True,
-                    "article_system_setup": {
-                        "status": "running",
-                        "setup_run_id": "setup-poll-sync-1",
-                        "current_step": "verify_directory_build",
-                        "resume_generation": 4,
-                        "is_current_attempt": True,
-                    },
-                },
-            },
-        )
-
-        synced.refresh_from_db()
-        self.assertEqual(synced.status, ContentFactoryRunStatus.RUNNING)
-        self.assertEqual(synced.current_step, "verify_directory_build")
-        self.assertEqual(synced.error, "")
-        self.assertEqual(synced.result["article_system_setup"]["status"], "running")
-        self.assertNotIn("error", synced.result)
+        self.assertIn("[NUL]virtual-page", run.result["logs"])
+        self.assertIn("[NUL]page/heading", step.message)
+        self.assertIn("[NUL]page", attempt.error)
 
     def test_status_poll_sync_sanitizes_nul_payload_before_save(self):
         from content_factory.vibe_marketing_views import _sync_local_run_from_remote
 
         run = ContentFactoryRun.objects.create(
-            run_id="setup-poll-nul-1",
-            workflow="article_system_setup",
+            run_id="run-poll-nul-1",
+            workflow="auto_discovery",
             domain="mlai.au",
-            github_repo="MLAI-AUS-Inc/mlai-au",
             status=ContentFactoryRunStatus.RUNNING,
-            current_step="verify_directory_build",
+            current_step="collect_sources",
             result={},
         )
 
         synced = _sync_local_run_from_remote(
             run,
             {
-                **self._scope_for_run(run),
-                "run_id": "setup-poll-nul-1",
-                "workflow": "article_system_setup",
-                "status": "preview_failed",
-                "current_step": "verify_directory_build",
-                "error": "Preview failed near \x00vite-plugin",
+                "run_id": "run-poll-nul-1",
+                "workflow": "auto_discovery",
+                "status": "blocked",
+                "current_step": "collect_sources",
+                "error": "A page could not be read near \x00heading",
                 "result": {
-                    "status": "preview_failed",
-                    "logs": "[plugin vite:reporter] (!) \x00virtual-module",
-                    "article_system_setup": {"status": "preview_failed", "error": "Build output included \\u0000module"},
+                    "status": "blocked",
+                    "logs": "(!) \x00virtual-page",
+                    "diagnostics": {"error": "The page included \\u0000text"},
                 },
                 "step_states": {
-                    "verify_directory_build": {
-                        "name": "verify_directory_build",
+                    "collect_sources": {
+                        "name": "collect_sources",
                         "status": "blocked",
-                        "message": "Reporter saw \x00vite/reporter",
-                        "error": "Unable to compile \\u0000virtual",
+                        "message": "Reader saw \x00page/heading",
+                        "error": "Unable to read \\u0000page",
                     }
                 },
             },
         )
 
         synced.refresh_from_db()
-        step = synced.steps.get(step_key="verify_directory_build")
+        step = synced.steps.get(step_key="collect_sources")
         persisted = json.dumps(
             {
                 "result": synced.result,
@@ -628,180 +437,13 @@ class ContentFactoryRunSyncTests(TestCase):
         self.assertEqual(synced.status, ContentFactoryRunStatus.BLOCKED)
         self.assertNotIn("\x00", persisted)
         self.assertNotIn("\\u0000", persisted.lower())
-        self.assertIn("[NUL]virtual-module", synced.result["logs"])
-        self.assertIn("[NUL]vite/reporter", step.message)
-
-    def test_article_setup_progress_callback_updates_pending_setup_state(self):
-        organization = Organization.objects.create(name="MLAI", domain="mlai.au")
-        OrganizationContentConfig.objects.create(
-            organization=organization,
-            article_system={
-                "pending_article_system_setup": {
-                    "setupRunId": "setup-progress-1",
-                    "setupStatus": "preview_failed",
-                    "status": "preview_failed",
-                    "error": "Old preview failure.",
-                }
-            },
-        )
-        ContentFactoryRun.objects.create(
-            run_id="setup-progress-1",
-            workflow="article_system_setup",
-            domain="mlai.au",
-            github_repo="MLAI-AUS-Inc/mlai-au",
-            status=ContentFactoryRunStatus.BLOCKED,
-            current_step="preview_failed",
-            error="Old preview failure.",
-            result={"status": "preview_failed", "error": "Old preview failure."},
-        )
-
-        response = self.client.post(
-            "/api/content-factory/callback/",
-            {
-                "event_type": "article_system_setup_progress",
-                "job_id": "setup-progress-1",
-                "run_id": "setup-progress-1",
-                "workflow": "article_system_setup",
-                "domain": "mlai.au",
-                "github_repo": "MLAI-AUS-Inc/mlai-au",
-                "status": "running",
-                "current_step": "verify_directory_build",
-                "resume_generation": 3,
-                "is_current_attempt": True,
-                "article_system_setup": {
-                    "status": "running",
-                    "setup_run_id": "setup-progress-1",
-                    "current_step": "verify_directory_build",
-                    "resume_generation": 3,
-                    "is_current_attempt": True,
-                },
-            },
-            format="json",
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        run = ContentFactoryRun.objects.get(run_id="setup-progress-1")
-        self.assertEqual(run.status, ContentFactoryRunStatus.RUNNING)
-        self.assertEqual(run.current_step, "verify_directory_build")
-        self.assertEqual(run.error, "")
-        config = OrganizationContentConfig.objects.get(organization=organization)
-        pending = config.article_system["pending_article_system_setup"]
-        self.assertEqual(pending["setupStatus"], "running")
-        self.assertEqual(pending["setupCurrentStep"], "verify_directory_build")
-        self.assertEqual(pending["resumeGeneration"], 3)
-        self.assertNotIn("error", pending)
-
-    def test_article_setup_preview_failed_callback_sanitizes_nul_payload_before_save(self):
-        organization = Organization.objects.create(name="MLAI", domain="mlai.au")
-        OrganizationContentConfig.objects.create(
-            organization=organization,
-            article_system={
-                "pending_article_system_setup": {
-                    "setupRunId": "setup-preview-nul-1",
-                    "setupStatus": "running",
-                    "status": "running",
-                }
-            },
-        )
-        ContentFactoryRun.objects.create(
-            run_id="scan-preview-nul-parent",
-            workflow="repo_scan",
-            domain="mlai.au",
-            github_repo="MLAI-AUS-Inc/mlai-au",
-            status=ContentFactoryRunStatus.RUNNING,
-            current_step="article_system_setup",
-            result={"article_system_setup": {"status": "running"}},
-        )
-
-        response = self.client.post(
-            "/api/content-factory/callback/",
-            {
-                "event_type": "article_system_setup_preview_failed",
-                "job_id": "setup-preview-nul-1",
-                "run_id": "setup-preview-nul-1",
-                "workflow": "article_system_setup",
-                "domain": "mlai.au",
-                "github_repo": "MLAI-AUS-Inc/mlai-au",
-                "status": "failed",
-                "current_step": "verify_directory_build",
-                "parent_run_id": "scan-preview-nul-parent",
-                "error": "Preview failed near \x00vite-plugin",
-                "error_code": "DIRECTORY_SEMANTIC_SLOTS_MISSING",
-                "live_preview": {
-                    "logs": "[plugin vite:reporter] (!) \x00virtual-module",
-                    "error": "Build output included \\u0000module",
-                },
-                "article_system_setup": {
-                    "status": "preview_failed",
-                    "error": "Build output included \\u0000module",
-                    "directory_quality_gates": {"logs": "Gate saw \x00virtual-module"},
-                },
-            },
-            format="json",
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        run = ContentFactoryRun.objects.get(run_id="setup-preview-nul-1")
-        parent = ContentFactoryRun.objects.get(run_id="scan-preview-nul-parent")
-        config = OrganizationContentConfig.objects.get(organization=organization)
-        persisted = json.dumps(
-            {
-                "run_result": run.result,
-                "run_error": run.error,
-                "parent_result": parent.result,
-                "pending": config.article_system.get("pending_article_system_setup"),
-            }
-        )
-
-        self.assertNotIn("\x00", persisted)
-        self.assertNotIn("\\u0000", persisted.lower())
-        self.assertIn("[NUL]virtual-module", persisted)
-        self.assertIn("[NUL]module", persisted)
-
-    def test_article_setup_state_prefers_active_setup_run_over_stale_pending_config(self):
-        from content_factory.vibe_marketing_views import _article_setup_state_for_config
-
-        organization = Organization.objects.create(name="MLAI", domain="mlai.au")
-        config = OrganizationContentConfig.objects.create(
-            organization=organization,
-            github_repo="MLAI-AUS-Inc/mlai-au",
-            article_system={
-                "pending_article_system_setup": {
-                    "setupRunId": "setup-state-1",
-                    "setupStatus": "preview_failed",
-                    "status": "preview_failed",
-                    "error": "Old preview failure.",
-                }
-            },
-        )
-        setup_run = ContentFactoryRun.objects.create(
-            run_id="setup-state-1",
-            workflow="article_system_setup",
-            domain="mlai.au",
-            github_repo="MLAI-AUS-Inc/mlai-au",
-            status=ContentFactoryRunStatus.RUNNING,
-            current_step="verify_directory_build",
-            result={
-                "status": "preview_failed",
-                "article_system_setup": {
-                    "status": "preview_failed",
-                    "setup_run_id": "setup-state-1",
-                    "current_step": "verify_directory_build",
-                },
-            },
-        )
-
-        state = _article_setup_state_for_config(config, latest_runs=[], run=setup_run)
-
-        self.assertEqual(state["setupStatus"], ContentFactoryRunStatus.RUNNING)
-        self.assertEqual(state["setupRunStatus"], ContentFactoryRunStatus.RUNNING)
-        self.assertEqual(state["setupCurrentStep"], "verify_directory_build")
-        self.assertIsNone(state["error"])
+        self.assertIn("[NUL]virtual-page", synced.result["logs"])
+        self.assertIn("[NUL]page/heading", step.message)
 
     def test_run_sync_retries_transient_sqlite_lock(self):
         payload = {
             "run_id": "run-sync-lock-1",
-            "workflow": "repo_scan",
+            "workflow": "auto_discovery",
             "status": "queued",
             "step_states": {},
         }
@@ -829,29 +471,29 @@ class ContentFactoryRunSyncTests(TestCase):
     def test_run_sync_identical_payload_does_not_bump_updated_at(self):
         payload = {
             "run_id": "run-sync-unchanged-1",
-            "workflow": "article_system_setup",
+            "workflow": "auto_discovery",
             "status": "blocked",
-            "current_step": "verify_directory_browser",
+            "current_step": "collect_sources",
             "artifact_root": "/tmp/content-factory-runs/run-sync-unchanged-1",
-            "step_order": ["verify_directory_browser"],
+            "step_order": ["collect_sources"],
             "acceptance_summary": {},
             "verification_summary": {},
             "approval_state": "not_required",
             "resume_available": True,
-            "error": "Directory browser verification failed before setup approval.",
+            "error": "Too few sources could be read.",
             "result": {
-                "status": "preview_failed",
-                "error": "Directory browser verification failed before setup approval.",
-                "article_system_setup": {"status": "preview_failed"},
+                "status": "blocked",
+                "error": "Too few sources could be read.",
+                "diagnostics": {"usable_source_count": 3},
             },
-            "run_request": {"domain": "mlai.au", "github_repo": "MLAI-AUS-Inc/mlai-au"},
+            "run_request": {"domain": "mlai.au"},
             "step_states": {
-                "verify_directory_browser": {
-                    "name": "verify_directory_browser",
+                "collect_sources": {
+                    "name": "collect_sources",
                     "required": True,
                     "status": "blocked",
                     "attempts": 1,
-                    "message": "Directory browser verification failed.",
+                    "message": "Too few sources could be read.",
                     "attempt_history": [],
                 }
             },
@@ -875,34 +517,6 @@ class ContentFactoryRunSyncTests(TestCase):
         self.assertEqual(second.status_code, status.HTTP_200_OK)
         self.assertEqual(second.data["sync_status"], "unchanged")
         self.assertEqual(run.updated_at, updated_at)
-
-    def test_callback_job_sync_retries_transient_sqlite_lock(self):
-        original_update_or_create = ContentFactoryJob.objects.update_or_create
-        attempts = {"count": 0}
-
-        def flaky_update_or_create(*args, **kwargs):
-            if attempts["count"] == 0:
-                attempts["count"] += 1
-                raise OperationalError("database is locked")
-            return original_update_or_create(*args, **kwargs)
-
-        with patch("content_factory.models.ContentFactoryJob.objects.update_or_create", side_effect=flaky_update_or_create):
-            with patch("content_factory.service_views.time.sleep"):
-                response = self.client.post(
-                    "/api/content-factory/callback/",
-                    {
-                        "event_type": "discovery_progress",
-                        "job_id": "callback-lock-1",
-                        "domain": "acme.com",
-                        "slack_user_id": "U123",
-                        "milestone_key": "research",
-                        "message": "Researching topics.",
-                    },
-                    format="json",
-                )
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertTrue(ContentFactoryJob.objects.filter(job_id="callback-lock-1").exists())
 
     def test_draft_results_returns_retryable_response_for_transient_sqlite_lock(self):
         organization = Organization.objects.create(name="Acme", domain="acme.com")
@@ -962,3 +576,70 @@ class ContentFactoryRunSyncTests(TestCase):
         self.assertEqual(response.data["error"], "transient_database_lock")
         self.assertTrue(response.data["retryable"])
         self.assertGreaterEqual(response.data["retry_after_seconds"], 1)
+
+
+class LookAtTheWriterTests(SimpleTestCase):
+    """What our own look at the writer makes of an article that had stopped. No database."""
+
+    WHY_IT_STOPPED = {
+        "error": "The search service did not answer.",
+        "error_code": "DATAFORSEO_UNAVAILABLE",
+        "blocking_reason": "The search service did not answer.",
+        "requires_user_action": True,
+        "next_action": "resume",
+        "retryable": True,
+    }
+
+    def setUp(self):
+        self.run_ = ContentFactoryRun(
+            run_id="article-looked-at-1",
+            workflow="confirmed_topic",
+            domain="coworkadelaide.com.au",
+            status=ContentFactoryRunStatus.BLOCKED,
+            current_step="collect_research_bundle",
+            error="The search service did not answer.",
+            run_request=DRAFT,
+            result={"status": "blocked", **self.WHY_IT_STOPPED},
+        )
+
+    def look(self, **answer):
+        """The run after the writer's answer, and how often it was saved."""
+        from content_factory.vibe_marketing_views import _sync_local_run_from_remote_locked
+
+        with patch.object(ContentFactoryRun, "save") as save:
+            _sync_local_run_from_remote_locked(
+                self.run_, {"run_id": self.run_.run_id, "workflow": self.run_.workflow, **answer}
+            )
+        return self.run_.status, self.run_.current_step, self.run_.error, save.call_count
+
+    def test_an_article_that_is_tried_again_forgets_why_it_had_stopped(self):
+        answers = (
+            ("processing", {"result": {"status": "processing", "recovery": {"status": "resume_queued"}, **self.WHY_IT_STOPPED}}),
+            ("queued", {"precondition_recovered": True, "recovery": {"status": "resume_queued"}}),
+        )
+        for said, more in answers:
+            with self.subTest(said=said):
+                self.setUp()
+                expected = {"processing": ContentFactoryRunStatus.RUNNING, "queued": ContentFactoryRunStatus.QUEUED}[said]
+                self.assertEqual(
+                    self.look(status=said, current_step="plan_article", **more), (expected, "plan_article", "", 1)
+                )
+                self.assertFalse(set(self.WHY_IT_STOPPED) & set(self.run_.result), self.run_.result)
+                self.assertEqual(self.run_.result["recovery"]["status"], "resume_queued")
+
+    def test_only_a_new_try_wakes_an_article_that_had_stopped(self):
+        before = (self.run_.status, self.run_.current_step, self.run_.error, 0)
+        answer = {"status": "processing", "is_current_attempt": True, "attempt_number": 2}
+        self.assertEqual(self.look(status="processing", current_step="plan_article", result=answer), before)
+        self.assertEqual(self.run_.result["error_code"], "DATAFORSEO_UNAVAILABLE")
+
+    def test_the_same_answer_twice_is_saved_once(self):
+        answer = {
+            "status": "failed",
+            "current_step": "plan_article",
+            "error": "The writer stopped.",
+            "result": {"status": "failed", "error_code": "ARTICLE_PLAN_SCHEMA_MISMATCH"},
+        }
+        saved = [self.look(**answer), self.look(**answer)]
+        self.assertEqual([each[:3] for each in saved], [(ContentFactoryRunStatus.FAILED, "plan_article", "The writer stopped.")] * 2)
+        self.assertEqual([each[3] for each in saved], [1, 0])

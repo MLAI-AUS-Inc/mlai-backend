@@ -197,9 +197,9 @@ def decide(user, row, *, lock=False):
     if domain and not approved and (not review or (
         review.status == ArcadeVerification.Status.PENDING and review.decided_at is None
     )):
-        from content_factory.preview_domain_claim import _mailbox_proven
+        from founder_tools.mailbox_proof import mailbox_proven
 
-        automatic = _mailbox_proven(user, company.organization, domain)
+        automatic = mailbox_proven(user, company.organization, domain)
     business = workspace.business if workspace else None
     eligible = (automatic or approved) and (scope == 0 or business is not None)
     if business and eligible:

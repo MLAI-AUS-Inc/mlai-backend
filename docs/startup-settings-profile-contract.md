@@ -58,9 +58,7 @@ Only the established organization owner can set canonical branding. Own-company 
 
 ## GitHub selection
 
-`PUT vibe-marketing/github/repository/` accepts `{companyId, githubRepo}` with `owner/repository`, or an empty string to unlink. It verifies the founder's actual write access to a proposed repository before persisting. Changing it clears prior setup/scan caches and targets, preserves historical runs, and pauses daily generation/automation until reviewed again. It neither opens OAuth nor starts a scan. Response: `{githubRepo, repositoryChanged, requiresVerification}`.
-
-`POST vibe-marketing/github/connect/` preserves founder-account reuse. When new authorization is needed, both `auth_url` and `authorizationUrl` point to the existing one-use Chat handoff at the backend origin under `/api/v1/community-chat/startups/connect/browser/`. The handoff validates the Chat session/company at callback and signs the return destination. `returnTo: "mobile" | "desktop-dev"` selects native return; browser uses the configured Chat frontend. Arbitrary return URLs are not used. Repository selection is a separate request.
+Which repository a website is in, and the trip to GitHub, belong to [website-adapter.md](website-adapter.md). The addresses that older apps still use for it, `vibe-marketing/github/{repository,connect}/`, answer `409 {code: "update_app"}`, and the settings and company saves refuse a repository.
 
 ## Not-on-GitHub exit (A21)
 
@@ -101,13 +99,13 @@ E5: the one-field create checks the caller's own profile for the same site (a le
 
 ## Verification and limits
 
-Focused `unittest`/`SimpleTestCase` suites run through `scripts/test_without_database.py`, which removes environment credentials and rejects network/database access. Tests cover sparse/empty profile fields, optional-field round-trip, provisional promotion/retry, research non-persistence, explicit scope/authentication, repository validation/invalidation, canonical removal, alpha/limits, storage failure, and existing activation/editorial/Chat connection behavior.
+Focused `unittest`/`SimpleTestCase` suites run through `scripts/test_without_database.py`, which removes environment credentials and rejects network/database access. Tests cover sparse/empty profile fields, optional-field round-trip, provisional promotion/retry, research non-persistence, explicit scope/authentication, canonical removal, alpha/limits, storage failure, and existing activation/editorial/Chat connection behavior.
 
 The original profile/settings verification passed 198 isolated tests without migrations, database-backed tests, live provider calls or deployment. Client companion: [Chat PR #357](https://github.com/MLAI-AUS-Inc/mlai-chat/pull/357).
 
 The 8 October logo correction separately passes 49 database/network-blocked tests and the model/migration dry-run. With explicit approval, `scripts/test_company_logo_postgres.py` creates a disposable local PostgreSQL cluster, reproduces the old 200-character failure, applies only `0011_company_avatar_url_length`, and verifies existing URLs, complete long URL persistence, rollback and removal. This narrow database regression does not prove organization locking, Firebase upload, GitHub authorization, worker execution or deployed routing. No production migration or deployment was performed.
 
-Repository replacements use `bind_website` and unlinking disconnects the current `WebsiteConnection` generation. This preserves the existing authority checks and invalidates work for superseded connections. Shared GitHub authorization is retained. Settings responses are serialized after the atomic save commits, preserving worker reconciliation without a database lock.
+Settings responses are serialized after the atomic save commits, preserving worker reconciliation without a database lock.
 # Startup selection recovery (6 November 2026)
 
 Normal founder company creation applies the same domain ownership policy to staff,

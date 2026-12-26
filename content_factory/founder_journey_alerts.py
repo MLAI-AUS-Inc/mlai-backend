@@ -3,14 +3,13 @@
 A founder who gets stuck should never be stuck silently. This sweep tells ops,
 once, when a founder's run stops or blocks, when a startup has no draft a day
 after it was created, or when a founder has been left on "Your turn" for three
-days. Unlike the goal-scoped website operational alerts, it needs neither goal
-enrolment nor a website connection, so it covers every new founder.
+days. It needs no website connection, so it covers every new founder.
 
 Detection writes a ``pending`` receipt; delivery posts it to the ops Slack
 channel with the alert id as ``client_msg_id`` and at most three attempts.
 Every receipt, run-scoped ones included, lives in
 ``OrganizationContentConfig.pillar_strategy['ops_alerts']`` keyed by alert id
-(kept by ``editorial_catalog.merge_strategy``, hidden by ``public_strategy``).
+(``editorial_catalog.public_strategy`` hides them).
 That index is the only thing dedupe and delivery read. Run-scoped receipts are
 also mirrored into ``ContentFactoryRun.result['ops_alerts'][reason]`` for the
 run's readers, but a status poll may replace a run's result wholesale, so the
@@ -57,6 +56,7 @@ from django.utils import timezone
 
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStep, ContentFactoryStepStatus
 from .json_rows import save_json_rows
+from .vibe_marketing_workflows import living_runs
 
 logger = logging.getLogger(__name__)
 
@@ -85,42 +85,26 @@ REASON_LABELS = {
 }
 # IF-P2-23: the P2 reasons, each queued by the package the contract names.
 P2_REASON_LABELS = {
-    "hosting_retired": "Move retired blog URLs to the startup website; see the site retirement receipt",
-    "article_safety_review_required": "An article needs staff review of safety guidance",
-    "article_quality_review_required": "An article's automatic quality repair needs staff review",
     "our_team_item": "A startup has an item no automatic path can finish",
     "unregistered_failure_code": "A run reported a failure code the registry does not know",
     "codeless_terminal": "A run stopped without a failure code",
-    "setup_attempts_spike": "A startup had more than 6 setup attempts today",
     "queue_age": "A queued run has waited more than 10 minutes",
     "provider_error_rate": "Provider errors passed 20% of active runs",
     "throttle_spike": "Founders hit more than 5 rate limits in an hour",
     "refresh_failure_spike": "Sign-in refresh failures passed 3 times the weekly baseline",
     "github_callback_failures": "GitHub callback failures spiked",
     "free_budget_exhausted": "A free article ran out of model budget",
-    "claim_findings_delivered": "A draft was delivered with claims to check",
-    "repair_loop_exhausted": "A preview repair loop ran out of attempts",
-    "pull_request_cap": "A startup reached 3 MLAI pull requests today",
-    "ladder_exhausted": "Every blog route failed for a startup's website",
     "self_heal_capped": "Self-healing stopped retrying an item",
-    "source_change_repeated": "A run's website source changed a third time",
-    "deploy_not_detected": "A merged article was not deployed within 30 minutes",
-    "merge_rejected_twice": "GitHub rejected an MLAI merge twice",
     "join_request_unanswered": "A team join request has waited 72 hours",
     "founder_stuck": "A founder is stuck",
     # B6: the only alerts on nightly scheduler runs (content_factory.background_job_digest).
     "background_job_failing": "A startup's nightly job failed three nights running",
     "background_job_failure_spike": "Nightly job failures passed 5% of startups in one night",
-    # B22: website_connection_invariants, one per broken connection.
-    "connection_invariant": "A website connection is in a state that should never happen",
     # website_adapter.tell, one per job and problem.
     "website_work_needs_us": "Work on a founder's website stopped and needs us",
     # E7: founder_transitions, one per ask that waited past its per-action threshold.
     "ask_waiting": "A founder ask has waited past its staff threshold",
-    # Workstream 5: content_factory.staff_hold_alerts, behind ARTICLES_STAFF_HOLD_ALERTS_ENABLED.
     "resume_reconciliation_required": "An article recovery needs staff to reconcile its dispatch",
-    "article_staff_hold": "An article's final check is held for staff",
-    "article_staff_hold_24h": "An article has been held for staff for 24 hours",
     # founder_articles.runs: the founder was told to leave, and nobody else would tell them.
     "finished_draft_not_saved": "An article ended an hour ago, and we still can't give its founder the draft or the points",
 }
@@ -145,8 +129,8 @@ SCHEDULER_REQUEST_SOURCE = "mlai_backend_scheduler"
 # path stamps its own source (island research uses ``island-research:`` ids).
 LEGACY_UNSTAMPED_SCHEDULER_WORKFLOWS = ("island_refresh",)
 FOUNDER_RESEARCH_REQUEST_PREFIX = "island-research:"
-# The admission receipt's principal (``run_ownership.scheduler_principal``) also
-# marks a run the scheduler started, whatever its request says (B1).
+# Some older rows hold an admission receipt. Its principal also marks a run the
+# scheduler started, whatever its request says (B1).
 SCHEDULER_PRINCIPAL_KIND = "scheduler"
 OWNER_PRINCIPAL_KIND_PATH = ("run_owner_v1", "identity", "principal", "kind")
 # B5: one alert per (org, workflow, original code) for these reasons, so nine
@@ -179,20 +163,10 @@ DETAIL_KEY = re.compile(r"[a-z][a-z0-9_]{0,40}")
 # reply in that problem's Slack thread, not a new post.
 INCIDENT_WINDOW = timedelta(days=7)
 PRODUCT_MONTHLY, PRODUCT_WEBSITE, PRODUCT_ARTICLES, PRODUCT_STARTUP = "monthly_update", "website", "articles", "startup"
-WEBSITE_REASONS = frozenset({
-    "connection_invariant", "ladder_exhausted", "setup_attempts_spike",
-    "deploy_not_detected", "merge_rejected_twice", "pull_request_cap", "hosting_retired", "domain_claim_disputed",
-    "source_change_repeated", "website_work_needs_us",
-})
-WEBSITE_ASKS = frozenset({
-    "approve_setup", "authorize_github", "approve_on_github", "waiting_github_owner_approval", "choose_repository",
-    "choose_articles_page", "deploy_site", "send_pr_to_reviewer", "add_website",
-})
-WEBSITE_WORKFLOW_MARKERS = ("setup", "scaffold", "scan", "prepare", "connect")
+WEBSITE_REASONS = frozenset({"domain_claim_disputed", "website_work_needs_us"})
+WEBSITE_ASKS = frozenset({"authorize_github", "waiting_github_owner_approval", "choose_repository", "add_website"})
 ARTICLE_REASONS = frozenset({"no_draft_24h", "your_turn_72h", "first_article_attempts_exhausted",
-                             "article_safety_review_required", "article_quality_review_required",
-                             "article_staff_hold", "article_staff_hold_24h", "claim_findings_delivered",
-                             "free_budget_exhausted", "repair_loop_exhausted", "finished_draft_not_saved"})
+                             "free_budget_exhausted", "finished_draft_not_saved"})
 PRIVATE_DETAIL_MARKERS = ("email", "name", "title", "text", "content", "body", "article", "markdown", "prompt", "phone")
 
 
@@ -251,7 +225,7 @@ def queue_founder_journey_alert(*, organization, alert_reason: str, company_id=N
         logger.info("founder_journey_alert_background_suppressed alert_reason=%s org_id=%s run_pk=%s",
                     alert_reason, organization.pk, getattr(run, "pk", None))
         return alert_id
-    if alert_reason in {"run_terminal", "codeless_terminal"} and (is_monthly_not_incident(run) or gave_way_to_website_adapter(run)):
+    if alert_reason in {"run_terminal", "codeless_terminal"} and is_monthly_not_incident(run):
         return alert_id
     from .founder_test_orgs import is_test_org
     if is_test_org(organization):
@@ -306,7 +280,7 @@ def queue_founder_journey_alerts_batch(items, *, now=None) -> dict:
         if run is not None and is_scheduler_run(run):
             # Background work never reserves a founder-journey receipt (A2).
             continue
-        if reason in {"run_terminal", "codeless_terminal"} and (is_monthly_not_incident(run) or gave_way_to_website_adapter(run)):
+        if reason in {"run_terminal", "codeless_terminal"} and is_monthly_not_incident(run):
             continue
         if organization.pk in test_ids:
             # Nor does a marked test organisation (F1).
@@ -558,13 +532,9 @@ def organizations_with_delivered_drafts(organization_ids, *, using="default") ->
     if not ids:
         return set()
     written = WrittenArticle.objects.using(using).filter(organization_id__in=ids).values_list("organization_id", flat=True)
-    from .run_reconciliation import authoritative_run
-    from .run_verified_delivery import has_verified_delivery
-    drafted = ContentFactoryRun.objects.using(using).filter(organization_id__in=ids,
-        workflow__in=ARTICLE_WORKFLOWS).only("organization_id", "run_id", "workflow", "domain", "github_repo", "status", "result")
-    return set(written) | {run.organization_id for run in drafted
-        if has_verified_delivery(run) if authoritative_run(run)} | {run.organization_id
-        for run in drafted if not authoritative_run(run) and run.status in DELIVERED_DRAFT_STATUSES}
+    drafted = ContentFactoryRun.objects.using(using).filter(organization_id__in=ids, workflow__in=ARTICLE_WORKFLOWS,
+        status__in=DELIVERED_DRAFT_STATUSES).values_list("organization_id", flat=True)
+    return set(written) | set(drafted)
 
 
 # --- Detection ---------------------------------------------------------------
@@ -580,7 +550,9 @@ def run_alert_reasons(run, *, now) -> list[str]:
         reasons.append("run_terminal")
     if status == "blocked":
         reasons.append("startup_autofill_blocked" if run.workflow == "startup_autofill" else "run_blocked")
-    waiting = status in YOUR_TURN_STATUSES or (status == "blocked" and bool(run_action_id(run.result)))
+    # An article waits for its founder in MLAI Chat, not in its run.
+    waiting = run.workflow not in ARTICLE_WORKFLOWS and (
+        status in YOUR_TURN_STATUSES or (status == "blocked" and bool(run_action_id(run.result))))
     if waiting and run.updated_at and not is_automation_research(run) and not is_superseded(run) and run.updated_at <= now - YOUR_TURN_AFTER:
         from .discovery_handoff import selection_started
         if run.workflow != "auto_discovery" or not selection_started(run):
@@ -596,8 +568,7 @@ def is_first_article_switch(run) -> bool:
 
     Only a run started by the first-article card (request id
     ``first-article:...``) and cancelled as ``superseded`` qualifies, and only
-    while ``ARTICLES_FIRST_ARTICLE_CARD_ENABLED`` is on. Other superseded stops
-    (website reconciliation, retirement) still alert as before.
+    while ``ARTICLES_FIRST_ARTICLE_CARD_ENABLED`` is on.
     """
     if run.status != "cancelled" or not getattr(settings, "ARTICLES_FIRST_ARTICLE_CARD_ENABLED", False):
         return False
@@ -730,21 +701,6 @@ def is_monthly_owner_cancel(run) -> bool:
             and isinstance(audit.get("cancelled_at"), str) and bool(audit["cancelled_at"]))
 
 
-def gave_way_to_website_adapter(run) -> bool:
-    """Older work on a website that ended because its founder moved to the website adapter.
-
-    That begins its own work, and an article that was being written is started
-    again there (``system_stopped_runs``). Nothing stopped by itself.
-    """
-    result = getattr(run, "result", None)
-    if run is None or run.status != "cancelled" or not isinstance(result, dict) or result.get("cancellation_transition") != "reconnect":
-        return False
-    from website_adapter import on_new_path
-    from .models import OrganizationContentConfig
-    config = OrganizationContentConfig.objects.select_related("website_connection").filter(organization=run.organization_id).first()
-    return on_new_path(getattr(config, "website_connection", None))
-
-
 def is_monthly_not_incident(run) -> bool:
     """A monthly update the founder cancelled, or that stopped for a reason the founder fixes.
 
@@ -821,7 +777,7 @@ def _detect(*, now, since, limit) -> dict:
     from .founder_test_orgs import test_organization_ids
     test_ids = sorted(test_organization_ids())
     # A marked test organisation (F1) is never a candidate, so it never uses this tick's budget.
-    base = ContentFactoryRun.objects.filter(founder_run_q(), created_at__gte=since, organization__isnull=False).exclude(
+    base = ContentFactoryRun.objects.filter(founder_run_q(), living_runs(), created_at__gte=since, organization__isnull=False).exclude(
         organization_id__in=test_ids)
     steps = ContentFactoryRunStep.objects.filter(run=OuterRef("pk"))
     legacy_owner_cancel = (~Q(workflow="startup_monthly_update") & Q(status="cancelled", error="") & ~Q(result__has_key="cancellation_reason") & (
@@ -833,7 +789,7 @@ def _detect(*, now, since, limit) -> dict:
             ~Q(result__has_key="cancellation_reason") | ~Q(result__cancellation_reason__in=OWNER_CANCELLATION_REASONS)),
         "run_blocked": base.filter(status="blocked").exclude(workflow="startup_autofill"),
         "startup_autofill_blocked": base.filter(status="blocked", workflow="startup_autofill"),
-        "your_turn_72h": base.filter(updated_at__lte=now - YOUR_TURN_AFTER).filter(
+        "your_turn_72h": base.exclude(workflow__in=ARTICLE_WORKFLOWS).filter(updated_at__lte=now - YOUR_TURN_AFTER).filter(
             Q(status__in=YOUR_TURN_STATUSES) | (Q(status="blocked") & (
                 Q(result__failure__action__has_key="id") | Q(result__failure__has_key="action_id")
                 | Q(result__has_key="action_id")))).filter(
@@ -852,10 +808,8 @@ def _detect(*, now, since, limit) -> dict:
                     organization_id=organization_id, alert_reason=reason, run_id=run_id)):
                 continue
             run = ContentFactoryRun.objects.select_related("organization").filter(pk=pk).first()
-            if run and reason == "your_turn_72h":
-                prefix = "research:" if run.workflow == "auto_discovery" else "article:"
-                if _ladder_tracks(run.organization, prefix + run.run_id, now=now):
-                    continue
+            if run and reason == "your_turn_72h" and _ladder_tracks(run.organization, "research:" + run.run_id, now=now):
+                continue
             if run and reason in run_alert_reasons(run, now=now) and reason not in _receipts_in(run.result):
                 shared = run_alert_id(run, reason) if reason in INCIDENT_SLOT_REASONS else None
                 if shared and seen(organization_id, shared):
@@ -868,8 +822,6 @@ def _detect(*, now, since, limit) -> dict:
                 queue(reason, organization=run.organization, run=run)
     if budget[0] > 0:
         _detect_companies_without_draft(now=now, since=since, budget=budget, queue=queue, seen=seen, test_ids=test_ids)
-    if budget[0] > 0:
-        _detect_waiting_website_operations(now=now, since=since, budget=budget, queue=queue, seen=seen, test_ids=test_ids)
     return counts
 
 
@@ -907,23 +859,6 @@ def _founder_has_a_step(organization_id) -> bool:
         known = bool(founder_step(organization_id))
         cache.set(key, known, 60 * 60)
     return bool(known)
-
-
-def _detect_waiting_website_operations(*, now, since, budget, queue, seen, test_ids=()):
-    from .website_models import WebsiteConnectionOperation
-    operations = (WebsiteConnectionOperation.objects.filter(state="needs_user", created_at__gte=since,
-                                                             updated_at__lte=now - YOUR_TURN_AFTER)
-                  .exclude(connection__organization_id__in=list(test_ids))
-                  .select_related("connection__organization").order_by("created_at", "pk"))
-    for operation in list(operations):
-        if budget[0] <= 0:
-            return
-        organization = operation.connection.organization
-        if seen(organization.pk, founder_journey_alert_id(organization_id=organization.pk, alert_reason="your_turn_72h")):
-            continue
-        if _ladder_tracks(organization, "website:" + str(organization.pk), now=now):
-            continue
-        queue("your_turn_72h", organization=organization, details={"website_operation": operation.action})
 
 
 # --- Receipts ----------------------------------------------------------------
@@ -1160,7 +1095,7 @@ def incident_product(receipt, workflow="") -> str:
     if workflow == "startup_monthly_update":
         return PRODUCT_MONTHLY
     if (reason in WEBSITE_REASONS or details.get("item") == "website" or details.get("ask") in WEBSITE_ASKS
-            or details.get("ask_item") == "github_owner" or any(marker in workflow for marker in WEBSITE_WORKFLOW_MARKERS)):
+            or details.get("ask_item") == "github_owner"):
         return PRODUCT_WEBSITE
     if workflow or reason in ARTICLE_REASONS or details.get("item") == "article":
         return PRODUCT_ARTICLES
@@ -1316,7 +1251,7 @@ def _alert_context(row, receipt) -> dict:
     if run is not None:
         from startup_updates.execution import PULSE_STRUCTURED_OUTPUT_ERROR
 
-        stop_code = alert_stop_code(run.result)
+        stop_code = run_stop_code(run.result)
         if run.workflow == "startup_monthly_update" and not stop_code:
             # The worker reports a kind, not a registry code (startup_updates.failure_kinds).
             from startup_updates.failure_kinds import alert_code
@@ -1361,36 +1296,22 @@ def run_stop_code(result) -> str:
     """The run's stop code, if it reported one in a safe identifier shape."""
     result = result if isinstance(result, dict) else {}
     failure = result.get("failure") if isinstance(result.get("failure"), dict) else {}
-    denied = result.get("authority_denied") if isinstance(result.get("authority_denied"), dict) else {}
-    for value in (result.get("error_code"), result.get("failure_code"), failure.get("code"), denied.get("code")):
+    for value in (result.get("error_code"), result.get("failure_code"), failure.get("code")):
         if isinstance(value, str) and SAFE_CODE.fullmatch(value.strip()):
             return value.strip()
     return ""
 
 
-def alert_stop_code(result) -> str:
-    """Read the run stop code, with the staff quality blocker as a fallback."""
-    quality = result.get("article_preview_quality") if isinstance(result, dict) else None
-    fallback = quality.get("blocker_code") if isinstance(quality, dict) else None
-    fallback = fallback.strip() if isinstance(fallback, str) else ""
-    return run_stop_code(result) or (fallback if SAFE_CODE.fullmatch(fallback) else "")
-
-
 BLOCKING_STATUSES = frozenset({"blocked", "failed", "denied"})
 # Precedence when one run carries several codes (A3): connection or authority,
-# website setup, delivery, quality or safety hold, then anything else.
+# quality or safety hold, then anything else.
 _BLOCKING_TIERS = (
-    ("website_connection", "authority", "authoriz", "consent", "reconnect", "github_access", "installation",
-     "permission", "repository_access", "repo_access"),
-    ("setup", "article_surface", "article_system", "articles_page", "prepare"),
-    ("delivery", "publish", "merge", "pull_request", "deploy"),
+    ("authority", "authoriz", "consent", "reconnect", "installation", "permission"),
     ("quality", "safety", "review", "finding"),
 )
 
 
-def _blocking_tier(code, *, source) -> int:
-    if source == "authority_denied":
-        return 0
+def _blocking_tier(code) -> int:
     lowered = code.lower()
     for tier, markers in enumerate(_BLOCKING_TIERS):
         if any(marker in lowered for marker in markers):
@@ -1409,15 +1330,13 @@ def run_blocking_code(run) -> str:
     """
     result = run.result if isinstance(getattr(run, "result", None), dict) else {}
     failure = result.get("failure") if isinstance(result.get("failure"), dict) else {}
-    denied = result.get("authority_denied") if isinstance(result.get("authority_denied"), dict) else {}
     asks_user = failure.get("requires_user_action") is True or result.get("requires_user_action") is True
-    if str(getattr(run, "status", "") or "") not in BLOCKING_STATUSES and not asks_user and not denied:
+    if str(getattr(run, "status", "") or "") not in BLOCKING_STATUSES and not asks_user:
         return ""
     candidates = []
-    for source, value in (("error_code", result.get("error_code")), ("failure_code", result.get("failure_code")),
-                          ("failure", failure.get("code")), ("authority_denied", denied.get("code"))):
+    for value in (result.get("error_code"), result.get("failure_code"), failure.get("code")):
         if isinstance(value, str) and SAFE_CODE.fullmatch(value.strip()):
-            candidates.append((_blocking_tier(value.strip(), source=source), len(candidates), value.strip()))
+            candidates.append((_blocking_tier(value.strip()), len(candidates), value.strip()))
     return min(candidates)[2] if candidates else ""
 
 

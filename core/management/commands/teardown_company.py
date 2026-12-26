@@ -10,9 +10,8 @@ from organizations.models import Organization
 
 class Command(BaseCommand):
     help = (
-        "Completely remove a company (Organization) and everything attached to it, "
-        "or reset it to a pre-scaffold state with --keep-org. Dry-run by default; "
-        "pass --apply to make changes.\n\n"
+        "Completely remove a company (Organization) and everything attached to it. "
+        "Dry-run by default; pass --apply to make changes.\n\n"
         "Why a dedicated command instead of Organization.delete():\n"
         "  * A bare Organization.delete() raises ProtectedError -- NotificationChannel "
         "(a cascade child of the org) is referenced by two PROTECT FKs "
@@ -23,15 +22,14 @@ class Command(BaseCommand):
         "  * Domain-keyed tables carry no organization FK and a cascade never touches "
         "them (ContentFactoryJob, ScheduledDiscoveryDispatch, AISaturation, PAQuestion, "
         "and workflow_runs.ContentFactoryRun).\n"
-        "  * External state (Firebase document blobs, content-factory scaffold branches) "
-        "lives outside the DB.\n"
+        "  * External state (Firebase document blobs) lives outside the DB.\n"
         "This command handles all of the above in dependency order.\n\n"
         "Out of scope (by design):\n"
         "  * The founder's user account and their user-scoped GoogleConnection are NOT "
         "deleted -- removing a company must not delete a person. Use the per-user Gmail "
         "disconnect flow (disconnect_gmail_for_user) for that.\n"
-        "  * A merged articles/ directory in the GitHub repo is NOT removed (only "
-        "unmerged scaffold branches are cancelled). Delete it via a normal PR if needed.\n\n"
+        "  * What is on the company's website stays there. Take the articles out in MLAI Chat "
+        "first when they should go too.\n\n"
         "Select the company with --domain or --org-id."
     )
 
@@ -95,17 +93,6 @@ class Command(BaseCommand):
             help="Company Organization id (alternative to --domain).",
         )
         parser.add_argument(
-            "--keep-org",
-            action="store_true",
-            help=(
-                "Reset-in-place instead of deleting: scrub startup data and reset the "
-                "article-setup state (cancel scaffold branches, clear scaffold flags) so "
-                "the company can be re-scaffolded from scratch, but KEEP the Organization "
-                "and its content config. Does not purge generated articles/automations -- "
-                "use full teardown for a total wipe."
-            ),
-        )
-        parser.add_argument(
             "--no-storage",
             action="store_true",
             help="Skip deleting StartupManualDocument blobs from Firebase Storage.",
@@ -137,11 +124,6 @@ class Command(BaseCommand):
         if org is None:
             raise CommandError(f"No Organization matched {selector}.")
         return org
-
-    def _get_config(self, org):
-        from content_factory.models import OrganizationContentConfig
-
-        return OrganizationContentConfig.objects.filter(organization=org).first()
 
     def _storage_paths(self, org):
         from startup_updates.models import StartupManualDocument
@@ -226,20 +208,7 @@ class Command(BaseCommand):
     # external + reused cleanup
     # ------------------------------------------------------------------ #
 
-    def _external_cleanup(self, config, storage_paths, skip_storage):
-        # Article-setup scaffold branches (best-effort; helper never raises).
-        if config is not None:
-            try:
-                from content_factory.vibe_marketing_views import (
-                    _delete_article_setup_scaffold_branches,
-                )
-
-                res = _delete_article_setup_scaffold_branches(config)
-                self.stdout.write(f"  scaffold branches: {res.get('status')}")
-            except Exception as exc:  # pragma: no cover - defensive
-                self.stdout.write(self.style.WARNING(f"  scaffold branch cleanup failed (ignored): {exc}"))
-
-        # Firebase document blobs.
+    def _delete_blobs(self, storage_paths, skip_storage):
         if skip_storage or not storage_paths:
             return
         try:
@@ -259,8 +228,7 @@ class Command(BaseCommand):
     def _scrub_startup_data(self, org, reason: str):
         """Reuse the tested data-deletion entry point: scrubs Gmail/Slack/Linear/GA
         artifacts and derived outputs, cancels open startup-update runs, and records
-        an audit request. (In full teardown that audit row is later removed with the
-        org; in --keep-org it survives.)"""
+        an audit request, which goes with the org a little later."""
         from startup_updates.data_deletion import delete_startup_data_for_organization
 
         result = delete_startup_data_for_organization(
@@ -283,44 +251,36 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         apply = bool(options["apply"])
-        keep_org = bool(options["keep_org"])
         skip_storage = bool(options["no_storage"])
         reason = str(options["reason"] or "company_teardown")
 
         org = self._resolve_org(str(options["domain"] or "").strip(), options["org_id"])
         domain = str(org.domain or "").strip()
-        config = self._get_config(org)
         storage_paths = self._storage_paths(org)
 
-        mode = "RESET (keep org)" if keep_org else "FULL TEARDOWN (delete org)"
         self.stdout.write(f"Company: org_id={org.id} name={org.name!r} domain={domain!r}")
-        self.stdout.write(f"Mode:    {mode}")
         self.stdout.write("")
 
         # ---------------- preview (always) ----------------
         self.stdout.write("Plan:")
         self.stdout.write("  External (best-effort, non-transactional):")
-        self.stdout.write(f"    - cancel article-setup scaffold branches: {'yes' if config else 'n/a (no content config)'}")
         if skip_storage:
             self.stdout.write("    - delete Firebase document blobs: skipped (--no-storage)")
         else:
             self.stdout.write(f"    - delete Firebase document blobs: {len(storage_paths)}")
         self.stdout.write("  Startup data scrub (delete_startup_data_for_organization): artifacts + cancel runs")
 
-        if keep_org:
-            self.stdout.write("  Article-setup reset (deep): clear scaffold flags/state + scan/reuse/design caches, delete article_system_setup runs, drop design snapshots (Organization kept)")
-        else:
-            self.stdout.write("  Direct deletes (dependency-ordered):")
-            for phase, label, qs in self._structural_querysets(org) + self._residue_querysets(domain):
-                self.stdout.write(f"    - [{phase}] {label}: {qs.count()} row(s)")
-            if not domain:
-                self.stdout.write(self.style.WARNING(
-                    "    - domain is blank: domain-keyed residue (ContentFactoryJob/Run, "
-                    "etc.) will NOT be swept -- clean it up manually if any exists."
-                ))
-            self.stdout.write("  Cascaded by Organization.delete() (headline tables):")
-            for label, count in self._cascade_preview(org):
-                self.stdout.write(f"    - {label}: {count} row(s)")
+        self.stdout.write("  Direct deletes (dependency-ordered):")
+        for phase, label, qs in self._structural_querysets(org) + self._residue_querysets(domain):
+            self.stdout.write(f"    - [{phase}] {label}: {qs.count()} row(s)")
+        if not domain:
+            self.stdout.write(self.style.WARNING(
+                "    - domain is blank: domain-keyed residue (ContentFactoryJob/Run, "
+                "etc.) will NOT be swept -- clean it up manually if any exists."
+            ))
+        self.stdout.write("  Cascaded by Organization.delete() (headline tables):")
+        for label, count in self._cascade_preview(org):
+            self.stdout.write(f"    - {label}: {count} row(s)")
 
         if not apply:
             self.stdout.write("")
@@ -328,39 +288,16 @@ class Command(BaseCommand):
             return
 
         # ---------------- apply ----------------
-        from workflow_runs.models import ContentFactoryRun
-        from content_factory.run_ownership import owns_backend_facts
-        if any(owns_backend_facts(run) for run in ContentFactoryRun.objects.filter(organization=org).only("result")):
-            raise CommandError("Admitted execution history requires its explicit cleanup protocol; no teardown actions were started.")
         self.stdout.write("")
         self.stdout.write("Applying:")
 
         # 1. external best-effort cleanup (before DB rows disappear)
-        self._external_cleanup(config, storage_paths, skip_storage)
+        self._delete_blobs(storage_paths, skip_storage)
 
         # 2. startup-data scrub + run cancellation (own transaction; idempotent on re-run)
         self._scrub_startup_data(org, reason)
 
-        # 3a. keep-org: reset article-setup state in place and stop
-        if keep_org:
-            if config is not None:
-                from content_factory.article_setup_reset import reset_article_setup_config
-
-                payload = reset_article_setup_config(
-                    config, github_repo=str(getattr(config, "github_repo", "") or ""), deep=True
-                )
-                self.stdout.write(f"  article setup reset: cleared {payload.get('cleared_fields') or []}")
-                self.stdout.write(
-                    "  deep reset: deleted "
-                    f"{payload.get('deleted_setup_runs', 0)} article_system_setup run(s), dropped "
-                    f"{payload.get('dropped_design_snapshots', 0)} design snapshot(s)"
-                )
-            self.stdout.write("")
-            self.stdout.write(self.style.SUCCESS(f"Reset complete for org_id={org.id} (organization kept)."))
-            self.stdout.write("Re-scaffold via POST /api/v1/integrations/github/scaffold for this domain.")
-            return
-
-        # 3b. full teardown: structural deletes in dependency order, all-or-nothing
+        # 3. structural deletes in dependency order, all-or-nothing
         totals: dict[str, int] = {}
         with transaction.atomic():
             for phase, label, qs in self._structural_querysets(org):
@@ -382,8 +319,4 @@ class Command(BaseCommand):
             self.style.SUCCESS(
                 f"Teardown complete: removed {sum(totals.values())} row(s) across {len(totals)} table(s)."
             )
-        )
-        self.stdout.write(
-            "Restart from scratch: recreate the Organization + content config, then trigger "
-            "article scaffolding via POST /api/v1/integrations/github/scaffold (GithubScaffoldView)."
         )

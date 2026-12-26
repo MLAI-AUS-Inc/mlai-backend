@@ -521,7 +521,6 @@ if CACHES["dot_link"]["BACKEND"].endswith(".RedisCache"):
     CACHES["dot_link"]["OPTIONS"] = {"socket_connect_timeout": 1, "socket_timeout": 1, "retry_on_timeout": False}
 
 
-
 def _configure_sqlite_connection(sender, connection, **kwargs):
     if connection.vendor != 'sqlite':
         return
@@ -1186,7 +1185,6 @@ COMMUNITY_BRIDGE_RAW_PAYLOAD_RETENTION_DAYS = int(
 )
 
 
-
 # Password validation
 # https://docs.djangoproject.com/en/4.1/ref/settings/#auth-password-validators
 
@@ -1384,95 +1382,35 @@ _validate_health_hack_service_secrets(
     roo_api_key=ROO_API_KEY,
     is_production=IS_PRODUCTION_ENV,
 )
-CONTENT_FACTORY_PREVIEW_BASE_URL = os.getenv('CONTENT_FACTORY_PREVIEW_BASE_URL', '')
-CONTENT_FACTORY_PREVIEW_LINK_TTL_SECONDS = int(
-    os.getenv('CONTENT_FACTORY_PREVIEW_LINK_TTL_SECONDS', str(7 * 24 * 60 * 60))
-)
-CONTENT_FACTORY_LIVE_PREVIEW_START_READ_TIMEOUT_SECONDS = int(
-    os.getenv('CONTENT_FACTORY_LIVE_PREVIEW_START_READ_TIMEOUT_SECONDS', '20')
-)
-# Completed portable drafts ask Content Factory's preview ladder again after a
-# refusal, failure or expiry. Content Factory owns retry timing; enable only
-# after its ladder is deployed.
 CONTENT_FACTORY_API_KEY = os.getenv('CONTENT_FACTORY_API_KEY')
-# Articles B1/B5 receivers ship disabled; release approval and qualifying zoo
-# evidence are required before enrolling customer operations.
-ARTICLES_FAILURE_TAXONOMY_OBSERVE_ENABLED = os.getenv('ARTICLES_FAILURE_TAXONOMY_OBSERVE_ENABLED', 'false').lower() == 'true'
-ARTICLES_FAILURE_TAXONOMY_POLICY_ENABLED = os.getenv('ARTICLES_FAILURE_TAXONOMY_POLICY_ENABLED', 'false').lower() == 'true'
-ARTICLES_FAILURE_TAXONOMY_ENROLLED_ORGANIZATIONS = tuple(
-    identifier.strip() for identifier in os.getenv('ARTICLES_FAILURE_TAXONOMY_ENROLLED_ORGANIZATIONS', '').split(',')
-    if identifier.strip()
-)
-# Cosmetic order admission is limited to newly reserved, owned B5 runs.
-CONTENT_FACTORY_WORKFLOW_ORDER_FORMATTING_ADMISSION_ENABLED = os.getenv('CONTENT_FACTORY_WORKFLOW_ORDER_FORMATTING_ADMISSION_ENABLED', 'false').lower() == 'true'
-CONTENT_FACTORY_SETUP_DELIVERY_V1_APPLY_ENABLED = os.getenv('CONTENT_FACTORY_SETUP_DELIVERY_V1_APPLY_ENABLED', 'false').lower() == 'true'
-CONTENT_FACTORY_SETUP_DELIVERY_RECONCILIATION_ENABLED = os.getenv('CONTENT_FACTORY_SETUP_DELIVERY_RECONCILIATION_ENABLED', 'false').lower() == 'true'
 # Explicit discovery admission boundary. Empty/invalid/naive stays disabled;
 # use the approved activation timestamp so historical stalled runs stay out.
 CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE = os.getenv('CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE', '').strip()
 # Nightly refresh additionally requires the original versioned scheduler request.
 CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_SINCE = os.getenv('CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_SINCE', '').strip()
-CONTENT_FACTORY_SETUP_DELIVERY_ENROLLED_ORGANIZATIONS = tuple(
-    identifier.strip() for identifier in os.getenv('CONTENT_FACTORY_SETUP_DELIVERY_ENROLLED_ORGANIZATIONS', '').split(',')
-    if identifier.strip()
-)
 CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID = os.getenv('CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID', '').strip()
-# One verified account for private Roo repair escalations, independent of the ops channel.
-ARTICLES_ROO_ESCALATION_SHADOW_ENABLED = _env_is_true('ARTICLES_ROO_ESCALATION_SHADOW_ENABLED', False)
-CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID = os.getenv('CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID', '').strip()
-CONTENT_FACTORY_ROO_ESCALATION_SINCE = os.getenv('CONTENT_FACTORY_ROO_ESCALATION_SINCE', '').strip()
 # Founder-journey ops alerts (content_factory/founder_journey_alerts.py): one
-# alert per stuck founder run or startup, for every org (no goal enrolment or
-# website connection needed). Posts to CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID and
+# alert per stuck founder run or startup, for every org (no website connection
+# needed). Posts to CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID and
 # always logs a 'founder_journey_alert' line, Slack configured or not. SINCE
 # bounds run/company created_at. The default replays every stuck run and startup
 # since 29 Sep at MAX_PER_TICK a minute; set SINCE to the flip date to start clean.
 ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED = os.getenv('ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED', 'false').lower() == 'true'
-# Founder-proof plan workstream 6: a hosted quality hold staff own is projected
-# to founders as retryable=false, so no "Check again" is offered beside
-# "We're fixing this". Default off keeps today's founder payload.
 ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE = os.getenv('ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE', '2026-09-29').strip()
 ARTICLES_FOUNDER_JOURNEY_ALERTS_MAX_PER_TICK = int(os.getenv('ARTICLES_FOUNDER_JOURNEY_ALERTS_MAX_PER_TICK', '20'))
-# Workstream 5 (content_factory/staff_hold_alerts.py): one ops Slack post when an
-# article's final check is held for staff, with the run, the startup and the top
-# three finding codes, and one more if it is still held 24 hours later.
-ARTICLES_STAFF_HOLD_ALERTS_ENABLED = os.getenv('ARTICLES_STAFF_HOLD_ALERTS_ENABLED', 'false').lower() == 'true'
-# Workstream 5 (content_factory/author_bio_check.py): saving an author profile
-# checks the bio against the site's About page text and returns the phrases it
-# could not find there as a warning. It never blocks the save.
-# One "founder stuck" alert for every cohort (content_factory/founder_stuck_alerts.py):
-# a stopped website setup, a website step retrying for too long, or a latest article
-# run stopped with no next action. A kill switch that defaults on; the sweep runs at
-# most every 10 minutes with bounded, indexed queries.
+# One "founder stuck" alert (content_factory/founder_stuck_alerts.py) for a latest
+# article run that stopped with no next action. A kill switch that defaults on; the
+# sweep runs at most every 10 minutes with bounded, indexed queries.
 ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED = _env_is_true('ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED', True)
-# Setup doctor, stage 2 (11 Dec 2026): re-open a setup that stopped on a failure of ours,
-# once per stop, with the staff console's guards. Off until switched on.
-ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED = _env_is_true('ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED', False)
 # Plan F7: alerts about one startup's open problem with one product reply in that
 # problem's Slack thread, and a 9 am Melbourne summary lists every open problem
 # (content_factory/founder_alert_summary.py). A kill switch that defaults on.
 ARTICLES_FOUNDER_ALERT_THREADS_ENABLED = _env_is_true('ARTICLES_FOUNDER_ALERT_THREADS_ENABLED', True)
 # The 9 am founder-problem summary. Off under tests so sweep tests count only alerts.
 ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED = _env_is_true('ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED', not _RUNNING_TESTS)
-# Review a single disposable website while both public removal switches are off.
-ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION = os.getenv('ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION', '')
-ARTICLES_WEBSITE_REMOVAL_ENABLED = _env_is_true('ARTICLES_WEBSITE_REMOVAL_ENABLED', False)
-ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED = _env_is_true('ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED', False)
 # What connecting websites and checking articles may cost in one day, for all startups together, in US dollars. Over it
 # they wait until the next day and our staff hears about it. Publishing and taking things out go on.
 WEBSITE_ADAPTER_DAILY_USD = float(os.getenv('WEBSITE_ADAPTER_DAILY_USD', '100'))
-ARTICLES_WEBSITE_LIFECYCLE_ENABLED = os.getenv('ARTICLES_WEBSITE_LIFECYCLE_ENABLED', 'true').lower() == 'true'
-ARTICLES_WEBSITE_STATUS_V1_ENABLED = os.getenv('ARTICLES_WEBSITE_STATUS_V1_ENABLED', 'false').lower() == 'true'
-ARTICLES_WEBSITE_CONSISTENCY_ENABLED = os.getenv('ARTICLES_WEBSITE_CONSISTENCY_ENABLED', 'false').lower() == 'true'
-ARTICLES_WEBSITE_GOAL_RUNNER_ENABLED = os.getenv('ARTICLES_WEBSITE_GOAL_RUNNER_ENABLED', 'false').lower() == 'true'
-ARTICLES_WEBSITE_GOAL_ENROLLED_ORGANIZATIONS = tuple(
-    identifier.strip() for identifier in os.getenv('ARTICLES_WEBSITE_GOAL_ENROLLED_ORGANIZATIONS', '').split(',')
-    if identifier.strip()
-)
-CONTENT_FACTORY_DEFAULT_ARTICLE_DELIVERY_MODE = os.getenv(
-    'CONTENT_FACTORY_DEFAULT_ARTICLE_DELIVERY_MODE',
-    'review_draft',
-)
 CONTENT_AUTOMATION_ACTION_MAX_AGE_SECONDS = int(
     os.getenv('CONTENT_AUTOMATION_ACTION_MAX_AGE_SECONDS', str(14 * 24 * 60 * 60))
 )
@@ -1585,23 +1523,16 @@ CRM_WHATSAPP_COST_PER_MESSAGE_AUD = (
 CRM_SMS_DAILY_LIMIT = max(0, int(os.getenv('CRM_SMS_DAILY_LIMIT', '500')))
 CRM_WHATSAPP_DAILY_LIMIT = max(0, int(os.getenv('CRM_WHATSAPP_DAILY_LIMIT', '500')))
 CRM_TWILIO_SENDS_PER_TICK = max(1, int(os.getenv('CRM_TWILIO_SENDS_PER_TICK', '200')))
-# Founder daily research (content_factory ResearchAutomation). All default on;
+# Founder daily research (content_factory ResearchAutomation). Both default on;
 # each is a kill switch for one part of the founder self-serve flow.
-# GENERATION_READY_GATE: the toggle unlocks once the scans pass and the
-# articles page is ready to generate (off: the older "setup PR merged" also
-# counts). EMAIL_TOPICS: email channels receive the daily topic shortlist,
-# not only draft-ready notices. BILL_WITHOUT_SLACK: a founder with no linked
-# Slack id is charged through their MLAI account actor id (mlai_user:<id>).
-DAILY_RESEARCH_GENERATION_READY_GATE_ENABLED = _env_is_true('DAILY_RESEARCH_GENERATION_READY_GATE_ENABLED', True)
+# EMAIL_TOPICS: email channels receive the daily topic shortlist, not only
+# draft-ready notices. BILL_WITHOUT_SLACK: a founder with no linked Slack id is
+# charged through their MLAI account actor id (mlai_user:<id>).
 DAILY_RESEARCH_EMAIL_TOPICS_ENABLED = _env_is_true('DAILY_RESEARCH_EMAIL_TOPICS_ENABLED', True)
 DAILY_RESEARCH_BILL_WITHOUT_SLACK_ENABLED = _env_is_true('DAILY_RESEARCH_BILL_WITHOUT_SLACK_ENABLED', True)
 NOTIFICATION_CHANNEL_VERIFY_MAX_AGE_SECONDS = int(
     os.getenv('NOTIFICATION_CHANNEL_VERIFY_MAX_AGE_SECONDS', str(3 * 24 * 60 * 60))
 )
-SCHEDULED_DISCOVERY_TIMEZONE = os.getenv('SCHEDULED_DISCOVERY_TIMEZONE', 'Australia/Melbourne')
-SCHEDULED_DISCOVERY_CHANNEL_NAME = os.getenv('SCHEDULED_DISCOVERY_CHANNEL_NAME', 'vibe-marketing')
-SCHEDULED_DISCOVERY_SLOT_MINUTES = int(os.getenv('SCHEDULED_DISCOVERY_SLOT_MINUTES', '15'))
-SCHEDULED_DISCOVERY_MAX_TARGETS = int(os.getenv('SCHEDULED_DISCOVERY_MAX_TARGETS', '20'))
 JOBS_PUBLIC_BASE_URL = os.getenv('JOBS_PUBLIC_BASE_URL', DEFAULT_BACKEND_URL)
 JOBS_TRIGGER_TOKEN = os.getenv('JOBS_TRIGGER_TOKEN', '')
 JOBS_SCHEDULER_ENABLED = _env_is_true('JOBS_SCHEDULER_ENABLED', True)
@@ -1825,9 +1756,6 @@ CONTENT_ANALYTICS_GSC_INITIAL_BACKFILL_DAYS = int(
     os.environ.get("CONTENT_ANALYTICS_GSC_INITIAL_BACKFILL_DAYS", "480") or 480
 )
 CONTENT_ANALYTICS_GSC_QUERY_LIMIT = int(os.environ.get("CONTENT_ANALYTICS_GSC_QUERY_LIMIT", "100") or 100)
-CONTENT_ANALYTICS_ARTICLE_MANIFEST_LIMIT = int(
-    os.environ.get("CONTENT_ANALYTICS_ARTICLE_MANIFEST_LIMIT", "500") or 500
-)
 CONTENT_ANALYTICS_UMAMI_RETENTION_DAYS = int(
     os.environ.get("CONTENT_ANALYTICS_UMAMI_RETENTION_DAYS", "120") or 120
 )
@@ -2967,29 +2895,6 @@ AGENT_RUNTIME_MODEL_MAX_RESPONSE_BYTES = int(os.getenv("AGENT_RUNTIME_MODEL_MAX_
 AGENT_RUNTIME_MODEL_INPUT_MICROUNITS_PER_MILLION = int(os.getenv("AGENT_RUNTIME_MODEL_INPUT_MICROUNITS_PER_MILLION", "0"))
 AGENT_RUNTIME_MODEL_OUTPUT_MICROUNITS_PER_MILLION = int(os.getenv("AGENT_RUNTIME_MODEL_OUTPUT_MICROUNITS_PER_MILLION", "0"))
 
-# Articles B3/B4 remain operator-enrolled and disabled by default.
-ARTICLES_WEBSITE_STRATEGY_ENABLED = os.getenv("ARTICLES_WEBSITE_STRATEGY_ENABLED", "false").lower() == "true"
-ARTICLES_WEBSITE_GOAL_BUDGETS_ENABLED = os.getenv("ARTICLES_WEBSITE_GOAL_BUDGETS_ENABLED", "false").lower() == "true"
-ARTICLES_COST_ACCOUNTING_ENABLED = os.getenv("ARTICLES_COST_ACCOUNTING_ENABLED", "false").lower() == "true"
-ARTICLES_OPERATIONAL_ALERTS_ENABLED = os.getenv("ARTICLES_OPERATIONAL_ALERTS_ENABLED", "false").lower() == "true"
-ARTICLES_GOAL_WALL_SECONDS = int(os.getenv("ARTICLES_GOAL_WALL_SECONDS", "172800"))
-ARTICLES_GOAL_ACTIVE_SECONDS = int(os.getenv("ARTICLES_GOAL_ACTIVE_SECONDS", "7200"))
-ARTICLES_GOAL_MODEL_USD = float(os.getenv("ARTICLES_GOAL_MODEL_USD", "25"))
-ARTICLES_GOAL_TRANSIENT_ATTEMPTS = int(os.getenv("ARTICLES_GOAL_TRANSIENT_ATTEMPTS", "20"))
-ARTICLES_GOAL_REPAIRABLE_ATTEMPTS = int(os.getenv("ARTICLES_GOAL_REPAIRABLE_ATTEMPTS", "6"))
-
-ARTICLES_WEBSITE_EVENT_WAKES_ENABLED = os.getenv("ARTICLES_WEBSITE_EVENT_WAKES_ENABLED", "false").lower() == "true"
-
-ARTICLES_WEBSITE_DOCTOR_ENABLED = os.getenv("ARTICLES_WEBSITE_DOCTOR_ENABLED", "false").lower() == "true"
-
-# Opening Articles runs a website's due same-source verification refresh first.
-WEBSITE_VERIFICATION_PAGE_REFRESH_ENABLED = _env_is_true("WEBSITE_VERIFICATION_PAGE_REFRESH_ENABLED", True)
-
-# C1/C2: owner consent and automatic route choice (default off).
-ARTICLES_SETUP_CONSENT_ENABLED = _env_is_true("ARTICLES_SETUP_CONSENT_ENABLED", False)
-ARTICLES_AUTO_PAGE_ENABLED = _env_is_true("ARTICLES_AUTO_PAGE_ENABLED", False)
-ARTICLES_PAGE_CONFIDENCE_MARGIN = float(os.getenv("ARTICLES_PAGE_CONFIDENCE_MARGIN", "0.15"))
-ARTICLES_FIRST_ARTICLE_GOAL_ENABLED = _env_is_true("ARTICLES_FIRST_ARTICLE_GOAL_ENABLED", False)
 # P0.2: free setup research and one free first article per startup (default
 # off). Content Factory must accept 'free' setup and 'entitled' authorizations
 # before either flag is turned on, or it refuses the work with 402.
@@ -3002,50 +2907,12 @@ ARTICLES_FREE_FIRST_ARTICLE_ENABLED = _env_is_true("ARTICLES_FREE_FIRST_ARTICLE_
 ARTICLES_FREE_FIRST_ARTICLE_DAILY_CAP = int(os.getenv("ARTICLES_FREE_FIRST_ARTICLE_DAILY_CAP", "0"))
 # Reservations in one hour that raise a free_cap_spike ops alert (0 = off).
 ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD = int(os.getenv("ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD", "25"))
-ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS = os.environ.get("ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS", "mlai.au")
-ARTICLES_ARTICLE_RECOVERY_ENABLED = _env_is_true("ARTICLES_ARTICLE_RECOVERY_ENABLED", False)
-CONTENT_FACTORY_ARTICLE_DELIVERY_V1_APPLY_ENABLED = _env_is_true("CONTENT_FACTORY_ARTICLE_DELIVERY_V1_APPLY_ENABLED", False)
 
-ARTICLES_HOSTED_VERIFICATION_ENABLED = _env_is_true("ARTICLES_HOSTED_VERIFICATION_ENABLED", False)
-ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED = _env_is_true("ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED", False)
-ARTICLES_HOSTED_ENVIRONMENT_RECOVERY_ENABLED = _env_is_true("ARTICLES_HOSTED_ENVIRONMENT_RECOVERY_ENABLED", False)
-
-# C3 post-merge native hosted proof must be available before this default changes.
-ARTICLES_HOSTED_ATTESTATION_ENABLED = _env_is_true("ARTICLES_HOSTED_ATTESTATION_ENABLED", False)
-ARTICLES_PUBLISHING_INPUTS_V3_ENABLED = _env_is_true("ARTICLES_PUBLISHING_INPUTS_V3_ENABLED", False)
-
-ARTICLES_DEPLOYMENT_DETECTION_ENABLED = _env_is_true("ARTICLES_DEPLOYMENT_DETECTION_ENABLED", False)
-ARTICLES_SITE_FINGERPRINT_ENABLED = _env_is_true("ARTICLES_SITE_FINGERPRINT_ENABLED", False)
-ARTICLES_EXISTING_INVENTORY_DISPLAY_ENABLED = _env_is_true("ARTICLES_EXISTING_INVENTORY_DISPLAY_ENABLED", False)
-
-ARTICLES_GOAL_NOTIFICATIONS_ENABLED = _env_is_true("ARTICLES_GOAL_NOTIFICATIONS_ENABLED", False)
 # Registered first-party notifier identity; never a customer or Slack bridge key.
 ARTICLES_GOAL_NOTIFIER_PRIVATE_KEY = os.getenv("ARTICLES_GOAL_NOTIFIER_PRIVATE_KEY", "")
 
-# Robustness R7 (default off). Merge worker run snapshots by meaning: rails
-# still refuse a real mismatch, other fields record drift instead of refusing.
-# Accept Content Factory's append-only run events into a bounded log on the run.
-# Robustness Phase 3: fold ContentFactoryJob into ContentFactoryRun. Copy every
-# Job write onto the run's backend columns; then compare run reads with Job
-# reads (logging field names only); then serve those reads from the run.
+# Copies every write to a ContentFactoryJob onto the backend columns of its ContentFactoryRun.
 ARTICLES_RUN_JOB_DUAL_WRITE_ENABLED = _env_is_true("ARTICLES_RUN_JOB_DUAL_WRITE_ENABLED", False)
-ARTICLES_RUN_JOB_SHADOW_READ_ENABLED = _env_is_true("ARTICLES_RUN_JOB_SHADOW_READ_ENABLED", False)
-ARTICLES_RUN_JOB_READ_ENABLED = _env_is_true("ARTICLES_RUN_JOB_READ_ENABLED", False)
-# R3 admission, backend facts and event authority are distinct rollout stages.
-# Existing observational events/mirrors and historical readers retain their flags.
-ARTICLES_RUN_OWNERSHIP_ENABLED = _env_is_true("ARTICLES_RUN_OWNERSHIP_ENABLED", False)
-ARTICLES_RUN_FACT_AUTHORITY_ENABLED = _env_is_true("ARTICLES_RUN_FACT_AUTHORITY_ENABLED", False)
-ARTICLES_RUN_EVENT_AUTHORITY_ENABLED = _env_is_true("ARTICLES_RUN_EVENT_AUTHORITY_ENABLED", False)
-# New admissions retain these backend caps; changing configuration never
-# reprices an existing Run or enrolls an unbudgeted historical execution.
-ARTICLES_RUN_CONTROL_MODEL_USD = os.getenv("ARTICLES_RUN_CONTROL_MODEL_USD", "0")
-ARTICLES_RUN_CONTROL_MODEL_TOKENS = int(os.getenv("ARTICLES_RUN_CONTROL_MODEL_TOKENS", "0"))
-ARTICLES_RUN_SDK_CONTROL_ENABLED = _env_is_true("ARTICLES_RUN_SDK_CONTROL_ENABLED", False)
-# P1 founder journey ("one simple path"). Every switch defaults off, so a
-# deploy alone changes nothing. With the master switch on, every startup is on
-# it (content_factory.founder_journey_cohort.is_new_journey).
-MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED = _env_is_true("MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED", False)
-MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED = _env_is_true("MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED", False)
 # Plan E11, decision D14: the owner's go-ahead for the one-off re-engagement
 # email. founder_reengagement_report refuses --send without it and is still a
 # dry run with it. Set it only for the one ops shell that runs the command,
@@ -3065,13 +2932,10 @@ MY_STARTUP_ONBOARDING_V3_ENABLED = _env_is_true("MY_STARTUP_ONBOARDING_V3_ENABLE
 # confirm their details; older ones only when they have no one-liner.
 MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT = os.getenv("MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT", "").strip()
 ARTICLES_FIRST_ARTICLE_CARD_ENABLED = _env_is_true("ARTICLES_FIRST_ARTICLE_CARD_ENABLED", False)
-# Guided GitHub-first onboarding: a new-journey startup writes its first article
-# only once its website is connected through GitHub with a verified articles page.
+# Guided GitHub-first onboarding: a startup writes its first article only once its
+# website is connected through GitHub.
 ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE = _env_is_true(
     "ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE", False)
-ARTICLES_PORTABLE_START_ALL_COHORTS_ENABLED = _env_is_true("ARTICLES_PORTABLE_START_ALL_COHORTS_ENABLED", False)
-ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED = _env_is_true("ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED", False)
-ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED = _env_is_true("ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED", False)
 # Pulse: Chat DM + email when a monthly update draft is ready or needs the founder.
 PULSE_RUN_NOTIFICATIONS_ENABLED = _env_is_true("PULSE_RUN_NOTIFICATIONS_ENABLED", False)
 # Pulse private sharing: members at or above this volunteer level are offered as invite chips. 0 hides them.
@@ -3079,35 +2943,20 @@ try:
     PULSE_INVITE_MIN_LEVEL = max(0, int(os.getenv("PULSE_INVITE_MIN_LEVEL", "10") or 10))
 except ValueError:
     PULSE_INVITE_MIN_LEVEL = 10
-ARTICLES_COPY_WITHOUT_PREVIEW_ENABLED = _env_is_true("ARTICLES_COPY_WITHOUT_PREVIEW_ENABLED", False)
-ARTICLES_DRAFT_TOOLS_ENABLED = _env_is_true("ARTICLES_DRAFT_TOOLS_ENABLED", False)
-ARTICLES_LIVE_URL_VERIFICATION_ENABLED = _env_is_true("ARTICLES_LIVE_URL_VERIFICATION_ENABLED", False)
-# Kill switch, default on: live-URL verification (no workflow, runner or sealed
-# digest written into the founder's repository, no Workflows/Checks/Statuses
-# grant) applies to every cohort, not only new-journey startups. Needs
-# ARTICLES_LIVE_URL_VERIFICATION_ENABLED, and Content Factory's
-# CONTENT_FACTORY_ARTICLES_HOSTED_VERIFICATION_ENABLED for new setups.
-ARTICLES_NO_WORKFLOW_ALL_COHORTS_ENABLED = _env_is_true("ARTICLES_NO_WORKFLOW_ALL_COHORTS_ENABLED", True)
-MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED = _env_is_true("MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED", False)
-# Kill switch, default on: every Chat-started GitHub connection, legacy or new
-# journey, returns to Chat with a typed reason instead of a text error page.
-MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED = _env_is_true("MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED", True)
 COMMUNITY_CHAT_INVITE_TOKEN_DEFAULT_TTL_HOURS = int(os.getenv("COMMUNITY_CHAT_INVITE_TOKEN_DEFAULT_TTL_HOURS", "72"))
 COMMUNITY_CHAT_INVITE_TOKEN_MAX_TTL_HOURS = int(os.getenv("COMMUNITY_CHAT_INVITE_TOKEN_MAX_TTL_HOURS", "336"))
 COMMUNITY_CHAT_INVITE_RESOLVE_RATE = os.getenv("COMMUNITY_CHAT_INVITE_RESOLVE_RATE", "30/minute")
 COMMUNITY_CHAT_DEVICE_AUTH_MAX_LIFETIME_SECONDS = int(os.getenv("COMMUNITY_CHAT_DEVICE_AUTH_MAX_LIFETIME_SECONDS", "3600"))
 REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["community_chat_invite_resolve"] = COMMUNITY_CHAT_INVITE_RESOLVE_RATE
 
-# P3 founder journey (optional improvements). These switches are separate from
-# the P2 rollout and never participate in drafting or publication admission.
+# P3 founder journey (optional improvements). It never takes part in drafting or
+# in publishing.
 MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED = _env_is_true("MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED", False)
-MY_STARTUP_WEBSITE_CHECKS_BACKGROUND_ENABLED = _env_is_true("MY_STARTUP_WEBSITE_CHECKS_BACKGROUND_ENABLED", False)
 
 # Startup shared access and email invites (held until their security sign-off).
-# Kept outside the P2 block, which lists only P2 cohort switches.
 MY_STARTUP_EMAIL_INVITES_ENABLED = _env_is_true("MY_STARTUP_EMAIL_INVITES_ENABLED", False)
 
-# Kill switch, default on (plan step A8): the owner's Restart moves an article's
+# Kill switch, default on (plan step A8): a delayed start moves an article's
 # stored customer profile choice to the profile's newer approved version
 # instead of refusing it as an invalid brief. Never across a retired, draft or
 # unreceipted profile, a withdrawn no-offer permission or a changed offer.
@@ -3115,17 +2964,6 @@ MY_STARTUP_EMAIL_INVITES_ENABLED = _env_is_true("MY_STARTUP_EMAIL_INVITES_ENABLE
 # switch that lets an admitted no-offer run continue past the newer version.
 CONTENT_FACTORY_EDITORIAL_SUPERSEDED_OK = _env_is_true("CONTENT_FACTORY_EDITORIAL_SUPERSEDED_OK", True)
 
-# B13b source sync. It sits before the P2 block because it is its own staged
-# rollout, not one of the contract's P2 switches.
-# Staged rollout, default off: one coalescing source check per connection
-# chases GitHub's current head. A push storm settles on its last commit after a
-# 60-second quiet period, an hourly head read heals a missed webhook, and the
-# rescan a changed setup needs runs as MLAI's "source_sync" service (read and
-# scan only, never setup or publish), so the founder's Roo points are neither
-# required nor charged nor refunded. Content Factory must list "source_sync"
-# among its admitted scheduler services before this goes on with
-# ARTICLES_RUN_OWNERSHIP_ENABLED.
-ARTICLES_SOURCE_SYNC_ENABLED = _env_is_true("ARTICLES_SOURCE_SYNC_ENABLED", False)
 # Plan F1: test organisations. The marker that every founder report, alert,
 # staff Slack notice, self-heal sweep and revenue number honours is
 # OrganizationContentConfig.pillar_strategy["test_organization"], written only
@@ -3144,44 +2982,12 @@ ARTICLES_FOUNDER_HEALTH_REPORT_ENABLED = _env_is_true("ARTICLES_FOUNDER_HEALTH_R
 # two hours (six while off) and a stop still waiting on us after 48 hours queues one
 # owner escalation. Default off: shadow, the sweep only counts and logs (plan 7.5 rule 7).
 ARTICLES_STAFF_ESCALATION_LADDER_ENABLED = _env_is_true("ARTICLES_STAFF_ESCALATION_LADDER_ENABLED", False)
-# Service rescans per connection in any 24 hours (default 6, 0 = none).
-ARTICLES_SOURCE_SYNC_DAILY_SCAN_CAP = max(0, int(os.getenv("ARTICLES_SOURCE_SYNC_DAILY_SCAN_CAP") or "6"))
-# Setup ladder lower rungs (plan steps C6, C7), a staged rollout behind owner
-# decision D4. On: a setup Content Factory delivered as a content-files pull
-# request (tier 4) is shown as "delivered, not yet live" with the pull request.
-# Off: such a setup is staff fixing. Either way it is never Ready, never counts
-# as published and never consumes the free article. Pairs with Content
-# Factory's CONTENT_FACTORY_SETUP_LADDER.
-ARTICLES_MODEL_LED_READY_ENABLED = _env_is_true("ARTICLES_MODEL_LED_READY_ENABLED", False)
-ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED = _env_is_true("ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED", False)
-ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED = _env_is_true("ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED", False)
-ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED = _env_is_true("ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED", False)
-ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS = os.environ.get("ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS", "")
 # Plan E1: the website preflight (POST founder-tools/website-preflight/) says
 # before a startup exists whether its address resolves, what kind of host it
 # is, what it will be called and whether the founder already added it; the
 # My Startup one-field create re-checks it. Staged rollout, code default off:
 # off, the endpoint answers 404 and clients keep today's website step.
 MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED = _env_is_true("MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED", False)
-# Plan E3b: reminders and guidance-change notices for website leads (no organisation). Default off.
-
-# Founder-proof article flow switches (outside the P2 block; all default off).
-# Default off: one decision for "the founder's branch moved". With it on, the
-# read guard, the owner preview retry, re-pin, the terminal callback and publish
-# all ask website_connections.resolve_run_source (follow, refuse or unchanged,
-# with a reason code) instead of each deciding alone. Off keeps the old paths.
-ARTICLES_SINGLE_SOURCE_RESOLVER_ENABLED = _env_is_true("ARTICLES_SINGLE_SOURCE_RESOLVER_ENABLED", False)
-
-# Website readiness record (content_factory.website_readiness). Shadow writes
-# the stored record and its check events beside today's computed answer and
-# never changes behaviour; reads, recheck rules and the setup pin apply only
-# to ARTICLES_READINESS_DOMAINS; nightly compare is report-only.
-ARTICLES_READINESS_SHADOW_ENABLED = _env_is_true("ARTICLES_READINESS_SHADOW_ENABLED", True)
-ARTICLES_READINESS_READS_ENABLED = _env_is_true("ARTICLES_READINESS_READS_ENABLED", False)
-ARTICLES_READINESS_RECHECK_RULES_ENABLED = _env_is_true("ARTICLES_READINESS_RECHECK_RULES_ENABLED", False)
-ARTICLES_READINESS_PIN_ENABLED = _env_is_true("ARTICLES_READINESS_PIN_ENABLED", False)
-ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED = _env_is_true("ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED", True)
-ARTICLES_READINESS_DOMAINS = os.getenv("ARTICLES_READINESS_DOMAINS", "talathrive.com,la-vie.com.au,mlai.au")
 
 # Articles: let a founder's own agent (a ChatGPT Dot) reshape the tone of an
 # article while Content Factory writes it (content_factory/article_voice_reshape.py).
@@ -3192,96 +2998,34 @@ ARTICLES_VOICE_RESHAPE_ORGANIZATION_IDS = _env_list("ARTICLES_VOICE_RESHAPE_ORGA
 # than the shared service key, because these endpoints send text as a person.
 CONTENT_FACTORY_VOICE_RESHAPE_KEY = os.getenv("CONTENT_FACTORY_VOICE_RESHAPE_KEY", "")
 
-# P2 founder journey ("self-healing"). Every switch defaults off, so a deploy
-# alone changes nothing. It applies to every startup on the founder journey
-# (content_factory.p2_foundation.p2_applies). Turn-on order is in the P2
-# contract section 5.3.
-# The P2 registry view in backend decisions.
+# The repair engine for runs that stopped ("self-healing"), for every startup.
+# The registry of failure codes in the server's decisions.
 ARTICLES_FAILURE_POLICY_V2_ENABLED = _env_is_true("ARTICLES_FAILURE_POLICY_V2_ENABLED", False)
-# Canonical ask ids on legacy wire shapes. Only once the desktop release that reads them is the oldest supported.
-MY_STARTUP_CANONICAL_ACTION_IDS_ENABLED = _env_is_true("MY_STARTUP_CANONICAL_ACTION_IDS_ENABLED", False)
 ARTICLES_SELF_HEAL_POLICY_ENABLED = _env_is_true("ARTICLES_SELF_HEAL_POLICY_ENABLED", False)
 ARTICLES_SELF_HEAL_SWEEP_LIMIT = int(os.getenv("ARTICLES_SELF_HEAL_SWEEP_LIMIT", "50"))
 # Kill switch, default on (plan step B1): self-heal reads the failure class
 # before the 48-hour wall. A founder ask (needs_user) waits for the founder with
 # no wall; unsupported and unregistered codes stop at once; only items the
 # engine is retrying or repairing hit the wall. A refunded or released run is
-# terminal ("start again"), never resumed (owner decision D16).
+# over and never tried again (owner decision D16).
 ARTICLES_SELF_HEAL_CLASS_BEFORE_WALL_ENABLED = _env_is_true("ARTICLES_SELF_HEAL_CLASS_BEFORE_WALL_ENABLED", True)
 # Kill switch, default on (plan step B2): a capped self-heal stop keeps the
 # run's original error_code and records its own stop under self_heal_v1.stop.
 ARTICLES_SELF_HEAL_PRESERVE_CODE_ENABLED = _env_is_true("ARTICLES_SELF_HEAL_PRESERVE_CODE_ENABLED", True)
-ARTICLES_CHANNEL_SWITCH_ENABLED = _env_is_true("ARTICLES_CHANNEL_SWITCH_ENABLED", False)
-ARTICLES_SOURCE_REPIN_ENABLED = _env_is_true("ARTICLES_SOURCE_REPIN_ENABLED", False)
-# Kill switch, on by default and for every startup (not cohort-gated): a push
-# to the founder's branch re-pins in-flight runs to the new head instead of
-# stopping them, up to content_factory.source_repin.FOLLOW_MAX_REPINS, and a
-# copy-ready run no longer stops because the site moved. Content Factory's
-# CONTENT_FACTORY_SOURCE_FOLLOW_ENABLED is the paired switch.
-ARTICLES_SOURCE_FOLLOW_ENABLED = _env_is_true("ARTICLES_SOURCE_FOLLOW_ENABLED", True)
-# Kill switch, default on: a push that leaves the articles setup files alone
-# (one GitHub compare) keeps the website Ready; the proof is re-checked in the
-# background for free and articles lock only if that re-check fails.
-ARTICLES_PROOF_CARRY_FORWARD_ENABLED = _env_is_true("ARTICLES_PROOF_CARRY_FORWARD_ENABLED", True)
-# A push to a live-URL website that left preparation finished is re-verified by
-# its own source check (setup scan + live check) instead of reopening preparation.
-ARTICLES_SOURCE_CHECK_OWNS_PUSH_ENABLED = _env_is_true("ARTICLES_SOURCE_CHECK_OWNS_PUSH_ENABLED", True)
-# Kill switch, default on (plan B3): a push re-opens a stopped preparation only
-# when the change can alter its outcome (transient or waiting stop, a change
-# under the stop's relevant paths or articles route, or an owned setup merge);
-# otherwise the push's paid source rescan is settled without a scan. Automatic
-# repository scans also count toward a per-operation and per-day budget.
-ARTICLES_PREPARE_STICKY_STOP_ENABLED = _env_is_true("ARTICLES_PREPARE_STICKY_STOP_ENABLED", True)
-# Kill switch, default on: a worker callback for a bound run that omits its
-# website connection fields is checked against that run's own saved consent
-# instead of being refused as "Reconnect this website" (La Vie, 18 Nov 2026).
-ARTICLES_CALLBACK_CONTRACT_FROM_RUN_ENABLED = _env_is_true("ARTICLES_CALLBACK_CONTRACT_FROM_RUN_ENABLED", True)
-# Setup runs one website preparation may dispatch across all its attempts
-# (owner Try again and the replacement of a closed pull request included).
-# Past it, preparation waits for staff with a stuck-founder alert instead of
-# opening yet another setup pull request. A new preparation starts at zero.
-# 0 switches the cap off.
-ARTICLES_PREPARE_SETUP_DISPATCH_LIMIT = max(0, int(os.getenv("ARTICLES_PREPARE_SETUP_DISPATCH_LIMIT") or "3"))
-# Kill switch, default on: when preparation opens a newer setup pull request,
-# MLAI's own older open setup pull requests of the same connection generation
-# are closed with a comment that links the new one.
-ARTICLES_CLOSE_SUPERSEDED_SETUP_PRS_ENABLED = _env_is_true("ARTICLES_CLOSE_SUPERSEDED_SETUP_PRS_ENABLED", True)
-ARTICLES_CONNECTION_REFUSAL_CODES_ENABLED = _env_is_true("ARTICLES_CONNECTION_REFUSAL_CODES_ENABLED", False)
 ARTICLES_DISPATCH_RELIABILITY_ENABLED = _env_is_true("ARTICLES_DISPATCH_RELIABILITY_ENABLED", False)
-ARTICLES_NO_CODELESS_TERMINAL_ENABLED = _env_is_true("ARTICLES_NO_CODELESS_TERMINAL_ENABLED", False)
 # B10 kill switch, default on: a terminal callback without a code is stored as
 # TERMINAL_CODE_MISSING (not UNCLASSIFIED), and a missing, generic or
-# unregistered code shows "We're fixing this" on both founder paths with an
+# unregistered code shows "We're fixing this" to the founder with an
 # immediate staff alert (content_factory/no_generic_stop.py). Refunds unchanged.
 ARTICLES_NO_GENERIC_STOP_ENABLED = _env_is_true("ARTICLES_NO_GENERIC_STOP_ENABLED", True)
-ARTICLES_REGISTRY_REFUNDS_ENABLED = _env_is_true("ARTICLES_REGISTRY_REFUNDS_ENABLED", False)
 MY_STARTUP_IDEMPOTENT_PROFILE_SAVE_ENABLED = _env_is_true("MY_STARTUP_IDEMPOTENT_PROFILE_SAVE_ENABLED", False)
 MY_STARTUP_STAFF_CONSOLE_ENABLED = _env_is_true("MY_STARTUP_STAFF_CONSOLE_ENABLED", False)
 ARTICLES_STAFF_ALERT_RULES_ENABLED = _env_is_true("ARTICLES_STAFF_ALERT_RULES_ENABLED", False)
-ARTICLES_MERGE_WORKER_ENABLED = _env_is_true("ARTICLES_MERGE_WORKER_ENABLED", False)
-ARTICLES_MERGE_WORKER_LIMIT = int(os.getenv("ARTICLES_MERGE_WORKER_LIMIT", "20"))
-ARTICLES_DEPLOYMENT_WATCH_SWEEP_ENABLED = _env_is_true("ARTICLES_DEPLOYMENT_WATCH_SWEEP_ENABLED", False)
-ARTICLES_GITHUB_INSTALLATION_WAKES_ENABLED = _env_is_true("ARTICLES_GITHUB_INSTALLATION_WAKES_ENABLED", False)
-# Kill switch, default on: a renamed, moved, archived or private repository
-# refreshes the website connection's name instead of revoking it.
-ARTICLES_REPOSITORY_IDENTITY_REFRESH_ENABLED = _env_is_true("ARTICLES_REPOSITORY_IDENTITY_REFRESH_ENABLED", True)
 # Kill switch, default on: an organisation owner's approval of a founder's
 # GitHub app request connects that founder's website when it arrives.
 ARTICLES_GITHUB_OWNER_APPROVAL_PICKUP_ENABLED = _env_is_true("ARTICLES_GITHUB_OWNER_APPROVAL_PICKUP_ENABLED", True)
-# Kill switch, default on: a website-bound article whose own site build could
-# not be previewed may be approved from Content Factory's stand-in preview or,
-# with no rendering at all, from its text (CONTENT_FACTORY_STAND_IN_PREVIEW_APPROVAL).
-# Turn Content Factory's flag off first, or together with this one: with only
-# this one off, Content Factory still shows an Approve button that this gate refuses.
-ARTICLES_STAND_IN_PREVIEW_APPROVAL_ENABLED = _env_is_true("ARTICLES_STAND_IN_PREVIEW_APPROVAL_ENABLED", True)
-# Kill switch, default on: a merged articles setup is Ready, and articles can be
-# written and published, on MLAI's own build and render proof. Whether the
-# founder's host has deployed it is a background status, never a lock.
-ARTICLES_READY_ON_MERGE_ENABLED = _env_is_true("ARTICLES_READY_ON_MERGE_ENABLED", True)
-ARTICLES_SETUP_EXAMPLE_AUTO_REMOVE_ENABLED = _env_is_true("ARTICLES_SETUP_EXAMPLE_AUTO_REMOVE_ENABLED", False)
 MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED = _env_is_true("MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED", False)
 MY_STARTUP_TURN_REMINDERS_ENABLED = _env_is_true("MY_STARTUP_TURN_REMINDERS_ENABLED", False)
-ARTICLES_PUBLISH_REVIEWED_DRAFT_ENABLED = _env_is_true("ARTICLES_PUBLISH_REVIEWED_DRAFT_ENABLED", False)
 # Startup team (held until its security sign-off; declared here so the block is complete).
 MY_STARTUP_TEAM_ENABLED = _env_is_true("MY_STARTUP_TEAM_ENABLED", False)
 MY_STARTUP_TEAM_DOMAIN_AUTO_JOIN_ENABLED = _env_is_true("MY_STARTUP_TEAM_DOMAIN_AUTO_JOIN_ENABLED", False)

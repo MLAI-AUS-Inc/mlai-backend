@@ -7,9 +7,9 @@ from django.test import TestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIRequestFactory
 from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun
-from .models import OrganizationContentConfig, ContentFactoryJob, VibeMarketingComponentComment
-from .service_views import ContentFactoryCallbackView, ContentFactoryRunView, ContentFactoryOrgConfigView
-from .website_connections import portable_run_update_allowed
+from .models import ContentFactoryJob, OrganizationContentConfig
+from .portable_drafts import portable_run_update_allowed
+from .service_views import ContentFactoryCallbackView, ContentFactoryRunView
 from .tests_website_portable_wire import admitted_portable_snapshot
 
 
@@ -34,44 +34,38 @@ class PortableWebsiteDraftTests(TestCase):
         self.run.refresh_from_db()
         self.assertEqual(self.run.run_request["delivery_mode"], "content_only")
         self.assertEqual(self.run.status, "completed")
-        with patch("content_factory.service_views.upsert_live_progress_card"):
-            response = ContentFactoryCallbackView.as_view()(self.request("post", {
-                "job_id": self.run.run_id, "domain": self.org.domain, "event_type": "content_ready", "slack_user_id": "",
-                "content_package": payload["result"]["content_package"]}))
+        response = ContentFactoryCallbackView.as_view()(self.request("post", {
+            "job_id": self.run.run_id, "domain": self.org.domain, "event_type": "content_ready", "slack_user_id": "",
+            "content_package": payload["result"]["content_package"]}))
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(ContentFactoryJob.objects.get(job_id=self.run.run_id).status, "completed")
         self.config.refresh_from_db()
         self.assertIsNone(self.config.website_connection_id)
         self.assertEqual(self.config.publish_targets, [])
 
-    def test_sender_cannot_claim_portable_or_upgrade_durable_portable_draft(self):
-        for patch_payload in ({"event_type": "preview_ready"}, {"event_type": "article_complete"},
-            {"event_type": "scan_complete"}, {"pr_url": "https://github.com/example/site/pull/1"},
+    def test_a_message_can_make_nothing_else_of_a_draft(self):
+        for patch_payload in ({"pr_url": "https://github.com/example/site/pull/1"},
             {"publish_targets": [{"target_id": "native"}]}, {"result": {"live_preview_url": "https://preview.invalid"}},
             {"run_request": {"delivery_mode": "publish_code"}}, {"publish_resolution": "repo_pr"}, {"resolved_delivery_mode": "publish_code"}, {"approval_state": "approved"}, {"run_request": {"connectionId": "fbc09c73-e449-4c43-88ea-385b249a7a20", "connectionGeneration": 1}}, {"resolvedDeliveryMode": "publish_code"}, {"domain": "other.example.test"}):
             payload = {"job_id": self.run.run_id, "domain": self.org.domain, "event_type": "content_ready", **patch_payload}
             with self.subTest(payload=patch_payload):
                 response = ContentFactoryCallbackView.as_view()(self.request("post", payload))
                 self.assertEqual(response.status_code, 409, response.data)
+                self.assertIs(response.data["retryable"], False)
+        self.assertFalse(ContentFactoryJob.objects.exists())
+
+    def test_a_report_does_not_make_a_draft_of_an_older_run(self):
         self.run.run_request = {"delivery_mode": "review_draft"}
         self.run.save(update_fields=["run_request"])
         response = ContentFactoryRunView.as_view()(self.request("put", {
             "workflow": "direct_generate", "domain": self.org.domain, "status": "completed",
             "run_request": {"delivery_mode": "content_only"}}), run_id=self.run.run_id)
-        self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(response.data["sync_status"], "observation_only")
+        self.assertEqual(response.status_code, 409, response.data)
         self.run.refresh_from_db()
+        self.assertEqual(self.run.status, "running")
         self.assertEqual(self.run.run_request["delivery_mode"], "review_draft")
         self.assertNotIn("delivery_mode_confirmed", self.run.run_request)
         self.assertEqual(self.run.github_repo, "")
-
-    def test_portable_claim_never_bypasses_organization_configuration_guard(self):
-        response = ContentFactoryOrgConfigView.as_view()(self.request("put", {
-            "run_id": self.run.run_id, "domain": self.org.domain, "workflow": "direct_generate",
-            "delivery_mode": "content_only", "article_template": "# Forged"}))
-        self.assertEqual(response.status_code, 409)
-        self.config.refresh_from_db()
-        self.assertIsNone(self.config.article_template)
 
     def test_bound_run_cannot_use_portable_exception(self):
         self.run.run_request.update(website_connection_id="fbc09c73-e449-4c43-88ea-385b249a7a20", connection_generation=1)
@@ -91,9 +85,8 @@ class PortableWebsiteDraftTests(TestCase):
             self.assertEqual(self.run.run_request["editorial_admission"], payload["run_request"]["editorial_admission"])
             self.assertEqual(self.run.run_request["roo_points_ledger_id"], "synthetic-charge")
             self.assertEqual(self.run.run_request["roo_points_cost"], 6)
-        response = ContentFactoryRunView.as_view()(self.request("put", {**payload, "approval_state": "approved"}), run_id=self.run.run_id)
-        self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(response.data["sync_status"], "observation_only")
+        response = ContentFactoryRunView.as_view()(self.request("put", {**payload, "status": "completed", "approval_state": "approved"}), run_id=self.run.run_id)
+        self.assertEqual(response.status_code, 409, response.data)
         self.run.refresh_from_db()
         self.assertEqual(self.run.status, "completed")
         self.assertEqual(self.run.approval_state, "not_required")
@@ -115,70 +108,6 @@ class PortableWebsiteDraftTests(TestCase):
 
 
 @override_settings(ROO_API_KEY="synthetic-test-key", INTERNAL_API_KEY="synthetic-test-key")
-class PortableRevisionReportTests(TestCase):
-    """A founder without a website asks for a change. The worker's first report comes before our row for that change."""
-
-    def setUp(self):
-        self.org = Organization.objects.create(domain="portable.example.test", name="Portable")
-        OrganizationContentConfig.objects.create(organization=self.org)
-        self.consent = {"delivery_mode": "content_only", "delivery_mode_confirmed": True}
-        self.draft = ContentFactoryRun.objects.create(run_id="portable-draft", organization=self.org, domain=self.org.domain,
-            workflow="confirmed_topic", status="completed", run_request={**self.consent, "source_run_id": "research-1"},
-            result={"article_review_updates": {"batch-1": {"requestHash": "h", "status": "submitted", "revisionRunId": None}}})
-
-    def report(self, run_id="review-1", **changes):
-        payload = {"workflow": "article_revision", "domain": self.org.domain, "status": "queued", "current_step": "load_context",
-                   "run_request": {**self.consent, "resolved_delivery_mode": "content_only", "source_run_id": self.draft.run_id,
-                                   "revision_source_run_id": self.draft.run_id, "feedback_batch_id": "batch-1"}, **changes}
-        request = APIRequestFactory().put("/synthetic", payload, format="json", HTTP_X_API_KEY="synthetic-test-key")
-        return ContentFactoryRunView.as_view()(request, run_id=run_id)
-
-    def test_the_change_that_was_just_sent_is_let_in_and_can_be_finished(self):
-        self.assertEqual(self.report().status_code, 201)
-        change = ContentFactoryRun.objects.get(run_id="review-1")
-        self.assertEqual((change.workflow, change.status, change.organization), ("article_revision", "queued", self.org))
-        for status in ("running", "completed"):
-            self.assertEqual(self.report(status=status).status_code, 200)
-        change.refresh_from_db()
-        self.assertEqual(change.status, "completed")
-        # A change to the changed draft goes the same way.
-        ContentFactoryRun.objects.filter(pk=change.pk).update(result={"article_review_updates": {"batch-2": {"status": "submitted"}}})
-        again = {**self.consent, "source_run_id": "review-1", "feedback_batch_id": "batch-2"}
-        self.assertEqual(self.report("review-2", run_request=again).status_code, 201)
-
-    def test_comments_that_were_sent_the_older_way_vouch_for_it_too(self):
-        self.draft.result = {}
-        self.draft.save(update_fields=["result"])
-        self.assertEqual(self.report().status_code, 409)
-        VibeMarketingComponentComment.objects.create(run=self.draft, component_id="p1", body="Shorter", status="submitted", batch_id="batch-1")
-        self.assertEqual(self.report().status_code, 201)
-
-    def test_nothing_else_is_let_in(self):
-        claims = {
-            "a batch that was never sent": {"run_request": {**self.consent, "source_run_id": self.draft.run_id, "feedback_batch_id": "batch-9"}},
-            "no draft": {"run_request": {**self.consent, "source_run_id": "unknown", "feedback_batch_id": "batch-1"}},
-            "another startup's domain": {"domain": "other.example.test"},
-            "a page on a website": {"result": {"live_preview_url": "https://preview.invalid"}},
-            "code for a website": {"resolved_delivery_mode": "publish_code"},
-            "another kind of work": {"workflow": "article_system_setup"},
-        }
-        for name, changes in claims.items():
-            with self.subTest(name):
-                self.assertEqual(self.report(**changes).status_code, 409)
-                self.assertFalse(ContentFactoryRun.objects.filter(run_id="review-1").exists())
-
-    def test_a_batch_that_has_its_run_takes_no_other(self):
-        self.draft.result["article_review_updates"]["batch-1"].update(status="accepted", revisionRunId="review-0")
-        self.draft.save(update_fields=["result"])
-        self.assertEqual(self.report().status_code, 409)
-
-    def test_a_draft_for_a_website_still_needs_the_website(self):
-        self.draft.run_request = {"delivery_mode": "review_draft", "delivery_mode_confirmed": True}
-        self.draft.save(update_fields=["run_request"])
-        self.assertEqual(self.report().status_code, 409)
-
-
-@override_settings(ROO_API_KEY="synthetic-test-key", INTERNAL_API_KEY="synthetic-test-key")
 class PortableDispatchAdmissionTests(TransactionTestCase):
     def setUp(self):
         self.org = Organization.objects.create(domain="dispatch.example.test", name="Dispatch")
@@ -189,14 +118,20 @@ class PortableDispatchAdmissionTests(TransactionTestCase):
             "roo_points_cost": 6}
         self.context = SimpleNamespace(organization=self.org, profile=SimpleNamespace(user=None))
 
-    def mirror(self, payload=None, status="running", event_type=""):
+    def mirror(self, payload=None, status="running"):
         request = self.factory.put("/synthetic", {
             "workflow": "confirmed_topic", "domain": self.org.domain, "status": status,
             "current_step": "research_topic", "error": "Retain worker diagnostics" if status == "failed" else "",
             "run_request": deepcopy(payload or self.payload),
-            **({"event_type": event_type} if event_type else {}),
         }, format="json", HTTP_X_API_KEY="synthetic-test-key")
         return ContentFactoryRunView.as_view()(request, run_id="remote-draft")
+
+    def tell(self, event_type, *, workflow="confirmed_topic"):
+        """A message of the writer about the same run, with its place in the run's history."""
+        return ContentFactoryCallbackView.as_view()(self.factory.post("/synthetic", {
+            "event_type": event_type, "job_id": "remote-draft", "run_id": "remote-draft", "workflow": workflow,
+            "domain": self.org.domain, "error": "Synthetic", "generation": 0, "state_version": 1,
+        }, format="json", HTTP_X_API_KEY="synthetic-test-key"))
 
     def queue(self, post):
         from . import vibe_marketing_views as views
@@ -278,9 +213,11 @@ class PortableDispatchAdmissionTests(TransactionTestCase):
         self.assertEqual(ContentFactoryJob.objects.get().job_id, "remote-draft")
         self.assertNotIn("pending_billing_refund", run.run_request)
 
-    def test_forged_first_snapshot_cannot_bind_unreserved_or_changed_intent(self):
+    def test_a_first_report_counts_only_for_an_article_we_asked_for(self):
         from .dispatch_binding import reserve_portable_dispatch_intent
         self.assertEqual(self.mirror().status_code, 409)
+        self.assertEqual(self.tell("generation_failed").status_code, 409)
+        self.assertEqual((ContentFactoryRun.objects.count(), ContentFactoryJob.objects.count()), (0, 0))
         run = reserve_portable_dispatch_intent(organization=self.org, workflow="confirmed_topic", actor_id="fixture-actor", payload=self.payload)
         for change in ({"topic": "Unreviewed"}, {"client_request_id": "wrong-key"},
                        {"delivery_mode": "publish_code"}, {"domain": "other.example.test"},
@@ -292,9 +229,16 @@ class PortableDispatchAdmissionTests(TransactionTestCase):
                 self.assertEqual(run.run_id, "draft-dispatch")
                 self.assertEqual(run.status, "queued")
                 self.assertEqual(ContentFactoryRun.objects.count(), 1)
-        self.assertEqual(self.mirror(event_type="preview_ready").status_code, 409)
+        self.assertEqual(self.mirror().status_code, 200)
+        self.assertEqual(self.tell("generation_failed").status_code, 200)
         run.refresh_from_db()
-        self.assertEqual(run.run_id, "draft-dispatch")
+        self.assertEqual(run.run_id, "remote-draft")
+
+    def test_a_kind_of_work_that_is_gone_makes_no_run_either(self):
+        for workflow in ("article_system_setup", "repo_scan"):
+            with self.subTest(workflow):
+                self.assertEqual(self.tell("generation_failed", workflow=workflow).status_code, 409)
+        self.assertFalse(ContentFactoryRun.objects.exists())
 
     def test_dispatch_binder_never_merges_another_tenants_remote_identity(self):
         from .dispatch_binding import bind_dispatch_token_run, reserve_portable_dispatch_intent

@@ -16,17 +16,19 @@ class ArticleMCPBoundaryTests(SimpleTestCase):
         self.principal = SimpleNamespace(user=SimpleNamespace(pk=1), grant={"id": "grant-1", "company_id": self.company_id})
         self.company = SimpleNamespace(pk=self.company_id)
         self.generate = {"companyId": self.company_id, "topic": "Australian AI research", "expectedCostPoints": 6,
-            "idempotencyKey": str(uuid4()), "websiteConnection": {"website_connection_id": str(uuid4()), "connection_generation": 2, "connection_target_id": "articles"}}
+            "idempotencyKey": str(uuid4())}
 
     def test_each_tool_declares_exact_scope_and_all_risk_annotations(self):
         for tool in articles.TOOLS:
             self.assertEqual(tool["securitySchemes"], [{"type": "oauth2", "scopes": [articles.TOOL_SCOPES[tool["name"]]]}])
             for key in ("readOnlyHint", "destructiveHint", "openWorldHint"):
                 self.assertIsInstance(tool["annotations"][key], bool)
-        publish = next(tool for tool in articles.TOOLS if tool["name"] == "publish_article")
-        self.assertFalse(publish["annotations"]["readOnlyHint"])
-        self.assertTrue(publish["annotations"]["destructiveHint"])
-        self.assertTrue(publish["annotations"]["openWorldHint"])
+
+    def test_an_agent_sees_where_an_article_stands_and_can_not_publish_it(self):
+        standing = [tool for tool in articles.TOOLS if tool["securitySchemes"][0]["scopes"] == ["article:publish"]]
+        self.assertEqual([tool["name"] for tool in standing], ["prepare_article_publication"])
+        self.assertTrue(standing[0]["annotations"]["readOnlyHint"])
+        self.assertFalse(any(tool["annotations"]["destructiveHint"] for tool in articles.TOOLS))
 
     def test_legacy_or_revoked_grant_never_reaches_owned_company_or_operation(self):
         with patch.object(articles, "valid_grant", side_effect=PermissionDenied("scope missing")) as check, \
@@ -59,8 +61,7 @@ class ArticleMCPBoundaryTests(SimpleTestCase):
         cases = [{**self.generate, "expectedCostPoints": True}, {**self.generate, "expectedCostPoints": 6.5},
             {**self.generate, "expectedCostPoints": -1}, {**self.generate, "idempotencyKey": "retry-later"},
             {**self.generate, "topic": "x" * 501}, {**self.generate, "publish": True},
-            {**self.generate, "websiteConnection": {"website_connection_id": str(uuid4()), "connection_generation": True}},
-            {**self.generate, "websiteConnection": {**self.generate["websiteConnection"], "github_token": "synthetic-denied"}},
+            {**self.generate, "websiteConnection": {"website_connection_id": str(uuid4()), "github_token": "synthetic-denied"}},
             {**self.generate, "editorialBrief": {"audience_id": "custom", "approved": True}}]
         for value in cases:
             with self.subTest(value=value), patch.object(articles, "valid_grant") as grant:

@@ -18,6 +18,9 @@ from content_factory.founder_journey_testing import (
 JOURNEY_URL = "/api/v1/my-startup/journey/"
 
 
+GITHUB_FACTS = ("connected", "no_website", "none", "disconnected", "revoked", "no_repository")
+
+
 def _validate_setup(body):
     schema = _schema()
     _validate(body, schema["$defs"]["FounderSetupState"], schema["$defs"])
@@ -25,9 +28,9 @@ def _validate_setup(body):
 
 def _fact_combinations():
     articles = [("verified", None), ("working", None), ("fixing", None), ("not_started", None),
-                *(("ask", ask) for ask in setup.SETUP_ASKS), ("ask", "not_an_ask")]
+                *(("ask", ask) for ask in setup.SETUP_ASK_LABELS), ("ask", "not_an_ask")]
     for github, readers, authors, (page, ask) in itertools.product(
-            setup.GITHUB_FACTS + ("unexpected",), (True, False), (True, False), articles):
+            GITHUB_FACTS + ("unexpected",), (True, False), (True, False), articles):
         facts = {"github": github, "readers": readers, "authors": authors, "articlesPage": page}
         if ask:
             facts.update(articlesPageAsk=ask, askUrl="https://github.com/example/site/pull/7")
@@ -66,9 +69,9 @@ class SetupDecisionMatrixTests(SimpleTestCase):
                 # At most one ask, and only on the founder's turn.
                 self.assertEqual(body["ask"] is not None, body["state"] == "your_turn")
                 if body["ask"]:
-                    self.assertIn(body["ask"]["id"], setup.SETUP_ASKS)
+                    self.assertIn(body["ask"]["id"], setup.SETUP_ASK_LABELS)
                     self.assertTrue(body["ask"]["label"])
-        self.assertGreater(count, 400)
+        self.assertGreater(count, 300)
 
     def test_readers_and_authors_never_block(self):
         body = setup.decide_setup({"github": "none", "readers": False, "authors": False, "articlesPage": "not_started"})
@@ -90,7 +93,7 @@ class SetupDecisionMatrixTests(SimpleTestCase):
 
     def test_an_operation_ask_keeps_its_https_link_only(self):
         facts = {"github": "connected", "readers": True, "authors": True, "articlesPage": "ask",
-                 "articlesPageAsk": "approve_on_github", "askUrl": "http://insecure.example/pr"}
+                 "articlesPageAsk": "deploy_site", "askUrl": "http://insecure.example/pr"}
         self.assertIsNone(setup.decide_setup(facts)["ask"]["url"])
         facts["askUrl"] = "https://github.com/example/site/pull/7"
         self.assertEqual(setup.decide_setup(facts)["ask"]["url"], facts["askUrl"])
@@ -198,7 +201,7 @@ class SetupStateTests(TestCase):
                 else:                           # One press gets it ready, also where the older setup had found a place.
                     self.assertEqual((state["current"], state["ask"]["id"]), ("articles_page", "set_up_articles_page"))
                 # The same facts give the same state.
-                self.assertEqual(state, setup.setup_state(built.organization, company=built.company, user=built.owner))
+                self.assertEqual(state, setup.setup_state(built.organization))
 
     def test_a_domainless_startup_is_asked_for_its_website(self):
         org, config = _organization(f"x-{uuid4().hex[:6]}.invalid", "No site", created_at=LEGACY_CREATED_AT)

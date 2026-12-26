@@ -1,28 +1,5 @@
 from rest_framework import serializers
 
-from .models import GeneratedComponent
-
-
-class GeneratedComponentSerializer(serializers.ModelSerializer):
-    """Serializer for individual generated components."""
-    
-    class Meta:
-        model = GeneratedComponent
-        fields = [
-            'id', 'name', 'content', 'source', 'original_path',
-            'similarity_score', 'matched_component', 'adaptation_notes',
-            'created_at', 'updated_at'
-        ]
-        read_only_fields = ['id', 'created_at', 'updated_at']
-
-
-class GeneratedComponentListSerializer(serializers.ModelSerializer):
-    """Lighter serializer for component listings (without full content)."""
-    
-    class Meta:
-        model = GeneratedComponent
-        fields = ['name', 'source', 'similarity_score', 'updated_at']
-
 
 # =============================================================================
 # SEO Research Serializers
@@ -35,8 +12,7 @@ from django.utils import timezone
 
 from .models import (
     ResearchedKeyword, KeywordVelocity, AISaturation, PAQuestion,
-    SemanticCluster, WrittenArticle, TopicFeedback,
-    ContentIsland
+    SemanticCluster, WrittenArticle, ContentIsland
 )
 
 
@@ -402,7 +378,7 @@ class ContentIslandGraphSerializer(serializers.Serializer):
         ]
 
 
-from .models import ContentFactoryHealingRecord, ContentFactoryLearningEntry
+from .models import ContentFactoryHealingRecord
 
 
 class ContentFactoryHealingRecordSerializer(serializers.ModelSerializer):
@@ -430,25 +406,4 @@ class ContentFactoryHealingRecordSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["created_at", "updated_at"]
-        validators = []
-
-
-class ContentFactoryLearningEntrySerializer(serializers.ModelSerializer):
-    class Meta:
-        model = ContentFactoryLearningEntry
-        fields = [
-            "store",
-            "scope",
-            "repo_name",
-            "framework",
-            "entry_key",
-            "payload",
-            "occurrences",
-            "created_at",
-            "updated_at",
-        ]
-        read_only_fields = ["created_at", "updated_at"]
-        # The POST handler upserts on the unique tuple, so DRF's implicit
-        # unique-together validator must not reject updates (same pattern as
-        # ContentFactoryHealingRecordSerializer above).
         validators = []

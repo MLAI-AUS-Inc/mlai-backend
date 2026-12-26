@@ -13,6 +13,7 @@ from rest_framework.response import Response
 from community_chat.startups import connections, website_connections
 from integrations import views
 from integrations.services import external_connectors as external
+from integrations.services import github_callback_reasons as reasons
 from integrations.services import github_connections as github
 from integrations.services.chat_oauth_return import native_chat_connection_return_url, oauth_return_redirect
 
@@ -32,7 +33,7 @@ class OAuthHandoffTests(SimpleTestCase):
         cache.clear()
         self.user = Obj(pk=7, id=7, is_authenticated=True)
         self.organization = Obj(pk=9, id=9, domain="startup.example")
-        self.company = Obj(pk=COMPANY, organization=self.organization)
+        self.company = Obj(pk=COMPANY, organization_id=9, organization=self.organization)
 
     def request(self, query=None, *, authenticated=True):
         request = RequestFactory().get("/oauth/callback", query or {})
@@ -63,7 +64,7 @@ class OAuthHandoffTests(SimpleTestCase):
     def test_all_return_validators_agree_and_reject_external_origins(self):
         self.assertEqual(views._normalize_google_next(NATIVE), NATIVE)
         self.assertEqual(external.normalize_connector_next(NATIVE), NATIVE)
-        self.assertEqual(github.build_post_install_redirect_url(NATIVE, repo="private/repo"), NATIVE)
+        self.assertTrue(github.is_allowed_return_url(NATIVE))
         self.assertIsNone(views._normalize_google_next("https://evil.example/my-startup/connections"))
         self.assertNotIn("evil.example", external.normalize_connector_next("https://evil.example/my-startup/connections"))
         self.assertFalse(github.is_allowed_return_url("https://evil.example"))
@@ -262,60 +263,29 @@ class OAuthHandoffTests(SimpleTestCase):
         state = github.build_github_oauth_state(domain="startup.example", slack_user_id="user:7", return_url=NATIVE,
             chat_context={"user_id": 7, "chat_company_id": COMPANY, "chat_session_id": "session"})
         with patch("community_chat.startups.oauth_context.valid_chat_oauth_context", return_value=True):
-            actual = github.validate_github_oauth_state(state.raw, request=self.request(authenticated=False))
+            actual = github.validate_github_oauth_state(state.raw)
             self.assertEqual(actual.chat_context["user_id"], 7)
             self.assertEqual(actual.return_url, NATIVE)
             with self.assertRaises(ValueError):
-                github.validate_github_oauth_state(state.raw, request=self.request())
-
-    def test_github_callback_persists_selected_installation_and_returns_to_dev_app(self):
-        native = NATIVE.replace("mlaichat:", "mlaichat-dev:").replace("google_search_console", "github")
-        state = github.build_github_oauth_state(domain="startup.example", slack_user_id="user:7", return_url=native,
-            chat_context={"user_id": 7, "chat_company_id": COMPANY, "chat_session_id": "session"})
-        request = self.request({"state": state.raw, "code": "synthetic", "installation_id": "123"}, authenticated=False)
-        config = Obj(connected_slack_user_id="", github_repo="", website_connection_id=None, save=MagicMock())
-        with patch("community_chat.startups.oauth_context.valid_chat_oauth_context", return_value=True), \
-                patch("founder_tools.membership.companies_for_user") as companies, \
-                patch("django.contrib.auth.get_user_model") as chat_accounts, \
-                patch("content_factory.models.OrganizationContentConfig.objects") as configs, \
-                patch.object(views.UserIntegration, "objects"), \
-                patch("integrations.services.github_installations.resolve_user_for_actor_id", return_value=self.user), \
-                patch("integrations.services.github_installations.upsert_github_installation") as registry, \
-                patch("integrations.services.slack.SlackService.send_dm") as dm, \
-                patch.object(views.requests, "post") as post, patch.object(views.requests, "get") as get:
-            chat_accounts.return_value.objects.filter.return_value.first.return_value = self.user
-            companies.return_value.filter.return_value.first.return_value = self.company
-            configs.get_or_create.return_value = (config, False)
-            post.return_value.json.return_value = {"access_token": "synthetic-token", "refresh_token": "synthetic-refresh"}
-            identity = MagicMock()
-            identity.json.return_value = {"login": "founder"}
-            repos = MagicMock()
-            repos.json.return_value = {"repositories": [{"full_name": "founder/site", "owner": {"login": "founder"}}]}
-            get.side_effect = [identity, repos]
-            response = views.github_callback(request)
-        self.assertEqual(response["Location"], native)
-        self.assertEqual(config.github_repo, "founder/site")
-        self.assertEqual(config.github_installation_id, "123")
-        self.assertEqual(config.github_token_encrypted, "synthetic-token")
-        self.assertIs(registry.call_args.kwargs["user"], self.user)
-        self.assertEqual(configs.get_or_create.call_args.kwargs["organization"], self.organization)
-        dm.assert_not_called()
+                github.validate_github_oauth_state(state.raw)
 
     def test_github_unverified_installation_cannot_write_credentials(self):
         for error in (views.requests.HTTPError("403"), views.requests.HTTPError("404"), views.requests.RequestException("offline")):
-            state = github.build_github_oauth_state(domain="startup.example", slack_user_id="user:7", return_url=NATIVE)
-            request = self.request({"state": state.raw, "code": "synthetic", "installation_id": "unverified"})
-            with self.subTest(error=str(error)), patch("content_factory.models.OrganizationContentConfig.objects") as configs, \
+            request = self.request({"state": "synthetic", "code": "synthetic", "installation_id": "unverified"})
+            trip = reasons.ChatCallback(oauth_state=Obj(domain="startup.example", return_url=NATIVE), user=self.user,
+                company=self.company, organization=self.organization)
+            with self.subTest(error=str(error)), patch.object(reasons, "begin_callback", return_value=trip), \
+                    patch.object(reasons, "redirect_with_reason", side_effect=lambda reason, **where: reason), \
                     patch("integrations.services.github_installations.upsert_github_installation") as registry, \
+                    patch("website_adapter.back_from_github.came_back") as came_back, \
                     patch.object(views.requests, "post") as post, patch.object(views.requests, "get") as get:
                 post.return_value.json.return_value = {"access_token": "synthetic-token"}
                 identity = MagicMock()
                 identity.json.return_value = {"login": "founder"}
                 get.side_effect = [identity, error]
-                response = views.github_callback(request)
-            self.assertEqual(response.status_code, 400)
+                self.assertEqual(views.github_callback(request), reasons.REPOSITORY_ACCESS)
             registry.assert_not_called()
-            configs.get_or_create.assert_not_called()
+            came_back.assert_not_called()
 
     def test_api_key_success_is_verified_from_catalog(self):
         view = connections.ConnectView()
@@ -329,7 +299,6 @@ class OAuthHandoffTests(SimpleTestCase):
     def test_website_sources_are_company_scoped_and_never_update_inputs(self):
         with patch.object(website_connections, "google_connection_for_org", return_value=None) as google, \
                 patch.object(website_connections, "is_provider_configured", return_value=True), \
-                patch.object(website_connections, "actor_ids_for_user", return_value=["user:7"]), \
                 patch.object(website_connections, "user_github_installations", return_value=[]), \
                 patch.object(website_connections.OrganizationContentConfig, "objects") as configs:
             configs.filter.return_value.first.return_value = None

@@ -23,9 +23,6 @@ with patch.dict(os.environ, env, clear=True), patch('dotenv.load_dotenv', return
         patch('socket.socket.connect', side_effect=AssertionError('External network forbidden in local billing tests')):
     import django
     django.setup()
-    if not hasattr(os, 'register_at_fork'):
-        with patch.object(os, 'register_at_fork', lambda **kwargs: None, create=True):
-            import content_factory.website_runtime_observation
     from django.db.migrations.loader import MigrationLoader
     from django.conf import settings
     from django.test.runner import DiscoverRunner

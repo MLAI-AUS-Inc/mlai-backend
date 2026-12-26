@@ -27,30 +27,17 @@ TODAY_REASONS = {
     "free_cap_spike": "Free first-article reservations spiked",
 }
 P2_REASONS = {
-    "hosting_retired": "Move retired blog URLs to the startup website; see the site retirement receipt",
     "our_team_item": "A startup has an item no automatic path can finish",
     "unregistered_failure_code": "A run reported a failure code the registry does not know",
     "codeless_terminal": "A run stopped without a failure code",
-    "setup_attempts_spike": "A startup had more than 6 setup attempts today",
     "queue_age": "A queued run has waited more than 10 minutes",
     "provider_error_rate": "Provider errors passed 20% of active runs",
     "throttle_spike": "Founders hit more than 5 rate limits in an hour",
     "refresh_failure_spike": "Sign-in refresh failures passed 3 times the weekly baseline",
     "github_callback_failures": "GitHub callback failures spiked",
     "free_budget_exhausted": "A free article ran out of model budget",
-    "claim_findings_delivered": "A draft was delivered with claims to check",
-    "repair_loop_exhausted": "A preview repair loop ran out of attempts",
-    "pull_request_cap": "A startup reached 3 MLAI pull requests today",
-    "ladder_exhausted": "Every blog route failed for a startup's website",
     "self_heal_capped": "Self-healing stopped retrying an item",
-    "source_change_repeated": "A run's website source changed a third time",
-    "deploy_not_detected": "A merged article was not deployed within 30 minutes",
-    "merge_rejected_twice": "GitHub rejected an MLAI merge twice",
     "join_request_unanswered": "A team join request has waited 72 hours",
-}
-HOSTED_QUALITY_REASONS = {
-    "article_safety_review_required": "An article needs staff review of safety guidance",
-    "article_quality_review_required": "An article's automatic quality repair needs staff review",
 }
 # The always-on stuck-founder alert (content_factory.founder_stuck_alerts).
 STUCK_REASONS = {"founder_stuck": "A founder is stuck"}
@@ -59,17 +46,10 @@ BACKGROUND_REASONS = {
     "background_job_failing": "A startup's nightly job failed three nights running",
     "background_job_failure_spike": "Nightly job failures passed 5% of startups in one night",
 }
-# The connection invariant sweep (content_factory.website_connection_invariants, B22).
-INVARIANT_REASONS = {"connection_invariant": "A website connection is in a state that should never happen",
-                     # Work on a website on the new path that waits for us (website_adapter.tell).
-                     "website_work_needs_us": "Work on a founder's website stopped and needs us"}
+# Work on a founder's website that waits for us (website_adapter.tell).
+WEBSITE_REASONS = {"website_work_needs_us": "Work on a founder's website stopped and needs us"}
 # The ask ladder's per-action staff threshold (content_factory.founder_transitions, E7).
 ASK_LADDER_REASONS = {"ask_waiting": "A founder ask has waited past its staff threshold"}
-# Workstream 5: an article held for staff, and still held 24 hours later (content_factory.staff_hold_alerts).
-STAFF_HOLD_REASONS = {
-    "article_staff_hold": "An article's final check is held for staff",
-    "article_staff_hold_24h": "An article has been held for staff for 24 hours",
-}
 # founder_articles.runs: a marked run that ended an hour ago, and still nobody knows what became of its article.
 SAVED_ARTICLE_REASONS = {
     "finished_draft_not_saved": "An article ended an hour ago, and we still can't give its founder the draft or the points",
@@ -77,6 +57,8 @@ SAVED_ARTICLE_REASONS = {
 ARTICLE_RECOVERY_REASONS = {
     "resume_reconciliation_required": "An article recovery needs staff to reconcile its dispatch",
 }
+LATER_REASONS = {**STUCK_REASONS, **BACKGROUND_REASONS, **WEBSITE_REASONS, **ASK_LADDER_REASONS,
+                 **ARTICLE_RECOVERY_REASONS, **SAVED_ARTICLE_REASONS}
 PRIVATE_DETAILS = {
     "owner_email": "founder@example.test", "founder_name": "Ada", "article_title": "Secret", "contact": "a@b.test",
     "link": "https://example.test/admin/1", "path_hint": "/my-startup/runs/1", "note": "Free text with spaces",
@@ -84,35 +66,16 @@ PRIVATE_DETAILS = {
 
 
 class AlertReasonTests(SimpleTestCase):
-    """IF-P2-23: the 19 reasons and labels exist and the 8 existing ones are unchanged."""
+    """IF-P2-23: every reason that staff can be told, and the words of it."""
 
     def test_reasons_and_labels(self):
-        self.assertEqual(len(P2_REASONS), 20)
-        for reason, label in TODAY_REASONS.items():
-            self.assertIn(reason, alerts.ALERT_REASONS)
-            self.assertEqual(alerts.REASON_LABELS[reason], label)
-        for reason, label in P2_REASONS.items():
-            self.assertIn(reason, alerts.ALERT_REASONS)
-            self.assertEqual(alerts.REASON_LABELS[reason], label)
-        for reason, label in HOSTED_QUALITY_REASONS.items():
-            self.assertIn(reason, alerts.ALERT_REASONS)
-            self.assertEqual(alerts.REASON_LABELS[reason], label)
-        for reason, label in {**STUCK_REASONS, **INVARIANT_REASONS, **ASK_LADDER_REASONS,
-                              **STAFF_HOLD_REASONS, **ARTICLE_RECOVERY_REASONS, **SAVED_ARTICLE_REASONS}.items():
-            self.assertEqual(alerts.REASON_LABELS[reason], label)
-        for reason, label in BACKGROUND_REASONS.items():
-            self.assertEqual(alerts.REASON_LABELS[reason], label)
-        self.assertEqual(alerts.ALERT_REASONS, frozenset(TODAY_REASONS) | frozenset(P2_REASONS)
-                         | frozenset(HOSTED_QUALITY_REASONS) | frozenset(STUCK_REASONS) | frozenset(BACKGROUND_REASONS)
-                         | frozenset(INVARIANT_REASONS) | frozenset(ASK_LADDER_REASONS)
-                         | frozenset(STAFF_HOLD_REASONS) | frozenset(ARTICLE_RECOVERY_REASONS) | frozenset(SAVED_ARTICLE_REASONS))
-        self.assertEqual(set(alerts.REASON_LABELS), set(alerts.ALERT_REASONS))
+        self.assertEqual(alerts.REASON_LABELS, {**TODAY_REASONS, **P2_REASONS, **LATER_REASONS})
+        self.assertEqual(alerts.ALERT_REASONS, frozenset(alerts.REASON_LABELS))
         self.assertEqual(alerts.DETECTED_REASONS,
                          ("run_terminal", "run_blocked", "startup_autofill_blocked", "your_turn_72h", "no_draft_24h"))
 
     def test_labels_carry_no_dashes(self):
-        for label in {**P2_REASONS, **HOSTED_QUALITY_REASONS, **STUCK_REASONS, **INVARIANT_REASONS,
-                      **ASK_LADDER_REASONS, **STAFF_HOLD_REASONS, **ARTICLE_RECOVERY_REASONS, **SAVED_ARTICLE_REASONS}.values():
+        for label in {**P2_REASONS, **LATER_REASONS}.values():
             self.assertNotRegex(label, "[\u2013\u2014]")
             self.assertNotIn(" - ", label)
 
@@ -196,11 +159,11 @@ class AlertStoreTests(TestCase):
                          (first["acknowledged_at"], self.built.owner.pk))
 
     def test_daily_slots_dedupe_within_one_day_and_recur_next_day(self):
-        first = alerts.queue_founder_journey_alert(organization=self.org, alert_reason="pull_request_cap",
+        first = alerts.queue_founder_journey_alert(organization=self.org, alert_reason="our_team_item",
                                                    slot="day-2026-11-02")
-        replay = alerts.queue_founder_journey_alert(organization=self.org, alert_reason="pull_request_cap",
+        replay = alerts.queue_founder_journey_alert(organization=self.org, alert_reason="our_team_item",
                                                     slot="day-2026-11-02")
-        tomorrow = alerts.queue_founder_journey_alert(organization=self.org, alert_reason="pull_request_cap",
+        tomorrow = alerts.queue_founder_journey_alert(organization=self.org, alert_reason="our_team_item",
                                                       slot="day-2026-11-03")
         self.assertEqual(first, replay)
         self.assertNotEqual(first, tomorrow)
@@ -208,7 +171,7 @@ class AlertStoreTests(TestCase):
 
     def test_invalid_or_non_p2_slots_are_rejected(self):
         # run_terminal takes an incident slot (B5); run_blocked is a pre-P2 reason without one.
-        for reason, slot in (("run_blocked", "day-2026-11-02"), ("pull_request_cap", "private detail@email.test")):
+        for reason, slot in (("run_blocked", "day-2026-11-02"), ("our_team_item", "private detail@email.test")):
             with self.subTest(reason=reason, slot=slot), self.assertRaises(ValueError):
                 alerts.queue_founder_journey_alert(organization=self.org, alert_reason=reason, slot=slot)
 

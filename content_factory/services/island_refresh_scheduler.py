@@ -136,25 +136,12 @@ def _seedable(config, *, island_org_ids, cluster_org_ids) -> bool:
     )
 
 
-def has_researched_keywords(config) -> bool:
-    """True when content-factory's refresh would load at least one keyword row.
-
-    content-factory's ``_island_refresh_load_context`` reads the org's keyword
-    rows from ``GET /api/seo/keywords/`` (``SEOKeywordListView``): every
-    ``ResearchedKeyword`` of the organization, unfiltered by status. Islands,
-    clusters and pillar strategy are not read as keywords, so they do not count.
-    """
-    organization_id = getattr(config, "organization_id", None)
-    if not organization_id:
-        return False
-    return ResearchedKeyword.objects.filter(organization_id=organization_id).exists()
-
-
 def _partition_configs() -> tuple[list, list]:
     """Split seedable orgs into (eligible, skipped_no_keywords).
 
-    Eligible orgs have at least one researched keyword (see
-    ``has_researched_keywords``). Seedable orgs without one are skipped: their
+    Eligible orgs have at least one ``ResearchedKeyword``, whatever its status:
+    those rows are what content-factory's refresh loads (``GET /api/seo/keywords/``).
+    Seedable orgs without one are skipped: their
     refresh could only complete if DataForSEO expansion happened to write the
     first keywords, and otherwise fails with "No researched keywords".
     """

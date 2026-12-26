@@ -3,7 +3,7 @@ import unittest
 from copy import deepcopy
 from datetime import datetime, timezone
 from content_factory.editorial_catalog import (
-    CatalogConflict, approve_catalog, catalog_payload, merge_strategy, review_payload, update_catalog,
+    CatalogConflict, approve_catalog, catalog_payload, review_payload, update_catalog,
 )
 from content_factory.editorial_contract import ArticleEditorialBrief, AudienceOption, normalize_cta_options, resolve_editorial_brief
 
@@ -12,14 +12,12 @@ class EditorialCatalogTests(unittest.TestCase):
     def audience(self):
         return {"id": "BUILDER", "reader_task": "Show tested work", "status": "draft"}
 
-    def test_roundtrip_and_generated_pillars_cannot_clobber_catalog(self):
+    def test_a_saved_catalog_reads_back_with_its_version(self):
         strategy = update_catalog({"pillars": ["Delivery"]}, {"expected_editorial_catalog_version": 0, "audience_options": [self.audience()]})
         payload = catalog_payload(strategy)
         self.assertEqual(payload["audience_options"][0]["id"], "BUILDER")
         self.assertEqual(payload["editorial_catalog_version"], 1)
-        rescan = merge_strategy(strategy, {"pillars": ["Evidence"], "editorial_catalog": {"audience_options": []}})
-        self.assertEqual(catalog_payload(rescan), payload)
-        self.assertEqual(rescan["pillars"], ["Evidence"])
+        self.assertEqual(strategy["pillars"], ["Delivery"])
 
     def test_stale_and_changed_unversioned_updates_fail(self):
         strategy = update_catalog({}, {"expected_editorial_catalog_version": 0, "audience_options": [self.audience()]})
@@ -212,12 +210,10 @@ class ContentBoundApprovalTests(unittest.TestCase):
                 draft = update_catalog(original, payload)
                 approve_catalog(draft, approval_payload(draft), actor_id="user:owner", approved_at=NOW)
 
-    def test_noop_approval_and_scan_do_not_reissue_or_erase_history(self):
+    def test_noop_approval_does_not_reissue_or_erase_history(self):
         original = approved_catalog()
         self.assertEqual(approve_catalog(original, approval_payload(original), actor_id="user:other", approved_at=NOW), original)
         self.assertEqual(update_catalog(original, edit_payload(original)), original)
-        scan = merge_strategy(original, {"pillars": ["Different"], "editorial_catalog": {}})
-        self.assertEqual(scan["editorial_catalog"], original["editorial_catalog"])
 
     def test_dispatch_resolves_only_current_approved_offer_and_no_offer_permissions(self):
         brief = ArticleEditorialBrief(audience_id="BUILDER", audience_version=1, offer_id="studio", offer_version=1,

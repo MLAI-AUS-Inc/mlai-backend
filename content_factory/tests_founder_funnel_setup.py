@@ -15,20 +15,26 @@ from crm.models import Contact
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 from founder_tools.website_leads import LEADS_KEY
 from organizations.models import Organization
+from website_adapter.models import WebsiteJob
 from workflow_runs.models import ContentFactoryRun
 from . import founder_funnel
 from .founder_funnel import APPROVED_STAGES, EVENT_KINDS, STAGES, journey_funnel, organization_funnel, stuck_at
 from .models import ArticlePublishStatus, OrganizationContentConfig, WrittenArticle
-from .website_models import WebsiteConnection, WebsiteConnectionTarget
+from .website_models import WebsiteConnection
 
 START = datetime(2026, 10, 15, tzinfo=dt_timezone.utc)
 END = START + timedelta(days=30)
 
 # Where each never-connected startup stopped, and how many (35 in all).
 NOT_CONNECTED = {"website_entered": 3, "exited_not_on_github": 4, "github_authorised": 24, "repo_selected": 4}
-# How far each connected startup got (11 in all); None reached every stage.
-CONNECTED = {"scan_complete": 2, "readers_approved": 2, "author_saved": 1, "articles_page_verified": 2,
-             "first_article_started": 1, "draft_ready": 1, None: 2}
+# How far each connected startup got (11 in all); None reached every stage. Nobody can stop at articles_page_verified: one
+# piece of work reads the website and gets it ready.
+CONNECTED = {"scan_complete": 4, "readers_approved": 2, "author_saved": 1, "first_article_started": 1, "draft_ready": 1, None: 2}
+
+
+def _made_ready(connection):
+    """The work that connects a website, done."""
+    return WebsiteJob.objects.create(connection=connection, kind=WebsiteJob.CONNECT, state=WebsiteJob.DONE, ended_at=timezone.now())
 
 
 def _approve_audience(config):
@@ -78,15 +84,12 @@ class FunnelFixture:
             organization=org, github_repo="example/site" if "repo_selected" in reached else "",
             installation_id="1", branch="main")
         if "scan_complete" in reached:
-            self.make_run(org, "repo_scan")
+            _made_ready(connection)
         if "readers_approved" in reached:
             _approve_audience(config)
         if "author_saved" in reached:
             from startup_updates.models import StartupProfile
             StartupProfile.objects.update_or_create(organization=org, defaults={"founder_names": ["Ada"]})
-        if "articles_page_verified" in reached:
-            WebsiteConnectionTarget.objects.create(connection=connection, target_key="articles",
-                                                   generation=connection.generation, verified_at=timezone.now())
         if "first_article_started" in reached:
             ready = "draft_ready" in reached
             self.make_run(org, "confirmed_topic", status="awaiting_approval" if ready else "running")
@@ -108,7 +111,6 @@ class FunnelFixture:
         return orgs
 
 
-@override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False)
 class ApprovedFunnelTests(FunnelFixture, TestCase):
     def test_the_46_org_catalogue_locates_35_not_connected_at_the_right_step(self):
         orgs = self.catalogue()
@@ -166,7 +168,6 @@ class ApprovedFunnelEventTests(FunnelFixture, TestCase):
         with self.assertRaises(ValueError):
             founder_funnel.emit_event("made_up", source="test")
 
-    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True)
     def test_fact_changes_emit_their_stage(self):
         from . import founder_funnel_events
         with patch.object(founder_funnel_events, "emit_for_organization") as emit, \
@@ -176,16 +177,14 @@ class ApprovedFunnelEventTests(FunnelFixture, TestCase):
             self.make_run(org, "confirmed_topic", status="queued", delivery_mode="content_only")
             connection = WebsiteConnection.objects.create(organization=org, github_repo="example/site",
                                                           installation_id="1", branch="main")
-            self.make_run(org, "repo_scan")
-            WebsiteConnectionTarget.objects.create(connection=connection, target_key="articles",
-                                                   generation=connection.generation, verified_at=timezone.now())
+            _made_ready(connection)
         kinds = [call.args[0] for call in emit.call_args_list]
         for kind in ("startup_created", "website_entered", "website_check_started", "content_only_article_started",
-                     "github_authorised", "repo_selected", "scan_complete", "articles_page_verified"):
+                     "github_authorised", "repo_selected", "scan_complete", "articles_page_verified", "github_upgraded"):
             self.assertIn(kind, kinds)
         self.assertLess(kinds.index("website_check_started"), kinds.index("github_authorised"))
 
-    @override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True, ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE=True)
+    @override_settings(ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE=True)
     def test_a_cms_content_lead_is_its_own_event_not_the_exit(self):
         from founder_tools.website_leads import record_lead
         user = User.objects.create_user(email=f"{uuid4().hex[:12]}@synthetic.test")
@@ -195,3 +194,12 @@ class ApprovedFunnelEventTests(FunnelFixture, TestCase):
             record_lead(user, {"reason": "cms_content", "domain": "example.test", "hostClass": "unknown",
                                "notify": True})
         self.assertEqual([call.args[0] for call in emit.call_args_list], ["cms_content_lead"])
+
+    @override_settings(ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE=True)
+    def test_a_website_that_is_not_on_github_is_the_exit(self):
+        from founder_tools.website_leads import record_lead
+        user = User.objects.create_user(email=f"{uuid4().hex[:12]}@synthetic.test")
+        with patch("content_factory.founder_funnel.emit_event") as emit, self.captureOnCommitCallbacks(execute=True):
+            record_lead(user, {"reason": "not_on_github", "domain": "example.test", "hostClass": "unknown",
+                               "notify": False})
+        self.assertEqual([call.args[0] for call in emit.call_args_list], ["not_on_github"])

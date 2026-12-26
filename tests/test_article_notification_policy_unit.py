@@ -4,7 +4,7 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import importlib.util
 _policy_spec = importlib.util.spec_from_file_location('article_notification_policy', Path(__file__).parents[1] / 'integrations/services/article_notification_policy.py')
@@ -24,14 +24,12 @@ def adapter_function(name, **bindings):
 
 
 class ArticleNotificationPolicyTests(unittest.TestCase):
-    def test_email_gets_drafts_and_daily_topics_and_research_whatsapp_remains_enabled(self):
-        for event in ('delivery_mode_required', 'error', 'article_progress', 'recovering'):
+    def test_every_channel_gets_drafts_and_daily_topics_and_none_a_failure(self):
+        for event in ('error', 'article_progress', 'recovering'):
             self.assertFalse(should_deliver_automation_event(event, 'email'))
-        self.assertTrue(should_deliver_automation_event('topic_selection', 'email'))
-        for event in ('content_ready', 'review_ready'):
-            self.assertTrue(should_deliver_automation_event(event, 'email'))
-        self.assertTrue(should_deliver_automation_event('topic_selection', 'whatsapp'))
-        self.assertTrue(should_deliver_automation_event('topic_selection', 'slack'))
+        for event in ('topic_selection', 'content_ready', 'research_empty', 'automation_paused_points'):
+            for channel in ('email', 'whatsapp', 'slack'):
+                self.assertTrue(should_deliver_automation_event(event, channel))
         for channel in ('email', 'whatsapp', 'slack'):
             self.assertFalse(should_deliver_automation_event('error', channel))
 
@@ -47,25 +45,22 @@ class ArticleNotificationPolicyTests(unittest.TestCase):
         self.assertEqual(len(fan_out(run=object(), event_type='topic_selection', request_payload={}, build_kwargs=lambda c: {})), 3)
         self.assertEqual([call.kwargs['channel'].channel_type for call in send.call_args_list], ['email', 'whatsapp', 'slack'])
         send.reset_mock()
-        self.assertEqual(len(fan_out(run=object(), event_type='delivery_mode_required', request_payload={}, build_kwargs=lambda c: {})), 2)
+        with patch.object(_policy, '_email_topics_enabled', return_value=False):
+            self.assertEqual(len(fan_out(run=object(), event_type='topic_selection', request_payload={}, build_kwargs=lambda c: {})), 2)
         self.assertEqual([call.kwargs['channel'].channel_type for call in send.call_args_list], ['whatsapp', 'slack'])
 
     def test_email_topics_kill_switch(self):
-        original = _policy._email_topics_enabled
-        _policy._email_topics_enabled = lambda: False
-        try:
+        with patch.object(_policy, '_email_topics_enabled', return_value=False):
             self.assertFalse(should_deliver_automation_event('topic_selection', 'email'))
-            self.assertTrue(should_deliver_automation_event('review_ready', 'email'))
-        finally:
-            _policy._email_topics_enabled = original
+            self.assertTrue(should_deliver_automation_event('content_ready', 'email'))
 
-    def test_review_email_uses_existing_idempotency(self):
+    def test_the_letter_about_a_draft_uses_existing_idempotency(self):
         delivery = SimpleNamespace(status='sent')
         send = Mock()
         fan_out = adapter_function('_fan_out_event', _active_channels_for_run=lambda run: [SimpleNamespace(channel_type='email')],
             _delivery_for_event=lambda **kw: (delivery, False), _send_channel_delivery=send,
             NotificationDeliveryStatus=SimpleNamespace(SENT='sent'))
-        self.assertEqual(fan_out(run=object(), event_type='review_ready', request_payload={}, build_kwargs=lambda c: {}), [delivery])
+        self.assertEqual(fan_out(run=object(), event_type='content_ready', request_payload={}, build_kwargs=lambda c: {}), [delivery])
         send.assert_not_called()
 
     def test_failure_records_diagnostics_without_notifying_and_late_error_preserves_completion(self):

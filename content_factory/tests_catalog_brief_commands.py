@@ -198,7 +198,7 @@ class CatalogBriefCommandTests(TransactionTestCase):
             outbound.assert_not_called()
         self.assertNotIn(KEY, self.strategy())
 
-    def test_retained_result_replays_with_admission_flag_disabled_and_cap_refuses_new_work(self):
+    def test_retained_result_replays_at_the_cap_which_refuses_new_work(self):
         body = self.body()
         with patch("requests.post", return_value=remote_response(self.suggestion(body))) as outbound:
             self.assertEqual(self.post(body).status_code, 200)
@@ -208,9 +208,7 @@ class CatalogBriefCommandTests(TransactionTestCase):
             for i in range(MAX_SUGGESTIONS - 1): strategy[KEY][_digest({"synthetic": i})] = deepcopy(template)
             config.pillar_strategy = strategy; config.save()
             self.assertEqual(self.post(body, key="new-at-cap").status_code, 409)
-            with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-                self.assertEqual(self.post(body).status_code, 200)
-                self.assertEqual(self.post(body, key="disabled-new-suggestion").status_code, 409)
+            self.assertEqual(self.post(body).status_code, 200)
         self.assertEqual(outbound.call_count, 1)
 
     def test_legacy_no_key_still_uses_original_response_and_twelve_per_hour_throttle(self):

@@ -142,6 +142,8 @@ class GitHub:
             if number not in self.accounts:
                 return 404, {"message": "Not Found"}
             if more[2:] == ["access_tokens"]:
+                if any(places and number not in places for places in map(self._places, (*asked.get("repository_ids", ()), *asked.get("repositories", ())))):
+                    return 422, {"message": "There is at least one repository that does not exist or is not accessible to the parent installation."}
                 return 201, {"token": f"ghs_{number}", "permissions": asked.get("permissions"), "expires_at": (timezone.now() + timedelta(minutes=59)).isoformat()}
             return 200, {"id": int(number), "permissions": self.may, "suspended_at": timezone.now().isoformat() if number in self.suspended else None}
         there = next((each for each in self.repositories if path in (f"repositories/{each['id']}", f"repos/{each['full_name']}")
@@ -154,6 +156,10 @@ class GitHub:
             name = path.partition("/contents")[2].strip("/")
             return (200, there["files"].get(name) or [{"name": each, "type": "file"} for each in there["files"]]) if not name or name in there["files"] else (404, {})
         return 200, {key: value for key, value in there.items() if key not in ("files", "at")}
+
+    def _places(self, which):
+        """The accounts that have this one, by its number or its short name. None for one that this test doesn't speak of."""
+        return {each["at"] for each in self.repositories if which in (each["id"], each["full_name"].rpartition("/")[2])}
 
     def _to_the_founder(self, path, page):
         if not path:

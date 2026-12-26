@@ -1,34 +1,24 @@
-"""One always-on "founder stuck" alert for every cohort.
+"""One always-on "founder stuck" alert: an article that stopped and that its founder can do nothing about.
 
-A founder can be stuck in three ways that the cohort-gated alerts miss:
-
-* a website setup step stopped (``needs_attention``, or ``failed`` with no
-  automatic retry) on the connection's current generation;
-* a website step is still retrying after many failed attempts or a long time
-  (La Vie's reconnect sat pending after 21 attempts); a deployment or policy wait
-  is left out, because it has its own 24-hour deadline that ends in a stop;
-* the founder's latest article or setup run stopped (failed, blocked, stopped or
-  denied) more than six hours ago (two hours with
-  ``ARTICLES_STAFF_ESCALATION_LADDER_ENABLED``, the plan 7.6 escalation
-  ladder) with no founder action and no scheduled self-heal retry.
+The founder's latest article run stopped (failed, blocked, stopped or denied) more than six hours ago (two hours with
+``ARTICLES_STAFF_ESCALATION_LADDER_ENABLED``) with no founder action and no scheduled self-heal retry. A stop that
+nothing automatic will fix is told after a few minutes.
 
 Each condition queues one ``founder_stuck`` receipt through the shared
-founder-journey alert store, keyed by the operation or run and the kind of stop,
+founder-journey alert store, keyed by the run and the kind of stop,
 so a founder gets one alert per condition until it changes. Delivery reuses the
 ops Slack channel (``CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID``) and its three-attempt
 cap. The Slack text names the founder and the startup, the step, the failure code
 and its registry description, how long it has been stuck, and the staff console
 link. Names are read at send time and never stored in the receipt.
 
-Every cohort is covered: the sweep does not use the founder-journey launch date
-(``ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE``) and looks back ``LOOKBACK`` (90 days),
-so legacy founders who have been stuck longest are alerted too.
+The sweep looks back ``LOOKBACK`` (90 days), whatever ``ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE`` says.
 
 Scheduler safety (the 10 Nov 2026 OOM, fixed by #1325): the sweep runs at most
 once per ``SWEEP_INTERVAL_SECONDS``, every query has a row limit, filters on
-indexed columns (``state``, ``workflow``/``status``) and reads only scalar
-columns and single JSON keys, never a whole ``result`` or ``receipt`` document.
-Each kind reads two pages a pass: the newest rows, so a fresh stop alerts at
+indexed columns (``workflow``/``status``) and reads only scalar
+columns and single JSON keys, never a whole ``result`` document.
+It reads two pages a pass: the newest rows, so a fresh stop alerts at
 once, and the next page of a cursor that walks the whole window oldest first,
 so rows that are already alerted or Your turn can never hide an older stuck
 founder. Receipts are read only for the organisations in this pass's candidates
@@ -46,12 +36,13 @@ import re
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db.models import Exists, F, OuterRef, Q
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
 from workflow_runs.models import ContentFactoryRun
 
 from . import founder_journey_alerts as alerts
+from .vibe_marketing_workflows import living_runs
 
 logger = logging.getLogger(__name__)
 
@@ -61,13 +52,8 @@ THROTTLE_KEY = "founder_stuck_alerts:last_sweep"
 # Rows read per condition query, and new alerts queued or delivered per sweep.
 QUERY_LIMIT = 50
 MAX_ALERTS_PER_SWEEP = 25
-# Stops older than this are history, not a founder waiting now. Long enough to
-# cover legacy founders stuck since before the new journey launched (29 Sep 2026).
+# Stops older than this are history, not a founder waiting now.
 LOOKBACK = timedelta(days=90)
-OPERATION_RETRY_ATTEMPTS = 10
-# A setup that keeps progressing can legitimately be pending for a day (steps,
-# then a deployment wait of up to 24 hours), so only twice that reads as stuck.
-OPERATION_PENDING_AFTER = timedelta(hours=48)
 # Plan 7.6 escalation ladder: a failed run reaches staff within two hours once
 # ARTICLES_STAFF_ESCALATION_LADDER_ENABLED is on. Until then (shadow, plan 7.5
 # rule 7) the earlier six-hour wait holds; see run_stuck_after().
@@ -92,61 +78,21 @@ def escalation_ladder_enabled() -> bool:
 def run_stuck_after() -> timedelta:
     """How long a stopped run waits before its stuck alert, under the current switch."""
     return RUN_STUCK_AFTER if escalation_ladder_enabled() else SHADOW_RUN_STUCK_AFTER
+
+
 CURSOR_KEY = "founder_stuck_alerts:cursor:{kind}"
 PENDING_ORGS_KEY = "founder_stuck_alerts:pending_organizations"
 CURSOR_TIMEOUT_SECONDS = 7 * 24 * 3600
 MAX_PENDING_ORGANIZATIONS = 500
 
-# Website operations a founder waits on. Bookkeeping, cleanup and alert outbox
-# operations are left out on purpose: they never block a founder.
-FOUNDER_OPERATION_ACTIONS = (
-    "prepare", "setup", "reconnect", "repo_scan", "config_write", "custom_contract", "custom-contract",
-    "resume", "setup-pr-merge", "verify-merged-setup", "source-reverify", "deployment-verify",
-    "ci-verify", "publish-pr", "live-status",
-)
-RETRYING_OPERATION_STATES = ("pending", "running")
-# A wait with its own deadline (deployment, policy) is not a retry loop.
-WAITING_RECEIPT_STATUSES = ("waiting_for_deployment", "waiting_for_step")
-# These actions count every worker claim as an attempt, including each step and
-# each deployment poll, so their attempts only count while a failure is recorded.
-POLLING_OPERATION_ACTIONS = ("prepare", "setup", "resume")
-OPERATION_FAILURE_KEYS = ("reason_code", "error_code", "last_error")
 RUN_STOP_STATUSES = ("failed", "blocked", "stopped", "denied")
-SETUP_WORKFLOW = "article_system_setup"
-RUN_WORKFLOWS = (*alerts.ARTICLE_WORKFLOWS, SETUP_WORKFLOW)
 
 STEP_LABELS = {
-    "prepare": "Website setup",
-    "setup": "Website setup",
-    "reconnect": "Reconnecting GitHub",
-    "repo_scan": "Reading the website",
-    "config_write": "Saving the website settings",
-    "custom_contract": "Adapting the articles page",
-    "custom-contract": "Adapting the articles page",
-    "resume": "Resuming website setup",
-    "setup-pr-merge": "Merging the setup pull request",
-    "verify-merged-setup": "Checking the merged setup",
-    "source-reverify": "Re-checking the website code",
-    "deployment-verify": "Checking the live website",
-    "ci-verify": "Checking the website build",
-    "publish-pr": "Publishing an article",
-    "live-status": "Waiting for the live website to update",
-    "article-live": "Waiting for a merged article to appear on the live website",
-    SETUP_WORKFLOW: "Website setup run",
     "article_generation": "Writing an article",
-    "article_revision": "Revising an article",
     "confirmed_topic": "Writing an article",
-    "content_factory_article": "Writing an article",
     "direct_generate": "Writing an article",
 }
-KIND_DESCRIPTIONS = {
-    "operation_stopped": "The website step stopped and will not retry by itself.",
-    "operation_retrying": "The website step keeps retrying without finishing.",
-    "run_stopped": "The latest run stopped and the founder has nothing to press.",
-    "operation_retired_ask": "The website step waits on an ask the founder's journey does not show.",
-    "operation_budget": "Automatic website checks reached their budget; nothing more is dispatched until staff look.",
-    "article_not_live": "An article merged on GitHub but its page is not on the founder's live website; it is not counted as published.",
-}
+STOPPED = "The latest run stopped and the founder has nothing to press."
 MAX_NAME_LENGTH = 80
 
 
@@ -230,26 +176,22 @@ class Scope:
 def find_stuck_conditions(*, now) -> list[StuckCondition]:
     """The stuck conditions in this pass's bounded pages: the newest rows plus the cursor's next page, per kind."""
     from .founder_test_orgs import test_organization_ids
-    return _find(now=now, scope=Scope(excluded_organization_ids=test_organization_ids()))
+    return _stopped_runs(now=now, scope=Scope(excluded_organization_ids=test_organization_ids()))
 
 
 def stuck_conditions_by_organization(organization_ids, *, now) -> dict[int, list[StuckCondition]]:
     """The staff console's view: every current stop for these organisations, with no waiting period.
 
     Scoped to the given organisations, so each query returns at most a few rows
-    per organisation (only the newest operation of each action and the newest run).
+    per organisation (only the newest run).
     """
     ids = frozenset(pk for pk in organization_ids if pk is not None)
     if not ids:
         return {}
     found = {}
-    for condition in _find(now=now, scope=Scope(organization_ids=ids, run_stuck_after=timedelta(0), lookback=None, limit=None)):
+    for condition in _stopped_runs(now=now, scope=Scope(organization_ids=ids, run_stuck_after=timedelta(0), lookback=None, limit=None)):
         found.setdefault(condition.organization_id, []).append(condition)
     return found
-
-
-def _find(*, now, scope) -> list[StuckCondition]:
-    return [*_stuck_operations(now=now, scope=scope), *_stopped_runs(now=now, scope=scope)]
 
 
 def _pages(queryset, scope, *, kind, pk_field) -> list[dict]:
@@ -302,117 +244,24 @@ def stuck_alert_id(condition: StuckCondition) -> str:
 
 # --- Detection ---------------------------------------------------------------
 
-OPERATION_FIELDS = ("id", "connection__organization_id", "action", "state", "attempts", "created_at", "updated_at",
-                    "receipt__reason_code", "receipt__error_code", "receipt__failure__code", "receipt__code",
-                    "receipt__last_error", "receipt__user_action__id", "receipt__status",
-                    "receipt__setup_dispatch_run_ids", "receipt__scan_dispatches", "receipt__deployment_attempts",
-                    "receipt__staff_fixing__since", "receipt__staff_fixing__owner__user_id")
-# Prepare records its code as reason_code (sometimes error_code or failure.code);
-# other operations use code or last_error. The first safe code wins.
-OPERATION_CODE_FIELDS = ("receipt__reason_code", "receipt__error_code", "receipt__failure__code", "receipt__code",
-                         "receipt__last_error")
-
-
-def _current_operations(*, scope):
-    """Founder-path operations on a live connection's current generation, newest of their action only."""
-    from .website_models import WebsiteConnectionOperation
-    newer = WebsiteConnectionOperation.objects.filter(connection_id=OuterRef("connection_id"), generation=OuterRef("generation"),
-                                                      action=OuterRef("action"), created_at__gt=OuterRef("created_at"))
-    rows = WebsiteConnectionOperation.objects.filter(action__in=FOUNDER_OPERATION_ACTIONS, generation=F("connection__generation"))
-    if scope.organization_ids is not None:
-        rows = rows.filter(connection__organization_id__in=scope.organization_ids)
-    if scope.excluded_organization_ids:
-        rows = rows.exclude(connection__organization_id__in=sorted(scope.excluded_organization_ids))
-    return rows.exclude(connection__state="disconnected").exclude(Exists(newer))
-
-
-def _operation_code(row) -> str:
-    for value in (row.get(key) for key in OPERATION_CODE_FIELDS):
-        if isinstance(value, str) and alerts.SAFE_CODE.fullmatch(value.strip()):
-            return value.strip()
-    return ""
-
-
-def _operation_condition(row, *, kind, stuck_since) -> StuckCondition:
-    details = {"website_operation_id": str(row["id"]), "operation_state": row["state"], "attempts": row["attempts"]}
-    if row["action"] in POLLING_OPERATION_ACTIONS:
-        setup_ids = row.get("receipt__setup_dispatch_run_ids")
-        if isinstance(setup_ids, list):
-            details["setup_dispatches"] = sum(bool(run_id) for run_id in setup_ids)
-        for counter in ("scan_dispatches", "deployment_attempts"):
-            value = row.get(f"receipt__{counter}")
-            if type(value) is int:
-                details[counter] = value
-    action = row.get("receipt__user_action__id")
-    if kind == "retired_ask" and isinstance(action, str) and alerts.SAFE_CODE.fullmatch(action):
-        details["action"] = action
-    if row.get("receipt__status") == "staff_fixing" and isinstance(row.get("receipt__staff_fixing__since"), str):
-        # B25's bounded life; the escalation ladder reads it (plan F10).
-        details["staff_fixing_since"] = row["receipt__staff_fixing__since"][:40]
-        if row.get("receipt__staff_fixing__owner__user_id") is not None:
-            details["staff_fixing_owner"] = True
-    return StuckCondition(
-        organization_id=row["connection__organization_id"], slot=f"op-{row['id']}-{kind}", kind=f"operation_{kind}",
-        step=row["action"], code=_operation_code(row), stuck_since=stuck_since, details=details)
-
-
-def _retired_actions():
-    """Owner actions the new journey retired; an operation resting on one waits unseen (plan A9)."""
-    from .founder_journey import retired_actions
-    return sorted(retired_actions())
-
-
-def _stuck_operations(*, now, scope) -> list[StuckCondition]:
-    """Stopped and long-retrying operations (one query for the console, two bounded pages for the alert)."""
-    retry_unset = Q(receipt__retryable=False) | ~Q(receipt__has_key="retryable")
-    stopped = Q(state="needs_attention") | (Q(state="failed") & retry_unset)
-    if scope.lookback is not None:
-        stopped &= Q(updated_at__gte=now - scope.lookback)
-    retrying = (Q(state__in=RETRYING_OPERATION_STATES)
-                & ~(Q(receipt__has_key="status") & Q(receipt__status__in=WAITING_RECEIPT_STATUSES))
-                & ((Q(attempts__gte=OPERATION_RETRY_ATTEMPTS) & (~Q(action__in=POLLING_OPERATION_ACTIONS) | _failure_recorded()))
-                   | Q(created_at__lte=now - OPERATION_PENDING_AFTER)))
-    # Any cohort: an operation parked on a retired owner action is shown to no
-    # founder on the new journey, so staff hear of it at once (Lilia, 9 Nov 2026).
-    retired = Q(state="needs_user") & Q(receipt__user_action__id__in=_retired_actions())
-    # A page choice parked under the founder's "I choose" consent is rendered
-    # (plan A9 follow-up), so it is not a hidden ask.
-    from .website_models import WebsiteConnectionOperation
-    rendered = WebsiteConnectionOperation.objects.filter(state="needs_user", receipt__user_action__id="choose_articles_page",
-                                                         receipt__goal__consent__answers__page_policy="pick")
-    retired &= ~Q(id__in=rendered.values("id"))
-    if scope.lookback is not None:
-        retired &= Q(updated_at__gte=now - scope.lookback)
-    rows = _pages(_current_operations(scope=scope).filter(stopped | retrying | retired).values(*OPERATION_FIELDS), scope,
-                  kind="operations", pk_field="id")
-    return [_operation_condition(row, kind="retrying", stuck_since=row["created_at"])
-            if row["state"] in RETRYING_OPERATION_STATES
-            else _operation_condition(row, kind="retired_ask", stuck_since=row["updated_at"]) if row["state"] == "needs_user"
-            else _operation_condition(row, kind="stopped", stuck_since=row["updated_at"]) for row in rows]
-
-
-def _failure_recorded() -> Q:
-    """The receipt holds a failure code right now (prepare clears it when a step succeeds)."""
-    recorded = Q()
-    for key in OPERATION_FAILURE_KEYS:
-        blank = Q(**{f"receipt__{key}": ""}) | Q(**{f"receipt__{key}": None})
-        recorded |= Q(receipt__has_key=key) & ~blank
-    return recorded
-
-
 RUN_FIELDS = ("pk", "run_id", "organization_id", "workflow", "status", "updated_at",
-              "result__error_code", "result__failure_code", "result__failure__code", "result__authority_denied__code",
+              "result__error_code", "result__failure_code", "result__failure__code",
               "result__failure__action__id", "result__failure__action_id", "result__action_id",
               "result__self_heal_v1__next_at", "result__self_heal_v1__capped", "result__self_heal_v1__stop__code",
               "result__article_terminal_refund__settlement_reason")
 
 
+def _stopped_articles():
+    """The article runs that stopped. Those that wrote for the older website setup are history."""
+    return ContentFactoryRun.objects.filter(living_runs(), workflow__in=alerts.ARTICLE_WORKFLOWS, status__in=RUN_STOP_STATUSES,
+                                            organization__isnull=False)
+
+
 def _stopped_runs(*, now, scope) -> list[StuckCondition]:
-    newer = ContentFactoryRun.objects.filter(organization_id=OuterRef("organization_id"), workflow__in=RUN_WORKFLOWS,
+    newer = ContentFactoryRun.objects.filter(organization_id=OuterRef("organization_id"), workflow__in=alerts.ARTICLE_WORKFLOWS,
                                              created_at__gt=OuterRef("created_at"))
     wait = run_stuck_after() if scope.run_stuck_after is None else scope.run_stuck_after
-    rows = ContentFactoryRun.objects.filter(workflow__in=RUN_WORKFLOWS, status__in=RUN_STOP_STATUSES,
-                                            organization__isnull=False, updated_at__lte=now - wait)
+    rows = _stopped_articles().filter(updated_at__lte=now - wait)
     if scope.lookback is not None:
         rows = rows.filter(updated_at__gte=now - scope.lookback)
     if scope.organization_ids is not None:
@@ -445,9 +294,7 @@ def _fresh_no_path_stops(*, now, wait, scope, newer, seen) -> list[StuckConditio
     and the usual wait. The same slot as the usual alert, so a run alerted here
     is not alerted again when it ages into the usual window.
     """
-    rows = ContentFactoryRun.objects.filter(workflow__in=RUN_WORKFLOWS, status__in=RUN_STOP_STATUSES,
-                                            organization__isnull=False, updated_at__gt=now - wait,
-                                            updated_at__lte=now - NO_PATH_STUCK_AFTER)
+    rows = _stopped_articles().filter(updated_at__gt=now - wait, updated_at__lte=now - NO_PATH_STUCK_AFTER)
     if scope.organization_ids is not None:
         rows = rows.filter(organization_id__in=scope.organization_ids)
     if scope.excluded_organization_ids:
@@ -473,7 +320,7 @@ def _no_automatic_path(code) -> bool:
 
 
 def _run_code(row) -> str:
-    for key in ("result__error_code", "result__failure_code", "result__failure__code", "result__authority_denied__code"):
+    for key in ("result__error_code", "result__failure_code", "result__failure__code"):
         value = row.get(key)
         if isinstance(value, str) and alerts.SAFE_CODE.fullmatch(value.strip()):
             return value.strip()
@@ -533,101 +380,13 @@ def _queue(conditions, *, organization_ids) -> int:
         organization = organizations.get(condition.organization_id)
         if organization is None:
             continue
-        item = "website" if condition.kind.startswith("operation_") or condition.step == SETUP_WORKFLOW else "article"
-        details = {**condition.details, "step": condition.step, "kind": condition.kind, "item": item,
+        details = {**condition.details, "step": condition.step, "kind": condition.kind, "item": "article",
                    "stuck_since_at": condition.stuck_since.isoformat()}
         if condition.code:
             details["code"] = condition.code
         alerts.queue_founder_journey_alert(organization=organization, alert_reason=STUCK_REASON, details=details,
                                            slot=condition.slot)
         queued += 1
-    return queued
-
-
-def queue_operation_stopped_alert(op, *, code, now=None) -> int:
-    """Queue the stopped-operation alert for ``op`` now, instead of on the next sweep.
-
-    It is the same receipt the sweep would queue for this ``needs_attention``
-    operation (same slot), so staff get one alert, not two. Honours
-    ``ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED``. Returns how many were queued.
-    """
-    if not getattr(settings, "ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED", True):
-        return 0
-    now = now or timezone.now()
-    organization_id = op.connection.organization_id
-    condition = _operation_condition({"id": op.pk, "connection__organization_id": organization_id, "action": op.action,
-                                      "state": op.state, "attempts": op.attempts, "receipt__reason_code": code,
-                                      **{f"receipt__{key}": (op.receipt or {}).get(key) for key in
-                                         ("setup_dispatch_run_ids", "scan_dispatches", "deployment_attempts")}},
-                                     kind="stopped", stuck_since=now)
-    return _queue([condition], organization_ids={organization_id})
-
-
-def queue_budget_alert(connection, op, *, scope, count, limit, now=None) -> int:
-    """Queue one alert when automatic scans reach their budget (plan B3).
-
-    The slot is the operation for an operation budget, and the website and UTC
-    day for the daily budget, so a loop of pushes raises one alert, not one
-    per push. Honours ``ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED``.
-    """
-    if not getattr(settings, "ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED", True):
-        return 0
-    now = now or timezone.now()
-    organization_id = connection.organization_id
-    slot = (f"op-{op.pk}-budget" if scope == "operation"
-            else f"website-{connection.pk}-budget-{now.date().isoformat()}")
-    condition = StuckCondition(organization_id=organization_id, slot=slot, kind="operation_budget",
-                               step=getattr(op, "action", "") or "prepare", code="prepare_no_progress", stuck_since=now,
-                               details={"website_operation_id": str(op.pk), "attempts": int(count),
-                                        "budget_scope": str(scope), "budget_limit": int(limit)})
-    return _queue([condition], organization_ids={organization_id})
-
-
-def _article_not_live_slot(article) -> str:
-    """The alert slot for ``article``'s current merge: one alert per article and merge commit."""
-    merge = re.sub(r"[^a-f0-9]", "", str(article.on_main_commit_sha or article.merge_commit_sha or "").lower())[:12]
-    return f"article-{article.pk}-not-live-{merge or 'unknown'}"
-
-
-def article_not_live_alerted(article) -> bool:
-    """Whether staff hold the ``article_not_live`` alert for ``article``'s current merge.
-
-    The founder copy says "Our team has been told" only when this is true, so
-    the line is never a claim the alert queue cannot back.
-    """
-    if article is None or not getattr(article, "organization_id", None):
-        return False
-    alert_id = alerts.founder_journey_alert_id(organization_id=article.organization_id, alert_reason=STUCK_REASON,
-                                               slot=_article_not_live_slot(article))
-    return any(alert_id in receipts for _, receipts in alerts._receipt_index({article.organization_id}))
-
-
-def queue_article_not_live_alert(article, *, observation=None, since=None, now=None) -> int:
-    """Queue one alert for a merged article whose page is still not live (plan C14).
-
-    The slot is the article and its merge commit, so later re-checks of the
-    same merge never alert again, and a new merge (a republish) alerts once
-    more. Honours ``ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED``.
-    """
-    if not getattr(settings, "ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED", True):
-        return 0
-    now = now or timezone.now()
-    observation = observation if isinstance(observation, dict) else {}
-    reason = str(observation.get("reason") or "")
-    check = ("content_mismatch" if observation.get("state") == "content_mismatch"
-             else "not_found" if "HTTP 404" in reason else "unavailable")
-    condition = StuckCondition(organization_id=article.organization_id,
-                               slot=_article_not_live_slot(article), kind="article_not_live",
-                               step="article-live", code="live_route_unavailable", stuck_since=since or now,
-                               details={"run_id": str(article.source_run_id or "")[:100],
-                                        "live_check": check})
-    queued = _queue([condition], organization_ids={article.organization_id})
-    if queued:
-        # Queued outside the sweep: remember the organisation so the next pass
-        # delivers it even while the pending set is warm.
-        remembered = cache.get(PENDING_ORGS_KEY)
-        if isinstance(remembered, list) and article.organization_id not in remembered:
-            cache.set(PENDING_ORGS_KEY, [*remembered, article.organization_id][-MAX_PENDING_ORGANIZATIONS:], None)
     return queued
 
 
@@ -639,11 +398,11 @@ def describe(condition: StuckCondition, *, now) -> dict:
     return {"kind": condition.kind, "step": condition.step,
             "stepLabel": STEP_LABELS.get(condition.step, condition.step),
             "code": condition.code or None,
-            "description": (entry or {}).get("user_message") or KIND_DESCRIPTIONS.get(condition.kind, ""),
+            "description": (entry or {}).get("user_message") or STOPPED,
             "since": condition.stuck_since.isoformat(),
             "stuckMinutes": max(0, int((now - condition.stuck_since).total_seconds() // 60)),
             **{key: value for key, value in condition.details.items()
-               if key in ("run_id", "website_operation_id", "attempts")}}
+               if key == "run_id"}}
 
 
 # --- Slack text --------------------------------------------------------------
@@ -655,30 +414,17 @@ def stuck_alert_text(receipt, context) -> str:
     startup, founder = _names(organization_id)
     code = str(details.get("code") or "")
     entry = _registry_entry(code)
-    description = (entry or {}).get("user_message") or KIND_DESCRIPTIONS.get(str(details.get("kind")), "")
+    description = (entry or {}).get("user_message") or STOPPED
     step = STEP_LABELS.get(str(details.get("step") or ""), str(details.get("step") or "Unknown step"))
     parts = [("Escalated to the owner after 48 hours. " if details.get("escalation") == "owner" else "")
              + f"Founder stuck: {founder} at {startup}" + (f" ({context['domain']})." if context.get("domain") else ".")]
     parts.append(f"Step: {step}.")
-    parts.append(f"Reason: {code + ': ' if code else ''}{description or 'No failure code was reported.'}")
+    parts.append(f"Reason: {code + ': ' if code else ''}{description}")
     since = alerts._timestamp(details.get("stuck_since_at"))
     if since:
         parts.append(f"Stuck for {_duration(timezone.now() - since)}.")
-    if details.get("action"):
-        parts.append(f"Waiting on the retired ask {alerts._safe(details['action'])}.")
-    if details.get("live_check"):
-        parts.append(f"Live check: {alerts._safe(details['live_check'])}.")
-    if details.get("attempts") is not None:
-        counter = "Worker claims" if details.get("step") in POLLING_OPERATION_ACTIONS else "Attempts"
-        parts.append(f"{counter} {details['attempts']}.")
-    for key, label in (("scan_dispatches", "Scan dispatches"), ("setup_dispatches", "Setup dispatches"),
-                       ("deployment_attempts", "Deployment attempts")):
-        if details.get(key) is not None:
-            parts.append(f"{label} {details[key]}.")
     if details.get("run_id"):
         parts.append(f"Run {alerts._safe(details['run_id'])}.")
-    if details.get("website_operation_id"):
-        parts.append(f"Website operation {alerts._safe(details['website_operation_id'])}.")
     link = staff_console_link(organization_id)
     if link:
         parts.append(f"Staff console: {link}")

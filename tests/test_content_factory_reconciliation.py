@@ -32,16 +32,17 @@ from content_factory.reconciliation import (
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStatus
 
 
+# How every article is asked for: written as text and kept in MLAI Chat.
+KEPT = {"delivery_mode": "content_only", "delivery_mode_confirmed": True, "saved_article": True}
+
+
 def _make_run(run_id, *, workflow="direct_generate", status=ContentFactoryRunStatus.RUNNING, age_minutes=90):
     from content_factory.models import OrganizationContentConfig
     from organizations.models import Organization
-    from tests.website_fixtures import bind_config_fixture
     org, _ = Organization.objects.get_or_create(domain='example.com', defaults={'name': 'Example'})
-    config, _ = OrganizationContentConfig.objects.get_or_create(organization=org)
-    from content_factory.website_connections import contract_for
-    binding = contract_for(config.website_connection) if config.website_connection_id else bind_config_fixture(config)
+    OrganizationContentConfig.objects.get_or_create(organization=org)
     run = ContentFactoryRun.objects.create(
-        organization=org, run_request=binding,
+        organization=org, run_request=dict(KEPT) if workflow == "direct_generate" else {},
         run_id=run_id,
         workflow=workflow,
         domain="example.com",
@@ -240,12 +241,12 @@ class ReconciliationSweepTests(TestCase):
         self.assertEqual(run.result["reconciliation"]["outcome"], "placeholder_never_dispatched")
 
     def test_stuck_run_adopts_remote_terminal_state(self):
-        _make_run("real-run-1", workflow="article_system_setup")
+        _make_run("real-run-1", workflow="direct_generate")
         remote = {
             "run_id": "real-run-1",
-            "workflow": "article_system_setup",
+            "workflow": "direct_generate",
             "status": "completed",
-            "current_step": "create_pull_request",
+            "current_step": "finalize",
             "step_states": {},
         }
 
@@ -260,7 +261,7 @@ class ReconciliationSweepTests(TestCase):
         self.assertEqual(summary["adopted"], 1)
         run = ContentFactoryRun.objects.get(run_id="real-run-1")
         self.assertEqual(run.status, ContentFactoryRunStatus.COMPLETED)
-        self.assertEqual(run.current_step, "create_pull_request")
+        self.assertEqual(run.current_step, "finalize")
         self.assertIsNotNone(run.reconciled_at)
 
     def test_remote_external_status_labels_are_normalized(self):
@@ -282,7 +283,7 @@ class ReconciliationSweepTests(TestCase):
         self.assertEqual(run.status, ContentFactoryRunStatus.BLOCKED)
 
     def test_run_missing_on_remote_fails_honestly(self):
-        _make_run("real-run-2", workflow="repo_scan", status=ContentFactoryRunStatus.QUEUED)
+        _make_run("real-run-2", workflow="direct_generate", status=ContentFactoryRunStatus.QUEUED)
 
         with patch(
             "content_factory.reconciliation.requests.get",
@@ -554,7 +555,7 @@ class ReconciliationSweepTests(TestCase):
 class ReconciliationUnconfiguredTests(TestCase):
     @override_settings(CONTENT_FACTORY_URL="", IS_LOCAL_ENV=False)
     def test_placeholders_still_fail_without_remote_config(self):
-        _make_run("vibe-marketing-repo_scan-def456", status=ContentFactoryRunStatus.QUEUED)
+        _make_run("vibe-marketing-direct_generate-def456", status=ContentFactoryRunStatus.QUEUED)
         _make_run("real-run-7", workflow="direct_generate")
 
         with patch("content_factory.reconciliation.requests.get") as mock_get:
@@ -563,7 +564,7 @@ class ReconciliationUnconfiguredTests(TestCase):
         mock_get.assert_not_called()
         self.assertEqual(summary["failed_placeholder"], 1)
         self.assertEqual(summary["errors"], 1)
-        placeholder = ContentFactoryRun.objects.get(run_id="vibe-marketing-repo_scan-def456")
+        placeholder = ContentFactoryRun.objects.get(run_id="vibe-marketing-direct_generate-def456")
         self.assertEqual(placeholder.status, ContentFactoryRunStatus.FAILED)
         real = ContentFactoryRun.objects.get(run_id="real-run-7")
         self.assertEqual(real.status, ContentFactoryRunStatus.RUNNING)

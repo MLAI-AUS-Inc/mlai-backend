@@ -23,8 +23,6 @@ from rest_framework.views import APIView
 import httpx
 import requests
 
-from content_factory import vibe_marketing_views as views
-
 
 def denied(*args, **kwargs):
     """A bootstrap read cannot acquire provider or reconciliation effects."""
@@ -45,8 +43,6 @@ _boundaries.enter_context(patch.object(socket.socket, "connect", denied))
 _boundaries.enter_context(patch.object(socket, "getaddrinfo", denied))
 _boundaries.enter_context(patch("integrations.services.github_app.create_installation_access_token", denied))
 _boundaries.enter_context(patch("integrations.services.github_app.probe_installation_liveness", denied))
-_boundaries.enter_context(patch.object(views, "_refresh_pending_article_system_setup_pr_status", denied))
-_boundaries.enter_context(patch.object(views, "refresh_publish_statuses", denied))
 # Measure the application path without substituting rate-limit responses for it.
 # This override exists only in this unreferenced test WSGI entry point.
 _boundaries.enter_context(patch.object(APIView, "check_throttles", skip_fixture_throttles))

@@ -99,6 +99,7 @@ LEGACY_ACTIVE_SPELLINGS = frozenset({"pending", "starting", "in_progress"})
 ACTIVE_SNAPSHOT_STATUSES = ACTIVE | frozenset(EXTERNAL_LABELS[status] for status in ACTIVE) | LEGACY_ACTIVE_SPELLINGS
 # service_views imports this name as DURABLE_ACTIVE_RUN_STATUSES.
 ACTIVE_RUN_STATUSES = ACTIVE_SNAPSHOT_STATUSES
+# "article_revision" and "content_factory_article" start no more: rows of them are history and must be known as articles.
 ARTICLE_WORKFLOWS = frozenset(
     {
         "article_generation",

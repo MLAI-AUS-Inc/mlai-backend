@@ -20,8 +20,6 @@ from django.utils import timezone
 from . import founder_journey_cohort as cohort_module
 
 P1_FLAG_NAMES = (
-    "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED",
-    "MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED",
     "COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED",
     "COMMUNITY_CHAT_INVITE_TOKENS_ENABLED",
     "MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED",
@@ -30,12 +28,6 @@ P1_FLAG_NAMES = (
     "MY_STARTUP_ONE_FIELD_START_ENABLED",
     "MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED",
     "ARTICLES_FIRST_ARTICLE_CARD_ENABLED",
-    "ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED",
-    "ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED",
-    "ARTICLES_COPY_WITHOUT_PREVIEW_ENABLED",
-    "ARTICLES_DRAFT_TOOLS_ENABLED",
-    "ARTICLES_LIVE_URL_VERIFICATION_ENABLED",
-    "MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED",
 )
 # Documented code defaults of every P1 backend setting (contract section 5).
 P1_SETTING_DEFAULTS = {
@@ -68,8 +60,6 @@ class FounderJourneyOrg:
     company: object
     connection: Optional[object] = None
     target: Optional[object] = None
-    # Historical records remain in the legacy fixture to test retirement compatibility.
-    hosted_site: Optional[object] = None
     runs: list = field(default_factory=list)
     articles: list = field(default_factory=list)
 

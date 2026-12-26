@@ -55,13 +55,6 @@ class ApiFixture:
 
 
 class JourneyEndpointTests(ApiFixture, TestCase):
-    def test_with_its_switch_or_v2_off_is_not_found(self):
-        built = make_new_journey_org()
-        for name in ("MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED", "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED"):
-            with self.subTest(off=name), override_settings(**{**FLAGS, name: False}):
-                response = self.get_journey(built)
-                self.assertEqual((response.status_code, response.data["detail"]), (404, "Not found."))
-
     @override_settings(**FLAGS)
     def test_a_startup_from_before_gets_the_same_journey(self):
         built = [make_history_free_org()]

@@ -16,36 +16,20 @@ ROUTES = (
     ("vibe-marketing/autofill", views.ResearchView),
     ("vibe-marketing/company/avatar", views.AvatarView),
     ("vibe-marketing/authors/photo-preview", views.AuthorPhotoPreviewView),
-    ("vibe-marketing/github/connect", views.GitHubConnectView),
-    ("vibe-marketing/github/repos", views.RepositoriesView),
-    ("vibe-marketing/github/repository", views.RepositoryView),
-    ("vibe-marketing/website-metrics", views.WebsiteMetricsView),
     ("vibe-marketing/company-billing", views.CompanyBillingView),
     ("vibe-marketing/article", views.ArticleView),
-    ("vibe-marketing/website-connection", views.WebsiteConnectionView),
-    ("vibe-marketing/website-connection/removal", views.WebsiteArticleRemovalView),
-    ("vibe-marketing/website-connection/usage", views.WebsiteCostUsageView),
-    ("vibe-marketing/website-connection/operations/<uuid:operation_id>", views.WebsiteConnectionOperationView),
-    ("vibe-marketing/website-connection/<str:action>", views.WebsiteConnectionActionView),
     ("vibe-marketing/notifications/channels", views.NotificationChannelsView),
-    ("vibe-marketing/notifications/channels/delivery", views.NotificationDeliveryView),
     ("vibe-marketing/notifications/channels/<uuid:channel_id>", views.NotificationChannelView),
     ("vibe-marketing/notifications/channels/<uuid:channel_id>/verify", views.VerifyNotificationChannelView),
     ("vibe-marketing/notifications/channels/<uuid:channel_id>/resend", views.ResendNotificationChannelView),
-    ("vibe-marketing/notifications/automation", views.AutomationStatusView),
     ("vibe-marketing/learned-rules", views.LearnedRulesView),
     ("vibe-marketing/learned-rules/<int:rule_id>", views.LearnedRuleView),
     ("integrations/sources/status", views.SourcesStatusView),
     ("vibe-marketing/lookups/locations", views.LocationsView),
     ("vibe-marketing/lookups/abns", views.AbnsView),
     ("vibe-marketing/runs/<str:run_id>", views.RunView),
-    ("vibe-marketing/runs/<str:run_id>/article-review", views.ArticleReviewView),
-    ("runs/<str:run_id>/article/download", views.ArticleDownloadView),
-    ("vibe-marketing/runs/<str:run_id>/article-review/preview-lease", views.ArticlePreviewView),
-    ("vibe-marketing/runs/<str:run_id>/comments", views.ArticleCommentsView),
-    ("vibe-marketing/runs/<str:run_id>/comments/<uuid:comment_id>", views.ArticleCommentView),
     ("vibe-marketing/runs/<str:run_id>/cancel", views.CancelRunView),
-    # P1 founder journey (each answers 404 while its flag is off).
+    # The founder's home page and the first article's card.
     ("journey", journey.FounderJourneyView),
     ("first-article", journey.FirstArticleCardView),
     ("first-article/start", journey.FirstArticleStartView),
@@ -55,15 +39,8 @@ ROUTES = (
 
 urlpatterns = [path(route + suffix, view.as_view()) for route, view in ROUTES for suffix in ("", "/")]
 
-urlpatterns += [path(f"vibe-marketing/runs/<str:run_id>/{action}{suffix}",
-    views.ArticleRunActionView.as_view(), {"action": action})
-    for action in ("approve", "publish-pr", "resume", "restart", "deny") for suffix in ("", "/")]
-
-# P2 (IF-P2-25): routes whose views ship in later P2 packages; each answers 404 until then.
 from content_factory.lazy_views import lazy_view  # noqa: E402
 
-urlpatterns += [path("runs/<str:run_id>/publish-reviewed/",
-    lazy_view("content_factory.publish_reviewed_draft_views", "PublishReviewedDraftView"))]
 urlpatterns += [path(route, lazy_view("founder_tools.startup_team_views", view)) for route, view in (
     ("team/", "TeamView"),
     ("team/requests/", "JoinRequestView"),

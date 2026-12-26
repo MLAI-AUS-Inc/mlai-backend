@@ -9,21 +9,22 @@ import logging
 from datetime import timedelta
 from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
+from django.db import transaction
 from django.utils import timezone
 
+from content_factory.article_placements import leave_behind
 from content_factory.models import OrganizationContentConfig
-from content_factory.website_connections import bind_website
-from content_factory.website_contract import WebsiteAuthorityError
 from content_factory.website_models import WebsiteConnection
-from content_factory.website_repository_selection import rank_repositories
 from integrations.models import GitHubInstallation
 from integrations.services import github_callback_reasons as github
 from integrations.services.github_installations import upsert_github_installation, user_github_installations
 from integrations.services.github_owner_requests import clear_request
 
-from . import access, comes_here, trips
-from .connecting import TAKING_OFF, CantConnect
-from .publishing import connection_of
+from organizations.models import Organization
+
+from . import access, connecting, ending, older, trips
+from .connecting import CantConnect
+from .likely import rank_repositories
 from .shown import Button, button
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,7 @@ _SIGN_IN_FOR_MORE = "Not in the list? Sign in to GitHub again, and we show you a
 _SIGN_IN_FIRST = "GitHub wants you to sign in again before we can show what you have there."
 _NOT_SEEN = "We can't see {name} on GitHub. Give MLAI access to it, then choose it again."
 _NOT_OPENED = "We can't open {name} on GitHub. Give MLAI access to it, then choose it again."
+_NOT_CHANGED = "MLAI may not change the code in {name} yet. Accept the new permissions of the MLAI app on GitHub, then choose it again."
 
 
 # --- what there is -------------------------------------------------------------------------------------------------
@@ -128,8 +130,6 @@ def _below(found: Seen) -> Tuple[str, Button]:
 
 def choose(organization, user, name: str) -> None:
     """The founder says that this repository holds their website. Raises ``CantConnect`` with the words for them."""
-    if not comes_here(connection_of(organization)):
-        raise CantConnect(TAKING_OFF)
     name = name.strip()
     try:
         theirs = next((each for each in seen(user).repositories if each["full_name"].casefold() == name.casefold()), None)
@@ -141,12 +141,11 @@ def choose(organization, user, name: str) -> None:
     config, _ = OrganizationContentConfig.objects.get_or_create(organization=organization)
     try:
         take(config, user, theirs, theirs["installationId"])
-    except CantConnect:
-        raise
-    except WebsiteAuthorityError as refused:
-        logger.warning("website_not_chosen organization=%s code=%s", organization.pk, refused.code)
-        away = github.failure_reason(refused) == github.UNAVAILABLE
-        raise CantConnect(str(refused) if refused.code == "github_access_required" else AWAY if away else _NOT_OPENED.format(name=theirs["full_name"])) from refused
+    except access.Unavailable:
+        raise CantConnect(AWAY) from None
+    except access.NoAccess as why:
+        logger.warning("website_not_chosen organization=%s why=%s", organization.pk, why)
+        raise CantConnect((_NOT_CHANGED if why.missing else _NOT_OPENED).format(name=theirs["full_name"])) from why
 
 
 # --- and then ------------------------------------------------------------------------------------------------------
@@ -158,17 +157,37 @@ def linked(config) -> Optional[WebsiteConnection]:
 
 
 def take(config, user, repository: Mapping[str, Any], installation_id) -> None:
-    """This repository is their website, so the work on it begins. Raises ``WebsiteAuthorityError``."""
-    name, known = str(repository["full_name"]).strip(), linked(config)
-    same = known is not None and github.same_repository(known, repository)
-    for last in (False, True):
-        try:
-            bind_website(config, user=user, repo=name, repository_id=known.repository_id if same else None)
-            break
-        except WebsiteAuthorityError as refused:
-            fresh = not last and refused.code in github.REMINT_FAILURES
-            if not fresh or not github.remint_installation_token(github.bind_installation_id(user, name, installation_id), name):
-                raise
-    config.refresh_from_db()
+    """This repository is their website, so the work on it begins. GitHub said that they may change it, and is asked here
+    whether we may. Raises ``CantConnect``, ``access.NoAccess`` or ``access.Unavailable``."""
+    chosen = WebsiteConnection(organization=config.organization, authorized_by=user, site_url=config.organization.domain, repository_id=repository["id"],
+                               github_repo=str(repository["full_name"]).strip(), installation_id=str(installation_id))
+    key = access.key_for(chosen, write=True)
+    chosen.branch = str(repository.get("default_branch") or "") or access.first_branch(key.token, chosen.github_repo)       # An event has little more than a name.
+    with transaction.atomic():
+        Organization.objects.select_for_update(no_key=True).only("pk").get(pk=config.organization_id)
+        config.refresh_from_db()
+        known = config.website_connection
+        if known and github.same_repository(known, repository):
+            known.repository_id, known.github_repo = chosen.repository_id, chosen.github_repo
+            known.installation_id, known.authorized_by = chosen.installation_id, user
+            known.save(update_fields=["repository_id", "github_repo", "installation_id", "authorized_by", "updated_at"])
+            _is_now(config, known)
+            connecting.linked_again(known, user, branch=chosen.branch)
+        else:
+            if known:
+                connecting.make_room(known)
+                leave_behind(known)
+                ending.let_go(known)
+            chosen.save()
+            ending.follow(chosen)
+            older.forget_setup(config)
+            _is_now(config, chosen)
+            connecting.begin(chosen, user)
     clear_request(config)
     trips.ended(config.organization, github.CONNECTED)
+
+
+def _is_now(config, connection: WebsiteConnection) -> None:
+    """The startup's website is this one, and other code reads the name of its repository there."""
+    config.website_connection, config.github_repo, config.github_installation_id = connection, connection.github_repo, connection.installation_id
+    config.save(update_fields=["website_connection", "github_repo", "github_installation_id", "updated_at"])

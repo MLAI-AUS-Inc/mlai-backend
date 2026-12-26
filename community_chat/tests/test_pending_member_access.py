@@ -25,8 +25,7 @@ from roo.views import CurrentUserPurchaseView
 
 PREFIX = "/api/v1/my-startup/"
 ORIGIN = "https://chat.mlai.au"
-# Pending access is part of the founder journey, so it needs V2 too.
-ON = dict(MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED=True, MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True)
+ON = dict(MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED=True)
 REFUSAL = {"error": "onboarding_required", "detail": "Complete your community application before joining MLAI Chat."}
 GUARDED = (CompanyBillingView, CurrentUserPurchaseView, StartupPurchaseCreateView, StartupPurchaseView,
            StartupPurchaseCheckoutView)
@@ -170,13 +169,3 @@ class PendingMemberAccessTests(TestCase):
                 billing = client.get(PREFIX + "vibe-marketing/company-billing/", {"company_id": str(startup.company.pk)})
                 self.assertEqual(billing.status_code, 403)
                 self.assertEqual(billing.data, REFUSAL)
-
-    def test_pending_access_needs_both_switches(self):
-        _, client = self.member(CommunityMemberProfile.Status.PENDING)
-        for flags, expected in (
-            ({"MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED": True}, 403),
-            ({**ALL_P1_FLAGS_ON, "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED": False}, 403),
-            (ALL_P1_FLAGS_ON, 200),
-        ):
-            with self.subTest(flags=sorted(flags.items())), override_settings(**flags):
-                self.assertEqual(self.read(client).status_code, expected)

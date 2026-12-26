@@ -489,11 +489,11 @@ def _purge_org_marketing_data(organization) -> None:
     from startup_updates.models import MonthlyUpdateDraft
     from workflow_runs.models import ContentFactoryRun
 
-    from content_factory.website_connections import offboard_website_connections
+    from website_adapter import startup_deleted
     saved = OrganizationContentConfig.objects.filter(organization=organization).values_list('pillar_strategy', flat=True).first() or {}
     roster = saved.get('startup_team') if isinstance(saved, dict) else None
     retained_roster = roster if isinstance(roster, dict) and roster.get('frozen') is True else None
-    offboard_website_connections(organization, purge=True)
+    startup_deleted(organization)
     MonthlyUpdateDraft.objects.filter(organization=organization).delete()
     # An article outlives the run that wrote it, but not its startup: the next owner of the domain would read it.
     Article.objects.filter(organization=organization).delete()
@@ -563,8 +563,8 @@ def offboard_company(company: VibeRaisingCompany, *, reason: str = "company_offb
         org_shared = org_shared or team_retained
         summary["orgShared"] = org_shared
         if org_shared:
-            from content_factory.website_connections import offboard_website_connections
-            offboard_website_connections(organization, user=user)
+            from website_adapter import owner_left
+            owner_left(organization, user)
 
         # 1) Gmail: revoke the Google refresh token, delete the connection row
         #    and its cached mail. disconnect_gmail_for_user is (user, org)-scoped.
@@ -708,14 +708,6 @@ def _submitted_value(data, *keys, default=""):
     return default
 
 
-def _bool_from_value(value) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in {"1", "true", "yes", "on"}
-    return bool(value)
-
-
 def _normalize_organization_kind(value) -> str:
     raw = str(value or "").strip().lower().replace("_", "-")
     if raw in {"for-profit", "for profit", "profit", "commercial"}:
@@ -855,30 +847,10 @@ def apply_shared_startup_details(*, user, company: VibeRaisingCompany, data: dic
         config.company_context = company_context
         config_update_fields.append("company_context")
 
-    github_repo = str(_first_value(data, "githubRepo", "github_repo", default="") or "").strip()
-    if github_repo and config.github_repo != github_repo:
-        config.github_repo = github_repo
-        config_update_fields.append("github_repo")
-    from content_factory.portable_drafts import website_preview_delivery_mode
-
-    # A connected website always previews: content_only is stored as review_draft.
-    article_delivery_mode = website_preview_delivery_mode(config, str(
-        _first_value(data, "articleDeliveryMode", "article_delivery_mode", default="") or ""
-    ).strip())
-    if article_delivery_mode and config.article_delivery_mode != article_delivery_mode:
-        config.article_delivery_mode = article_delivery_mode
-        config_update_fields.append("article_delivery_mode")
     default_timezone = str(_first_value(data, "defaultTimezone", "default_timezone", default="") or "").strip()
     if default_timezone and config.default_timezone != default_timezone:
         config.default_timezone = default_timezone
         config_update_fields.append("default_timezone")
-    if "dailyDiscoveryEnabled" in data or "daily_discovery_enabled" in data:
-        daily_enabled = _bool_from_value(
-            _first_value(data, "dailyDiscoveryEnabled", "daily_discovery_enabled", default=False)
-        )
-        if config.daily_discovery_enabled != daily_enabled:
-            config.daily_discovery_enabled = daily_enabled
-            config_update_fields.append("daily_discovery_enabled")
 
     if config_update_fields:
         config_update_fields.append("updated_at")

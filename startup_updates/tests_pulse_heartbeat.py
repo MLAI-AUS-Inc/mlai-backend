@@ -20,10 +20,6 @@ class PulseHeartbeatPageTests(TestCase):
             run_id="held-pulse", workflow="startup_monthly_update", status="queued",
             run_request={"pulse_queue": {"held": True, "behind": first.run_id}},
         )
-        ContentFactoryRun.objects.create(
-            run_id="backend-owned-pulse", workflow="startup_monthly_update", status="running",
-            result={"run_owner_v1": {"owner": "backend"}},
-        )
         ContentFactoryRun.objects.create(run_id="completed-pulse", workflow="startup_monthly_update", status="completed")
         ContentFactoryRun.objects.create(
             run_id="due-pulse", workflow="startup_monthly_update", status="queued", current_step="groundedness_review",

@@ -155,7 +155,8 @@ class FounderArticleContractTests(JourneyFixture, TestCase):
 
     def test_failure_copy_never_uses_worker_text_and_preserves_execution(self):
         run = make_run(self.org, status="failed", result={"error_code": "UNREGISTERED_SYNTHETIC_CODE",
-            "error": "sk-secret-synthetic do not render", "failure_class": "permanent"})
+            "error": "sk-secret-synthetic do not render", "failure_class": "permanent",
+            "article_terminal_refund": {"status": "not_required", "settlement_reason": "not_written"}})
         before = type(run).objects.values().get(pk=run.pk)
         value = self.journey(run_id=run.run_id)
         self.assertEqual(value["failure"]["code"], "UNREGISTERED_FAILURE_CODE")
@@ -195,7 +196,7 @@ class FounderArticleContractTests(JourneyFixture, TestCase):
         value = response.data
         self.assertEqual(value["article"]["runId"], run.run_id)
         self.assertNotEqual(value["article"]["runId"], newer.run_id)
-        self.assertEqual(value["article"]["progress"][0]["id"], "research_topic")
+        self.assertEqual(value["article"]["progress"][0]["id"], "reading")
         self.assertNotIn("Raw worker sentence", str(value))
         self.assertEqual(validate_journey(value), value)
         self.assertEqual(type(run).objects.values().get(pk=run.pk), before)

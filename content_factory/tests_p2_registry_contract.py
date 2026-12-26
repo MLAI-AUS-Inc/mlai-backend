@@ -1,9 +1,9 @@
 """P2.1 backend registry (be-registry): the vendored bytes, both views, and the policy reads.
 
 Covers the contract's be-registry acceptance lines for the registry-hash test,
-L4 (the four IF-P2-03 equivalence tests), refund equivalence, L5 (wire ids),
-the registry half of "an unknown code is Working on it", and the checker's
-IF-P2-01 and IF-P2-27 checks.
+L4 (the IF-P2-03 equivalence tests), the canonical action ids, the registry half
+of "an unknown code is Working on it", and the checker's IF-P2-01 and IF-P2-27
+checks.
 """
 from __future__ import annotations
 
@@ -38,8 +38,6 @@ VENDORED_SHA256 = {
 }
 FIXTURE_PATH = ROOT / "content_factory/tests/fixtures/p2/failure-codes.pre-p2.json"
 OVERLAY_PATH = ROOT / "content_factory/failure_registry_pre_p2.json"
-ALIASES = ("merge_pr", "review_github_app_permissions", "review_github_permissions", "review_setup")
-RETIRED = ("choose_articles_page", "configure_website", "deploy_site", "provide_credentials", "remove_setup_example")
 
 
 def _sha(path) -> str:
@@ -116,13 +114,6 @@ class PreP2ViewEquivalenceTests(SimpleTestCase):
                 self.assertNotIn(name, registry["by_code"])
                 self.assertIn(name, registry["by_code_v2"])
 
-    def test_pre_p2_action_labels_are_kept_for_emission(self):
-        registry = contract.load_registry()
-        self.assertEqual(registry["actions_pre_p2"], _fixture()["actions"])
-        failure = contract.classify_failure("ARTICLE_SYSTEM_SETUP_REQUIRED", "plan")
-        self.assertEqual(failure["action"]["id"], "review_setup")
-        self.assertEqual(failure["action"]["label"], "Review setup")
-
 
 class EffectiveEntryEquivalenceTests(TestCase):
     """L4, IF-P2-03 test (2): a startup reads by_code_v2 only with the policy flag on, else exactly by_code."""
@@ -146,12 +137,10 @@ class EffectiveEntryEquivalenceTests(TestCase):
 
 
 class DirectReaderEquivalenceTests(SimpleTestCase):
-    """L4, IF-P2-03 test (3): every direct by_code reader gives the pre-P2 answer, flags off and all on.
+    """L4, IF-P2-03 test (3): what reads by_code itself gives the pre-P2 answer, flags off and all on.
 
-    The readers are ``article_publication_evidence.unrecoverable_refund_code``,
-    ``run_events._registered_failure`` and ``website_failure_classes.legacy_failure_class``
-    (the incident guards read no registry). Every pre-P2 code and every code a
-    pre-P2 path already emits is compared with the answer on the pre-P2 fixture.
+    That is ``run_events._registered_failure``. Every pre-P2 code and every code
+    a pre-P2 path already emits is compared with the answer on the pre-P2 fixture.
     """
 
     def _fixture_registry(self):
@@ -159,35 +148,14 @@ class DirectReaderEquivalenceTests(SimpleTestCase):
         fixture = {**contract.load_registry(), "by_code": _fixture_by_code()}
         return lambda: fixture
 
-    def _refund_run(self, code):
-        from types import SimpleNamespace
-        return SimpleNamespace(
-            workflow="article_generation", status="failed", resume_available=False,
-            run_request={"roo_points_billing_status": "charged"},
-            result={"failure": {"code": code, "requires_user_action": True, "retryable": False}})
-
-    def _readers(self, code):
-        from . import article_publication_evidence as evidence
-        from .run_events import _registered_failure
-        from .website_failure_classes import legacy_failure_class
-        with patch("content_factory.billing_lineage.settlement_owed_request", return_value=True), \
-                patch.object(evidence, "restart_reused_charge", return_value=False), \
-                patch.object(evidence, "publication_state", return_value="none"), \
-                patch.object(evidence, "useful_delivery", return_value=False), \
-                patch("content_factory.incident_guards.delivered_content", return_value=False):
-            refund = evidence.unrecoverable_refund_code(self._refund_run(code))
-        return (refund, _registered_failure({"code": code, "failure_class": "repairable"}),
-                legacy_failure_class(code), legacy_failure_class(code, retryable=True))
-
     def _compare(self):
+        from .run_events import _registered_failure
         names = sorted(set(_fixture_by_code()) | set(contract.EMITTED_BEFORE_P2))
-        today = {}
         with patch.object(contract, "load_registry", self._fixture_registry()):
-            for name in names:
-                today[name] = self._readers(name)
+            today = {name: _registered_failure({"code": name, "failure_class": "repairable"}) for name in names}
         for name in names:
             with self.subTest(code=name):
-                self.assertEqual(self._readers(name), today[name])
+                self.assertEqual(_registered_failure({"code": name, "failure_class": "repairable"}), today[name])
 
     def test_flags_off(self):
         self._compare()
@@ -197,128 +165,8 @@ class DirectReaderEquivalenceTests(SimpleTestCase):
         self._compare()
 
 
-class EnvelopeValidationTests(SimpleTestCase):
-    """L4, IF-P2-03 test (4) and the R5 rule."""
-
-    def _envelope(self, code, *, failure_class=None, action_id=None):
-        failure = contract.classify_failure(code, "plan")
-        if failure_class is not None:
-            failure = {**failure, "failure_class": failure_class, "retryable": failure_class == "transient"}
-        if action_id is not None:
-            label = contract._action_label(action_id) or "Continue"
-            failure = {**failure, "action": {"id": action_id, "label": label, "url": None}}
-        return failure
-
-    def test_pre_release_alias_envelopes_validate(self):
-        for code, action_id in (("ARTICLE_SYSTEM_SETUP_REQUIRED", "review_setup"), ("manual_merge_required", "merge_pr"),
-                                ("github_workflow_permission_required", "review_github_permissions"),
-                                ("github_workflow_permission_required", "review_github_app_permissions")):
-            with self.subTest(action=action_id):
-                failure = self._envelope(code, failure_class="needs_user", action_id=action_id)
-                self.assertEqual(contract.validate_failure(failure)["action"]["id"], action_id)
-
-    def test_pre_release_retired_id_envelopes_validate(self):
-        for code, action_id in (("articles_page_choice_required", "choose_articles_page"),
-                                ("SETUP_EXAMPLE_CLEANUP_REQUIRED", "remove_setup_example")):
-            with self.subTest(action=action_id):
-                failure = self._envelope(code)
-                self.assertEqual(failure["action"]["id"], action_id)
-                self.assertEqual(contract.validate_failure(failure), failure)
-        # Ids no code names any more arrive only on envelopes this registry no longer
-        # knows; they keep their class and action through the drift path, as today.
-        for action_id in ("configure_website", "deploy_site", "provide_credentials"):
-            with self.subTest(action=action_id):
-                base = self._envelope("ARTICLE_SYSTEM_SETUP_REQUIRED")
-                failure = {**base, "code": "FUTURE_SETUP_CODE",
-                           "action": {"id": action_id, "label": contract._action_label(action_id), "url": None}}
-                with self.assertLogs("content_factory.website_failure_contract", "WARNING"):
-                    validated = contract.validate_failure(failure)
-                self.assertEqual(validated["action"]["id"], action_id)
-
-    def test_canonical_id_envelopes_validate(self):
-        for code, action_id in (("ARTICLE_SYSTEM_SETUP_REQUIRED", "approve_setup"),
-                                ("manual_merge_required", "approve_on_github"),
-                                ("github_workflow_permission_required", "authorize_github"),
-                                ("COMPANY_CONTEXT_INCOMPLETE", "describe_customer")):
-            with self.subTest(code=code):
-                failure = self._envelope(code, failure_class="needs_user", action_id=action_id)
-                self.assertEqual(contract.validate_failure(failure)["action"]["id"], action_id)
-
-    def test_an_action_neither_view_names_still_raises(self):
-        for code, action_id in (("ARTICLE_SYSTEM_SETUP_REQUIRED", "buy_points"),
-                                ("manual_merge_required", "review_setup"),
-                                ("COMPANY_CONTEXT_INCOMPLETE", "approve_on_github")):
-            with self.subTest(code=code):
-                failure = self._envelope(code, failure_class="needs_user", action_id=action_id)
-                with self.assertRaisesMessage(contract.FailureContractError, "invalid_failure_action"):
-                    contract.validate_failure(failure)
-
-
-class RefundEquivalenceTests(SimpleTestCase):
-    """Every code today's backend refunds has ``refund: true``."""
-
-    def test_no_delivery_refund_codes(self):
-        from .incident_guards import NO_DELIVERY_REFUND_CODES
-        by_code = contract.load_registry()["by_code_v2"]
-        for code in sorted(NO_DELIVERY_REFUND_CODES):
-            with self.subTest(code=code):
-                self.assertTrue(registry_policy.refund_on_no_delivery(code))
-                for name in (code, code.lower()):
-                    if name in by_code:
-                        self.assertIs(by_code[name]["refund"], True)
-
-    def test_stop_contract_codes_without_an_action(self):
-        registry = contract.load_registry()
-        checked = 0
-        for name, entry in registry["by_code"].items():
-            if entry["retry_policy"] == "stop_contract" and entry.get("action_id") is None:
-                checked += 1
-                with self.subTest(code=name):
-                    self.assertIs(registry["by_code_v2"][name]["refund"], True)
-                    self.assertTrue(registry_policy.refund_on_no_delivery(name))
-        self.assertGreater(checked, 0)
-
-    def test_unknown_and_missing_codes_refund(self):
-        self.assertTrue(registry_policy.refund_on_no_delivery(None))
-        self.assertTrue(registry_policy.refund_on_no_delivery("NOT_A_CODE"))
-        no_charge = [entry["code"] for entry in contract.load_registry()["codes"]
-                     if entry["failure_class"] == "needs_user" and entry.get("action_id") in {"buy_points", "agree_terms"}]
-        self.assertTrue(no_charge)
-        for code in no_charge:
-            self.assertFalse(registry_policy.refund_on_no_delivery(code))
-
-
-class WireActionIdTests(SimpleTestCase):
-    """L5: ``wire_action_id`` maps every id as IF-P2-05 says."""
-
-    LEGACY = {"approve_setup": "review_setup", "describe_customer": "review_setup", "agree_terms": "review_setup",
-              "approve_on_github": "merge_pr", "authorize_github": "authorize_github", "review_draft": "review_draft",
-              "buy_points": "buy_points", "approve_join_request": None, "add_seed_topics": None}
-
-    def test_flag_off_sends_legacy_ids(self):
-        self.assertEqual(registry_policy.LEGACY_WIRE_ACTION_IDS, self.LEGACY)
-        for canonical, legacy in self.LEGACY.items():
-            with self.subTest(action=canonical):
-                self.assertEqual(registry_policy.wire_action_id(canonical), legacy)
-        for alias, target in contract.load_registry()["action_aliases"].items():
-            with self.subTest(alias=alias):
-                self.assertEqual(registry_policy.wire_action_id(alias), self.LEGACY[target])
-        for retired in RETIRED:
-            with self.subTest(retired=retired):
-                self.assertEqual(registry_policy.wire_action_id(retired), retired)
-        self.assertIsNone(registry_policy.wire_action_id(None))
-        self.assertIsNone(registry_policy.wire_action_id(""))
-
-    @override_settings(MY_STARTUP_CANONICAL_ACTION_IDS_ENABLED=True)
-    def test_flag_on_sends_canonical_ids(self):
-        for canonical in self.LEGACY:
-            with self.subTest(action=canonical):
-                self.assertEqual(registry_policy.wire_action_id(canonical), canonical)
-        for alias, target in contract.load_registry()["action_aliases"].items():
-            with self.subTest(alias=alias):
-                self.assertEqual(registry_policy.wire_action_id(alias), target)
-        for retired in RETIRED:
-            self.assertEqual(registry_policy.wire_action_id(retired), retired)
+class CanonicalActionIdTests(SimpleTestCase):
+    """IF-P2-05: an alias names its canonical ask."""
 
     def test_canonical_action_id(self):
         self.assertEqual(registry_policy.canonical_action_id("review_setup"), "approve_setup")
@@ -363,7 +211,6 @@ class UnknownCodeAndCopyIdTests(TestCase):
         org = make_p2_org().organization
         self.assertEqual(registry_policy.copy_id_for("COMPANY_CONTEXT_INCOMPLETE", organization=org, terminal=True,
                                                      self_heal=None), "ask_describe_customer")
-        self.assertEqual(registry_policy.founder_ask_for_code("manual_merge_required", org), "approve_on_github")
 
     @override_settings(**ALL_FLAGS_ON)
     def test_flag_off_gives_none(self):
@@ -376,20 +223,6 @@ class UnknownCodeAndCopyIdTests(TestCase):
         self.assertEqual(limits["pull_requests_per_org_per_day"], 3)
         self.assertEqual(limits["backoff_minutes"], [1, 2, 5, 10, 20, 40, 60])
         self.assertEqual(limits["max_elapsed_hours"], 24)
-
-
-class LegacyFailureClassTests(SimpleTestCase):
-    """website_failure_classes keeps today's answers for pre-P2 codes and the five early codes."""
-
-    def test_classes_unchanged(self):
-        from .website_failure_classes import legacy_failure_class
-        self.assertEqual(legacy_failure_class("HOSTED_PREVIEW_UNAVAILABLE"), "transient")
-        for name in sorted(contract.EMITTED_BEFORE_P2 - {"HOSTED_PREVIEW_UNAVAILABLE"}):
-            with self.subTest(code=name):
-                self.assertEqual(legacy_failure_class(name), "repairable")
-                self.assertEqual(legacy_failure_class(name, retryable=True), "transient")
-        self.assertEqual(legacy_failure_class("SCAN_QUEUE_NOT_STARTED"), "transient")
-        self.assertEqual(legacy_failure_class("TERMINAL_CODE_MISSING"), "unsupported")
 
 
 class CheckerDefectTests(SimpleTestCase):

@@ -12,8 +12,10 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
+from rest_framework.response import Response
 from rest_framework.test import APIClient
 
+from content_factory.founder_journey_testing import make_new_journey_org
 from content_factory.models import (
     AutomationRun,
     AutomationRunStatus,
@@ -39,22 +41,20 @@ from integrations.services.notification_adapters import (
     _whatsapp_topic_variables,
     build_action_url,
     notification_context_for_run,
-    preview_automation_action_token,
-    send_review_ready,
+    send_content_ready,
     send_topic_selection,
 )
 from integrations.services.article_generation import InsufficientRooPointsError
 from integrations.services.research_automations import (
-    MANUAL_SLOT_BASE,
     STUCK_RUN_TIMEOUT_SECONDS,
     create_or_update_research_automation,
     ensure_due_automation_runs,
     fail_stuck_automation_runs,
     run_research_automation_scheduler,
-    start_manual_automation_run,
 )
 from organizations.models import Organization
 from roo.models import Ledger
+from workflow_runs.models import ContentFactoryRun
 
 
 class DailyResearchPolicyTests(TestCase):
@@ -165,6 +165,11 @@ def _queued_content_factory_run(run_id):
     return SimpleNamespace(run_id=run_id, status="queued", run_request={}, error="")
 
 
+def _started(run_id):
+    """What starting an article answers."""
+    return Response({"run_id": run_id, "runId": run_id, "status": "queued"}, status=status.HTTP_202_ACCEPTED)
+
+
 @override_settings(
     CONTENT_FACTORY_URL="https://content-factory.test",
     CONTENT_FACTORY_API_KEY="cf-key",
@@ -188,23 +193,6 @@ class ResearchAutomationSchedulerTests(TestCase):
         self.user = User.objects.create_user(email="writer@example.com")
         self.user.slack_id = "U_WRITER"
         self.user.save(update_fields=["slack_id"])
-
-    def test_scheduled_discovery_keeps_binding_captured_before_repository_change(self):
-        from integrations.services.research_automations import ensure_due_automation_runs, _discovery_payload_for_run
-        from tests.website_fixtures import bind_config_fixture
-        config, _ = OrganizationContentConfig.objects.get_or_create(organization=self.org)
-        binding = bind_config_fixture(config)
-        automation = create_or_update_research_automation(
-            domain=self.org.domain, channel_type=NotificationChannelType.EMAIL,
-            route_id=self.user.email, user=self.user, timezone_name="Australia/Melbourne",
-            frequency_per_day=1, local_send_times=["08:00"], consent_state=NotificationConsentState.ACTIVE)
-        run = ensure_due_automation_runs(now=datetime(2026, 3, 23, 21, 5, tzinfo=dt_timezone.utc))[0]
-        self.assertEqual(run.request_payload['website_connection_id'], binding['website_connection_id'])
-        config.website_connection.generation = 2
-        config.website_connection.save(update_fields=['generation'])
-        payload = _discovery_payload_for_run(run)
-        self.assertEqual(payload['connection_generation'], 1)
-        self.assertEqual(payload['website_connection_id'], binding['website_connection_id'])
 
     @patch("integrations.services.research_automations._content_factory_balance_for_user", return_value=10)
     @patch("integrations.services.research_automations.charge_content_factory_topic_generation_for_user")
@@ -421,8 +409,7 @@ class ResearchAutomationSchedulerTests(TestCase):
 )
 class ResearchAutomationCallbackTests(TestCase):
     def setUp(self):
-        from tests.website_fixtures import CallbackFixtureClient
-        self.client = CallbackFixtureClient()
+        self.client = APIClient()
         self.api_key = "test-roo-key"
         self.client.credentials(HTTP_X_API_KEY=self.api_key)
         self.override = override_settings(ROO_API_KEY=self.api_key, INTERNAL_API_KEY=self.api_key)
@@ -540,6 +527,33 @@ class ResearchAutomationCallbackTests(TestCase):
         self.assertEqual(self.run.status, AutomationRunStatus.FAILED)
         self.assertEqual(self.run.last_error, "Research completed without usable topic options.")
 
+    @patch("integrations.services.notification_adapters.http_client.post")
+    def test_a_written_article_is_told_in_the_letters_own_way(self, mock_post):
+        mock_post.return_value = _Response(200, {"id": "email-3"})
+        payload = {
+            "event_type": "content_ready", "event_id": "article-ready-1", "job_id": "article-run-2",
+            "domain": "callback.example.com", "title": "First Topic",
+            "publish_pr_url": "/api/runs/article-run-2/publish-pr",
+            "notification_context": notification_context_for_run(self.run),
+        }
+
+        response = self.client.post(reverse("content_factory_callback"), payload, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        letter = mock_post.call_args.kwargs["json"]
+        self.assertEqual(letter["subject"], "Article ready for callback.example.com")
+        self.assertEqual(letter["text"], "First Topic is ready for callback.example.com.\n"
+                                         "Read and edit it: https://app.test/founder-tools/marketing/runs/article-run-2")
+        self.assertIn("Read and edit it", letter["html"])
+        self.run.refresh_from_db()
+        self.assertEqual((self.run.status, self.run.article_content_factory_run_id),
+                         (AutomationRunStatus.COMPLETED, "article-run-2"))
+        self.assertEqual(ContentFactoryJob.objects.get(job_id="article-run-2").status, "completed")
+        # The writer says it once more, and also under another name: still one letter.
+        self.client.post(reverse("content_factory_callback"), payload, format="json")
+        self.client.post(reverse("content_factory_callback"), {**payload, "event_id": "article-ready-2"}, format="json")
+        mock_post.assert_called_once()
+
     @override_settings(TWILIO_ACCOUNT_SID="ACtest", TWILIO_AUTH_TOKEN="test-token",
                        TWILIO_WHATSAPP_FROM="+61400000000",
                        TWILIO_WHATSAPP_TOPIC_CONTENT_SID="HXtopic")
@@ -572,159 +586,20 @@ class ResearchAutomationCallbackTests(TestCase):
         self.assertEqual(replay.data["status"], "duplicate")
         self.assertEqual(mock_post.call_count, 1)
 
-    @patch("integrations.services.notification_adapters.confirm_topic")
-    def test_signed_approval_queues_article_with_same_notification_context(self, mock_confirm_topic):
-        mock_confirm_topic.return_value = {"run_id": "article-run-1", "status": "queued"}
-        self.run.callback_payload = {
-            "job_id": "discovery-run-1",
-            "domain": "callback.example.com",
-            "selection": {
-                "options": [
-                    {"keyword": "first topic", "suggested_title": "First Topic"},
-                    {"keyword": "second topic", "suggested_title": "Second Topic"},
-                ]
-            },
-        }
-        self.run.save(update_fields=["callback_payload"])
-        ContentFactoryJob.objects.create(
-            job_id="discovery-run-1",
-            domain="callback.example.com",
-            slack_user_id="",
-            status="awaiting_confirmation",
-            request_meta={
-                "trigger_source": "research_automation",
-                "user_email": "writer@example.com",
-                "notification_context": notification_context_for_run(self.run),
-            },
-        )
-        token = parse_qs(urlparse(build_action_url(self.run, "approve_topic", option_index=1)).query)["token"][0]
 
-        response = self.client.get(reverse("content_factory_automation_action"), {"token": token})
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.run.refresh_from_db()
-        self.assertEqual(self.run.article_content_factory_run_id, "article-run-1")
-        kwargs = mock_confirm_topic.call_args.kwargs
-        self.assertEqual(kwargs["confirmed_keyword"], "second topic")
-        self.assertEqual(kwargs["source_run_id"], "discovery-run-1")
-        self.assertEqual(kwargs["notification_context"], notification_context_for_run(self.run))
-
-    @patch("integrations.services.notification_adapters.http_client.post")
-    def test_article_review_ready_callback_fans_out_review_link(self, mock_post):
-        mock_post.return_value = _Response(200, {"id": "email-2"})
-
-        response = self.client.post(
-            reverse("content_factory_callback"),
-            {
-                "event_type": "article_review_ready",
-                "job_id": "article-run-1",
-                "domain": "callback.example.com",
-                "title": "First Topic",
-                "preview_url": "https://preview.test/run/article-run-1",
-                "notification_context": notification_context_for_run(self.run),
-            },
-            format="json",
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.run.refresh_from_db()
-        self.assertEqual(self.run.status, AutomationRunStatus.COMPLETED)
-        self.assertEqual(self.run.article_content_factory_run_id, "article-run-1")
-        delivery = NotificationDelivery.objects.get(automation_run=self.run, event_type="review_ready")
-        self.assertEqual(delivery.status, NotificationDeliveryStatus.SENT)
-        email_payload = mock_post.call_args.kwargs["json"]
-        review_url = (
-            "https://app.test/founder-tools/marketing/runs/article-run-1"
-            "?articleStep=review&reviewMode=expanded"
-        )
-        self.assertIn(review_url, email_payload["text"])
-        self.assertIn("Review article", email_payload["html"])
-        self.assertIn("Manage notifications", email_payload["html"])
-        self.assertNotIn("https://preview.test/run/article-run-1", email_payload["text"])
-
-    @patch("integrations.services.notification_adapters.http_client.post")
-    def test_content_ready_includes_review_link_and_skips_relative_pr_path(self, mock_post):
-        mock_post.return_value = _Response(200, {"id": "email-3"})
-        from integrations.services.notification_adapters import send_content_ready
-
-        deliveries = send_content_ready(
-            {
-                "event_type": "content_ready",
-                "job_id": "article-run-2",
-                "domain": "callback.example.com",
-                "title": "First Topic",
-                "publish_pr_url": "/api/runs/article-run-2/publish-pr",
-                "notification_context": notification_context_for_run(self.run),
-            }
-        )
-
-        self.assertEqual(len(deliveries), 1)
-        self.assertEqual(deliveries[0].status, NotificationDeliveryStatus.SENT)
-        text = mock_post.call_args.kwargs["json"]["text"]
-        self.assertIn("https://app.test/founder-tools/marketing/runs/article-run-2", text)
-        self.assertNotIn("Pull request", text)
-        self.run.refresh_from_db()
-        self.assertEqual(self.run.status, AutomationRunStatus.COMPLETED)
-
-    @patch("integrations.services.notification_adapters.set_article_delivery_mode")
-    @patch("integrations.services.notification_adapters.confirm_topic")
-    def test_approval_auto_resolves_delivery_mode_when_awaiting(self, mock_confirm, mock_set_mode):
-        mock_confirm.return_value = {"run_id": "article-run-7", "status": "awaiting_delivery_mode"}
-        mock_set_mode.return_value = {"status": "queued", "delivery_mode": "review_draft"}
-        self.run.callback_payload = {
-            "job_id": "discovery-run-1",
-            "domain": "callback.example.com",
-            "selection": {
-                "options": [
-                    {"keyword": "first topic", "suggested_title": "First Topic"},
-                ]
-            },
-        }
-        self.run.save(update_fields=["callback_payload"])
-        token = parse_qs(urlparse(build_action_url(self.run, "approve_topic", option_index=0)).query)["token"][0]
-
-        response = self.client.get(reverse("content_factory_automation_action"), {"token": token})
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        mock_set_mode.assert_called_once_with("article-run-7")
-        self.run.refresh_from_db()
-        self.assertEqual(self.run.status, AutomationRunStatus.GENERATING)
-        self.assertEqual(self.run.selected_delivery_mode, "review_draft")
-        self.assertEqual(self.run.article_content_factory_run_id, "article-run-7")
-
-    def test_stale_delivery_mode_prompt_is_suppressed(self):
-        from integrations.services.notification_adapters import send_delivery_mode_required
-
-        self.run.selected_delivery_mode = "review_draft"
-        self.run.status = AutomationRunStatus.GENERATING
-        self.run.save(update_fields=["selected_delivery_mode", "status"])
-
-        deliveries = send_delivery_mode_required(
-            {
-                "event_type": "delivery_mode_required",
-                "job_id": "article-run-1",
-                "domain": "callback.example.com",
-                "notification_context": notification_context_for_run(self.run),
-            }
-        )
-
-        self.assertEqual(deliveries, [])
-        self.assertFalse(
-            NotificationDelivery.objects.filter(
-                automation_run=self.run, event_type="delivery_mode_required"
-            ).exists()
-        )
-        self.run.refresh_from_db()
-        self.assertEqual(self.run.status, AutomationRunStatus.GENERATING)
-
-
-@override_settings(TWILIO_AUTH_TOKEN="twilio-auth-token", DEFAULT_BACKEND_URL="https://api.test")
+@override_settings(
+    TWILIO_AUTH_TOKEN="twilio-auth-token",
+    DEFAULT_BACKEND_URL="https://api.test",
+    COMMUNITY_CHAT_FRONTEND_URL="https://chat.example.test",
+)
 class WhatsAppAutomationWebhookTests(TestCase):
     def setUp(self):
         self.client = APIClient()
-        self.org = Organization.objects.create(name="WhatsApp Co", domain="wa.example.com")
+        self.made = make_new_journey_org("wa.example.com")
+        self.org = self.made.organization
         self.channel = NotificationChannel.objects.create(
             organization=self.org,
+            user=self.made.owner,
             channel_type=NotificationChannelType.WHATSAPP,
             route_id="+61400000000",
             consent_state=NotificationConsentState.ACTIVE,
@@ -813,41 +688,52 @@ class WhatsAppAutomationWebhookTests(TestCase):
         )
 
     @patch("integrations.services.notification_adapters.send_whatsapp_text", return_value=(True, "wamid", {}))
-    @patch("integrations.services.notification_adapters.confirm_topic")
-    def test_numeric_reply_approves_topic(self, mock_confirm, mock_send_text):
-        mock_confirm.return_value = {"run_id": "article-run-9", "status": "queued"}
+    @patch("founder_articles.runs.start_for", return_value=_started("article-run-9"))
+    def test_a_number_starts_that_topic_once(self, start, mock_send_text):
         run = self._automation_with_pending_run()
 
         response = self._post_message("2")
 
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data["approved"], 1)
+        self.assertEqual((response.status_code, response.data["approved"]), (status.HTTP_200_OK, 1))
         run.refresh_from_db()
-        self.assertEqual(run.article_content_factory_run_id, "article-run-9")
-        self.assertEqual(mock_confirm.call_args.kwargs["confirmed_keyword"], "second topic")
-        confirmation_text = mock_send_text.call_args.args[1]
-        self.assertIn("Second Topic", confirmation_text)
+        self.assertEqual((run.article_content_factory_run_id, run.status), ("article-run-9", AutomationRunStatus.GENERATING))
+        context, user, wish = start.call_args.args
+        self.assertEqual((context.organization, user), (self.org, self.made.owner))
+        self.assertEqual((wish["customTitle"], wish["targetKeyword"]), ("Second Topic", "second topic"))
+        self.assertIn("Second Topic", mock_send_text.call_args.args[1])
 
-        # A duplicate reply finds no pending run (status moved on) and only replies.
-        followup = self._post_message("2")
-        self.assertEqual(followup.data["approved"], 0)
-        self.assertEqual(mock_confirm.call_count, 1)
+        # The same number again finds no topics that wait. It is only answered.
+        self.assertEqual(self._post_message("2").data["approved"], 0)
+        start.assert_called_once()
 
     @patch("integrations.services.notification_adapters.send_whatsapp_text", return_value=(True, "SM-out", {}))
-    @patch("integrations.services.notification_adapters.confirm_topic")
-    def test_quick_reply_button_tap_approves_topic(self, mock_confirm, mock_send_text):
-        mock_confirm.return_value = {"run_id": "article-run-10", "status": "queued"}
+    @patch("founder_articles.runs.start_for", return_value=_started("article-run-10"))
+    def test_a_tap_on_a_topics_button_counts_by_its_number(self, start, _mock_send_text):
         run = self._automation_with_pending_run()
 
-        # A quick-reply tap sends the visible title as Body and the button id
-        # as ButtonPayload; the payload must win over the non-numeric title.
+        # A quick-reply tap sends the visible title as Body and the button's id
+        # as ButtonPayload, which wins over the title.
         response = self._post_message("Topic 2", extra_params={"ButtonPayload": "2", "ButtonText": "Topic 2"})
 
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data["approved"], 1)
+        self.assertEqual((response.status_code, response.data["approved"]), (status.HTTP_200_OK, 1))
         run.refresh_from_db()
         self.assertEqual(run.article_content_factory_run_id, "article-run-10")
-        self.assertEqual(mock_confirm.call_args.kwargs["confirmed_keyword"], "second topic")
+        self.assertEqual(start.call_args.args[2]["targetKeyword"], "second topic")
+
+    @patch("integrations.services.notification_adapters.send_whatsapp_text", return_value=(True, "wamid", {}))
+    @patch("founder_articles.runs.start_for", return_value=Response({"detail": "You need 4 more points."}, status=400))
+    def test_a_topic_that_cannot_start_is_answered_with_why_and_where_to_go(self, _start, mock_send_text):
+        run = self._automation_with_pending_run()
+
+        response = self._post_message("1")
+
+        self.assertEqual((response.data["approved"], response.data["replied"]), (0, 1))
+        self.assertEqual(
+            mock_send_text.call_args.args[1],
+            "Option 1 isn't started yet. You need 4 more points. "
+            f"https://chat.example.test/my-startup/articles?company_id={self.made.company.pk}")
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.article_content_factory_run_id), (AutomationRunStatus.TOPIC_SELECTION_SENT, ""))
 
     @patch("integrations.services.notification_adapters.send_whatsapp_text", return_value=(True, "wamid", {}))
     def test_numeric_reply_without_pending_run_gets_polite_reply(self, mock_send_text):
@@ -986,160 +872,78 @@ class FanOutDeliveryTests(TestCase):
         self.assertEqual({d.channel_id for d in deliveries}, {self.slack.id, self.whatsapp.id})
         self.assertFalse(any("resend.com" in call.args[0] for call in mock_post.call_args_list))
 
-    @patch("integrations.services.notification_adapters.SlackService.send_dm", return_value=(True, "2.0"))
-    @patch("integrations.services.notification_adapters.http_client.post")
-    def test_review_ready_fans_out_expanded_review_actions(self, mock_post, mock_dm):
-        mock_post.return_value = _Response(200, {"id": "email-review", "sid": "SM-review"})
-        data = {
-            "event_type": "article_review_ready",
-            "job_id": "component-revision-4bb71d2a90703382",
-            "domain": "mlai.au",
-            "title": "Startup Business Investment Readiness for AI Founders",
-            "preview_url": "https://preview.test/raw-preview",
+    def _ready(self, **data):
+        return {
+            "event_type": "content_ready",
+            "job_id": "article-run-7",
+            "domain": "fanout.example.com",
+            "title": "Investment readiness for founders",
             "notification_context": notification_context_for_run(self.run),
+            **data,
         }
 
-        deliveries = send_review_ready(data)
+    @patch("integrations.services.notification_adapters.SlackService.send_dm", return_value=(True, "2.0"))
+    @patch("integrations.services.notification_adapters.http_client.post")
+    def test_a_written_article_is_told_once_on_every_channel(self, mock_post, mock_dm):
+        mock_post.return_value = _Response(200, {"id": "email-ready", "sid": "SM-ready"})
 
-        self.assertEqual(len(deliveries), 3)
+        deliveries = send_content_ready(self._ready())
+
+        self.assertEqual({delivery.channel_id for delivery in deliveries}, {self.slack.id, self.email.id, self.whatsapp.id})
         self.assertTrue(all(delivery.status == NotificationDeliveryStatus.SENT for delivery in deliveries))
-        review_url = (
-            "https://app.test/founder-tools/marketing/runs/component-revision-4bb71d2a90703382"
-            "?articleStep=review&reviewMode=expanded"
-        )
+        url = "https://app.test/founder-tools/marketing/runs/article-run-7"
+        words = f"Investment readiness for founders is ready for fanout.example.com.\nRead and edit it: {url}"
+        self.assertEqual(mock_dm.call_args.args, ("U123", words))
+        email = next(call for call in mock_post.call_args_list if "resend.com" in call.args[0]).kwargs["json"]
+        self.assertEqual((email["subject"], email["text"]), ("Article ready for fanout.example.com", words))
+        self.assertIn(url, email["html"])
+        whatsapp = next(call for call in mock_post.call_args_list if "api.twilio.com" in call.args[0]).kwargs["data"]
+        self.assertEqual(whatsapp["ContentSid"], "HX-review")
+        self.assertEqual(json.loads(whatsapp["ContentVariables"]),
+                         {"1": "Investment readiness for founders", "2": "fanout.example.com", "3": url})
 
-        slack_text = mock_dm.call_args.args[1]
-        slack_blocks = mock_dm.call_args.kwargs["blocks"]
-        self.assertIn(review_url, slack_text)
-        self.assertEqual(slack_blocks[1]["elements"][0]["url"], review_url)
-
-        email_call = next(call for call in mock_post.call_args_list if "resend.com" in call.args[0])
-        self.assertEqual(email_call.kwargs["json"]["subject"], "Your article is ready to review")
-        self.assertIn(
-            review_url.replace("&", "&amp;"),
-            email_call.kwargs["json"]["html"],
-        )
-        self.assertNotIn("https://preview.test/raw-preview", email_call.kwargs["json"]["text"])
-
-        whatsapp_call = next(call for call in mock_post.call_args_list if "api.twilio.com" in call.args[0])
-        whatsapp_payload = whatsapp_call.kwargs["data"]
-        self.assertEqual(whatsapp_payload["ContentSid"], "HX-review")
-        self.assertEqual(
-            json.loads(whatsapp_payload["ContentVariables"]),
-            {
-                "1": "Startup Business Investment Readiness for AI Founders",
-                "2": "mlai.au",
-                "3": review_url,
-            },
-        )
-
-    @patch("integrations.services.notification_adapters.SlackService.send_dm", return_value=(True, "4.0"))
-    @patch("integrations.services.notification_adapters.http_client.post")
-    def test_review_ready_recovers_via_article_job_id_without_context(self, mock_post, _mock_dm):
-        # content-factory's deferred hosted-preview callback can emit
-        # article_review_ready WITHOUT notification_context; the run must still
-        # be resolved by its article job id so the review link is delivered.
-        # Simulate the real prod state: the sweep already flipped the run to
-        # FAILED (content_factory_timeout) before the late callback arrived, so
-        # recovery must also clear that stale error.
-        mock_post.return_value = _Response(200, {"id": "email-review", "sid": "SM-review"})
-        self.run.article_content_factory_run_id = "art-run-123"
-        self.run.status = AutomationRunStatus.FAILED
-        self.run.last_error = "content_factory_timeout: no terminal callback within the timeout window"
-        self.run.save(update_fields=["article_content_factory_run_id", "status", "last_error"])
-
-        deliveries = send_review_ready(
-            {
-                "event_type": "article_review_ready",
-                "job_id": "art-run-123",
-                "domain": "mlai.au",
-                "title": "Recovered Without Context",
-                # deliberately no notification_context
-            }
-        )
-
-        self.assertEqual(len(deliveries), 3)
-        self.assertTrue(all(d.status == NotificationDeliveryStatus.SENT for d in deliveries))
-        self.run.refresh_from_db()
-        self.assertEqual(self.run.status, AutomationRunStatus.COMPLETED)
-        self.assertEqual(self.run.article_content_factory_run_id, "art-run-123")
-        self.assertEqual(self.run.last_error, "")
-        self.assertTrue(any("api.twilio.com" in call.args[0] for call in mock_post.call_args_list))
-
-    @patch("integrations.services.notification_adapters.SlackService.send_dm", return_value=(True, "5.0"))
-    @patch("integrations.services.notification_adapters.http_client.post")
-    def test_review_ready_without_context_or_matching_run_skips_and_logs(self, mock_post, _mock_dm):
-        mock_post.return_value = _Response(200, {"id": "x", "sid": "y"})
-
-        with self.assertLogs("integrations.services.notification_adapters", level="INFO") as logs:
-            deliveries = send_review_ready(
-                {
-                    "event_type": "article_review_ready",
-                    "job_id": "unmatched-run-999",
-                    "domain": "mlai.au",
-                    "title": "No Home",
-                }
-            )
-
-        self.assertEqual(deliveries, [])
-        self.assertEqual(NotificationDelivery.objects.filter(event_type="review_ready").count(), 0)
-        self.assertTrue(any("skipping channel fan-out" in line for line in logs.output))
-        mock_post.assert_not_called()
-
-    @patch("integrations.services.notification_adapters.SlackService.send_dm", return_value=(True, "6.0"))
-    @patch("integrations.services.notification_adapters.http_client.post")
-    def test_review_ready_does_not_overwrite_existing_article_run_id(self, mock_post, _mock_dm):
-        # A later revision/child callback can resolve this same run via its
-        # inherited notification_context; it must not repoint the automation at
-        # the revision run (the prod symptom where an automation's article id
-        # became a component-revision-* id).
-        mock_post.return_value = _Response(200, {"id": "email-review", "sid": "SM-review"})
-        self.run.article_content_factory_run_id = "original-article-run"
-        self.run.status = AutomationRunStatus.GENERATING
-        self.run.save(update_fields=["article_content_factory_run_id", "status"])
-
-        send_review_ready(
-            {
-                "event_type": "article_review_ready",
-                "job_id": "component-revision-deadbeef",
-                "domain": "mlai.au",
-                "title": "Revision Draft",
-                "notification_context": notification_context_for_run(self.run),
-            }
-        )
-
-        self.run.refresh_from_db()
-        self.assertEqual(self.run.article_content_factory_run_id, "original-article-run")
-        self.assertEqual(self.run.status, AutomationRunStatus.COMPLETED)
+        send_content_ready(self._ready())
+        self.assertEqual((mock_dm.call_count, mock_post.call_count), (1, 2))
 
     @override_settings(TWILIO_WHATSAPP_REVIEW_CONTENT_SID="")
     @patch("integrations.services.notification_adapters.SlackService.send_dm", return_value=(True, "3.0"))
     @patch("integrations.services.notification_adapters.http_client.post")
-    def test_review_ready_whatsapp_fallback_includes_stop_copy(self, mock_post, _mock_dm):
-        mock_post.return_value = _Response(200, {"id": "email-review", "sid": "SM-review"})
-        data = {
-            "event_type": "article_review_ready",
-            "job_id": "article-run-stop-copy",
-            "domain": "mlai.au",
-            "title": "Startup Business Investment Readiness for AI Founders",
-            "notification_context": notification_context_for_run(self.run),
-        }
+    def test_a_plain_whatsapp_message_says_how_to_stop_them(self, mock_post, _mock_dm):
+        mock_post.return_value = _Response(200, {"id": "email-ready", "sid": "SM-ready"})
 
-        send_review_ready(data)
+        send_content_ready(self._ready())
 
-        whatsapp_call = next(call for call in mock_post.call_args_list if "api.twilio.com" in call.args[0])
-        review_url = (
-            "https://app.test/founder-tools/marketing/runs/article-run-stop-copy"
-            "?articleStep=review&reviewMode=expanded"
-        )
-        self.assertEqual(
-            whatsapp_call.kwargs["data"]["Body"],
-            (
-                "Startup Business Investment Readiness for AI Founders is ready for mlai.au."
-                f"\n\nReview and approve: {review_url}"
-                "\n\nReply STOP to opt out."
-            ),
-        )
+        whatsapp = next(call for call in mock_post.call_args_list if "api.twilio.com" in call.args[0]).kwargs["data"]
+        self.assertEqual(whatsapp["Body"],
+                         "Investment readiness for founders is ready for fanout.example.com.\n"
+                         "Read and edit it: https://app.test/founder-tools/marketing/runs/article-run-7"
+                         "\n\nReply STOP to opt out.")
+
+    @patch("integrations.services.notification_adapters.SlackService.send_dm", return_value=(True, "4.0"))
+    @patch("integrations.services.notification_adapters.http_client.post")
+    def test_an_article_that_comes_after_we_gave_up_on_it_still_counts(self, mock_post, _mock_dm):
+        """We had marked it as failed after three hours. The letter also keeps the article it asked for."""
+        mock_post.return_value = _Response(200, {"id": "email-ready", "sid": "SM-ready"})
+        self.run.article_content_factory_run_id = "article-asked-for"
+        self.run.status = AutomationRunStatus.FAILED
+        self.run.last_error = "content_factory_timeout: no terminal callback within the timeout window"
+        self.run.save(update_fields=["article_content_factory_run_id", "status", "last_error"])
+
+        self.assertEqual(len(send_content_ready(self._ready())), 3)
+
+        self.run.refresh_from_db()
+        self.assertEqual((self.run.status, self.run.last_error, self.run.article_content_factory_run_id),
+                         (AutomationRunStatus.COMPLETED, "", "article-asked-for"))
+
+    @patch("integrations.services.notification_adapters.SlackService.send_dm")
+    @patch("integrations.services.notification_adapters.http_client.post")
+    def test_an_article_that_no_letter_asked_for_is_not_told_here(self, mock_post, mock_dm):
+        for context in (None, {}, {"automation_run_id": "11111111-1111-4111-8111-111111111111"}):
+            with self.subTest(context=context):
+                self.assertEqual(send_content_ready(self._ready(notification_context=context)), [])
+        self.assertFalse(NotificationDelivery.objects.exists())
+        mock_post.assert_not_called()
+        mock_dm.assert_not_called()
 
     @override_settings(CUSTOMERIO_API_KEY="cio-key", CUSTOMERIO_TOPIC_TEMPLATE_ID="")
     @patch("integrations.services.notification_adapters.SlackService.send_dm", return_value=(True, "1.0"))
@@ -1210,64 +1014,6 @@ class FanOutDeliveryTests(TestCase):
         unsubscribe_token = parse_qs(urlparse(message_data["unsubscribe_url"]).query)["token"][0]
         unsubscribe_payload = signing.loads(unsubscribe_token, salt=AUTOMATION_ACTION_SALT)
         self.assertTrue(unsubscribe_payload["confirmation_required"])
-
-    @patch("integrations.services.notification_adapters.confirm_topic")
-    def test_email_topic_get_is_read_only_and_post_starts_generation(self, mock_confirm):
-        self.run.callback_payload = self.callback_data
-        self.run.content_factory_run_id = "discovery-run-5"
-        self.run.save(update_fields=["callback_payload", "content_factory_run_id"])
-        action_url = build_action_url(
-            self.run,
-            "approve_topic",
-            option_index=1,
-            confirmation_required=True,
-        )
-        token = parse_qs(urlparse(action_url).query)["token"][0]
-        preview = preview_automation_action_token(token)
-        self.assertEqual(preview["topic_title"], "Topic Two")
-        self.assertTrue(preview["confirmation_required"])
-
-        client = APIClient()
-        get_response = client.get(reverse("content_factory_automation_action"), {"token": token})
-
-        self.assertEqual(get_response.status_code, status.HTTP_200_OK)
-        self.assertContains(get_response, "Start writing this article?")
-        self.assertContains(get_response, "Topic Two")
-        mock_confirm.assert_not_called()
-
-        mock_confirm.return_value = {"job_id": "article-run-22", "status": "queued"}
-        post_response = client.post(
-            reverse("content_factory_automation_action"),
-            {"token": token},
-        )
-
-        self.assertEqual(post_response.status_code, status.HTTP_302_FOUND)
-        self.assertEqual(
-            post_response["Location"],
-            "https://app.test/founder-tools/marketing/runs/article-run-22?automationAction=started",
-        )
-        mock_confirm.assert_called_once()
-        self.run.refresh_from_db()
-        self.assertEqual(self.run.article_content_factory_run_id, "article-run-22")
-        self.assertEqual(self.run.status, AutomationRunStatus.GENERATING)
-
-    @patch("integrations.services.notification_adapters.confirm_topic")
-    def test_legacy_direct_action_get_still_executes_for_slack(self, mock_confirm):
-        self.run.callback_payload = self.callback_data
-        self.run.content_factory_run_id = "discovery-run-5"
-        self.run.save(update_fields=["callback_payload", "content_factory_run_id"])
-        action_url = build_action_url(self.run, "approve_topic", option_index=0)
-        token = parse_qs(urlparse(action_url).query)["token"][0]
-        mock_confirm.return_value = {"job_id": "slack-article-run", "status": "queued"}
-
-        response = APIClient().get(
-            reverse("content_factory_automation_action"),
-            {"token": token},
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data["job_id"], "slack-article-run")
-        mock_confirm.assert_called_once()
 
     @override_settings(CONTENT_AUTOMATION_EMAIL_ACTION_MAX_AGE_SECONDS=-1)
     def test_email_action_uses_shorter_expiry_window(self):
@@ -1342,136 +1088,148 @@ class FanOutDeliveryTests(TestCase):
 
 
 @override_settings(
-    TWILIO_ACCOUNT_SID="AC-test",
-    TWILIO_AUTH_TOKEN="twilio-auth-token",
-    TWILIO_WHATSAPP_FROM="+61480000000",
-    TWILIO_WHATSAPP_REVIEW_CONTENT_SID="HX-review",
+    DEFAULT_BACKEND_URL="https://api.test",
     FOUNDER_TOOLS_URL="https://app.test",
-    ROO_API_KEY="test-roo-key",
-    INTERNAL_API_KEY="test-roo-key",
+    COMMUNITY_CHAT_FRONTEND_URL="https://chat.example.test",
+    ARTICLES_FREE_FIRST_ARTICLE_ENABLED=False,
 )
-class ReviewReadyCallbackFallbackTests(TestCase):
-    """The article_review_ready HTTP callback must notify the automation's
-    channel even when content-factory omits notification_context — the exact
-    prod failure where daily-topics runs completed silently and then timed out.
-    """
+class TopicPressTests(TestCase):
+    """A topic pressed in a daily research letter is written the way the Articles page has it written."""
+
+    ARTICLES = "https://chat.example.test/my-startup/articles"
 
     def setUp(self):
-        from tests.website_fixtures import CallbackFixtureClient
-        self.client = CallbackFixtureClient()
-        self.client.credentials(HTTP_X_API_KEY="test-roo-key")
-        self.org = Organization.objects.create(name="Review Co", domain="review.example.com")
-        self.whatsapp = NotificationChannel.objects.create(
-            organization=self.org,
-            channel_type=NotificationChannelType.WHATSAPP,
-            route_id="+61400000000",
-            consent_state=NotificationConsentState.ACTIVE,
-        )
-        self.automation = ResearchAutomation.objects.create(
-            organization=self.org,
-            notification_channel=self.whatsapp,
-            status=ResearchAutomationStatus.ACTIVE,
-        )
+        self.client = APIClient()
+        self.made = make_new_journey_org("press.example.com")
+        self.automation = create_or_update_research_automation(
+            domain="press.example.com", channel_type=NotificationChannelType.EMAIL, route_id=self.made.owner.email,
+            user=self.made.owner, timezone_name="Australia/Melbourne", frequency_per_day=1, local_send_times=["08:00"],
+            consent_state=NotificationConsentState.ACTIVE)
         self.run = AutomationRun.objects.create(
-            automation=self.automation,
-            scheduled_for_at=timezone.now(),
-            local_date=timezone.now().date(),
-            slot_index=0,
-            status=AutomationRunStatus.GENERATING,
-            article_content_factory_run_id="review-art-run-77",
-            idempotency_key="research-automation:review-fallback:0",
-        )
+            automation=self.automation, scheduled_for_at=timezone.now(), local_date=timezone.now().date(), slot_index=0,
+            status=AutomationRunStatus.TOPIC_SELECTION_SENT, content_factory_run_id="discovery-run-5",
+            idempotency_key="research-automation:press:0",
+            callback_payload={"job_id": "discovery-run-5", "domain": "press.example.com", "selection": {"options": [
+                {"keyword": "topic one", "suggested_title": "Topic One"},
+                {"keyword": "team workflows", "suggested_title": "A fresh workflow guide"},
+            ]}})
+        self.in_chat = f"{self.ARTICLES}?company_id={self.made.company.pk}"
 
-    @patch("integrations.services.notification_adapters.http_client.post")
-    def test_context_less_review_ready_notifies_via_job_id(self, mock_post):
-        mock_post.return_value = _Response(200, {"sid": "SM-review"})
+    def token(self, *, option=1, asks=True):
+        address = build_action_url(self.run, "approve_topic", option_index=option, confirmation_required=asks)
+        return {"token": parse_qs(urlparse(address).query)["token"][0]}
 
-        response = self.client.post(
-            reverse("content_factory_callback"),
-            {
-                "event_type": "article_review_ready",
-                "job_id": "review-art-run-77",
-                "run_id": "review-art-run-77",
-                "domain": "review.example.com",
-                "title": "Context-less Review",
-                # no notification_context — mirrors cf's deferred preview callback
-            },
-            format="json",
-        )
+    def open(self, **which):
+        return self.client.get(reverse("content_factory_automation_action"), self.token(**which))
 
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+    def press(self, **which):
+        return self.client.post(reverse("content_factory_automation_action"), self.token(**which))
+
+    def saved(self):
         self.run.refresh_from_db()
-        self.assertEqual(self.run.status, AutomationRunStatus.COMPLETED)
-        delivery = NotificationDelivery.objects.get(
-            automation_run=self.run, event_type="review_ready"
-        )
-        self.assertEqual(delivery.status, NotificationDeliveryStatus.SENT)
-        self.assertTrue(any("api.twilio.com" in call.args[0] for call in mock_post.call_args_list))
+        return self.run.status, self.run.article_content_factory_run_id, self.run.selected_topic.get("keyword")
 
-    @patch("content_factory.service_views.ContentFactoryCallbackView._send_job_message")
-    @patch("integrations.services.notification_adapters.http_client.post")
-    def test_context_less_generation_pr_opened_notifies_via_job_id(self, mock_post, mock_job_msg):
-        # The publish_code (PR) terminal outcome has the same deferred-callback
-        # gap: generation_pr_opened can arrive without notification_context and
-        # must still resolve the automation run by article job id, notify the
-        # channel, and suppress the legacy manual Slack job-thread message.
-        mock_post.return_value = _Response(200, {"sid": "SM-review"})
+    def starts(self, *answers):
+        return self.enterContext(patch("founder_articles.runs.start_for", side_effect=answers or [_started("article-run-22")]))
 
-        response = self.client.post(
-            reverse("content_factory_callback"),
-            {
-                "event_type": "generation_pr_opened",
-                "job_id": "review-art-run-77",
-                "run_id": "review-art-run-77",
-                "domain": "review.example.com",
-                "title": "Context-less PR Opened",
-                "pr_url": "https://github.com/acme/site/pull/12",
-                "pr_number": 12,
-                "review_required": True,
-                # no notification_context — mirrors cf's deferred callback
-            },
-            format="json",
-        )
+    def test_the_page_behind_an_email_asks_first_and_one_press_starts_it_once(self):
+        start = self.starts()
+        page = self.open()
+        self.assertContains(page, "Start writing this article?")
+        self.assertContains(page, "A fresh workflow guide")
+        self.assertContains(page, "It uses 12 points.")
+        start.assert_not_called()
 
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.run.refresh_from_db()
-        self.assertEqual(self.run.status, AutomationRunStatus.COMPLETED)
-        delivery = NotificationDelivery.objects.get(
-            automation_run=self.run, event_type="review_ready"
-        )
-        self.assertEqual(delivery.status, NotificationDeliveryStatus.SENT)
-        self.assertTrue(any("api.twilio.com" in call.args[0] for call in mock_post.call_args_list))
-        # The automation branch handled it — the legacy manual Slack job-thread
-        # message must not also fire.
-        mock_job_msg.assert_not_called()
+        answer = self.press()
 
-    @patch("content_factory.service_views.ContentFactoryCallbackView._send_job_message", return_value=True)
-    @patch("integrations.services.notification_adapters.http_client.post")
-    def test_generation_pr_opened_without_automation_uses_legacy_slack(self, mock_post, mock_job_msg):
-        # A manual/web run (no automation owns this job id) must still take the
-        # legacy Slack job-thread path and send no channel review delivery.
-        mock_post.return_value = _Response(200, {"sid": "SM-x"})
+        self.assertEqual((answer.status_code, answer["Location"]),
+                         (status.HTTP_302_FOUND, "https://app.test/founder-tools/marketing/runs/article-run-22"))
+        self.assertEqual(self.saved(), (AutomationRunStatus.GENERATING, "article-run-22", "team workflows"))
+        context, user, wish = start.call_args.args
+        self.assertEqual((context.organization, context.company, user), (self.made.organization, self.made.company, self.made.owner))
+        self.assertEqual(wish, {"clientRequestId": f"daily-topic:{self.run.pk}:1:12", "expectedCostPoints": 12, "costConfirmed": True,
+                                "customTitle": "A fresh workflow guide", "targetKeyword": "team workflows"})
+        self.assertEqual(start.call_args.kwargs, {"notification_context": notification_context_for_run(self.run)})
 
-        response = self.client.post(
-            reverse("content_factory_callback"),
-            {
-                "event_type": "generation_pr_opened",
-                "job_id": "manual-run-no-automation",
-                "run_id": "manual-run-no-automation",
-                "domain": "review.example.com",
-                "title": "Manual PR Opened",
-                "pr_url": "https://github.com/acme/site/pull/13",
-                "pr_number": 13,
-                "review_required": True,
-            },
-            format="json",
-        )
+        # Pressed again, also for the other topic, it leads to the same article.
+        for option in (1, 0):
+            self.assertEqual(self.press(option=option)["Location"], answer["Location"])
+        self.assertNotContains(self.open(), "points.")
+        start.assert_called_once()
 
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        mock_job_msg.assert_called_once()
-        self.assertFalse(
-            NotificationDelivery.objects.filter(event_type="review_ready").exists()
-        )
+    def test_a_press_in_slack_starts_it_without_another_page(self):
+        self.starts()
+        answer = self.open(option=0, asks=False)
+        self.assertEqual((answer.status_code, answer["Location"]),
+                         (status.HTTP_302_FOUND, "https://app.test/founder-tools/marketing/runs/article-run-22"))
+        self.assertEqual(self.saved(), (AutomationRunStatus.GENERATING, "article-run-22", "topic one"))
+
+    def test_an_article_that_cannot_start_leads_to_the_articles_page_and_can_be_pressed_again(self):
+        start = self.starts(Response({"detail": "This topic has already been written about."}, status=400),
+                            RuntimeError("no answer"), _started("article-run-23"))
+        waiting = (AutomationRunStatus.TOPIC_SELECTION_SENT, "", None)
+        self.assertEqual(self.press()["Location"], self.in_chat)
+        self.assertEqual(self.saved(), waiting)
+        with self.assertLogs("integrations.services.notification_adapters", level="ERROR"):
+            self.assertEqual(self.press()["Location"], self.in_chat)
+        self.assertEqual(self.saved(), waiting)
+        self.assertTrue(self.press()["Location"].endswith("/runs/article-run-23"))
+        self.assertEqual(start.call_count, 3)
+
+    def test_a_second_press_while_it_is_being_started_starts_nothing(self):
+        start = self.starts()
+        AutomationRun.objects.filter(pk=self.run.pk).update(status=AutomationRunStatus.GENERATING)
+        self.assertEqual(self.press()["Location"], self.in_chat)
+        start.assert_not_called()
+
+    def test_somebody_who_may_not_write_for_the_startup_is_led_into_the_app(self):
+        start, guest = self.starts(), User.objects.create_user(email="guest@example.com")
+        ResearchAutomation.objects.filter(pk=self.automation.pk).update(user=guest)
+        NotificationChannel.objects.filter(pk=self.automation.notification_channel_id).update(user=guest)
+        page = self.open()
+        self.assertContains(page, "A fresh workflow guide")
+        self.assertNotContains(page, "points.")
+        self.assertEqual(self.press()["Location"], self.ARTICLES)
+        self.assertEqual(self.saved(), (AutomationRunStatus.TOPIC_SELECTION_SENT, "", None))
+        start.assert_not_called()
+
+    def test_a_topic_that_the_articles_page_has_goes_by_its_name_there(self):
+        ContentFactoryRun.objects.create(
+            run_id="discovery-run-5", workflow="auto_discovery", status="awaiting_confirmation",
+            organization=self.made.organization, domain="press.example.com",
+            result={"topic_candidates": [{
+                "id": "0", "keyword": "team workflows", "title": "A fresh workflow guide", "volume": 1000, "difficulty": 10,
+                "difficulty_source": "dataforseo_labs", "opportunityScore": 100}]})
+        start = self.starts(Response({"detail": "You need 4 more points."}, status=400), _started("article-run-24"))
+        topic = "topic:run:discovery-run-5:team-workflows"
+        self.assertEqual(parse_qs(urlparse(self.press()["Location"]).query),
+                         {"company_id": [str(self.made.company.pk)], "topic": [topic]})
+        self.press()
+        wish = start.call_args.args[2]
+        self.assertEqual((wish["topicCandidateId"], wish["sourceRunId"]), (topic, "discovery-run-5"))
+        self.assertFalse({"customTitle", "targetKeyword"} & wish.keys())
+
+    def test_a_first_article_is_free_from_a_letter_too(self):
+        start = self.starts()
+        self.enterContext(patch("content_factory.first_article_entitlement.quote_is_free", return_value=True))
+        self.assertContains(self.open(), "This one is free.")
+        self.press()
+        self.assertEqual(start.call_args.args[2]["expectedCostPoints"], 0)
+
+    def test_what_the_writer_is_asked_for(self):
+        """An article kept in MLAI Chat, whose letter also says when it is ready."""
+        from content_factory import vibe_marketing_views as views
+        queued = self.enterContext(patch.object(views, "_queue_content_factory_run",
+                                                return_value=SimpleNamespace(run_id="new-run", status="queued")))
+        self.enterContext(patch.object(views, "_charge_roo_points_for_article", return_value=(self.made.owner, None, {}, None)))
+        self.enterContext(patch.object(views, "_mark_keyword_in_progress"))
+
+        self.assertTrue(self.press()["Location"].endswith("/runs/new-run"))
+
+        asked = queued.call_args.kwargs["payload"]
+        self.assertEqual((asked["saved_article"], asked["delivery_mode"], asked["github_repo"]), (True, "content_only", ""))
+        self.assertEqual((asked["topic"], asked["target_keyword"]), ("A fresh workflow guide", "team workflows"))
+        self.assertEqual(asked["notification_context"], notification_context_for_run(self.run))
 
 
 class SchedulerChannelFilterTests(TestCase):
@@ -1521,143 +1279,6 @@ class SchedulerChannelFilterTests(TestCase):
 
         now = datetime(2026, 3, 23, 21, 5, tzinfo=dt_timezone.utc)
         self.assertEqual(ensure_due_automation_runs(now=now), [])
-
-
-class LegacyDailyDiscoveryGateTests(TestCase):
-    def setUp(self):
-        self.org = Organization.objects.create(
-            name="Legacy Co",
-            domain="legacy.example.com",
-            competitors=["competitor.example.com"],
-        )
-        self.config, _ = OrganizationContentConfig.objects.get_or_create(organization=self.org)
-        self.config.daily_discovery_enabled = True
-        self.config.connected_slack_user_id = "U777"
-        self.config.scan_summary = "scan complete"
-        self.config.save()
-        self.channel = NotificationChannel.objects.create(
-            organization=self.org,
-            channel_type=NotificationChannelType.SLACK,
-            route_id="U777",
-            consent_state=NotificationConsentState.ACTIVE,
-        )
-
-    def test_org_with_active_automation_excluded_from_legacy_targets(self):
-        from integrations.services.daily_discovery import _eligible_daily_discovery_targets
-
-        automation = ResearchAutomation.objects.create(
-            organization=self.org,
-            notification_channel=self.channel,
-            status=ResearchAutomationStatus.ACTIVE,
-        )
-
-        targets, stats = _eligible_daily_discovery_targets()
-        self.assertEqual(stats["skipped_active_automation"], 1)
-        self.assertNotIn("legacy.example.com", [target.domain for target in targets])
-
-        automation.status = ResearchAutomationStatus.PAUSED
-        automation.save(update_fields=["status"])
-        targets, stats = _eligible_daily_discovery_targets()
-        self.assertEqual(stats["skipped_active_automation"], 0)
-        self.assertIn("legacy.example.com", [target.domain for target in targets])
-
-
-@override_settings(
-    CONTENT_FACTORY_URL="https://content-factory.test",
-    CONTENT_FACTORY_API_KEY="cf-key",
-    DEFAULT_BACKEND_URL="https://api.test",
-)
-class ManualRunNowTests(TestCase):
-    def setUp(self):
-        # mlai.au is free-listed, so dispatch skips billing (no gate mock needed).
-        self.org = Organization.objects.create(
-            name="MLAI",
-            domain="mlai.au",
-            competitors=["competitor.example.com"],
-            seed_keywords=["automation keyword"],
-        )
-        self.user = User.objects.create_user(email="founder@mlai.au")
-
-    def _automation_with_channel(self, *, delivery_enabled=True):
-        channel = NotificationChannel.objects.create(
-            organization=self.org,
-            channel_type=NotificationChannelType.WHATSAPP,
-            route_id="+61400000000",
-            consent_state=NotificationConsentState.ACTIVE,
-            delivery_enabled=delivery_enabled,
-            user=self.user,
-        )
-        automation = ResearchAutomation.objects.create(
-            organization=self.org,
-            notification_channel=channel,
-            user=self.user,
-            status=ResearchAutomationStatus.ACTIVE,
-        )
-        return automation, channel
-
-    @patch("content_factory.vibe_marketing_views._queue_content_factory_run")
-    def test_run_now_creates_manual_slot_and_dispatches(self, mock_queue):
-        mock_queue.return_value = _queued_content_factory_run("cf-manual-1")
-        automation, _ = self._automation_with_channel()
-
-        result = start_manual_automation_run(self.org, requested_by_user_id=self.user.id)
-
-        self.assertEqual(result["status"], "queued")
-        self.assertEqual(mock_queue.call_count, 1)
-        run = AutomationRun.objects.get(automation=automation)
-        self.assertGreaterEqual(run.slot_index, MANUAL_SLOT_BASE)
-        self.assertEqual(run.status, AutomationRunStatus.QUEUED)
-        self.assertEqual(run.content_factory_run_id, "cf-manual-1")
-        # Same pipeline as 8am → top-3 topics requested.
-        self.assertEqual(mock_queue.call_args.kwargs["payload"]["requested_topic_count"], 3)
-
-    @patch("content_factory.vibe_marketing_views._queue_content_factory_run")
-    def test_run_now_reuses_in_flight_run(self, mock_queue):
-        mock_queue.return_value = _queued_content_factory_run("cf-manual-1")
-        self._automation_with_channel()
-
-        first = start_manual_automation_run(self.org, requested_by_user_id=self.user.id)
-        second = start_manual_automation_run(self.org, requested_by_user_id=self.user.id)
-
-        self.assertEqual(first["status"], "queued")
-        self.assertEqual(second["status"], "reused")
-        self.assertEqual(second["automation_run_id"], first["automation_run_id"])
-        self.assertEqual(mock_queue.call_count, 1)  # no second content-factory discovery
-        self.assertEqual(
-            AutomationRun.objects.filter(slot_index__gte=MANUAL_SLOT_BASE).count(), 1
-        )
-
-    def test_run_now_without_automation_returns_sentinel(self):
-        self.assertEqual(start_manual_automation_run(self.org)["status"], "no_automation")
-
-    def test_run_now_without_enabled_channel_returns_sentinel(self):
-        self._automation_with_channel(delivery_enabled=False)
-        self.assertEqual(
-            start_manual_automation_run(self.org)["status"], "no_delivery_channels"
-        )
-
-    @patch("content_factory.vibe_marketing_views._queue_content_factory_run")
-    def test_run_now_independent_of_consumed_scheduled_slot(self, mock_queue):
-        mock_queue.return_value = _queued_content_factory_run("cf-manual-1")
-        automation, _ = self._automation_with_channel()
-        # Today's 8am scheduled slot (index 0) already ran and completed.
-        AutomationRun.objects.create(
-            automation=automation,
-            local_date=timezone.now().date(),
-            slot_index=0,
-            scheduled_for_at=timezone.now(),
-            status=AutomationRunStatus.COMPLETED,
-            idempotency_key="scheduled-slot-0",
-        )
-
-        result = start_manual_automation_run(self.org)
-
-        self.assertEqual(result["status"], "queued")
-        self.assertTrue(
-            AutomationRun.objects.filter(
-                automation=automation, slot_index__gte=MANUAL_SLOT_BASE
-            ).exists()
-        )
 
 
 class ReminderPerformanceDigestTests(TestCase):
@@ -2113,8 +1734,7 @@ class EmptyResearchNightTests(TestCase):
     """B23: scheduled research that finds nothing new is a completed, empty night."""
 
     def setUp(self):
-        from tests.website_fixtures import CallbackFixtureClient
-        self.client = CallbackFixtureClient()
+        self.client = APIClient()
         self.client.credentials(HTTP_X_API_KEY="test-roo-key")
         self.override = override_settings(ROO_API_KEY="test-roo-key", INTERNAL_API_KEY="test-roo-key")
         self.override.enable()

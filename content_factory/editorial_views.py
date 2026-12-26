@@ -14,7 +14,7 @@ from founder_tools.services import get_founder_company_context
 from organizations.models import Organization
 from .models import OrganizationContentConfig
 from .editorial_catalog import (
-    EDIT_FIELDS, OFFER_PAGE_CHECKS_KEY, CatalogConflict, approve_catalog, review_payload, update_catalog,
+    OFFER_PAGE_CHECKS_KEY, CatalogConflict, approve_catalog, review_payload, update_catalog,
 )
 from .editorial_catalog_save import activate_saved_entries
 from .editorial_first_audience import market_of, shown_names
@@ -144,13 +144,6 @@ def mutate_catalog_response(
         return Response({"error": str(exc), "code": "invalid_editorial_catalog"}, status=400)
 
 
-def service_catalog_update(domain, data):
-    """Called only after the service API has authenticated its Roo credential."""
-    if set(data) - (EDIT_FIELDS | {"domain"}):
-        return Response({"error": "Save editorial catalog changes separately from other organisation settings"}, status=400)
-    return mutate_catalog_response({"domain": domain}, {key: value for key, value in data.items() if key != "domain"})
-
-
 class EditorialCatalogView(APIView):
     # Inherit the product's JWT/Origin authentication; a service key is not an
     # owner identity and must not gain this approval capability.
@@ -237,6 +230,7 @@ class EditorialFirstAudienceView(EditorialCatalogView):
 
 from rest_framework.throttling import UserRateThrottle
 
+
 class EditorialSuggestionThrottle(UserRateThrottle):
     rate = "12/hour"
     scope = "editorial_suggestions"
@@ -302,7 +296,7 @@ class EditorialArticlesView(EditorialCatalogView):
 
     def get(self, request):
         from django.db.models import Q
-        from .website_removal_manifest import shown_articles
+        from .article_placements import shown_articles
         from .vibe_marketing_views import _serialize_written_article
         context, error = self._context(request)
         if error is not None:

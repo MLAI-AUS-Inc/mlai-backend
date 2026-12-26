@@ -1,4 +1,4 @@
-"""No-database policy and actual dispatch/restart control-flow tests.
+"""No-database policy and actual dispatch control-flow tests.
 
 Run with scripts/test_without_database.py, never manage.py test. Policy and
 dispatch cases execute selected unmodified function ASTs from the real views.
@@ -53,7 +53,7 @@ class CurrentArticleBriefTests(unittest.TestCase):
         step = workflow.split("- name: Run no-database editorial contract checks\n", 1)[1].split("\n    - ", 1)[0]
         self.assertIn("python scripts/test_without_database.py", step)
         self.assertNotIn("python -m unittest", step)
-        for module in ("tests_editorial_catalog_unit", "tests_editorial_catalog_api_unit", "tests_editorial_snapshot_unit", "tests_editorial_revision_unit", "tests_article_admission_notice_unit"):
+        for module in ("tests_editorial_catalog_unit", "tests_editorial_catalog_api_unit", "tests_editorial_snapshot_unit", "tests_article_admission_notice_unit"):
             self.assertIn("content_factory." + module, step)
         self.assertNotIn("manage.py", step)
         self.assertNotIn("content_factory.tests_editorial_dispatch_unit", step)
@@ -132,20 +132,14 @@ class ArticleDispatchControlFlowTests(unittest.TestCase):
         self.lookup = Mock(return_value=("unknown", {}))
         self.refund = Mock()
         self.charge = Mock(return_value=(self.user, SimpleNamespace(id=123), 6))
-        self.reuse = Mock(return_value=None)
         self.analytics = Mock(return_value={"fixture": True})
         self.local = Mock(side_effect=self.create_local)
         self.refund_pending = Mock()
         self.bind_existing = Mock(return_value="bound-existing-run")
-        self.run = SimpleNamespace(run_id="source-1", workflow="article_generation", status="blocked", resume_available=False,
-                                   github_repo="fixture/site", run_request={"topic": "Delivery", "editorial_brief": selected_brief()},
-                                   result={}, save=Mock())
         class TransportError(Exception):
             pass
         self.transport_error = TransportError
         self.http = SimpleNamespace(RequestException=TransportError, post=Mock(side_effect=self.post))
-        # Website consent is exercised with real DB row locks in
-        # tests_website_connections; this AST harness isolates editorial policy.
         from unittest.mock import patch
         from content_factory import dispatch_outbox, dispatch_models
         for target, value in (("reserve_dispatch", Mock()), ("mark_dispatch_delivered", Mock())):
@@ -154,41 +148,26 @@ class ArticleDispatchControlFlowTests(unittest.TestCase):
         model_seam.start(); self.addCleanup(model_seam.stop)
         from content_factory.article_request_identity import ContentFactoryDispatchOutbox
         self.enterContext(patch.object(ContentFactoryDispatchOutbox.objects, "filter", return_value=SimpleNamespace(first=lambda: None)))
-        self.enterContext(patch("founder_articles.website.writes_on_new_path", return_value=False))
         self.ns = {"__name__": "content_factory.vibe_marketing_views", "__package__": "content_factory", "copy": copy,
             "transaction": SimpleNamespace(atomic=nullcontext),
             "Organization": SimpleNamespace(objects=SimpleNamespace(select_for_update=lambda: SimpleNamespace(get=lambda **kw: self.org))),
-            "ContentFactoryRun": SimpleNamespace(objects=SimpleNamespace(select_for_update=lambda: SimpleNamespace(get=lambda **kw: self.run))),
-            "_reserve_article_start_connection": lambda *args, **kwargs: None,
             "_validate_article_start_admission": lambda *args: None,
-            "_validate_article_start_reservation": lambda *args: None,
-
-            "guarded_owner_operation": lambda *args, **kwargs: lambda method: method,
-            "guarded_service_write": lambda *args, **kwargs: lambda method: method,
-            "REPOSITORY_WORKFLOWS": frozenset(),
             "require_unlocked_remote_call": lambda: None,
-            "_setup_blocked_response_for_generation": lambda *args, **kwargs: None,
             "_quoted_price_response": lambda *args, **kwargs: None,
             "uuid": uuid, "status": status, "Response": Response, "DatabaseError": DatabaseError,
             "OrganizationContentConfig": self.config_model, "article_brief_for_catalog": article_brief_for_catalog,
             "upgrade_superseded_brief": upgrade_superseded_brief, "settings": settings,
             "logger": Mock(), "timezone": SimpleNamespace(now=lambda: datetime(2026, 9, 10, tzinfo=dt_timezone.utc)),
             "ContentFactoryRunStatus": SimpleNamespace(FAILED="failed", BLOCKED="blocked", DENIED="denied"),
-            "RESTARTABLE_ARTICLE_WORKFLOWS": {"article_generation", "content_factory_article", "direct_generate", "confirmed_topic"},
             "FAILED_RUN_STATUSES": {"failed", "blocked", "denied"},
             "CONTENT_FACTORY_REQUEST_SOURCE": "founder_tools", "CONTENT_FACTORY_ACTION_ARTICLE_GENERATION": "article_generation",
             "CONTENT_FACTORY_ACTION_CONTENT_ISLAND_TOPIC_GENERATION": "content_island_topic_generation",
-            "CONTENT_FACTORY_KEYED_DISPATCH_ENDPOINTS": {"article", "discovery"}, "CONTENT_FACTORY_DISPATCH_MAX_POST_ATTEMPTS": 2,
-            "CONTENT_FACTORY_KEYED_DISPATCH_WORKFLOWS": {"article_generation"}, "CONTENT_FACTORY_DISPATCH_ABSENT_GRACE_SECONDS": 180,
+            "CONTENT_FACTORY_DISPATCH_MAX_POST_ATTEMPTS": 2, "CONTENT_FACTORY_DISPATCH_ABSENT_GRACE_SECONDS": 180,
             "founder_actor_id_for_user": lambda user: "fixture-actor", "_get_config": lambda org: self.config,
-            "_content_package_from_run": lambda run: {}, "_article_draft_title_keyword": lambda run: ("Delivery", "delivery"),
-            "_effective_article_delivery_mode": lambda config, **kwargs: kwargs.get("requested_mode"),
-            "_article_content_only_preview_not_available": lambda run: False,
-            "_topic_is_already_written": Mock(return_value=None), "_mark_keyword_in_progress": Mock(),
+            "_mark_keyword_in_progress": Mock(),
             "analytics_config_for_content_factory": self.analytics,
-            "_reuse_roo_points_authorization_for_article_job": self.reuse,
             "_content_factory_remote_config": lambda: {"enabled": True, "base_url": "https://worker.invalid", "api_key_configured": True, "is_local_env": True},
-            "_remote_required_for_workflow": lambda workflow: True, "_mint_dispatch_client_request_id": lambda workflow: "fixture-key",
+            "_mint_dispatch_client_request_id": lambda workflow: "fixture-key",
             "_content_factory_headers": lambda: {}, "_lookup_content_factory_dispatch_by_key": self.lookup,
             "_process_pending_dispatch_refund": self.refund_pending, "bind_dispatch_token_run": self.bind_existing,
             "reserve_portable_dispatch_intent": Mock(return_value=None),
@@ -200,26 +179,17 @@ class ArticleDispatchControlFlowTests(unittest.TestCase):
             "charge_content_factory_request_for_user": self.charge, "InsufficientRooPointsError": type("Insufficient", (Exception,), {}),
             "build_roo_points_authorization_payload": lambda **kwargs: {"roo_points_billing_status": kwargs["billing_status"]},
             "get_content_factory_ai_agent_required_points": lambda domain: 6, "get_content_factory_article_cost_points": lambda domain, **kwargs: 12, "_roo_points_balance_for_user": lambda user: 20,
-            "_resolve_context_or_response": lambda request: (self.context, None),
-            "_setup_blocked_response_for_generation": lambda *args, **kwargs: None,
-            "match_covered_topic": lambda **kwargs: None, "_github_repo_operable": lambda config: True,
-            "article_system_ready": lambda config: True, "resolve_article_system": lambda config: {},
-            "normalize_authors": lambda authors: authors, "resolve_default_author": lambda *args: None,
+            "match_covered_topic": lambda **kwargs: None, "normalize_authors": lambda authors: authors, "resolve_default_author": lambda *args: None,
             "article_voice_for_dispatch": article_voice_for_dispatch,
         }
         from content_factory.commands import ContentCommand
         self.ns["ContentCommand"] = ContentCommand
-        names = {"start_article_generation", "_run_mapping", "_request_value", "_bool_from_request", "_normalize_portable_article_payload", "_refresh_article_editorial_payload", "_friendly_content_factory_error", "_blocked_worker_payload",
-                 "_restart_article_payload_from_run", "_restart_editorial_brief", "_draft_recovery_blocks_restart", "_reserve_article_restart", "_restart_article_run",
-                 "_charge_roo_points_for_article", "_queue_content_factory_run", "_queue_content_factory_run_authorized",
+        names = {"start_article_generation", "_run_mapping", "_request_value", "_bool_from_request", "_refresh_article_editorial_payload",
+                 "_friendly_content_factory_error", "_blocked_worker_payload", "_charge_roo_points_for_article", "_queue_content_factory_run",
                  "_run_result_from_remote", "content_factory_refusal_code", "_resolve_dispatch_token_run", "_fail_unconfirmed_dispatch_run"}
         tree = ast.parse(Path(__file__).with_name("vibe_marketing_views.py").read_text())
         nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
         self.assertEqual({node.name for node in nodes}, names)
-        article_view = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "VibeMarketingArticleView")
-        article_post = next(node for node in article_view.body if isinstance(node, ast.FunctionDef) and node.name == "post")
-        article_post.name = "_article_start_under_test"  # Body is unchanged; no APIView/model application setup.
-        nodes.append(article_post)
         # Postponed annotations avoid importing app models just to execute these functions.
         nodes.insert(0, ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0))
         exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), "vibe_marketing_views.py", "exec"), self.ns)
@@ -266,9 +236,9 @@ class ArticleDispatchControlFlowTests(unittest.TestCase):
         self.refund.assert_not_called()
 
     def start(self, data=None):
-        return self.ns["_article_start_under_test"](None, SimpleNamespace(user=self.user, headers={}, data=data if data is not None else {
+        return self.ns["start_article_generation"](user=self.user, context=self.context, data=data if data is not None else {
             "topic": "Delivery", "editorial_brief": selected_brief(),
-        }))
+        })
 
     def test_actual_start_handler_keeps_brief_through_charge_and_post(self):
         result = self.start({"topic": "Delivery", "editorialBrief": selected_brief()})
@@ -278,7 +248,7 @@ class ArticleDispatchControlFlowTests(unittest.TestCase):
         self.assertEqual(self.charge.call_args.kwargs["article_request"]["editorial_brief"], selected_brief())
         self.config_model.objects.filter.assert_called_with(organization=self.org)
 
-    def test_start_and_restart_carry_the_saved_voice_with_its_digest(self):
+    def test_start_carries_the_saved_voice_with_its_digest(self):
         self.strategy = self.config.pillar_strategy = {**self.strategy, "article_voice": {
             "schemaVersion": 1, "version": 2, "updatedAt": "2026-10-23T00:00:00Z", "preset": "builder_peer",
             "category": "general", "dimensions": {"register": 2, "stance": 2, "energy": 0, "humour": 1, "convention": 0},
@@ -290,9 +260,6 @@ class ArticleDispatchControlFlowTests(unittest.TestCase):
         voice = self.posted[0]["article_voice"]
         self.assertEqual((voice["preset"], voice["version"]), ("builder_peer", 2))
         self.assertRegex(voice["sha256"], "^[0-9a-f]{64}$")
-        child, error = self.ns["_restart_article_run"](run=self.run, context=self.context)
-        self.assertIsNone(error)
-        self.assertEqual(self.posted[-1]["article_voice"]["sha256"], voice["sha256"])
 
     def test_actual_start_handler_rejects_explicit_invalid_brief_before_effects(self):
         result = self.start({"topic": "Delivery", "editorial_brief": None})
@@ -335,88 +302,12 @@ class ArticleDispatchControlFlowTests(unittest.TestCase):
         self.ns["_mark_keyword_in_progress"].assert_not_called()
         self.assertTrue(self.local.call_args.kwargs["payload"]["dispatch_pending_resolution"])
 
-    def test_catalog_free_legacy_start_and_restart_remain_loadable(self):
+    def test_a_startup_without_a_catalog_can_start_too(self):
         self.strategy = {}
         self.config.pillar_strategy = {}
         self.assertEqual(self.start({"topic": "Legacy"}).status_code, 202)
-        self.run.run_request.pop("editorial_brief")
-        child, error = self.ns["_restart_article_run"](run=self.run, context=self.context)
-        self.assertIsNone(error)
-        self.assertEqual(child.run_id, "child-1")
-        self.assertTrue(all("editorial_brief" not in payload for payload in self.posted))
-
-    def test_restart_preserves_the_exact_stored_brief(self):
-        original = deepcopy(self.run.run_request)
-        child, error = self.ns["_restart_article_run"](run=self.run, context=self.context)
-        self.assertIsNone(error)
-        self.assertEqual(self.posted[0]["editorial_brief"], selected_brief())
-        self.assertEqual(self.posted[0]["restart_source_run_id"], "source-1")
-        self.assertEqual(self.run.run_request, original)
-        self.assertEqual(child.run_id, "child-1")
-        self.assertEqual(self.run.save.call_count, 2)
-        self.assertEqual(self.run.result["restart_receipt"]["state"], "completed")
-        self.assertEqual(self.run.result["user_action_count"], 1)
-        self.assertEqual(child.result["user_action_count"], 1)
-
-    def test_restart_queue_exception_closes_receipt_and_returns_retry(self):
-        self.run.run_request["client_request_id"] = "dead-original-key"
-        self.ns["_queue_content_factory_run"] = Mock(side_effect=RuntimeError("worker refused"))
-        child, error = self.ns["_restart_article_run"](run=self.run, context=self.context)
-        self.assertIsNone(child)
-        self.assertEqual(error.status_code, 503)
-        receipt = self.run.result["restart_receipt"]
-        self.assertEqual(receipt["state"], "failed")
-        self.assertEqual(receipt["reused_authorization"], "released")
-        self.assertTrue(receipt["client_request_id"].startswith("vibe-article-restart:source-1:"))
-        self.assertFalse(receipt["charged"])
-        self.charge.assert_not_called()
-
-    def test_restart_repeated_while_confirmation_is_pending_never_dispatches_a_second_child(self):
-        self.run.result = {"restart_receipt": {"state": "pending", "client_request_id": "existing-key"}}
-        child, error = self.ns["_restart_article_run"](run=self.run, context=self.context)
-        self.assertIsNone(child)
-        self.assertEqual(error.status_code, 409)
-        self.assertEqual(error.data["code"], "restart_pending")
-        self.assertEqual(self.run.result["restart_receipt"]["client_request_id"], "existing-key")
-        self.http.post.assert_not_called()
-        self.charge.assert_not_called()
-
-    def test_restart_accepts_saved_camel_case_and_keeps_no_offer_explicit(self):
-        self.run.run_request.pop("editorial_brief")
-        brief = {**selected_brief(), "conversion_intent": "none", "offer_id": None,
-                 "offer_version": None, "no_offer_reason": "Learning"}
-        self.run.run_request["editorialBrief"] = brief
-        child, error = self.ns["_restart_article_run"](run=self.run, context=self.context)
-        self.assertIsNone(error)
-        self.assertEqual(child.run_request["editorial_brief"], brief)
-
-    def test_missing_stored_restart_brief_is_not_invented_from_generated_result(self):
-        self.run.run_request.pop("editorial_brief")
-        self.run.result["editorial_brief"] = selected_brief()
-        child, error = self.ns["_restart_article_run"](run=self.run, context=self.context)
-        self.assertIsNone(child)
-        self.assertEqual(error.status_code, 409)
-        self.reuse.assert_not_called()
-        self.http.post.assert_not_called()
-
-    def test_revoked_restart_does_not_reuse_billing_or_queue(self):
-        self.strategy = retired_catalog()
-        self.config.pillar_strategy = deepcopy(self.strategy)
-        child, error = self.ns["_restart_article_run"](run=self.run, context=self.context)
-        self.assertIsNone(child)
-        self.assertEqual(error.status_code, 409)
-        self.reuse.assert_not_called()
-        self.http.post.assert_not_called()
-        self.analytics.assert_not_called()
-        self.run.save.assert_not_called()
-
-    def test_revocation_after_restart_snapshot_is_checked_before_billing_reuse(self):
-        self.strategy = retired_catalog()  # self.config still contains approved policy.
-        child, error = self.ns["_restart_article_run"](run=self.run, context=self.context)
-        self.assertIsNone(child)
-        self.assertIsNotNone(error)
-        self.reuse.assert_not_called()
-        self.http.post.assert_not_called()
+        self.assertEqual(len(self.posted), 1)
+        self.assertNotIn("editorial_brief", self.posted[0])
 
     def test_current_policy_is_checked_before_new_charge(self):
         self.strategy = retired_catalog()
@@ -559,12 +450,13 @@ class ArticleDispatchControlFlowTests(unittest.TestCase):
         from content_factory import reconciliation, vibe_marketing_views as views
         from content_factory.billing import public_run_billing_receipt
         from content_factory.dispatch_binding import run_is_dispatch_token_keyed
+        from content_factory.vibe_marketing_workflows import is_living
 
         payer = SimpleNamespace(pk="company-payer-7")
         self.http.post.side_effect = self.transport_error("lost queue response")
         child = self.ns["_queue_content_factory_run"](
             endpoint="article", workflow="article_generation", context=self.context, config=self.config,
-            payload={"domain": self.org.domain, "editorial_brief": selected_brief(),
+            payload={"domain": self.org.domain, "editorial_brief": selected_brief(), "saved_article": True,
                      "roo_points_billing_status": "charged", "roo_points_cost": 6,
                      "roo_points_billing_user_id": payer.pk, "requested_by_user_id": self.user.pk},
             billing_refund_context={"charged_user": payer, "kind": kind,
@@ -595,10 +487,9 @@ class ArticleDispatchControlFlowTests(unittest.TestCase):
             "ContentFactoryRun": SimpleNamespace(objects=query), "ARTICLE_WORKFLOWS": frozenset(),
             "_resolve_context_or_response": lambda *args, **kwargs: (self.context, None),
             "_run_belongs_to_context": lambda *args: True,
-            "_terminal_article_system_setup_has_local_failure": lambda *args: False,
-            "_call_content_factory_run_status": Mock(return_value={}),
+            "is_living": is_living, "_call_content_factory_run_status": Mock(return_value={}),
             "_is_status_poll_unavailable_payload": lambda *args: False,
-            "_release_failed_article_keyword": Mock(), "_log_terminal_repo_scan_status": Mock(),
+            "_release_failed_article_keyword": Mock(),
             "_serialize_run": lambda run, **kwargs: {"status": run.status,
                 **public_run_billing_receipt(run.run_request, run.result)},
             "_timed_vibe_response": lambda payload, **kwargs: Response(payload),
@@ -622,6 +513,8 @@ class ArticleDispatchControlFlowTests(unittest.TestCase):
         due.filter.return_value = due
         due.__getitem__ = Mock(return_value=[child])
         with patch("django.contrib.auth.get_user_model", return_value=users), \
+                patch("founder_articles.runs.shown", side_effect=lambda run, **kwargs: (run, None)), \
+                patch("founder_articles.runs.told", return_value={}), \
                 patch.object(views, "_process_pending_dispatch_refund", self.ns["_process_pending_dispatch_refund"]), \
                 patch.object(reconciliation.ContentFactoryRun.objects, "filter", return_value=due):
             response = self.ns["_run_poll_under_test"](None, SimpleNamespace(query_params={"view": "status"}), child.run_id)
@@ -698,11 +591,8 @@ class AtomicArticleChargeTests(unittest.TestCase):
             self.assertEqual(kwargs['payload']['roo_points_requested_by_user_id'], 2)
             self.assertEqual(kwargs['payload']['roo_points_billing_user_id'], 7)
         with patch.object(views, 'get_content_factory_article_cost_points', return_value=6), \
-                patch('content_factory.p2_foundation.merge_policy_for', return_value=None), \
                 patch.object(views, '_refresh_article_editorial_payload', return_value=None), \
-                patch.object(views, '_reserve_article_start_connection', return_value=None), \
                 patch.object(views, '_validate_article_start_admission', side_effect=admission), \
-                patch.object(views, '_validate_article_start_reservation'), \
                 patch.object(views, 'founder_actor_id_for_user', return_value='requester'), \
                 patch.object(views, '_roo_points_balance_for_user', return_value=30), \
                 patch.object(views.transaction, 'atomic', atomic), \

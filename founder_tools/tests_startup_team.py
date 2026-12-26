@@ -3,6 +3,7 @@ from django.db import connections
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import json
+from types import SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import patch
 from uuid import uuid4
@@ -235,18 +236,9 @@ class TeamTests(TransactionTestCase):
         self.assertEqual(payload['requests'], [])
         self.assertNotIn(other.email, json.dumps(payload))
         self.assertNotIn(self.owner.email, json.dumps(payload))
-        for ask in ['approve_setup', 'authorize_github', 'approve_join_request', 'agree_terms']:
+        for ask in ['authorize_github', 'approve_join_request', 'agree_terms', 'describe_customer']:
             self.assertEqual([u.pk for u in teams.notification_recipients(self.org, item='article:x', ask=ask)], [self.owner.pk])
         self.assertEqual({u.pk for u in teams.notification_recipients(self.org, item='article:x')}, {self.owner.pk, self.member.pk, other.pk})
-
-    def test_T10_proxy_ask_is_owner_only_even_under_article_item_name(self):
-        row = self.approve()
-        teams.update_member(organization=self.org, user=self.owner, member_id=row['memberId'], rights={'publish': True})
-        run = make_run(self.org, workflow='direct_generate', result={'publish_pr_v1': {'kind': 'proxy'}})
-        self.assertEqual({u.pk for u in teams.notification_recipients(self.org, item=f'article:{run.run_id}', ask='approve_on_github')}, {self.owner.pk})
-        run.result = {'publish_pr_v1': {'kind': 'article'}}
-        run.save(update_fields=['result'])
-        self.assertEqual({u.pk for u in teams.notification_recipients(self.org, item=f'article:{run.run_id}', ask='approve_on_github')}, {self.owner.pk, self.member.pk})
 
     def test_T11_owner_departure_freezes_without_promoting_another_company(self):
         row = self.approve()
@@ -258,7 +250,6 @@ class TeamTests(TransactionTestCase):
             name='Historical second company', domain=self.org.domain)
         company_id = self.fixture.company.pk
         with patch('startup_updates.data_deletion.disconnect_gmail_for_user', return_value={}), \
-                patch('content_factory.website_connections.offboard_website_connections'), \
                 patch('founder_tools.services._purge_org_marketing_data') as purge:
             offboard_company(self.fixture.company)
         purge.assert_not_called()
@@ -317,7 +308,6 @@ class TeamTests(TransactionTestCase):
         self.assertEqual(teams.run_team_request_sweep(now=now + timedelta(days=8))['expired'], 1)
 
     def test_T4_cookie_foreign_origin_refused_and_bearer_without_origin_accepted(self):
-        from types import SimpleNamespace
         from community_chat.account_sessions import issue_account_session
         from .startup_team_views import JoinRequestDecisionView
         _, identifier = self.request()
@@ -362,25 +352,7 @@ class TeamTests(TransactionTestCase):
                             request_format='multipart' if view is views.AvatarView else 'json', **kwargs)
                         self.assertEqual(response.status_code, 200 if allowed else 404, response.data)
                         self.assertEqual(handler.call_count, int(allowed))
-            for action in ['approve', 'publish-pr', 'resume', 'restart', 'deny']:
-                with patch.object(views.ArticleRunActionView, 'post', side_effect=domain) as handler:
-                    response = self.call(views.ArticleRunActionView, user=self.member, method='post', run_id=run.run_id, action=action)
-                    self.assertEqual(response.status_code, 200 if action in {'approve', 'publish-pr'} else 404)
-                    self.assertEqual(handler.call_count, int(action in {'approve', 'publish-pr'}))
         self.assertEqual(len(covered), len({view for _, view in my_startup_urls.ROUTES}))
-
-    def test_T5_setup_scaffold_proxy_approval_stops_before_domain_view(self):
-        from community_chat.my_startup_views import ArticleRunActionView
-        from rest_framework.response import Response
-        row = self.approve()
-        teams.update_member(organization=self.org, user=self.owner, member_id=row['memberId'], rights={'publish': True})
-        for workflow, kind in [('article_system_setup', 'setup'), ('repo_scan', 'scaffold'), ('direct_generate', 'proxy')]:
-            run = make_run(self.org, workflow=workflow, result={'publish_pr_v1': {'kind': kind}})
-            with patch.object(ArticleRunActionView, 'post', return_value=Response({'unsafe': True})) as domain:
-                response = self.call(ArticleRunActionView, user=self.member, method='post', run_id=run.run_id, action='approve')
-            self.assertEqual(response.status_code, 403, response.data)
-            self.assertEqual(response.data['reason'], 'owner_only')
-            domain.assert_not_called()
 
     def test_T14_context_resets_after_a_domain_exception(self):
         from community_chat.my_startup_views import ArticleView
@@ -526,6 +498,18 @@ class TeamTests(TransactionTestCase):
         nonce = response.data['joinReference']
         self.assertEqual(teams.request_join(user=self.member, join_reference=nonce), {'status': 'requested'})
 
+    def test_T1_settings_refuse_a_claimed_domain_with_the_reference_in_my_startup_only(self):
+        from rest_framework.response import Response
+        from content_factory import vibe_marketing_views as views
+        error = SimpleNamespace(organization=self.org,
+            response=lambda: Response({'code': 'company_domain_claimed'}, status=409))
+        def refused(path):
+            with patch.object(views, 'queue_domain_claim_alert'):
+                return views._domain_claimed_response(SimpleNamespace(user=self.member, path=path), error).data
+        nonce = refused('/api/v1/my-startup/vibe-marketing/settings')['joinReference']
+        self.assertEqual(teams.request_join(user=self.member, join_reference=nonce), {'status': 'requested'})
+        self.assertNotIn('joinReference', refused('/api/v1/vibe-marketing/settings/'))
+
     def test_T14_bound_member_selection_never_changes_active_company(self):
         self.approve()
         context = teams.member_context(self.member, self.fixture.company.pk, need='read')
@@ -547,36 +531,12 @@ class TeamTests(TransactionTestCase):
             self.assertIsNone(organization_owner_user_id(self.org))
             self.assertIsNone(teams.member_context(self.member, row['memberId'], need='read'))
 
-    def test_T9_member_preview_capability_is_revoked_with_membership(self):
-        from urllib.parse import unquote, urlsplit
-        from community_chat.my_startup_views import ArticlePreviewView
-        from content_factory.article_preview_lease import ArticlePreviewLeaseProxyView, SALT
-        from django.core import signing
-        row = self.approve()
-        run = make_run(self.org, workflow='direct_generate', run_request={'delivery_mode': 'content_only',
-            'delivery_mode_confirmed': True, 'resolved_delivery_mode': 'content_only'})
-        response = self.call(ArticlePreviewView, user=self.member, method='post', run_id=run.run_id)
-        self.assertEqual(response.status_code, 200, response.data)
-        path = urlsplit(response.data['url']).path
-        token = unquote(path.split('/article-preview/', 1)[1].split('/', 1)[0])
-        grant = signing.loads(token, salt=SALT)
-        self.assertEqual(grant['member_user_id'], self.member.pk)
-        proxy = ArticlePreviewLeaseProxyView()
-        proxy.kwargs = {'token': token}
-        request = self.factory.get('/')
-        _, _, error = proxy._resolve_run(request, run.run_id)
-        self.assertIsNone(error)
-        teams.update_member(organization=self.org, user=self.owner, member_id=row['memberId'], remove=True)
-        _, _, error = proxy._resolve_run(request, run.run_id)
-        self.assertEqual(error.status_code, 404)
-
     def test_T11_pending_requests_alone_do_not_prevent_normal_content_purge(self):
         self.request()
         run = make_run(self.org, workflow='direct_generate')
         from .services import offboard_company
         with patch('startup_updates.data_deletion.disconnect_gmail_for_user', return_value={}), \
-                patch('startup_updates.data_deletion.delete_startup_data_for_organization', return_value={}), \
-                patch('content_factory.website_connections.offboard_website_connections'):
+                patch('startup_updates.data_deletion.delete_startup_data_for_organization', return_value={}):
             offboard_company(self.fixture.company)
         self.assertFalse(type(run).objects.filter(pk=run.pk).exists())
         self.assertTrue(self.roster()['frozen'])

@@ -82,11 +82,7 @@ class FounderToolsProfileView(APIView):
         from content_factory.founder_journey_cohort import account_payload
 
         profile = get_or_create_founder_profile(request.user)
-        payload = FounderProfileSerializer(profile).data
-        # P1 (IF-P1-02): additive, present only while V2 is on.
-        founder_journey = account_payload(request.user)
-        if founder_journey is not None:
-            payload = {**payload, "founderJourney": founder_journey}
+        payload = {**FounderProfileSerializer(profile).data, "founderJourney": account_payload(request.user)}
         return Response(payload, status=status.HTTP_200_OK)
 
     def put(self, request):

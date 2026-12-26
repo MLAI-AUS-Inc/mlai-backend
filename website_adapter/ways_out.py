@@ -14,7 +14,6 @@ from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, TYP
 from django.utils import timezone
 
 from content_factory.website_models import WebsiteConnection
-from content_factory.website_repository_selection import installation_access_url
 from integrations.models import GitHubInstallation
 
 from . import older, queue
@@ -31,6 +30,7 @@ BY_HAND = "by_hand"             # Opens what ``by_yourself.py`` says.
 _LONG, _SHORT = timedelta(days=14), timedelta(hours=1)      # For how long the last one is shown: with something left to do, and without.
 _OWN = "The articles page stays if there is something of your own on it."
 _PICTURES = "Pictures in older articles still come from MLAI, and keep working."
+_ORGANIZATION = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")          # A name on GitHub.
 #: What the founder may want to look at, by its name in the result of a job.
 _AFTERWARDS = {"still_named": "Your own pages still speak of something that is gone", "by_hand": "Good to know",
                "went": "These files went too, because they were there for nothing else. The history on GitHub still has them.",
@@ -135,7 +135,11 @@ def _kept(what: Going) -> str:
 
 
 def _so_many(what: Going) -> str:
-    return "1 page will stop working" if what.pages == 1 else f"{what.pages} pages will stop working"
+    """The address of an article from before this app was worked out from its code, and nobody ever opened it. Their website may
+    have stopped showing it since, so with one of those among them this is only the most that it can be."""
+    if what.pages == 1:
+        return "1 page will stop working"
+    return f"{'Up to ' if any(row.imported for row in what.articles) else ''}{what.pages} pages will stop working"
 
 
 def named(what: Going) -> str:
@@ -293,5 +297,9 @@ def _line(each: Mapping[str, Any]) -> Dict[str, Any]:
 
 def _access(connection: WebsiteConnection) -> Optional[str]:
     """Where a founder decides on GitHub what our app may open."""
-    known = GitHubInstallation.objects.filter(installation_id=connection.installation_id).order_by("-updated_at").first() if connection.installation_id else None
-    return installation_access_url(connection.installation_id, account_login=known.account_login, account_type=known.account_type) if known else None
+    number = connection.installation_id
+    known = GitHubInstallation.objects.filter(installation_id=number).order_by("-updated_at").first() if number.isdigit() else None
+    if known is None:
+        return None
+    of_it = f"organizations/{known.account_login}/" if known.account_type.lower() == "organization" and _ORGANIZATION.fullmatch(known.account_login) else ""
+    return f"https://github.com/{of_it}settings/installations/{number}"

@@ -31,8 +31,7 @@ class IslandResearchCancelTests(SimpleTestCase):
                 patch.object(cancel.ContentFactoryRun.objects, "select_for_update") as query, \
                 patch.object(cancel, "refund_empty_or_failed_research") as refund:
             query.return_value.get.return_value = locked or run
-            response = views.VibeMarketingRunControlView.post.__wrapped__(
-                views.VibeMarketingRunControlView(), request, run.run_id, "cancel")
+            response = views.VibeMarketingRunCancelView().post(request, run.run_id)
         return response, worker, refund
 
     def test_confirmed_cancellation_preserves_brief_and_completed_steps_and_replays(self):

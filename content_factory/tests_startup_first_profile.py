@@ -1,7 +1,7 @@
 """P1.5 and P1.6 (IF-P1-07): first-profile research that never comes back empty.
 
-Gated by MY_STARTUP_ONE_FIELD_START_ENABLED and is_new_journey(org). Every
-outbound call (CF dispatch, the homepage fetch, the topic batch) is mocked.
+Gated by MY_STARTUP_ONE_FIELD_START_ENABLED. Every outbound call (CF dispatch,
+the homepage fetch, the topic batch) is mocked.
 """
 from datetime import timedelta
 from unittest.mock import patch
@@ -26,7 +26,6 @@ from founder_tools.models import VibeRaisingCompany
 from founder_tools.profile_fields import company_avatar_url
 from roo.models import Ledger
 from startup_updates.models import StartupProfile
-from tests.website_fixtures import CallbackFixtureClient
 from website_adapter.models import WebsiteJob
 from workflow_runs.models import ContentFactoryRun
 
@@ -35,7 +34,6 @@ VIEWS = "content_factory.vibe_marketing_views"
 FETCH = "content_factory.website_live_fetch.fetch_live_route"
 FLAGS = {**ALL_P1_FLAGS_ON, "ARTICLES_FREE_SETUP_RESEARCH_ENABLED": True}
 WITHOUT_ONE_FIELD = {**FLAGS, "MY_STARTUP_ONE_FIELD_START_ENABLED": False}
-WITHOUT_V2 = {**FLAGS, "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED": False}
 HOMEPAGE = b"""<html><head><title>Banksia Studio | Garden design in Melbourne</title>
 <meta name="description" content="Native garden design for Melbourne homes.">
 <meta property="og:site_name" content="Banksia Studio">
@@ -218,7 +216,7 @@ class FirstProfileAutofillRequestTests(_Base, TestCase):
 
 
 class SwitchedOffAutofillRequestTests(_Base, TestCase):
-    """researchDepth is ignored, and nothing new runs, with a flag off."""
+    """researchDepth is ignored, and nothing new runs, with the flag off."""
 
     def assert_today(self, response, fetcher):
         self.assertEqual(response.status_code, 202, response.data)
@@ -227,14 +225,12 @@ class SwitchedOffAutofillRequestTests(_Base, TestCase):
         self.assertNotIn("budget_seconds", payload)
         fetcher.assert_not_called()
 
-    def test_a_new_journey_org_with_a_switch_off(self):
-        for label, flags in (("one-field off", WITHOUT_ONE_FIELD), ("V2 off", WITHOUT_V2)):
-            with self.subTest(label), override_settings(**flags):
-                ContentFactoryRun.objects.filter(workflow="startup_autofill").update(status="completed")
-                self.assertEqual(self.autofill()[0].status_code, 400)  # today: a name is required
-                response, fetcher = self.autofill({"companyName": self.company.name})
-                self.assert_today(response, fetcher)
-                self.assertEqual(self.state(), {})
+    @override_settings(**WITHOUT_ONE_FIELD)
+    def test_a_startup_with_the_switch_off(self):
+        self.assertEqual(self.autofill()[0].status_code, 400)  # today: a name is required
+        response, fetcher = self.autofill({"companyName": self.company.name})
+        self.assert_today(response, fetcher)
+        self.assertEqual(self.state(), {})
 
 
 @override_settings(**FLAGS)
@@ -607,7 +603,7 @@ class TopicsAgainTests(_Base, TestCase):
         for run in runs:
             self.assertNotIn("startedByFounder", _serialize_run(run, mode="summary"))
             with patch("integrations.services.slack.SlackService.send_dm") as message:
-                response = CallbackFixtureClient().post("/api/content-factory/callback", {
+                response = APIClient().post("/api/content-factory/callback", {
                     "event_type": "generation_failed", "run_id": run.run_id, "job_id": run.run_id, "workflow": "auto_discovery",
                     "domain": self.org.domain, "slack_user_id": "U123", "error_code": "DATAFORSEO_UNAVAILABLE",
                     "error": "40200 Payment Required."}, format="json", HTTP_X_API_KEY="synthetic-test-key")
@@ -676,14 +672,12 @@ class TopicsAgainTests(_Base, TestCase):
 
 
 class GateTests(_Base, TestCase):
-    def test_disabled_without_the_flag_and_skipped_without_the_founder_journey(self):
+    def test_disabled_without_the_flag(self):
         self.set_state(runId="fp-run-1")
         run = self.make_run()
         with override_settings(**WITHOUT_ONE_FIELD):
             self.assertEqual(first_profile.apply_first_profile(run)["status"], "disabled")
             self.assertEqual(first_profile.sweep(), {"status": "disabled"})
-        with override_settings(**WITHOUT_V2):
-            self.assertEqual(first_profile.apply_first_profile(run)["status"], "skipped")
         self.assertEqual(self.state().get("appliedRunId"), None)
 
 

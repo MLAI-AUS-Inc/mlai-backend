@@ -122,12 +122,7 @@ def no_older_steps(connection, company_id) -> Optional[Dict[str, Any]]:
     it waits for the one press that brings it to the new path. Otherwise the home and Articles pages say "Check your website",
     in the place of the founder's article, and some founders can't write one before that is done.
     """
-    try:
-        adapter = _adapter()
-        if adapter is None or connection is None or not adapter.comes_here(connection):
-            return None
-    except Exception:
-        logger.exception("Whether a website is on the new path could not be read.")
+    if _adapter() is None or connection is None:
         return None
     return {"version": 1, "mode": "legacy", "state": "done", "title": "Your website",
             "message": "MLAI looks after this website in a newer way now. Update your app to see it.",       # Only older apps show it.
@@ -198,9 +193,3 @@ def live_since(article) -> str:
     except Exception:
         logger.exception("The day an article went live could not be read.")
         return ""
-
-
-def writes_on_new_path(organization) -> bool:
-    """Whether a new article for this startup is written and reviewed here rather than on the older path."""
-    adapter = _adapter()
-    return adapter is not None and adapter.comes_here(connection_of(organization))

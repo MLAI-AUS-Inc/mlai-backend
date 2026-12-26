@@ -9,9 +9,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from community_chat.my_startup_views import MyStartupAccess
-from content_factory.website_contract import WebsiteAuthorityError
 
-from . import access, comes_here, connecting, leaving, publishing, repositories, shown_website, trips
+from . import access, connecting, leaving, publishing, repositories, shown_website, trips
 
 
 class _Founder(MyStartupAccess, APIView):
@@ -41,8 +40,8 @@ class WebsiteView(_Founder):
                 repositories.choose(self._organization(), request.user, repository)
             if said or not repository:
                 connecting.press(publishing.connection_of(self._organization()), request.user, **said)
-        except WebsiteAuthorityError as why:
-            return Response({**self._read(), "detail": str(why)}, status=why.status)
+        except connecting.CantConnect as why:
+            return Response({**self._read(), "detail": why.words}, status=why.status)
         return Response(self._read(), status=202)
 
     def _read(self) -> Dict[str, Any]:
@@ -71,8 +70,6 @@ class GitHubView(_Founder):
         from community_chat.startups.connections import ConnectView
 
         organization = self._organization()
-        if not comes_here(publishing.connection_of(organization)):
-            raise NotFound(connecting.TAKING_OFF)
         handoff = ConnectView()
         handoff.company = self.company
         answer = handoff.post(request, "github")

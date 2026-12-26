@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ("contracts/failure-codes.json", "contracts/failure-envelope-v1.schema.json", "contracts/setup-delivery-v1.schema.json")
 SOURCE_REPOSITORY = "drsamdonegan/content-factory"
 FIELDS = {"code", "error_code", "errorCode", "blocking_code", "blockingCode", "reasonCode", "reason_code", "failure_code", "model_adapter_blocking_code"}
-CONSTRUCTORS = {"WebsiteAuthorityError": 0, "RunCommandConflict": 0}
+CONSTRUCTORS = {"WebsiteAuthorityError": 0}
 # P2 (IF-P2-27): a package's own emitter-audit fragment may hold only these keys.
 FRAGMENT_DIRECTORY = "contracts/failure-emitter-scopes.d"
 FRAGMENT_KEYS = frozenset({"dynamic_adapters", "nonfailure_sites"})
@@ -359,18 +359,19 @@ def check_emitters(root=ROOT):
 # F4 (plan 7.5): registry rules and ratchets for the backend's side of the
 # contract. Content Factory's checker owns rules 1, 2 and 4 (its emitters, its
 # exception classes, the canonical registry's owners); this one checks what the
-# backend renders and schedules: rule 3 (one founder state; every ask rendered in
-# both journeys), rule 5 (operator-only remedies), rule 6 (stop codes) and
-# rule 7 (new sweeps and alert rules ship with a shadow flag and a history horizon).
+# backend asks and schedules: rule 3 (one founder state; every ask is one that the
+# founder's home page can make), rule 5 (operator-only remedies), rule 6 (stop
+# codes) and rule 7 (new sweeps and alert rules ship with a shadow flag and a
+# history horizon).
 RULES_PATH = "contracts/backend-registry-rules.json"
 RULES_KEYS = frozenset({"schema_version", "about", "ratchets", "render_gaps", "operator_only_codes", "sweeps"})
 RATCHET_KEYS = frozenset({"stop_codes", "render_gaps", "grandfathered_sweeps"})
 STOP_COPY_IDS = frozenset({"stopped", "fixing"})
 WORKING_COPY_PREFIXES = ("working", "done_copy_ready")
 JOURNEY_PATH = "content_factory/founder_journey.py"
-JOURNEY_P2_PATH = "content_factory/founder_journey_p2.py"
-LEGACY_STATUS_PATH = "content_factory/website_status.py"
-REGISTRY_POLICY_PATH = "content_factory/registry_policy.py"
+# Asks of the website setup from before December 2026. Their codes stay in the shared registry until Content
+# Factory drops them. Only older runs still carry them, and no founder is asked for them any more.
+OLDER_SETUP_ASKS = frozenset({"approve_on_github", "approve_setup", "choose_articles_page", "remove_setup_example"})
 DEPLOY_VALIDATOR_PATH = "scripts/validate_articles_deploy_config.py"
 SETTINGS_PATH = "mlai/settings.py"
 SWEEP_SOURCES = {"self_heal": "content_factory/self_heal_sweeps.py", "founder_journey": "content_factory/founder_journey_sweeps.py",
@@ -398,18 +399,6 @@ def _literal(tree, name, *, function=None):
     return None
 
 
-def _dict_keys_with(tree, member):
-    """Keys of the first dict literal in ``tree`` that has ``member`` as a key."""
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Dict) and any(isinstance(key, ast.Constant) and key.value == member for key in node.keys):
-            return {key.value for key in node.keys if isinstance(key, ast.Constant)}
-    return set()
-
-
-def _string_constants(tree):
-    return {node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)}
-
-
 def _policy_stops(registry, policy):
     value = registry.get("policies", {}).get(policy)
     return isinstance(value, dict) and value.get("mode") == "stop"
@@ -430,22 +419,10 @@ def founder_state(registry, entry):
     return None, f"copy {copy_id} on a code the engine still acts on"
 
 
-def journey_facts(root):
-    """What each journey renders, read statically from the backend's own modules."""
-    def tree(path):
-        return ast.parse((root / path).read_text(), filename=path)
-    journey, journey_p2, legacy, policy = (tree(path) for path in (JOURNEY_PATH, JOURNEY_P2_PATH, LEGACY_STATUS_PATH,
-                                                                    REGISTRY_POLICY_PATH))
-    legacy_actions = _literal(legacy, "OWNER_ACTIONS") or set()
-    legacy_labels = _literal(legacy, "labels", function="_action") or {}
-    return {"founder_asks": set(_literal(journey, "FOUNDER_ASKS") or ()),
-            "retired": set(_literal(journey, "RETIRED_ACTIONS") or ()),
-            "ask_copy": _dict_keys_with(journey_p2, "ask_review_draft"),
-            # An ask's copy row is in founder_journey_p2's ask table or, for the
-            # P1 path, founder_journey's COPY under the bare action id.
-            "copy_strings": _string_constants(journey_p2) | {f"ask_{key}" for key in _literal(journey, "COPY") or {}},
-            "legacy_wire": _literal(policy, "LEGACY_WIRE_ACTION_IDS") or {},
-            "legacy_rendered": set(legacy_actions) & set(legacy_labels)}
+def founder_asks(root):
+    """What the founder's home page can ask for, read statically from its own module."""
+    journey = ast.parse((root / JOURNEY_PATH).read_text(), filename=JOURNEY_PATH)
+    return set(_literal(journey, "FOUNDER_ASKS") or ())
 
 
 def ask_actions(registry, overlay):
@@ -461,48 +438,32 @@ def ask_actions(registry, overlay):
     return actions
 
 
-def render_gaps(registry, overlay, facts):
-    """Rule 3: (journey, action) pairs where a founder ask has no rendered action."""
-    gaps = set()
-    for action in ask_actions(registry, overlay):
-        if action not in facts["founder_asks"] and action not in facts["retired"]:
-            gaps.add(("new_journey", action))
-        elif (action in facts["founder_asks"] and action not in facts["retired"]
-              and f"ask_{action}" not in facts["ask_copy"] | facts["copy_strings"]):
-            gaps.add(("new_journey_copy", action))
-        wire = facts["legacy_wire"].get(action, action)
-        # A None wire id travels without an id: old builds and mobile render the fallback card.
-        if wire is not None and wire not in facts["legacy_rendered"]:
-            gaps.add(("legacy_journey", action))
-    return gaps
+def render_gaps(registry, overlay, asks):
+    """Rule 3: the asks of the registry that the founder's home page can't make."""
+    return set(ask_actions(registry, overlay)) - set(asks) - OLDER_SETUP_ASKS
 
 
-def founder_state_errors(registry, facts):
+def founder_state_errors(registry):
     errors = []
     for entry in registry.get("codes", []):
         state, problem = founder_state(registry, entry)
         if state is None:
             errors.append(f"{entry.get('code')}: no single founder state ({problem})")
-        copy_id = entry.get("founder_copy_id")
-        if isinstance(copy_id, str) and copy_id not in facts["copy_strings"]:
-            errors.append(f"{entry.get('code')}: founder copy {copy_id} is not rendered by {JOURNEY_P2_PATH}")
     return errors
 
 
-def render_gap_errors(registry, overlay, facts, declared, ratchet):
+def render_gap_errors(registry, overlay, asks, declared, ratchet):
     errors = []
-    found = render_gaps(registry, overlay, facts)
+    found = render_gaps(registry, overlay, asks)
     listed = set()
     for entry in declared if isinstance(declared, list) else []:
         if not isinstance(entry, dict) or not isinstance(entry.get("reason"), str) or len(entry["reason"].strip()) < 20:
-            errors.append(f"{RULES_PATH}: a render_gaps entry needs journey, action and a reason"); continue
-        key = (entry.get("journey"), entry.get("action"))
-        listed.add(key)
-        if key not in found:
-            errors.append(f"{RULES_PATH}: stale render gap {key[0]} {key[1]} (it is rendered now)")
-    for journey, action in sorted(found - listed):
-        errors.append(f"ask {action}: not rendered in the {journey.replace('_', ' ')} (founder_journey FOUNDER_ASKS, "
-                      f"founder_journey_p2 ask copy, website_status OWNER_ACTIONS and labels)")
+            errors.append(f"{RULES_PATH}: a render_gaps entry needs an action and a reason"); continue
+        listed.add(entry.get("action"))
+        if entry.get("action") not in found:
+            errors.append(f"{RULES_PATH}: stale render gap {entry.get('action')} (it can be asked now)")
+    for action in sorted(found - listed):
+        errors.append(f"ask {action}: the founder's home page can't ask it ({JOURNEY_PATH} FOUNDER_ASKS)")
     errors.extend(ratchet_count_errors("render_gaps", len(found & listed), ratchet))
     return errors
 
@@ -645,9 +606,8 @@ def registry_rule_errors(root=ROOT, registry=None):
         return [f"{RULES_PATH}: ratchets must hold exactly {', '.join(sorted(RATCHET_KEYS))}"]
     registry = registry if registry is not None else json.loads((root / ARTIFACTS[0]).read_text())
     overlay = json.loads((root / OVERLAY_PATH).read_text())
-    facts = journey_facts(root)
-    errors = founder_state_errors(registry, facts)
-    errors.extend(render_gap_errors(registry, overlay, facts, rules["render_gaps"], ratchets["render_gaps"]))
+    errors = founder_state_errors(registry)
+    errors.extend(render_gap_errors(registry, overlay, founder_asks(root), rules["render_gaps"], ratchets["render_gaps"]))
     errors.extend(operator_only_errors(registry, overlay, rules["operator_only_codes"]))
     errors.extend(ratchet_count_errors("stop_codes", stop_code_count(registry), ratchets["stop_codes"]))
     errors.extend(sweep_errors(root, rules["sweeps"], ratchets["grandfathered_sweeps"]))

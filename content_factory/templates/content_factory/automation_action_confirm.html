@@ -29,7 +29,7 @@
             <strong>{{ topic_title }}</strong>
             {% if keyword %}<span>{{ keyword }}</span>{% endif %}
           </div>
-          <p>Confirm to start the article-generation flow for <strong>{{ domain }}</strong>.</p>
+          <p>We write it for <strong>{{ domain }}</strong> and tell you when you can read it.{% if points %} It uses {{ points }} points.{% elif points == 0 %} This one is free.{% endif %}</p>
           <form method="post">
             <input type="hidden" name="token" value="{{ token }}">
             <button type="submit">Start writing</button>

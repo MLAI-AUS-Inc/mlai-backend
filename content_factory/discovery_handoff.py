@@ -61,15 +61,13 @@ def may_notify(config, run, user, channel):
     from core.actor_ids import actor_ids_for_user
     from system_email.api import _suppressed
     from .models import NotificationChannel, NotificationConsentState
-    from .run_ownership import owner_receipt
 
     if channel not in {"email", "dm"}:
         return False
     if channel == "email" and not getattr(user, "email_verified_at", None):
         return False
     request = run.run_request or {}
-    principal = (owner_receipt(run) or {}).get("identity", {}).get("principal", {})
-    issued_to = principal.get("user_id") or request.get("roo_points_requested_by_user_id")
+    issued_to = request.get("roo_points_requested_by_user_id")
     if issued_to is not None:
         if str(issued_to) != str(user.pk):
             return False

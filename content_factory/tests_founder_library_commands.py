@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from copy import deepcopy
 from threading import Barrier, Event, Thread
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.core.cache import cache
 from django.db import connections
@@ -15,14 +15,19 @@ from workflow_runs.models import ContentFactoryRun
 from . import founder_library_commands as commands
 from .founder_journey_testing import ALL_P1_FLAGS_ON
 from .models import OrganizationContentConfig, TopicFeedback, WrittenArticle, ResearchedKeyword, KeywordStatus
-from .run_ownership import bind_admitted_run, reserve_admitted_run, user_principal
+from .run_cancellation import DRAFT_DELETED_AT_KEY
 from .self_heal_testing import make_p2_org
-from .tests_founder_run_commands import authenticated_client
-from .tests_run_current_review import response
-from .tests_run_event_authority import FLAGS
+from .tests_paid_article_http_replay import authenticated_client
 
 
-@override_settings(**FLAGS, **ALL_P1_FLAGS_ON, CONTENT_FACTORY_URL="https://cf.fixture.invalid",
+def answered(value, status=200):
+    """What the writer answers."""
+    remote = Mock(status_code=status, content=b"{}")
+    remote.json.side_effect = lambda: deepcopy(value)
+    return remote
+
+
+@override_settings(**ALL_P1_FLAGS_ON, CONTENT_FACTORY_URL="https://cf.fixture.invalid",
     CONTENT_FACTORY_API_KEY="synthetic-library-key")
 class FounderLibraryCommandTests(TransactionTestCase):
     def setUp(self):
@@ -30,9 +35,6 @@ class FounderLibraryCommandTests(TransactionTestCase):
         self.org, self.user, self.company = built.organization, built.owner, built.company
         cache.clear()
         self.client = authenticated_client(self.user)
-        sitemap = patch("content_factory.article_publish_status.http_requests.get", return_value=response({}, status=404))
-        sitemap.start()
-        self.addCleanup(sitemap.stop)
         self.topic = {"keyword": "A retained topic", "reasonCode": "not_appropriate", "reasonText": "Original note"}
         self.author = {"companyId": str(self.company.pk), "authors": [{"id": "original-author", "name": "Original Author", "avatarUrl": ""}],
             "defaultAuthorId": "original-author"}
@@ -154,11 +156,12 @@ class FounderLibraryCommandTests(TransactionTestCase):
         self.assertEqual(copy.call_count, 1)
         self.assertEqual(OrganizationContentConfig.objects.get(organization=self.org).authors, before)
 
-    def article(self):
-        run = bind_admitted_run(reserve_admitted_run(organization=self.org,
-            principal=user_principal(self.user.pk, f"mlai_user:{self.user.pk}"), workflow="article_generation",
-            payload={"domain": self.org.domain, "client_request_id": "library-original", "topic": "Original draft",
-                "delivery_mode": "content_only", "delivery_mode_confirmed": True}), "library-worker")
+    def article(self, *, status="running"):
+        """An article in the library whose draft isn't here yet, so a discard also stops its run."""
+        run = ContentFactoryRun.objects.create(run_id="library-worker", organization=self.org, domain=self.org.domain,
+            workflow="article_generation", status=status, slack_user_id=f"mlai_user:{self.user.pk}",
+            run_request={"domain": self.org.domain, "client_request_id": "library-original", "topic": "Original draft",
+                "delivery_mode": "content_only", "delivery_mode_confirmed": True, "saved_article": True, "github_repo": ""})
         article = WrittenArticle.objects.create(organization=self.org, title="Original draft", slug="original-draft",
             primary_keyword="original draft", source_run_id=run.run_id)
         ResearchedKeyword.objects.create(organization=self.org, keyword="original draft", keyword_normalized="original draft",
@@ -168,7 +171,7 @@ class FounderLibraryCommandTests(TransactionTestCase):
     @contextmanager
     def cancellation(self, run, **options):
         with patch("content_factory.vibe_marketing_views.http_client.post",
-                **(options or {"return_value": response({"run_id": run.run_id, "status": "cancelled"})})) as outbound:
+                **(options or {"return_value": answered({"run_id": run.run_id, "status": "cancelled"})})) as outbound:
             yield outbound
 
     def test_discard_deletion_and_receipt_are_atomic_and_replay_after_row_is_gone(self):
@@ -185,9 +188,28 @@ class FounderLibraryCommandTests(TransactionTestCase):
         self.assertFalse(WrittenArticle.objects.filter(pk=article.pk).exists())
         self.assertEqual(list(ResearchedKeyword.objects.values()), keyword)
         after = ContentFactoryRun.objects.values().get(pk=run.pk)
-        for field in before.keys() - {"result"}:
+        for field in before.keys() - {"status", "current_step", "result", "updated_at"}:
             self.assertEqual(after[field], before[field], field)
+        self.assertEqual((after["status"], after["result"]["cancellation_reason"], after["result"]["cancelled_by"]),
+            ("cancelled", "article_discarded", "owner"))
         self.assertEqual(Ledger.objects.count(), 0)
+
+    def test_a_kept_article_goes_once_and_nothing_is_asked_of_the_writer(self):
+        from founder_articles import store
+        from founder_articles.tests.sample import article as document
+        article, run = self.article(status="completed")
+        store.keep(run, document())
+        with self.cancellation(run) as outbound:
+            first = self.send(f"written-articles/{article.pk}/discard")
+            replay = self.send(f"written-articles/{article.pk}/discard")
+        self.assertEqual((first.status_code, replay.status_code), (200, 200), first.data)
+        self.assertEqual(first.data, replay.data)
+        self.assertEqual(first.data["cancelledRunIds"], [run.run_id])
+        outbound.assert_not_called()
+        self.assertFalse(WrittenArticle.objects.filter(pk=article.pk).exists())
+        run.refresh_from_db()
+        self.assertEqual(run.status, "completed")
+        self.assertIn(DRAFT_DELETED_AT_KEY, run.result)
 
     def test_unknown_discard_cancellation_preserves_article_and_never_reposts(self):
         import requests
@@ -227,34 +249,21 @@ class FounderLibraryCommandTests(TransactionTestCase):
         self.assertEqual(outbound.call_count, 1)
         self.assertTrue(WrittenArticle.objects.filter(pk=article.pk, publish_status="live").exists())
 
-    def test_discard_known_terminal_refusal_does_not_invent_a_stop_or_retry_it(self):
-        article, run = self.article()
-        before = ContentFactoryRun.objects.values().get(pk=run.pk)
-        with self.cancellation(run, return_value=response({"detail": "Run is terminal."}, status=409)) as outbound:
+    def test_a_run_that_had_ended_does_not_hold_a_discard_back(self):
+        article, run = self.article(status="completed")
+        with self.cancellation(run, return_value=answered({"detail": "Run is terminal."}, status=409)) as outbound:
             first = self.send(f"written-articles/{article.pk}/discard")
             replay = self.send(f"written-articles/{article.pk}/discard")
         self.assertEqual((first.status_code, replay.status_code), (200, 200), first.data)
         self.assertEqual(outbound.call_count, 1)
-        after = ContentFactoryRun.objects.values().get(pk=run.pk)
-        for field in before.keys() - {"result"}:
-            self.assertEqual(after[field], before[field], field)
+        self.assertFalse(WrittenArticle.objects.filter(pk=article.pk).exists())
 
-    def test_unkeyed_topic_behavior_remains_legacy(self):
+    def test_a_topic_without_a_key_can_be_changed(self):
         first = self.send("topic-feedback", self.topic, key=None)
-        updated = self.send("topic-feedback", {**self.topic, "reasonText": "Legacy update"}, key=None)
+        updated = self.send("topic-feedback", {**self.topic, "reasonText": "A second thought"}, key=None)
         self.assertEqual((first.status_code, updated.status_code), (201, 200))
-        self.assertEqual(updated.data["reason_text"], "Legacy update")
+        self.assertEqual(updated.data["reason_text"], "A second thought")
         self.assertEqual(self.receipts(), {})
-
-    def test_disabled_cohort_cannot_bypass_an_existing_header_binding(self):
-        first = self.send("topic-feedback", self.topic)
-        self.assertEqual(first.status_code, 201, first.data)
-        saved = list(TopicFeedback.objects.values())
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-            replay = self.send("topic-feedback", self.topic)
-            changed = self.send("topic-feedback", {**self.topic, "reasonText": "Unexpected overwrite"})
-        self.assertEqual((replay.status_code, changed.status_code), (201, 409))
-        self.assertEqual(list(TopicFeedback.objects.values()), saved)
 
     def test_changed_author_body_cannot_escape_into_general_settings(self):
         first = self.send("settings", self.author, method="put")
@@ -320,7 +329,7 @@ class FounderLibraryCommandTests(TransactionTestCase):
     def test_simultaneous_discard_submits_one_cancel_and_deletes_once(self):
         article, run = self.article()
         self._concurrent_external(f"written-articles/{article.pk}/discard", {}, "post",
-            "content_factory.vibe_marketing_views.http_client.post", response({"run_id": run.run_id, "status": "cancelled"}))
+            "content_factory.vibe_marketing_views.http_client.post", answered({"run_id": run.run_id, "status": "cancelled"}))
         self.assertFalse(WrittenArticle.objects.filter(pk=article.pk).exists())
 
     def test_discard_lost_response_after_atomic_delete_replays_original_acknowledgement(self):
@@ -352,12 +361,16 @@ class FounderLibraryCommandTests(TransactionTestCase):
         self.assertTrue(WrittenArticle.objects.filter(pk=article.pk).exists())
         self.assertEqual(outbound.call_count, 1)
 
-    def test_discard_ticket_change_before_transport_cannot_cancel_the_new_execution(self):
-        from .tests_run_event_authority import advance_ticket
+    @staticmethod
+    def renamed(run):
+        """The writer's first report arrives, which gives a run its own name."""
+        ContentFactoryRun.objects.filter(pk=run.pk).update(workflow="direct_generate")
+
+    def test_a_run_that_changed_before_the_stop_is_not_stopped(self):
         article, run = self.article()
         before = commands.before_transport
         def changed(**kwargs):
-            advance_ticket(run)
+            self.renamed(run)
             return before(**kwargs)
         with self.cancellation(run) as outbound, patch.object(commands, "before_transport", side_effect=changed):
             result = self.send(f"written-articles/{article.pk}/discard")
@@ -377,13 +390,12 @@ class FounderLibraryCommandTests(TransactionTestCase):
         self.assertTrue(WrittenArticle.objects.filter(pk=article.pk).exists())
         outbound.assert_not_called()
 
-    def test_discard_new_execution_after_cancel_ack_prevents_local_deletion(self):
-        from .tests_run_event_authority import advance_ticket
+    def test_an_article_stays_when_its_run_changed_after_the_stop(self):
         article, run = self.article()
         original = commands.local_commit
         @contextmanager
         def changed(action):
-            advance_ticket(run)
+            self.renamed(run)
             with original(action): yield
         with self.cancellation(run) as outbound, patch.object(commands, "local_commit", side_effect=changed):
             result = self.send(f"written-articles/{article.pk}/discard")
@@ -391,89 +403,10 @@ class FounderLibraryCommandTests(TransactionTestCase):
         self.assertTrue(WrittenArticle.objects.filter(pk=article.pk).exists())
         self.assertEqual(outbound.call_count, 1)
 
-    def test_enrolled_flag_off_refuses_unseen_topic_but_keeps_original_replay(self):
-        first = self.send("topic-feedback", self.topic)
-        self.assertEqual(first.status_code, 201, first.data)
-        config = OrganizationContentConfig.objects.values().get(organization=self.org)
-        rows = list(TopicFeedback.objects.values())
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-            unseen = self.send("topic-feedback", {**self.topic, "keyword": "New topic"}, key="new-off-topic")
-            replay = self.send("topic-feedback", self.topic)
-        self.assertEqual((unseen.status_code, replay.status_code), (409, 201), unseen.data)
-        self.assertEqual(list(TopicFeedback.objects.values()), rows)
-        self.assertEqual(OrganizationContentConfig.objects.values().get(organization=self.org), config)
-        self.assertEqual(Ledger.objects.count(), 0)
-
-    def test_enrolled_flag_off_refuses_unseen_restore_and_replays_original_restore(self):
-        first = self.send("topic-feedback", self.topic)
-        url = f"topic-feedback/{first.data['id']}/restore"
-        before = list(TopicFeedback.objects.values())
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-            unseen = self.send(url, key="original-restore")
-        self.assertEqual(unseen.status_code, 409, unseen.data)
-        self.assertEqual(list(TopicFeedback.objects.values()), before)
-        self.assertEqual(self.send(url, key="original-restore").status_code, 200)
-        saved = list(TopicFeedback.objects.values())
-        receipts = self.receipts()
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-            replay = self.send(url, key="original-restore")
-        self.assertEqual(replay.status_code, 200, replay.data)
-        self.assertEqual(list(TopicFeedback.objects.values()), saved)
-        self.assertEqual(self.receipts(), receipts)
-        self.assertEqual(Ledger.objects.count(), 0)
-
-    def test_enrolled_flag_off_refuses_unseen_author_without_photo_or_profile_effect(self):
-        self.assertEqual(self.send("settings", self.author, method="put").status_code, 200)
-        body = {**self.author, "authors": [{**self.author["authors"][0], "avatarUrl": "https://photo.example/new.jpg"}]}
-        before = OrganizationContentConfig.objects.values().get(organization=self.org)
-        with patch("content_factory.author_photos.copy_photo", return_value="/stored/new.jpg") as copy:
-            with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-                unseen = self.send("settings", body, key="new-off-author", method="put")
-                replay = self.send("settings", self.author, method="put")
-            self.assertEqual((unseen.status_code, replay.status_code), (409, 200), unseen.data)
-            copy.assert_not_called()
-            self.assertEqual(OrganizationContentConfig.objects.values().get(organization=self.org), before)
-            self.assertEqual(self.send("settings", body, key="new-off-author", method="put").status_code, 200)
-            self.assertEqual(copy.call_count, 1)
-        self.assertEqual(Ledger.objects.count(), 0)
-
-    def test_enrolled_flag_off_refuses_unseen_discard_and_retains_later_acceptance(self):
-        self.assertEqual(self.send("topic-feedback", self.topic).status_code, 201)
-        article, run = self.article()
-        url = f"written-articles/{article.pk}/discard"
-        before = {"article": list(WrittenArticle.objects.values()), "keywords": list(ResearchedKeyword.objects.values()),
-            "run": ContentFactoryRun.objects.values().get(pk=run.pk), "receipts": self.receipts()}
-        with self.cancellation(run) as outbound:
-            with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-                unseen = self.send(url, key="new-off-discard")
-            self.assertEqual(unseen.status_code, 409, unseen.data)
-            outbound.assert_not_called()
-            self.assertEqual(list(WrittenArticle.objects.values()), before["article"])
-            self.assertEqual(list(ResearchedKeyword.objects.values()), before["keywords"])
-            self.assertEqual(ContentFactoryRun.objects.values().get(pk=run.pk), before["run"])
-            self.assertEqual(self.receipts(), before["receipts"])
-            accepted = self.send(url, key="new-off-discard")
-            self.assertEqual(accepted.status_code, 200, accepted.data)
-            saved = self.receipts()
-            with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-                replay = self.send(url, key="new-off-discard")
-            self.assertEqual(replay.status_code, 200, replay.data)
-            self.assertEqual(replay.data, accepted.data)
-            self.assertEqual(outbound.call_count, 1)
-            self.assertEqual(self.receipts(), saved)
-        self.assertEqual(Ledger.objects.count(), 0)
-
-    def test_unenrolled_flag_off_keyed_topic_keeps_legacy_compatibility(self):
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-            response = self.send("topic-feedback", self.topic)
-        self.assertEqual(response.status_code, 201, response.data)
-        self.assertEqual(self.receipts(), {})
-
-    def test_enrolled_flag_off_keeps_unrelated_general_settings_compatible(self):
+    def test_general_settings_leave_no_receipt(self):
         self.assertEqual(self.send("settings", self.author, method="put").status_code, 200)
         receipts = self.receipts()
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-            response = self.send("settings", {"companyId": str(self.company.pk), "brandName": "Updated brand"},
-                key="unrelated-general-settings", method="put")
+        response = self.send("settings", {"companyId": str(self.company.pk), "brandName": "Updated brand"},
+            key="unrelated-general-settings", method="put")
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(self.receipts(), receipts)

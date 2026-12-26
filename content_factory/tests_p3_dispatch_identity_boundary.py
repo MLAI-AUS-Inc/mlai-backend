@@ -1,23 +1,18 @@
 """Accepted dispatches require an observed child or authenticated no-work proof."""
 from contextlib import contextmanager
-from copy import deepcopy
-from datetime import timedelta
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from django.core.cache import cache
 from django.db import connection
 from django.test import TransactionTestCase, override_settings
-from django.utils import timezone
 
 from founder_tools.services import FounderCompanyContext
-from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStep
-from . import billing, founder_website_checks as checks, vibe_marketing_views as views
-from .models import OrganizationContentConfig
+from workflow_runs.models import ContentFactoryRun
+from . import billing, vibe_marketing_views as views
 from .self_heal_testing import ALL_FLAGS_ON, make_p2_org
 
-FLAGS = {**ALL_FLAGS_ON, 'MY_STARTUP_WEBSITE_CHECKS_BACKGROUND_ENABLED': True,
-    'MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED': True, 'ARTICLES_FREE_SETUP_RESEARCH_ENABLED': True,
+FLAGS = {**ALL_FLAGS_ON, 'MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED': True, 'ARTICLES_FREE_SETUP_RESEARCH_ENABLED': True,
     'ARTICLES_FREE_SETUP_BASELINE_DAILY_CAP': 2, 'COMMUNITY_CHAT_SIGNUP_ENABLED': False}
 REMOTE = {'enabled': True, 'base_url': 'https://dispatch-boundary.synthetic.test',
     'api_key_configured': True, 'is_local_env': False}
@@ -30,15 +25,8 @@ class MissingAcceptedIdentityTests(TransactionTestCase):
         built = make_p2_org()
         self.org, self.owner, self.config = built.organization, built.owner, built.config
         self.context = FounderCompanyContext(built.company.profile, built.company, self.org)
-        self.now = timezone.now()
-        ContentFactoryRun.objects.create(run_id=uuid4().hex, organization=self.org, domain=self.org.domain,
-            workflow='confirmed_topic', status='awaiting_approval')
         self.enterContext(patch.object(views, '_roo_points_balance_for_user', return_value=0))
         self.enterContext(patch.object(views, 'get_content_factory_ai_agent_required_points', return_value=6))
-
-    def receipt(self):
-        config = OrganizationContentConfig.objects.get(pk=self.config.pk)
-        return deepcopy(config.pillar_strategy['self_heal'][checks.KEY])
 
     def manual(self):
         return views._start_website_baseline(context=self.context, config=self.config, user=self.owner)
@@ -67,62 +55,6 @@ class MissingAcceptedIdentityTests(TransactionTestCase):
                 patch.object(views.http_client, 'get', side_effect=get) as find:
             yield send, find
 
-    def test_accepted_unknown_keeps_scheduled_key_date_envelope_and_capacity_across_days(self):
-        with self.remote() as (post, lookup):
-            self.assertEqual(checks.run_founder_website_check_sweep(now=self.now)['waiting'], 1)
-            first = self.receipt()
-            self.assertEqual(first['state'], 'pending')
-            self.assertEqual(self.slots(), 1)
-            self.assertEqual(checks.run_founder_website_check_sweep(now=self.now + timedelta(days=2))['waiting'], 1)
-            again = self.receipt()
-            self.assertEqual((again['key'], again['date'], again['payload']), (first['key'], first['date'], first['payload']))
-            self.assertEqual(post.call_count, 2)
-            self.assertEqual(lookup.call_count, 2)
-            self.assertEqual(post.call_args_list[0].kwargs['json'], post.call_args_list[1].kwargs['json'])
-            self.assertTrue(all(call.kwargs['params']['client_request_id'] == first['key'] for call in lookup.call_args_list))
-        run = ContentFactoryRun.objects.get(organization=self.org, workflow='website_baseline')
-        self.assertEqual(run.run_id, first['key'])
-        self.assertIs(run.run_request['dispatch_pending_resolution'], True)
-
-    def test_later_found_identity_rebinds_the_original_provisional_row_and_its_steps(self):
-        with self.remote():
-            self.assertEqual(checks.run_founder_website_check_sweep(now=self.now)['waiting'], 1)
-        first = self.receipt()
-        original = ContentFactoryRun.objects.get(organization=self.org, workflow='website_baseline')
-        original_pk = original.pk
-        step = ContentFactoryRunStep.objects.create(run=original, step_key='retained-history', status='queued')
-        observed_id = 'later-observed-worker-' + uuid4().hex
-        with self.remote(lookup_status=200, lookup={'key_status':'dispatched','run_id':observed_id,'run_status':'running'}):
-            result = checks.run_founder_website_check_sweep(now=self.now + timedelta(minutes=3))
-        self.assertEqual(result['queued'], 1)
-        self.assertEqual(ContentFactoryRun.objects.filter(organization=self.org, workflow='website_baseline').count(), 1)
-        original.refresh_from_db(); step.refresh_from_db()
-        self.assertEqual((original.pk, original.run_id, step.run_id), (original_pk, observed_id, original_pk))
-        self.assertFalse(original.run_request.get('dispatch_pending_resolution', False))
-        self.assertEqual(original.run_request['client_request_id'], first['key'])
-        original.status = 'completed'; original.save(update_fields=['status'])
-        state, claim = checks._claim(self.config.pk, self.now + timedelta(days=2))
-        self.assertEqual(state, 'claimed', 'A resolved old placeholder must not block every future nightly check')
-        self.assertNotEqual(claim[2]['key'], first['key'])
-
-    def test_concurrent_callback_binding_cannot_resurrect_a_pending_placeholder(self):
-        with self.remote(): checks.run_founder_website_check_sweep(now=self.now)
-        first = self.receipt()
-        original = ContentFactoryRun.objects.get(organization=self.org, workflow='website_baseline')
-        real_bind = views.bind_dispatch_token_run
-        def callback_wins(**kwargs):
-            real_bind(**kwargs)
-            return None  # Our subsequent contender finds no token row to bind.
-        observed_id = 'callback-won-' + uuid4().hex
-        with self.remote(lookup_status=200, lookup={'key_status':'dispatched','run_id':observed_id}),                 patch.object(views, 'bind_dispatch_token_run', side_effect=callback_wins):
-            result = checks.run_founder_website_check_sweep(now=self.now + timedelta(minutes=3))
-        self.assertEqual(result['queued'], 1)
-        original.refresh_from_db()
-        self.assertEqual(original.run_id, observed_id)
-        self.assertFalse(ContentFactoryRun.objects.filter(run_id=first['key']).exists())
-        self.assertEqual(ContentFactoryRun.objects.filter(organization=self.org, workflow='website_baseline').count(), 1)
-        self.assertFalse(original.run_request.get('dispatch_pending_resolution', False))
-
     def test_manual_accepted_missing_identity_retains_its_original_free_slot(self):
         with self.remote(status=200): run, error = self.manual()
         self.assertIsNone(error)
@@ -145,7 +77,6 @@ class MissingAcceptedIdentityTests(TransactionTestCase):
         self.assertFalse(run.run_request.get('dispatch_pending_resolution', False))
         self.assertEqual(find.call_args.kwargs['params']['client_request_id'], post.call_args.kwargs['json']['client_request_id'])
         self.assertEqual(self.slots(), 1)
-
 
     def test_new_observed_child_waits_for_a_real_snapshot_before_projecting_lookup_status(self):
         remote_id = 'observed-without-callback-' + uuid4().hex
@@ -206,10 +137,3 @@ class MissingAcceptedIdentityTests(TransactionTestCase):
             self.assertEqual(run.status, 'blocked')
             self.assertIs(run.run_request['dispatch_pending_resolution'], True)
         self.assertEqual(self.slots(), 2)
-
-    def test_nonkeyed_scan_invalid_body_keeps_its_legacy_failure_behavior(self):
-        for accepted, exception in [('invalid-json', ValueError), (['unexpected-list'], AttributeError)]:
-            with self.subTest(body=accepted), self.remote(accepted=accepted), self.assertRaises(exception):
-                views._queue_content_factory_run_authorized(endpoint='scan', workflow='repo_scan',
-                    context=self.context, config=self.config, payload={'domain':self.org.domain})
-        self.assertFalse(ContentFactoryRun.objects.filter(organization=self.org, workflow='repo_scan').exists())

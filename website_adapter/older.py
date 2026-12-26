@@ -16,12 +16,11 @@ from urllib.parse import urlsplit
 from django.db.models import Q
 from django.utils import timezone
 
-from content_factory.models import ArticlePublishStatus, OrganizationContentConfig, WrittenArticle
+from content_factory.article_placements import ACTION, archive_records, retained_placements
+from content_factory.models import ArticlePublishStatus, ComponentMapping, GeneratedComponent, OrganizationContentConfig, WebsiteDesignSnapshot, WrittenArticle
 from content_factory.website_models import WebsiteConnection, WebsiteConnectionOperation, WebsiteConnectionTarget, WebsiteRepositoryMutation
-from content_factory.website_removal_manifest import ACTION, archive_records
-from content_factory.website_reset import retained_placements
 
-from . import comes_here, on_new_path, queue
+from . import on_new_path, queue
 from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 
@@ -32,21 +31,38 @@ if TYPE_CHECKING:
 _FRESH, _OLD = timedelta(minutes=15), timedelta(hours=1)
 _PULL_REQUEST = re.compile(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)")
 _TAKES_OFF = (WebsiteJob.REMOVE, WebsiteJob.DISCONNECT)
+#: What the older setup saved about the code of a website, in the settings of its startup.
+_SAVED = ("article_template", "design_guide", "resource_prompt", "scan_summary", "tech_stack", "installed_packages", "repo_execution_contract",
+          "build_healing_hints", "article_system", "article_system_setup_cache", "scan_artifact_cache", "framework_component_specs", "last_scanned_sha",
+          "last_scanned_at", "scan_request_fingerprint", "publish_targets", "default_publish_target_id", "visual_context", "renderer_style_profile",
+          "reference_screenshots", "directory_style_feedback", "articles_scaffolded", "articles_scaffold_pr_url", "articles_scaffold_preview_url")
 
 
 def leaves_here(connection) -> bool:
-    """Whether the owner of an older website takes the ways out of this app. What began in the older code ends there."""
+    """Whether this is a website from before this app that its owner can leave, or left, by the ways out of this app."""
     if connection is None or on_new_path(connection):
         return False
     if connection.state == WebsiteConnection.State.DISCONNECTED:
         return WebsiteJob.objects.filter(connection=connection, kind=WebsiteJob.DISCONNECT, state=WebsiteJob.DONE).exists()
-    return comes_here(connection)
+    return True
 
 
 def begins_here(connection) -> bool:
     """Whether this is a website from before this app, which its owner gets ready here with one press."""
     there = connection is not None and connection.state in (WebsiteConnection.State.CONNECTED, WebsiteConnection.State.PAUSED)
-    return there and not on_new_path(connection) and comes_here(connection)
+    return there and not on_new_path(connection)
+
+
+def forget_setup(config) -> None:
+    """What the older setup saved about the code of a website goes when that website begins here, and when another one takes its
+    place. The writer still reads it, and would go by code that isn't there any more."""
+    for name in _SAVED:
+        setattr(config, name, config._meta.get_field(name).get_default())
+    config.article_path_pattern = config.registry_path = ""             # Their defaults are places in MLAI's own code.
+    config.save(update_fields=[*_SAVED, "article_path_pattern", "registry_path", "updated_at"])
+    for saved in (GeneratedComponent, ComponentMapping):
+        saved.objects.filter(organization=config.organization_id).delete()
+    WebsiteDesignSnapshot.objects.filter(organization=config.organization_id, is_active=True).update(is_active=False, status="superseded")
 
 
 def may_hold_ours(connection, rows: Sequence[WebsiteChange] = ()) -> bool:

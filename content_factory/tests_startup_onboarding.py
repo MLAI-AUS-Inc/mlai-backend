@@ -79,9 +79,8 @@ class OnboardingJourneyTests(JourneyFixture, TestCase):
         self.describe("")
         self.assertStep(self.journey(onboarding=True), "website", "your_turn", ask="confirm_profile")
 
-    def test_a_started_article_setup_or_connection_skips_the_ask(self):
-        for label, make in (("article run", lambda: make_run(self.org)), ("setup run", self.setup_run),
-                            ("connection", self.connection)):
+    def test_a_started_article_or_a_connected_website_skips_the_ask(self):
+        for label, make in (("article run", lambda: make_run(self.org)), ("connection", self.connection)):
             with self.subTest(label):
                 made = make()
                 body = self.journey(onboarding=True)

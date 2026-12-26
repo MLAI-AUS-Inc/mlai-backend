@@ -3,10 +3,9 @@ from types import SimpleNamespace
 from unittest import mock
 from uuid import uuid4
 
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import PermissionDenied
 
 from content_factory import mcp_operations as tools, vibe_marketing_views as views
-from content_factory.article_export import article_export
 from content_factory.founder_journey_testing import make_new_journey_org
 from founder_articles import agents, deletion, inline, runs, store, website
 from founder_articles.document import CODE, HEADING, TEXT
@@ -56,8 +55,7 @@ class ReadingTests(_WithAnAgent):
         self.assertEqual(export["markdown"], as_text(self.article.document)["text"])
         self.assertEqual(export["metadata"]["title"], "How to pick a street tree")
         self.assertIn({"url": "https://pictures.example/shade.webp", "alt": "Shade [map]", "caption": "Shade * at noon"}, export["media"])
-        # It passes the check that every draft for an agent has to pass.
-        self.assertEqual(article_export(found, run_id=self.run.run_id)["status"], "ready")
+        self.assertEqual((export["status"], export["runId"], export["revision"]), ("ready", self.run.run_id, "0"))
         texts = self.texts()
         self.assertEqual(texts["intro"], "Councils plant **thousands** of trees. See [our guide](/guides/trees).")
         self.assertEqual((texts["title"], texts["points.items.0"], texts["sizes.rows.0.0"]), ("How to pick a street tree", "One", "Gum"))
@@ -69,14 +67,15 @@ class ReadingTests(_WithAnAgent):
         gone = self.kept(document=sample(title="Thrown away"))
         deletion.delete(Article.objects.get(run=gone))
         self.assertIn("was deleted", self.refused(tools.draft, self.user, self.company, gone.run_id)["detail"])
+        writing = self.run_(status="running", keyword="hedges", document=False)
         older = self.run_(marked=False, keyword="parks", document=False)
-        for listed in (tools.list_articles(self.user, self.company)["drafts"],
-                       tools.private_article_drafts(self.user, self.company, limit=20)["drafts"]):
+        for listed, unfinished in ((tools.list_articles(self.user, self.company)["drafts"], True),
+                                   (tools.private_article_drafts(self.user, self.company, limit=20)["drafts"], False)):
             titles = {card["runId"]: card["title"] for card in listed}
             self.assertEqual(len(titles), len(listed))
             self.assertEqual((titles[self.run.run_id], titles[second.run_id]), ("Trees for small streets", "Trees for wide streets"))
-            self.assertIn(older.run_id, titles)
-            self.assertNotIn(gone.run_id, titles)
+            self.assertIs(writing.run_id in titles, unfinished)
+            self.assertFalse({older.run_id, gone.run_id} & set(titles))
         self.assertEqual(len(tools.list_articles(self.user, self.company, limit=1)["drafts"]), 1)
 
     def test_the_place_of_a_missing_picture_is_not_shown_as_a_picture(self):
@@ -211,24 +210,18 @@ class StartingAndPublishingTests(_WithAnAgent):
             tools.start(self.user, self.company, arguments, **how)
         return queued.call_args.kwargs["payload"]
 
-    def test_an_article_is_started_without_a_website(self):
-        able = tools.capabilities(self.user, self.company)
-        self.assertEqual((able["articleCapabilities"]["canGenerateArticle"], able["articleCapabilities"]["reason"], able["websiteConnection"]), (True, "", None))
-        self.assertIs(able["articleCapabilities"]["canPublishArticle"], False)
-        asked = self.start()
-        self.assertIs(asked[runs.MARK], True)
-        self.assertNotIn("image_source", asked)
+    def test_an_article_is_started_whatever_the_website_waits_for(self):
+        for looks_after in (self.adapter, adapter(on=False), None):
+            self.adapter = looks_after
+            able = tools.capabilities(self.user, self.company)["articleCapabilities"]
+            self.assertEqual((able["canGenerateArticle"], able["reason"], able["canPublishArticle"]), (True, "", False))
+            asked = self.start()
+            self.assertIs(asked[runs.MARK], True)
+            self.assertNotIn("image_source", asked)
         self.assertEqual(self.start(stock_images_only=True)["image_source"], "stock")
-
-    def test_the_older_path_still_asks_for_the_reviewed_website(self):
-        self.adapter = adapter(on=False)
-        self.assertIs(tools.capabilities(self.user, self.company)["articleCapabilities"]["canGenerateArticle"], False)
-        with self.assertRaises(ValidationError):
-            self.start()
 
     def test_only_the_founder_publishes(self):
         state = tools.publication(self.user, self.company, self.run.run_id)
-        self.assertEqual((state["founderApproved"], state["publishing"], state["instructions"]), (False, None, agents.HOW_TO_PUBLISH))
-        refused = self.refused(tools.publish, self.user, self.company, {"runId": self.run.run_id, "reviewIdentity": {}, "destination": {}, "idempotencyKey": str(uuid4())})
-        self.assertEqual(refused["detail"], agents.HOW_TO_PUBLISH)
-        self.assertTrue(refused["reviewUrl"].endswith(runs.address(self.article, self.company.pk)))
+        self.assertEqual((state["publishing"], state["instructions"]), (None, agents.HOW_TO_PUBLISH))
+        self.assertTrue(state["reviewUrl"].endswith(runs.address(self.article, self.company.pk)))
+        self.assertNotIn("publish_article", {tool["name"] for tool in connector.TOOLS})

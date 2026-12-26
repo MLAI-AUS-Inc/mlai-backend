@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import logging
-from typing import Any, Dict, List, Mapping, NamedTuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Sequence
 from urllib.parse import quote
 
 from django.core.cache import cache
@@ -28,7 +28,12 @@ _REMEMBERED = 300           # Seconds, for what a founder allowed. A refusal for
 
 
 class NoAccess(Exception):
-    """The founder has to connect GitHub again. The words are for our staff."""
+    """The founder has to connect GitHub again. The words are for our staff. ``missing`` is what they haven't allowed us yet, as
+    GitHub calls it."""
+
+    def __init__(self, why: str, missing: Sequence[str] = ()) -> None:
+        super().__init__(why)
+        self.missing = tuple(missing)
 
 
 class Unavailable(Exception):
@@ -49,7 +54,7 @@ def key_for(connection: WebsiteConnection, *, write: bool, workflows: bool = Fal
     allowed, mode = _allowed(connection.installation_id), "write" if write else "read"
     if missing := [name for name in _NEEDED if allowed.get(name) not in (("write",) if write else ("read", "write"))]:
         forget(connection.installation_id)
-        raise NoAccess(f"The installation may not {mode} {' and '.join(missing)}")
+        raise NoAccess(f"The installation may not {mode} {' and '.join(missing)}", missing)
     permissions = {**dict.fromkeys(_NEEDED, mode), **{name: "read" for name in _WHERE_ALLOWED if allowed.get(name) in ("read", "write")}}
     if workflows and write and allowed.get("workflows") == "write":
         permissions["workflows"] = "write"
@@ -107,6 +112,14 @@ def listed(token: str, path: str, name: str) -> List[Dict[str, Any]]:
         if len(rows) < 100:
             break
     return found
+
+
+def first_branch(token: str, repository: str) -> str:
+    """The branch that GitHub shows first."""
+    answer = _send("GET", f"repos/{repository}", _as(token))
+    if answer.status_code != 200:
+        raise NoAccess(f"GitHub doesn't show {repository} ({answer.status_code}): {_said(answer)}")
+    return str(_read(answer).get("default_branch") or "")
 
 
 def may_change(token: str, repository: str, login: str) -> bool:

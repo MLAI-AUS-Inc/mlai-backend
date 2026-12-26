@@ -1,10 +1,10 @@
 """Seed keywords for organisations that have none (plan E9).
 
 Topic research needs seed keywords or competitors. The first-profile path fills
-seeds for new-journey orgs only while ``MY_STARTUP_ONE_FIELD_START_ENABLED`` is
-on, so older and legacy orgs can have neither. This module plans and applies a
-one-off backfill with ``startup_first_profile.fallback_seed_keywords``, from the
-org's saved name and its own description, audience and company context.
+seeds only while ``MY_STARTUP_ONE_FIELD_START_ENABLED`` is on, so older orgs can
+have neither. This module plans and applies a one-off backfill with
+``startup_first_profile.fallback_seed_keywords``, from the org's saved name and
+its own description, audience and company context.
 
 It derives nothing from the website host alone: a name that is just the domain
 (the default for a new organisation) does not count. An org with nothing to

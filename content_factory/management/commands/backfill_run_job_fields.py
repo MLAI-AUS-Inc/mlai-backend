@@ -36,8 +36,6 @@ class Command(BaseCommand):
             raise CommandError("--batch-size must be at least 1.")
         apply = options["apply"]
         if options["undo"]:
-            if apply and getattr(settings, "ARTICLES_RUN_JOB_READ_ENABLED", False) is True:
-                raise CommandError("Turn ARTICLES_RUN_JOB_READ_ENABLED off before undoing: reads would see blank runs.")
             counts = undo_backfill(apply=apply, batch_size=options["batch_size"])
             self.stdout.write(f"Mode: {'apply' if apply else 'dry run (pass --apply to write)'} (undo)")
             for key in ("created_runs_deleted", "created_runs_kept_updated", "runs_blanked", "articles_unlinked"):

@@ -7,17 +7,14 @@ from django.db.models.signals import post_save
 from django.dispatch import receiver
 from django.utils import timezone
 
-from .founder_funnel import (ARTICLE_WORKFLOWS, BASELINE_WORKFLOWS, RESEARCH_WORKFLOWS, SCAN_WORKFLOWS, draft_time,
-                             emit_event, mapping, timestamp, remember_first_draft)
+from .founder_funnel import (ARTICLE_WORKFLOWS, BASELINE_WORKFLOWS, RESEARCH_WORKFLOWS, draft_time, emit_event, mapping,
+                             timestamp, remember_first_draft)
 
 logger = logging.getLogger(__name__)
 
 
 def after_commit(callback, *, using):
     """Observability must never break or roll back the founder's action."""
-    from django.conf import settings
-    if not getattr(settings, 'MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED', False):
-        return
     @wraps(callback)
     def safe():
         try:
@@ -64,9 +61,6 @@ def startup_created(sender, instance, created, raw=False, using='default', **kwa
 def run_observed(sender, instance, created, raw=False, using='default', **kwargs):
     if raw or not instance.organization_id:
         return
-    from django.conf import settings
-    if not getattr(settings, 'MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED', False):
-        return
     org_id, run_id = instance.organization_id, instance.run_id
     milestones = []
     if created and instance.workflow in ARTICLE_WORKFLOWS:
@@ -81,9 +75,7 @@ def run_observed(sender, instance, created, raw=False, using='default', **kwargs
         milestones.append(('draft_ready', ready, 'writer.draft_ready_v1'))
     elif instance.workflow in ARTICLE_WORKFLOWS and instance.status in {'completed', 'awaiting_approval'}:
         # Legacy delivery is known, but its historic timestamp is not.
-        from .run_reconciliation import authoritative_run
-        if not authoritative_run(instance):
-            after_commit(lambda: remember_first_draft(org_id, run_id=run_id, using=using), using=using)
+        after_commit(lambda: remember_first_draft(org_id, run_id=run_id, using=using), using=using)
     if created and (instance.workflow in BASELINE_WORKFLOWS or (instance.workflow in ARTICLE_WORKFLOWS and str(
             mapping(instance.run_request).get('delivery_mode') or '') == 'content_only')):
         # E10, D6: work started before any website is connected is its own event.
@@ -91,9 +83,6 @@ def run_observed(sender, instance, created, raw=False, using='default', **kwargs
         if not has_connected_website(instance.organization):
             kind = 'website_check_started' if instance.workflow in BASELINE_WORKFLOWS else 'content_only_article_started'
             milestones.append((kind, instance.created_at, 'run.admitted_before_connection'))
-    if instance.workflow in SCAN_WORKFLOWS and instance.status == 'completed':
-        milestones.append(('scan_complete', timestamp(mapping(instance.result).get('completed_at')) or timezone.now(),
-                           'scan.completed_observed'))
     if instance.workflow in RESEARCH_WORKFLOWS and instance.status == 'completed':
         milestones.append(('research_done', timestamp(mapping(instance.result).get('completed_at')) or timezone.now(),
                            'research.completed_observed'))
@@ -107,9 +96,6 @@ def package_ready(sender, instance, raw=False, using='default', **kwargs):
     if raw or instance.step_key != 'package_content_delivery' or instance.status != 'completed' or not instance.completed_at:
         return
     run, at = instance.run, instance.completed_at
-    from .run_reconciliation import authoritative_run
-    if authoritative_run(run):
-        return
     if run.organization_id and run.workflow in ARTICLE_WORKFLOWS and run.status not in {'cancelled', 'denied'}:
         after_commit(lambda: emit_for_organization('draft_ready', run.organization_id,
             at=at, run_id=run.run_id, source='writer.package_content_delivery', using=using), using=using)
@@ -139,27 +125,19 @@ def github_connection_created(sender, instance, created, raw=False, using='defau
             source='website.connection_created', using=using), using=using)
 
 
-@receiver(post_save, sender='content_factory.WebsiteConnectionTarget', dispatch_uid='founder_funnel_articles_page')
-def articles_page_verified(sender, instance, created, raw=False, using='default', update_fields=None, **kwargs):
-    """E10: the articles page is verified when a target first records its verification."""
-    if raw or not instance.verified_at or not (created or update_fields is None or 'verified_at' in update_fields):
+@receiver(post_save, sender='website_adapter.WebsiteJob', dispatch_uid='founder_funnel_articles_page')
+def website_ready(sender, instance, raw=False, using='default', update_fields=None, **kwargs):
+    """E10: a website was read and is ready for articles when the work that connects it is done."""
+    if (raw or instance.kind != sender.CONNECT or instance.state != sender.DONE
+            or not (update_fields is None or 'ended_at' in update_fields)):
         return
-    connection_id, at = instance.connection_id, instance.verified_at
+    connection_id, at = instance.connection_id, instance.ended_at
 
     def emit():
-        # Resolved after commit, so a save with the journey flag off reads nothing.
         from .website_models import WebsiteConnection
         org_id = WebsiteConnection.objects.using(using).filter(pk=connection_id).values_list(
             'organization_id', flat=True).first()
         if org_id:
-            emit_for_organization('articles_page_verified', org_id, at=at, source='website.target_verified',
-                                  using=using)
+            for stage in ('scan_complete', 'articles_page_verified', 'github_upgraded'):
+                emit_for_organization(stage, org_id, at=at, source='website.connect_job_done', using=using)
     after_commit(emit, using=using)
-
-
-@receiver(post_save, sender='content_factory.WebsiteConnection', dispatch_uid='founder_funnel_github')
-def github_upgraded(sender, instance, raw=False, using='default', **kwargs):
-    if not raw and instance.state == 'connected' and instance.last_verified_at and instance.github_repo:
-        org_id, at = instance.organization_id, instance.last_verified_at
-        after_commit(lambda: emit_for_organization('github_upgraded', org_id, at=at,
-            source='website.connection_verified', using=using), using=using)

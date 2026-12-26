@@ -21,8 +21,8 @@ these rows only: each attempt is reserved, then exactly one of consumed or
 released, and both are terminal.
 
 An attempt's lineage is every article run stamped with its row id: the
-original run plus the restarts, re-pins, resumes, comments and revisions that
-run on its grant. A delivery anywhere in the lineage consumes the attempt (a
+original run, and for an article from before also the restarts and revisions
+that ran on its grant. A delivery anywhere in the lineage consumes the attempt (a
 restart that delivers after its original failed is the free article). A stop
 without delivery releases it only when no run of the lineage has delivered and
 no other run of it is still going, so a failed original whose restart is
@@ -35,7 +35,6 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import timedelta
-from types import SimpleNamespace
 from typing import Optional
 
 from django.conf import settings
@@ -86,7 +85,6 @@ FAILED_STATUSES = frozenset({"failed", "cancelled", "denied"})
 
 _KEY_PREFIX = "content_factory:first_article:org:"
 _KEY = re.compile(r"^content_factory:first_article:org:(\d+):(attempt:(\d+)(:released)?|consumed|topics(:released|:retry)?)$")
-_goal_conflict_logged = False
 
 
 def _key(organization_id, suffix: str) -> str:
@@ -107,20 +105,8 @@ def _organization_id(organization, run=None) -> Optional[int]:
 
 
 def free_first_article_enabled() -> bool:
-    """True when free first articles are on and the goal-scoped billing path is off.
-
-    The first-article goal (website_first_article_billing) charges its own
-    spend. P0 refuses to combine the two, so the goal flag disables this one.
-    """
-    global _goal_conflict_logged
-    if not getattr(settings, "ARTICLES_FREE_FIRST_ARTICLE_ENABLED", False):
-        return False
-    if getattr(settings, "ARTICLES_FIRST_ARTICLE_GOAL_ENABLED", False):
-        if not _goal_conflict_logged:
-            logger.warning("first_article_entitlement_disabled reason=first_article_goal_enabled")
-            _goal_conflict_logged = True
-        return False
-    return True
+    """Whether a startup's first article is free at all."""
+    return bool(getattr(settings, "ARTICLES_FREE_FIRST_ARTICLE_ENABLED", False))
 
 
 @dataclass
@@ -255,14 +241,11 @@ def normalised_email(email) -> str:
 
 
 def _normalises_email(organization) -> bool:
-    """P1.9: a startup normalises while ``MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED`` and the new My startup are on."""
+    """P1.9: a startup normalises while ``MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED`` is on."""
     from django.conf import settings
     if organization is None or not getattr(organization, "pk", None):
         return False
-    if not getattr(settings, "MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED", False):
-        return False
-    from .founder_journey_cohort import is_new_journey
-    return is_new_journey(organization)
+    return bool(getattr(settings, "MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED", False))
 
 
 def _account_rows(user, *, now, organization=None):
@@ -362,16 +345,6 @@ def _matching_attempt(rows: _Rows, request):
 
 
 def _delivered(run) -> bool:
-    # Plan C7 (D7): a run delivered as a content-files pull request is "delivered,
-    # not yet live". It is not the free article's delivery until one of its
-    # articles passes the live check of its real URL.
-    from .website_content_files import run_delivered_as_content_files, run_has_live_article
-    if run_delivered_as_content_files(run) and not run_has_live_article(run):
-        return False
-    from .run_reconciliation import authoritative_run
-    if authoritative_run(run):
-        from .run_verified_delivery import has_verified_delivery
-        return has_verified_delivery(run)
     from .article_publication_evidence import useful_delivery
     return getattr(run, "status", None) == "completed" or useful_delivery(run)
 
@@ -406,9 +379,6 @@ def _release_blocked(organization_id, attempt, *, run=None, client_request_id=""
         same = (run is not None and other.pk == getattr(run, "pk", None)) or (client_request_id
             and str(_mapping(other.run_request).get("client_request_id") or "").strip() == client_request_id)
         if not same and str(other.status or "") not in STOPPED_STATUSES:
-            from .run_dispatch_settlement import dispatch_closed_without_effects
-            if dispatch_closed_without_effects(other):
-                continue
             return True
     return False
 
@@ -425,16 +395,13 @@ def is_established_publisher(organization, config=None) -> bool:
 def verified_site_keeps_free_article(organization, config=None) -> bool:
     """P1 (IF-P1-03 fixture 7): a verified website alone does not use up a new founder's free article.
 
-    Only with ``ARTICLES_FIRST_ARTICLE_CARD_ENABLED`` and the founder journey
-    on. A founder may verify the site before writing; a written, charged or
-    non-free completed article still makes them established.
+    Only with ``ARTICLES_FIRST_ARTICLE_CARD_ENABLED``. A founder may verify the
+    site before writing; a written, charged or non-free completed article still
+    makes them established.
     """
     if organization is None or not getattr(organization, "pk", None):
         return False
-    if not getattr(settings, "ARTICLES_FIRST_ARTICLE_CARD_ENABLED", False):
-        return False
-    from .founder_journey_cohort import is_new_journey
-    return is_new_journey(organization, config if getattr(config, "pk", None) else None)
+    return bool(getattr(settings, "ARTICLES_FIRST_ARTICLE_CARD_ENABLED", False))
 
 
 def _established_for_entitlement(organization, config=None) -> bool:
@@ -459,16 +426,9 @@ def _established(organization, config, *, count_website: bool) -> bool:
         return True
     if any(not entitled_request(run.run_request) and _delivered(run) for run in runs.filter(status="completed")[:50]):
         return True
-    from .job_view import job_runs, read_job_flag
-
-    def paid_article(rows, meta_field, domain_field="domain"):
-        paid_jobs = rows.filter(**{f"{domain_field}__iexact": organization.domain}, billing_status__in=["charged", "reused"])
-        if domain_field == "job_domain":
-            paid_jobs = paid_jobs.order_by("-job_created_at")
-        return any(_mapping(meta).get("roo_points_action") not in TOPIC_ACTIONS
-            for meta in paid_jobs.values_list(meta_field, flat=True)[:50])
-    return read_job_flag("established_paid_job", from_job=lambda: paid_article(ContentFactoryJob.objects, "request_meta"),
-        from_run=lambda: paid_article(job_runs(), "job_meta", "job_domain"))
+    paid_jobs = ContentFactoryJob.objects.filter(domain__iexact=organization.domain, billing_status__in=["charged", "reused"])
+    return any(_mapping(meta).get("roo_points_action") not in TOPIC_ACTIONS
+        for meta in paid_jobs.values_list("request_meta", flat=True)[:50])
 
 
 def _topic_batch_free(organization, user, rows: _Rows, *, now, established: bool) -> bool:
@@ -621,9 +581,6 @@ def reserve_entitlement(*, organization, user, client_request_id, data, config):
 
 def consume_entitlement(*, organization, run) -> bool:
     """Consume the attempt covering this run's lineage; idempotent and never after a release."""
-    from .run_reconciliation import authoritative_run
-    if authoritative_run(run) and not _delivered(run):
-        return False
     organization_id = _organization_id(organization, run)
     request = _mapping(getattr(run, "run_request", None))
     if organization_id is None or not entitled_request(request):
@@ -710,7 +667,7 @@ def settle_owner_cancel(run, remote_data=None) -> Optional[str]:
     writing step settles like its failure did and is never consumed here.
     Without a valid receipt (a transport error, an older worker) the worker
     may still be writing, so this returns "stop_required": the caller keeps
-    the attempt reserved and queues the exhausted-run sweep to obtain the stop.
+    the attempt reserved and leaves it to the sweep for stopped articles to obtain the stop.
     Call before the local cancel overwrites the run's status and current step.
     """
     if run is None or not entitled_request(getattr(run, "run_request", None)):
@@ -863,7 +820,7 @@ def lineage_entitlement(run):
     return attempt[1]
 
 
-def _queue_alert(*, organization, alert_reason, run=None) -> Optional[str]:
+def _queue_alert(*, organization, alert_reason) -> Optional[str]:
     """Hand an ops alert to the founder-journey sweep (IF-15) and return its alert id.
 
     The sweep delivers the pending receipt. A failure to store the receipt is
@@ -871,10 +828,10 @@ def _queue_alert(*, organization, alert_reason, run=None) -> Optional[str]:
     """
     from .founder_journey_alerts import queue_founder_journey_alert
     try:
-        return queue_founder_journey_alert(organization=organization, alert_reason=alert_reason, run=run)
+        return queue_founder_journey_alert(organization=organization, alert_reason=alert_reason)
     except Exception:
-        logger.exception("founder_journey_alert_queue_failed alert_reason=%s org_id=%s run_id=%s", alert_reason,
-            getattr(organization, "pk", organization), getattr(run, "run_id", ""))
+        logger.exception("founder_journey_alert_queue_failed alert_reason=%s org_id=%s", alert_reason,
+            getattr(organization, "pk", organization))
         return None
 
 
@@ -883,38 +840,17 @@ def note_attempts_exhausted(organization) -> None:
     _queue_alert(organization=organization, alert_reason="first_article_attempts_exhausted")
 
 
-def _recent_child_runs(since) -> int:
-    from workflow_runs.models import ContentFactoryRun
-    return ContentFactoryRun.objects.filter(created_at__gte=since, run_request__roo_points_entitlement=ENTITLEMENT,
-        run_request__original_billing_source_run_id__isnull=False).count()
-
-
-def _check_spike(organization, run=None) -> None:
-    """Tell ops once an hour when free reservations and their child runs pass the threshold.
-
-    A child run that trips it is passed as ``run``, so each such spike gets its
-    own alert slot (IF-15) and a repeat by the same organisation on a later day
-    is delivered rather than folded into its first receipt.
-    """
+def _check_spike(organization) -> None:
+    """Tell ops once an hour when free reservations pass the threshold."""
     threshold = int(getattr(settings, "ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD", 0) or 0)
     if threshold <= 0:
         return
     now = timezone.now()
-    since = now - timedelta(hours=1)
-    count = _recent_reservations(since) + _recent_child_runs(since)
+    count = _recent_reservations(now - timedelta(hours=1))
     if count < threshold:
         return
     from django.core.cache import cache
     if not cache.add(f"first_article_entitlement_spike:{now:%Y%m%d%H}", 1, timeout=3600):
         return
     logger.warning("first_article_entitlement_spike work_last_hour=%s threshold=%s", count, threshold)
-    _queue_alert(organization=organization, alert_reason="free_cap_spike", run=run)
-
-
-def note_entitled_child_run(run) -> None:
-    """Count a revision, restart or comment run of the free article toward the spike alert."""
-    organization = getattr(run, "organization", None)
-    if organization is not None:
-        transaction.on_commit(lambda: _check_spike(organization, run=run), robust=True)
-
-
+    _queue_alert(organization=organization, alert_reason="free_cap_spike")

@@ -95,6 +95,22 @@ class FromGitHub(_Founder):
                          [("Your articles page", "computer"), ("How an article looks", "phone"), ("Your home page", "computer")])
         self.assertEqual(self.jobs(), [("connect", "done")], "nothing else was asked of anybody")
 
+    def test_nobody_waits_for_github_to_see_a_page(self):
+        """Every page of My startup begins with what we know about the startup."""
+        self.connected()
+
+        def asked():
+            cache.clear()
+            before = len(self.github.asked)
+            with self.github:
+                answer = self.app.http.get("/api/v1/my-startup/vibe-marketing/bootstrap", {"company_id": str(self.company.pk), "detail": "summary"})
+            self.assertEqual(answer.status_code, 200, answer.content)
+            return self.github.asked[before:]
+
+        self.assertEqual(asked(), [])
+        WebsiteSetup.objects.all().delete()
+        self.assertEqual(asked(), [], "nor with a website from before")
+
     def test_while_others_come_first_they_read_how_long_that_takes(self):
         self.connected()
         now, minutes = timezone.now(), lambda number: timezone.now() - timedelta(minutes=number)
@@ -373,8 +389,9 @@ class AccessThatComesAndGoes(_Founder):
     INSTALLED = {"installation": {"id": 123}}
 
     def revoke(self):
-        """What the older webhook does when a founder takes our access away."""
-        WebsiteConnection.objects.update(state="revoked")
+        """A founder takes our access away on GitHub."""
+        heard_from_github("installation", {**self.INSTALLED, "action": "suspend"})
+        self.assertEqual(self.connection.state, "revoked")
 
     def test_access_that_was_taken_away_is_given_back_on_github(self):
         for event, said in (("installation", {"action": "unsuspend"}), ("installation", {"action": "new_permissions_accepted"}),

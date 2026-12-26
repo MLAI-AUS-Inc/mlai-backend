@@ -1,25 +1,19 @@
 """A website that was connected before there was this app: its owner takes articles off and leaves with the same presses."""
 from datetime import timedelta
-from types import SimpleNamespace
 from unittest.mock import patch
 import uuid
 
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
+from content_factory.article_placements import archive_records, current_articles
 from content_factory.models import OrganizationContentConfig, WrittenArticle
-from content_factory.website_connections import contract_for, transition_connection
-from content_factory.website_contract import WebsiteAuthorityError, validate_authority
-from content_factory.website_lifecycle import project_owner
 from content_factory.website_models import WebsiteConnection, WebsiteConnectionOperation, WebsiteConnectionTarget, WebsiteRepositoryMutation
-from content_factory.website_removal_manifest import archive_records, current_articles
 from founder_tools.models import VibeRaisingCompany
-from workflow_runs.models import ContentFactoryRun
 
 import website_adapter
 
-from .. import leaving, older, queue, tell
-from ..ending import follow
+from .. import ending, leaving, older, queue, tell
 from ..models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .support import KEY, App, GitHub, Worker, change, founder, later, website
 
@@ -27,7 +21,8 @@ CHECK, CONNECT, DISCONNECT, REMOVE = WebsiteJob.CHECK, WebsiteJob.CONNECT, Websi
 
 
 class _Older(TestCase):
-    """A founder whose website the older code looks after. Two articles are on it, and one is still a draft."""
+    """A founder who connected their website before there was this app, and hasn't got it ready here. Two articles are on it, and
+    one is still a draft."""
 
     def setUp(self):
         self.worker, self.founder = Worker(), founder()
@@ -162,16 +157,10 @@ class Looking(_Older):
             self.assertIn("look_back", self.worker.claim()["request"])
             self.assertIsNone(self.worker.claim())
 
-    def test_what_began_in_the_older_code_ends_there(self):
-        removal = WebsiteConnectionOperation.objects.create(connection=self.website, generation=1, idempotency_key="removal", action="remove-articles", state="awaiting_merge")
+    def test_nobody_looks_at_a_website_that_is_not_connected(self):
+        WebsiteConnection.objects.update(state="disconnected")
         seen = self.app.leaving()
-        self.assertEqual((seen["here"], seen["ways"], self.app.leave("disconnect_take_out").status_code, WebsiteJob.objects.count()), (False, [], 409, 0))
-        removal.delete()
-        self.assertTrue(self.app.leaving()["here"])
-        self.turn("done", result={"looked_at": "tip", "added": 0})
-        transition_connection(OrganizationContentConfig.objects.get(), action="disconnect", expected=contract_for(self.website))
-        WebsiteJob.objects.update(ended_at=timezone.now() - timedelta(days=1))
-        self.assertEqual((self.app.leaving()["here"], self.app.leaving()["now"], WebsiteJob.objects.count()), (False, None, 1), "nobody looks at a website that isn't connected")
+        self.assertEqual((seen["here"], seen["ways"], seen["now"], self.app.leave("disconnect_take_out").status_code, WebsiteJob.objects.count()), (False, [], None, 409, 0))
 
     def test_a_website_that_is_connected_anew_is_looked_back_at_too(self):
         queue.ask(self.website, CONNECT)
@@ -201,11 +190,11 @@ class WaysOut(_Older):
         self.looked(*self.found(self.pitch, self.hire, self.draft, gone=[self.draft]))
         ways = self.ways()
         self.assertEqual({does: way["pages"] for does, way in ways.items()}, {"remove_all": 2, "disconnect_keep": 0, "disconnect_take_out": 3}, "one that they deleted themselves is no page")
-        self.assertEqual(ways["remove_all"]["words"], "2 pages will stop working: the 2 articles from MLAI. Your website stays connected. The articles stay in the history of your code on GitHub. "
+        self.assertEqual(ways["remove_all"]["words"], "Up to 2 pages will stop working: the 2 articles from MLAI. Your website stays connected. The articles stay in the history of your code on GitHub. "
                                                       "Your articles page stays too.")
         self.assertEqual(ways["disconnect_keep"]["words"], "No page stops working: 2 articles and your articles page stay on your website, in your own code. MLAI can't change them any more. "
                                                            "Pictures in older articles still come from MLAI, and keep working.")
-        self.assertTrue(ways["disconnect_take_out"]["words"].startswith("3 pages will stop working: 2 articles and your articles page. All that MLAI added to your code goes"))
+        self.assertTrue(ways["disconnect_take_out"]["words"].startswith("Up to 3 pages will stop working: 2 articles and your articles page. All that MLAI added to your code goes"))
         self.assertEqual(ways["disconnect_take_out"]["list"], [{"title": "How to pitch", "link": "https://example.test/articles/how-to-pitch"},
                                                                {"title": "How to hire", "link": "https://example.test/articles/how-to-hire"}, {"title": "Your articles page", "link": "https://example.test/articles"}])
 
@@ -263,15 +252,12 @@ class WaysOut(_Older):
         self.assertEqual((set(current_articles(self.website.organization)), archive_records(self.website.organization)), ({self.pitch, self.hire, self.draft}, {}))
         self.assertEqual([row.state for row in WebsiteConnectionOperation.objects.filter(action="remove-articles")], ["cancelled", "cancelled"])
 
-    def test_taking_everything_out_ends_what_the_older_code_has_going(self):
-        run = ContentFactoryRun.objects.create(run_id="run-1", organization=self.website.organization, workflow="article_generation", status="running", github_repo="ada/site",
-                                               run_request={"website_connection_id": str(self.website.pk), "connection_generation": 1})
+    def test_taking_everything_out(self):
         self.looked()
         self.app.leave("disconnect_take_out")
         job = self.turn("done", changes=[self.gone(7, 11, 12)], result=self.told(self.pitch, self.hire, articles_page="gone"))
         self.assertEqual((job["request"]["keep_articles"], job["request"]["look_back"]["articles_at"]), (False, "/articles"))
-        run.refresh_from_db()
-        self.assertEqual((self.connection().state, run.status, list(current_articles(self.website.organization))), ("disconnected", "cancelled", [self.draft]))
+        self.assertEqual((self.connection().state, list(current_articles(self.website.organization))), ("disconnected", [self.draft]))
         self.assertFalse(website_adapter.on_new_path(self.website), "it never becomes one of ours")
         seen = self.app.leaving()
         self.assertEqual((seen["ways"], seen["now"], seen["last"]["title"]), ([], None, "Your website is disconnected"))
@@ -322,56 +308,22 @@ class WaysOut(_Older):
 
 
 @override_settings(ROO_API_KEY=KEY)
-class BesideTheOlderCode(_Older):
-    """The older code looks after the website until the very end."""
-
-    def test_it_puts_nothing_new_there_from_the_press_on(self):
-        self.website.capabilities = {"publishingReady": True}
-        self.website.save()
-
-        def refused(action):
-            try:
-                validate_authority(self.connection(), contract_for(self.website), action=action)
-            except WebsiteAuthorityError as why:
-                return why.code
-
-        self.looked()
-        self.assertEqual([refused(action) for action in ("publish", "merge", "setup")], [None] * 3)
-        self.app.leave("remove_all")
-        self.assertIsNone(refused("publish"), "whoever only takes articles off goes on writing")
-        self.turn("needs_founder", problem="needs_review_on_github", again_in=3600)
-        self.app.leave("disconnect_take_out")
-        self.assertEqual([refused(action) for action in ("publish", "merge", "setup")], ["website_publishing_paused"] * 3)
-        self.assertIsNone(refused("read"))
-        self.app.leave("stay")
-        self.assertIsNone(refused("publish"))
-
-    @override_settings(ARTICLES_WEBSITE_REMOVAL_ENABLED=False)
-    def test_the_older_lists_offer_to_take_one_off(self):
-        def offered():
-            journey, config = {}, OrganizationContentConfig.objects.get()
-            project_owner(journey, SimpleNamespace(organization=self.website.organization, company=self.company, profile=SimpleNamespace(user=self.founder)), config)
-            return journey["leavesHere"], journey["removalEnabled"]
-
-        self.assertEqual(offered(), (True, False), "apart from the switch of the older removal")
-        WebsiteSetup.objects.create(connection=self.website)
-        self.assertEqual(offered(), (True, False), "one that this app looks after")
-        transition_connection(OrganizationContentConfig.objects.get(), action="disconnect", expected=contract_for(self.website))
-        self.assertEqual(offered(), (False, False), "nothing comes off a website that isn't connected")
+class AsLongAsItIsOlder(_Older):
+    """There is no record of it here, and it is still like any other website."""
 
     def test_another_end_of_the_connection_ends_this_too(self):
         self.looked()
         self.app.leave("remove_all")
         self.worker.beat(self.worker.claim(), changes=[change(id=str(uuid.uuid4()))])
         later(minutes=4)
-        transition_connection(OrganizationContentConfig.objects.get(), action="disconnect", expected=contract_for(self.connection()))
+        ending.let_go(self.connection())
         self.assertIsNone(self.worker.claim())
         self.assertEqual({(row.imported, row.state) for row in WebsiteChange.objects.all()}, {(True, "live"), (False, "dropped")})
 
     def test_the_same_code_under_another_connection_brings_its_list_along(self):
         self.looked()
         again = WebsiteConnection.objects.create(organization=self.website.organization, repository_id=42, github_repo="ada/site", branch="main")
-        self.assertEqual(follow(again), 3)
+        self.assertEqual(ending.follow(again), 3)
         self.assertFalse(website_adapter.on_new_path(again), "nobody asked for the new path")
 
     def test_the_check_that_github_runs(self):

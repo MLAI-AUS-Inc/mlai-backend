@@ -37,7 +37,11 @@ def keep(job, name: str, *, jpeg: str = "", page: str = "") -> Dict[str, str]:
 
 
 def folder_of(job) -> str:
-    return f"website-adapter/{job.connection_id}/{job.pk}/"
+    return f"{_folder_of_all(job.connection_id)}{job.pk}/"
+
+
+def _folder_of_all(connection_id) -> str:
+    return f"website-adapter/{connection_id}/"
 
 
 def forget(job) -> None:
@@ -45,6 +49,13 @@ def forget(job) -> None:
     from core.firebase_utils import delete_storage_folder
 
     delete_storage_folder(folder_of(job))
+
+
+def forget_all(connection_id) -> None:
+    """The same for every job on a website."""
+    from core.firebase_utils import delete_storage_folder
+
+    delete_storage_folder(_folder_of_all(connection_id))
 
 
 def without(found: Mapping[str, Any], folder: str) -> Dict[str, Any]:

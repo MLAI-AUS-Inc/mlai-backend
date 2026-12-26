@@ -100,9 +100,9 @@ class AskLadderTests(TestCase):
         WebsiteConnection.objects.filter(organization=built.organization).update(state="connected")
         for hours in (24, 72, 100):
             self.sweep(hours)
-        # Access came back: the only later message is the done notice, never a reminder.
+        # Access came back: nobody hears about it again.
         self.assertEqual([payload["subject"] for payload, _ in self.sent],
-                         ["MLAI needs access to your website on GitHub", "Your blog page is live"])
+                         ["MLAI needs access to your website on GitHub"])
 
     def test_a_reminder_queued_before_the_ask_cleared_is_not_sent(self):
         built = self.revoked()
@@ -240,6 +240,7 @@ class AskLadderTests(TestCase):
         self.assertEqual((body["state"], body["action"]["id"]), ("your_turn", "waiting_github_owner_approval"))
         self.assertEqual(body["action"]["url"], "https://github.com/apps/mlai-tools/installations/new")
         self.assertIn("invite your developer", body["body"])
+        self.assertNotIn("founder-login", str(body))
 
     def test_another_viewer_does_not_get_the_requesters_ask(self):
         from core.models import User

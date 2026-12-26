@@ -1,12 +1,9 @@
-"""P1.6 (IF-P1-08): a startup with no website still gets a copy-ready article.
+"""A startup with no website still gets an article that is ready to copy.
 
-A company saved without a domain has the ``startup-{pk}.invalid`` placeholder
-organisation. For the new-journey cohort, with
-``MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED`` on, the bootstrap is the real one,
-portable drafts depend on the one-line description, GitHub and topic research
-are refused before any state or dispatch, and the free first article is
-delivered at a balance of 0. Every other cohort and every switch-off keeps
-today's behaviour.
+A company saved without a domain has the placeholder organisation ``startup-{pk}.invalid``. While
+``MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED`` is on, its Articles page is the real one, an article needs only the
+one-line description, topic research is refused before anything is started, and the free first article arrives at a
+balance of 0.
 """
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -26,8 +23,8 @@ from founder_tools.models import VibeRaisingCompany
 from . import first_article_entitlement as first_article
 from . import vibe_marketing_views as views
 from .founder_journey_testing import ALL_P1_FLAGS_ON
-from .no_website_capabilities import (NO_WEBSITE_CAPABILITY_REASON, NO_WEBSITE_GITHUB_REFUSAL, NO_WEBSITE_TOPICS_REFUSAL,
-                                      applies, apply_no_website_capabilities)
+from .no_website_capabilities import (NO_WEBSITE_CAPABILITY_REASON, NO_WEBSITE_TOPICS_REFUSAL, applies,
+                                      apply_no_website_capabilities)
 from .service_views import ContentFactoryCallbackView, ContentFactoryRunView
 
 COMPANIES_URL = "/api/v1/founder-tools/companies/"
@@ -35,17 +32,15 @@ BOOTSTRAP_URL = "/api/v1/vibe-marketing/bootstrap/"
 FACADE_BOOTSTRAP_URL = "/api/v1/my-startup/vibe-marketing/bootstrap/"
 ARTICLE_URL = "/api/v1/vibe-marketing/article/"
 DISCOVERY_URL = "/api/v1/vibe-marketing/discovery/"
-GITHUB_CONNECT_URL = "/api/v1/vibe-marketing/github/connect/"
 AUTOFILL_URL = "/api/v1/vibe-marketing/autofill/"
 BASELINE_URL = "/api/v1/vibe-marketing/baseline/"
 NO_WEBSITE = {"createNew": True, "firstProfile": True, "name": "Ledger Mates",
               "shortDescription": "Bookkeeping for tradies"}
-FREE = {"ARTICLES_FREE_FIRST_ARTICLE_ENABLED": True, "ARTICLES_FIRST_ARTICLE_GOAL_ENABLED": False,
+FREE = {"ARTICLES_FREE_FIRST_ARTICLE_ENABLED": True,
         "ARTICLES_FREE_FIRST_ARTICLE_DAILY_CAP": 0, "ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD": 25,
         "ROO_API_KEY": "synthetic-test-key", "INTERNAL_API_KEY": "synthetic-test-key"}
 FLAGS_ON = {**ALL_P1_FLAGS_ON, **FREE}
 WITHOUT_FLAG = {**FLAGS_ON, "MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED": False}
-WITHOUT_V2 = {**FLAGS_ON, "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED": False}
 PORTABLE_START = {"topic": "How tradies keep their books tidy", "deliveryMode": "content_only",
                   "deliveryModeConfirmed": True, "deliveryModeExplicit": True, "expectedCostPoints": 0}
 
@@ -60,12 +55,10 @@ class _NoWebsiteBase:
                                                          last_name="Lovelace", role="participant")
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        # Nothing on these paths may leave the backend: no site fetch, no
-        # GitHub, no Content Factory research or DataForSEO-backed discovery.
+        # Nothing on these paths may leave the backend: no look at a website, no
+        # research at the writer, no search.
         self.http = self.enterContext(patch.object(views, "http_client"))
         self.research = self.enterContext(patch.object(views, "start_article_research"))
-        self.page_refresh = self.enterContext(patch.object(views, "_refresh_website_verification_for_page"))
-        self.github_url = self.enterContext(patch.object(views, "build_github_auth_url"))
 
     def create_no_website_startup(self, body=NO_WEBSITE, key="press-1"):
         response = self.client.post(COMPANIES_URL, body, format="json", HTTP_IDEMPOTENCY_KEY=key)
@@ -80,13 +73,11 @@ class _NoWebsiteBase:
         self.http.get.assert_not_called()
         self.http.request.assert_not_called()
         self.research.assert_not_called()
-        self.page_refresh.assert_not_called()
-        self.github_url.assert_not_called()
 
 
 @override_settings(**FLAGS_ON)
 class NoWebsiteBootstrapTests(_NoWebsiteBase, TestCase):
-    def test_bootstrap_is_the_real_one_with_capabilities_and_cohort(self):
+    def test_bootstrap_is_the_real_one_with_capabilities_and_journey(self):
         company = self.create_no_website_startup()
         for url in (BOOTSTRAP_URL, FACADE_BOOTSTRAP_URL):
             for view in ("summary", "full"):
@@ -126,7 +117,7 @@ class NoWebsiteBootstrapTests(_NoWebsiteBase, TestCase):
             self.assertNotIn("GitHub", capabilities[key])
             self.assertFalse({"\u2013", "\u2014"} & set(capabilities[key]))
 
-    def test_capability_overrides_apply_only_to_new_journey_startups_without_a_website(self):
+    def test_capability_overrides_apply_only_to_startups_without_a_website(self):
         company = self.create_no_website_startup()
         today = {"canResearch": True, "canGeneratePortableDraft": True, "canGenerateArticle": True,
                  "canPublishArticle": False, "nextStep": "repository", "stage": "github",
@@ -139,20 +130,14 @@ class NoWebsiteBootstrapTests(_NoWebsiteBase, TestCase):
         self.assertEqual(today["nextStep"], "repository")  # never mutated in place
         with override_settings(MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED=False):
             self.assertIs(apply_no_website_capabilities(today, organization=company.organization), today)
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-            self.assertIs(apply_no_website_capabilities(today, organization=company.organization), today)
+        company.organization.domain = "ledger-mates.example.test"
+        self.assertIs(apply_no_website_capabilities(today, organization=company.organization), today)
 
-    def test_topics_and_github_are_refused_before_any_dispatch_or_state(self):
+    def test_topics_are_refused_before_any_dispatch(self):
         company = self.create_no_website_startup()
         discovery = self.client.post(DISCOVERY_URL, {"company_id": str(company.pk), "keywords": ["books"]},
                                      format="json")
         self.assertEqual((discovery.status_code, discovery.data), (409, NO_WEBSITE_TOPICS_REFUSAL))
-        github = self.client.post(GITHUB_CONNECT_URL, {"company_id": str(company.pk)}, format="json")
-        self.assertEqual((github.status_code, github.data), (409, NO_WEBSITE_GITHUB_REFUSAL))
-        self.assertEqual(NO_WEBSITE_GITHUB_REFUSAL, {"detail": "Add your website before connecting GitHub.",
-                                                     "reason": "no_website"})
-        # No GitHub authorization URL, so no OAuth state, was minted.
-        self.github_url.assert_not_called()
         self.assert_nothing_left_the_backend()
 
     def test_no_autofill_discovery_baseline_or_dataforseo_request_leaves_the_backend(self):
@@ -233,10 +218,9 @@ class NoWebsiteFirstArticleTests(_NoWebsiteBase, TestCase):
             "workflow": run.workflow, "domain": organization.domain, "status": "completed",
             "current_step": "finalize", "result": {"content_package": package}}, run_id=run.run_id)
         self.assertEqual(update.status_code, 200, update.data)
-        with patch("content_factory.service_views.upsert_live_progress_card"):
-            callback = self.worker("post", ContentFactoryCallbackView, {
-                "job_id": run.run_id, "domain": organization.domain, "event_type": "content_ready",
-                "slack_user_id": "", "content_package": package})
+        callback = self.worker("post", ContentFactoryCallbackView, {
+            "job_id": run.run_id, "domain": organization.domain, "event_type": "content_ready",
+            "slack_user_id": "", "content_package": package})
         self.assertEqual(callback.status_code, 200, callback.data)
         run.refresh_from_db()
         self.assertEqual(run.status, "completed")
@@ -246,14 +230,13 @@ class NoWebsiteFirstArticleTests(_NoWebsiteBase, TestCase):
         self.debit.assert_not_called()
         self.research.assert_not_called()
 
-    def test_without_the_switches_a_start_needs_a_domain(self):
+    def test_without_the_switch_a_start_needs_a_domain(self):
         company = self.create_no_website_startup()
-        for name, flags in (("no-website flag off", WITHOUT_FLAG), ("V2 off", WITHOUT_V2)):
-            with self.subTest(name), override_settings(**flags):
-                start = self.client.post(f"{ARTICLE_URL}?company_id={company.pk}", PORTABLE_START, format="json")
-                self.assertEqual((start.status_code, start.data), (400, {"detail": "Company domain is required."}))
-                self.assertEqual(self.client.get(BOOTSTRAP_URL, {"company_id": str(company.pk)}).status_code, 200)
-                self.assertFalse(applies(company.organization))
+        with override_settings(**WITHOUT_FLAG):
+            start = self.client.post(f"{ARTICLE_URL}?company_id={company.pk}", PORTABLE_START, format="json")
+            self.assertEqual((start.status_code, start.data), (400, {"detail": "Company domain is required."}))
+            self.assertEqual(self.client.get(BOOTSTRAP_URL, {"company_id": str(company.pk)}).status_code, 200)
+            self.assertFalse(applies(company.organization))
         self.http.post.assert_not_called()
 
 
@@ -273,6 +256,4 @@ class NoWebsiteFromBeforeTests(_NoWebsiteBase, TestCase):
         self.assertEqual(bootstrap.status_code, 200)
         self.assertTrue(bootstrap.data["articleCapabilities"]["canGeneratePortableDraft"])
         self.assertEqual(bootstrap.data["founderJourney"]["cohort"], "new_journey")
-        response = self.client.post(f"{GITHUB_CONNECT_URL}?company_id={company.pk}", {}, format="json")
-        self.assertEqual((response.status_code, response.data["reason"]), (409, "no_website"))
         self.assert_nothing_left_the_backend()

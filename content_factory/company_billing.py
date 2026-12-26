@@ -75,8 +75,8 @@ def billing_summary(organization, requester):
 class CompanyBillingView(APIView):
     """A founder may opt in their own account, or remove their prior opt-in."""
     def get(self, request):
-        from .website_views import _context
-        context, _, error = _context(request)
+        from .vibe_marketing_views import startup_of_request
+        context, error = startup_of_request(request)
         if error:
             return error
         try:
@@ -85,9 +85,9 @@ class CompanyBillingView(APIView):
             return Response(exc.as_dict(), status=exc.status)
 
     def post(self, request):
-        from .website_views import _context
         from organizations.models import Organization
-        context, _, error = _context(request)
+        from .vibe_marketing_views import startup_of_request
+        context, error = startup_of_request(request)
         if error:
             return error
         if not isinstance(request.data.get("opt_in"), bool):

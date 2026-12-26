@@ -55,24 +55,19 @@ class ReliabilityContractTests(unittest.TestCase):
         retry = reliability_presentation({**result, "recovery": {"state": "pending"}}, status="failed")
         self.assertEqual(retry["nextAction"], "automatic_retry")
 
-    def test_live_body_requires_exact_content_and_canonical_identity(self):
-        from content_factory.article_live_evidence import compare_live_body
-        body = "<article><h1>Requirements</h1><p>" + "The cost is AUD 50 and it is not guaranteed. " * 5 + "</p></article>"
-        url = "https://example.org/articles/requirements"
-        html = '<link rel="canonical" href="' + url + '">' + body
-        self.assertEqual(compare_live_body(body, html.encode(), canonical_url=url)["state"], "verified")
-        for changed in [html.replace("AUD 50", "USD 50"), html.replace("not guaranteed", "guaranteed")]:
-            self.assertEqual(compare_live_body(body, changed.encode(), canonical_url=url)["state"], "content_mismatch")
-        with self.assertRaises(ValueError):
-            compare_live_body(body, html.replace(url, "https://example.org/other").encode(), canonical_url=url)
-        with self.assertRaises(ValueError):
-            compare_live_body(body, b"<div id='root'></div>", canonical_url=url)
     def test_old_failure_cannot_overwrite_recovery_or_cancel(self):
         current = {"generation": 2, "state_version": 50}
         for old in [{}, {"generation": 1, "state_version": 999}, {"generation": 2, "state_version": 49}]:
             self.assertTrue(stale_execution_event(current, old))
         self.assertFalse(stale_execution_event(current, {"generation": 3, "state_version": 1}))
         self.assertTrue(stale_execution_event(current, {**current, "status": "running"}, saved_status="cancelled"))
+
+    def test_a_run_that_has_ended_is_not_revived(self):
+        for saved in ({}, {"generation": 2, "state_version": 8}):
+            with self.subTest(saved=saved):
+                self.assertTrue(stale_execution_event(saved, {"generation": 3, "state_version": 9, "status": "running"},
+                                                      saved_status="completed"))
+                self.assertTrue(stale_execution_event(saved, {"status": "running"}, saved_status="cancelled"))
 
     def test_typed_failure_round_trips_real_serializer(self):
         payload = {"run_id": "run", "workflow": "direct_generate", "status": "running",

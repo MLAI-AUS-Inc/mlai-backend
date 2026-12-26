@@ -4,9 +4,8 @@
 nothing that matters: it asks here for a job, does it, and says how it went. The agreement behind it is Content Factory's
 decision log, `docs/decisions.md`, 23 December 2026.
 
-A website is looked after here when it has a `WebsiteSetup` row, and nothing else decides that. Every website that is
-connected gets one, and one from before this app gets it with its owner's next press (`website_adapter.comes_here`). Older
-code asks `website_adapter.on_new_path(connection)` and leaves the website alone when the answer is yes.
+Every website that is connected gets a `WebsiteSetup` row. One that was connected before this app gets it with its owner's
+next press, and until then nobody opens its code (`website_adapter.on_new_path(connection)` says which one it is).
 
 | Table | One row for |
 |---|---|
@@ -62,7 +61,7 @@ is every press on that screen and gives the same answer, with `detail` when it c
  "found": null, "canChange": true, "canStartOver": true, "pollAfterMs": 15000}
 ```
 
-- `newPath` false: the older screens are the ones for this website.
+- `newPath` is always true. Installed apps that still have the older screens leave them for these when they read it.
 - `state` is one of `not_connected`, `getting_ready`, `needs_you`, `we_are_on_it`, `cannot`, `ready`, `leaving`. A screen
   needs it for its colours only. `button.does` is `connect`, `reconnect_github`, `sign_in` (the trip with
   `existing_installation`), `choose_repository`, `address`, `link`, `try_again`, `articles`, or empty for one that only
@@ -80,12 +79,12 @@ is every press on that screen and gives the same answer, with `detail` when it c
 
 `shown_website.py` has every sentence and button, and `connecting.py` every press. When access is taken away on GitHub the
 connection is `revoked`, and what waits stays as it is: it goes on when the founder signs in again, or gives access back on
-GitHub itself (`connecting.access_returned`). Connecting and checking stop for the day at `WEBSITE_ADAPTER_DAILY_USD`, and our
+GitHub itself (`granted.py`, which hears of each change GitHub tells us about). Connecting and checking stop for the day at `WEBSITE_ADAPTER_DAILY_USD`, and our
 staff hears about it. The founder reads in about how many hours we begin (`queue.begins_tomorrow`). Publishing goes on. The
 GitHub variable of that name sets the amount with the next release. With `0` both wait until it is raised again.
 
-Older code calls `website_adapter.leave_alone(connection)` before it changes anything, and its regular rounds leave out
-websites that have a `WebsiteSetup`. Older apps see where the website stands in their list of steps (`older_screens.py`).
+Older apps see where the website stands in their list of steps (`older_screens.py`), and every other question of their older
+screens gets one answer: update the app (`content_factory.older_pages`), until 1 July 2027.
 
 `start_check(connection, package, user)` tries an article on a copy of the website before anybody presses Publish, and
 `check_for(connection, article_id, version)` says what that showed. It is tried with the day it is where the startup is, so
@@ -215,12 +214,12 @@ press is and how the one before ended. `?article=<id>` adds the way out for that
  "pollAfterMs": 3000}
 ```
 
-- `here` is false for an older website that its owner doesn't leave this way (below). Its older screens have their own buttons
-  then.
+- `here` is false when there is no website to leave.
 - `does` is `remove_article`, `remove_all` (and stay connected), `disconnect_keep`, `disconnect_take_out`, or `stay` (leave
   it as it is after all, while it isn't out of their code yet). Whoever may publish may take one article off. The rest is
   the owner's.
-- `pages` is the number the founder read. When it isn't true any more, nothing is done.
+- `pages` is the number the founder read. When it isn't true any more, nothing is done. The sentence says "Up to" when an article
+  from before this app is among them: its address was worked out from the code, and nobody has opened it.
 - A press begins one job, `remove` or `disconnect`. Pressing twice does it once. What it replaces is ended first: a publish
   of the same article, a removal nobody began with, and with a disconnect all other work.
 - The articles page came with the first article and goes with the last one, unless the founder put something of their own on
@@ -241,9 +240,9 @@ press is and how the one before ended. `?article=<id>` adds the way out for that
 - `/api/v1/my-startup/leaving/by-hand` is a text for the owner: how to take everything out without us (`by_yourself.py`).
   A founder who left and kept the articles gets it, and one whose GitHub access is gone.
 
-`leaving.py` is the press, `ways_out.py` what the screens show, and `ending.py` the end of a connection. That end is the
-older code's `start_disconnect`: it forgets the keys, stops what runs on this website and gives the points back. After it
-the list of changes is still there, and what we knew about the website is forgotten. The pictures that were kept of its
+`leaving.py` is the press, `ways_out.py` what the screens show, and `ending.py` the end of a connection. It forgets the keys,
+stops the work on this website and pauses the daily research. Articles that are being written go on, because they are kept
+here. After it the list of changes is still there, and what we knew about the website is forgotten. The pictures that were kept of its
 pages are deleted in the minutes after that (`ending.tidy_up`), a few jobs in each minute's sweep, and not when our access
 is only gone. When the same code is connected again under a new connection, because another website came in between say, the
 list comes along with the folder and the branch it is in (`ending.follow`). Our GitHub app is never uninstalled by us,
@@ -253,9 +252,8 @@ because Security uses it too. The founder is told where to remove it.
 
 They begin here like a new one, and that waits for their owner (`older.begins_here`). The page has one button for it, and
 that press, "Try again" in an older app, a trip to GitHub or a repository they choose brings the website over
-(`connecting._bring_over`). What the older code still had going for it ends. A draft that waits for the founder stays, and
-their daily research goes on. What they asked to take off before goes first. A removal that the older code has begun ends
-there, and until then the older screens show it.
+(`connecting._bring_over`). What the older setup had saved about its code is forgotten (`older.forget_setup`), and their
+daily research goes on. What they asked to take off before goes first.
 
 Nobody wrote down what MLAI changed in their code. So a worker finds it in the history of the repository and adds it to the
 list, marked `imported`. The `connect` job does that before anything else. Until it has, something of ours may be there
@@ -266,13 +264,9 @@ The owner of one that hasn't begun here takes the same ways out (`older.py`):
 - The first `GET` has a worker look, a `check` job about `look_back`. It changes nothing in the code and costs nothing. Until
   it is done, `now` has `"does": "look_back"`, and the only way out is to disconnect and keep the articles. What it found
   counts for an hour. Each removal looks again before it does anything.
-- The articles page stays when articles are taken off, because the older code needs it for the next one. It goes when the
-  founder disconnects and takes everything out.
-- From the press on a disconnect the older code puts nothing new on the website (`is_leaving`, in `validate_authority`).
-- The older lists of articles go by the receipts of removals. After each job `older.follow` leaves one for an article that
-  isn't on the website any more, so that it is shown among those, and makes the receipt of one that is there again void.
-  `websiteJourney.leavesHere` tells the apps to offer "Remove from website" there and to open these ways out for it.
-  `removalEnabled` stays the switch of the older removal, so an app that doesn't know this page offers nothing it can't do.
+- The articles page stays when articles are taken off. It goes when the founder disconnects and takes everything out.
+- The lists of articles go by the receipts of removals (`content_factory.article_placements`). After each job `older.follow`
+  leaves one for an article that isn't on the website any more, and makes the receipt of one that is there again void.
 - Articles that were published the older way may load their pictures from MLAI. Those keep working, and the founder reads
   that before they choose to keep the articles.
 
@@ -319,7 +313,8 @@ After each turn of a job `registry.follow` makes these rows say the same as the 
 
 - An article is `live` there, with its address, once we opened its page. When we couldn't, it stays `written`.
 - One that came off says what it said before it was published.
-- Our pull requests are never named there, because older code would look after them.
+- Our pull requests are never named there: what GitHub says about one that is named there moves the article's row
+  (`article_publish_status.apply_pull_request_state`), and here the list of changes decides.
 - Nothing in this app reads that table. When writing there fails, the founder's article is live all the same, and the minute
   sweep `tell.sweep` tries once more when the job is done.
 

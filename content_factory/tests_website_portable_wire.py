@@ -14,8 +14,11 @@ from types import SimpleNamespace
 
 from django.test import SimpleTestCase
 
-from .website_connections import portable_run_update_allowed
-from .portable_drafts import PORTABLE_DISPATCH_RESERVATION, portable_dispatch_snapshot_allowed
+from .portable_drafts import (
+    PORTABLE_DISPATCH_RESERVATION,
+    portable_dispatch_snapshot_allowed,
+    portable_run_update_allowed,
+)
 
 
 def admitted_portable_snapshot():

@@ -189,7 +189,7 @@ class OwnAiJourneyTests(SimpleTestCase):
             self.assertEqual(self.tool(access, "get_startup_account", {"companyId": COMPANY_ID}),
                 {"companyId": COMPANY_ID, "startup": {"name": self.company.name},
                  "connections": [{"provider": "stripe", "usableForUpdates": True}]})
-        for name in ("get_article_run", "get_article_capabilities", "publish_article", "prepare_article_publication",
+        for name in ("get_article_run", "get_article_capabilities", "prepare_article_publication",
                      "add_me_to_mlai_chat", "generate_article", "research_article_topics", "post_community_message"):
             with self.subTest(name=name):
                 result = json.loads(self.rpc(access, "tools/call", {"name": name, "arguments": {}}).content)["result"]

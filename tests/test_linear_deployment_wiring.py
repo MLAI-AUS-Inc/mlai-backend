@@ -282,8 +282,6 @@ class LinearDeploymentWiringTests(unittest.TestCase):
             "VALLEY_MCP_PUBLIC_BASE_URL": "https://api.mlai.au",
             "VALLEY_MCP_DOMAIN_VERIFICATION_TOKEN": "synthetic-public-proof-123456",
             "COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED": "true",
-            "WEBSITE_CONNECTION_WRITE_MODE": "disabled",
-            "WEBSITE_CONNECTION_CANARY_DOMAINS": "",
             "APPROVED_MIGRATION_PLAN_SHA256": "a" * 64,
             "MLAI_ARCADE_WELCOME_SHADOW": "true",
             "MLAI_ARCADE_WELCOME_PERCENT": "25",

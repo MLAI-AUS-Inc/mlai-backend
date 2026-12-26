@@ -1,8 +1,7 @@
-"""Every startup has the same founder journey, and the marker it keeps on a startup (IF-P1-01, IF-P1-02).
+"""The marker that the founder journey keeps on a startup, and what the apps are told about it (IF-P1-01, IF-P1-02).
 
-Until 24 December 2026 there were two groups of startups, and the older one kept the older screens. The tests with
-one of the five startups from before prove that nothing asks for the group any more: not their marker that says
-``legacy``, not a missing one, not their history.
+Until December 2026 there were two groups of startups, and the older one kept the older screens. The tests with one of
+the five startups from before show that their marker, which still says ``legacy``, changes nothing for them.
 """
 import json
 from datetime import timedelta
@@ -17,18 +16,19 @@ from core.models import User
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 from organizations.models import Organization
 
+from website_adapter.models import WebsiteSetup
+
 from . import editorial_catalog
 from . import founder_journey_cohort as cohorts
 from .founder_journey_testing import (
-    ALL_P1_FLAGS_ON, LEGACY_CREATED_AT, NAMED_LEGACY_ORGS, P1_SETTING_DEFAULTS, make_history_free_org,
-    make_named_legacy_org, make_new_journey_org,
+    ALL_P1_FLAGS_ON, P1_SETTING_DEFAULTS, make_history_free_org, make_named_legacy_org, make_new_journey_org,
 )
 from .models import OrganizationContentConfig
 from .services import island_refresh_scheduler
-from .website_models import WebsiteConnection, WebsiteConnectionTarget
+from .website_models import WebsiteConnection
 
 FLAGS = ALL_P1_FLAGS_ON
-V2_OFF = {**ALL_P1_FLAGS_ON, "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED": False}
+CAME_BACK = {"reason": "connected", "at": "t"}
 
 
 def _set_marker(config, marker):
@@ -52,33 +52,7 @@ def _config(org):
     return OrganizationContentConfig.objects.get(organization=org)
 
 
-@override_settings(**FLAGS)
-class WhoHasItTests(TestCase):
-    def test_every_saved_startup_has_it_whatever_its_marker_or_history(self):
-        built = [make_new_journey_org(), make_new_journey_org(marker=False), make_history_free_org()]
-        for name in NAMED_LEGACY_ORGS:
-            built.append(make_named_legacy_org(name))
-            built.append(make_named_legacy_org(name, marker=False, domain=f"{name}-no-marker.example.test"))
-        for one in built:
-            with self.subTest(domain=one.organization.domain):
-                self.assertTrue(cohorts.is_new_journey(one.organization))
-        self.assertTrue(cohorts.is_new_journey(_org(created_at=LEGACY_CREATED_AT, config=False)))
-
-    def test_nothing_is_read_to_know_it(self):
-        org = make_named_legacy_org("pawshare").organization
-        with self.assertNumQueries(0):
-            self.assertTrue(cohorts.is_new_journey(org))
-
-    def test_nobody_has_it_while_the_switch_is_off(self):
-        orgs = (make_new_journey_org().organization, make_named_legacy_org("la_vie").organization)
-        with override_settings(**V2_OFF):
-            for org in orgs:
-                self.assertFalse(cohorts.is_new_journey(org))
-
-    def test_a_startup_that_is_not_saved_has_none(self):
-        self.assertFalse(cohorts.is_new_journey(None))
-        self.assertFalse(cohorts.is_new_journey(Organization(domain="unsaved.example.test")))
-
+class ReadMarkerTests(TestCase):
     def test_live_marker_reads_ignore_cached_config_and_unrelated_repository_payloads(self):
         org = _org()
         stale = _config(org)
@@ -95,13 +69,6 @@ class WhoHasItTests(TestCase):
 
 @override_settings(**FLAGS)
 class PayloadTests(TestCase):
-    def test_the_switch_hides_payloads_but_keeps_the_raw_marker(self):
-        built = make_new_journey_org()
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-            self.assertIsNone(cohorts.public_payload(built.owner))
-            self.assertIsNone(cohorts.account_payload(built.owner))
-            self.assertEqual(cohorts.read_marker(built.organization)["cohort"], cohorts.NEW_JOURNEY)
-
     def test_public_payload_shapes(self):
         founder = User.objects.create_user(email="founder@synthetic.example.test")
         self.assertEqual(cohorts.public_payload(founder), {
@@ -110,8 +77,6 @@ class PayloadTests(TestCase):
         self.assertFalse(cohorts.public_payload(None)["staffView"])
         staff = User.objects.create_user(email="staff@synthetic.example.test", is_staff=True)
         self.assertTrue(cohorts.public_payload(staff)["staffView"])
-        with override_settings(ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED=False):
-            self.assertFalse(cohorts.public_payload(founder)["copyReadyBeforeVerification"])
 
     def test_account_payload_lists_every_company_of_the_account(self):
         new = make_new_journey_org()
@@ -136,7 +101,7 @@ class PayloadTests(TestCase):
 
 @override_settings(**FLAGS)
 class UpdateMarkerTests(TestCase):
-    def test_merges_only_allowlisted_keys_and_keeps_the_rest(self):
+    def test_it_changes_only_the_way_back_and_keeps_the_rest(self):
         built = make_new_journey_org()
         config = built.config
         strategy = dict(config.pillar_strategy)
@@ -145,39 +110,25 @@ class UpdateMarkerTests(TestCase):
         config.save()
         before = json.dumps({k: v for k, v in strategy.items() if k != cohorts.MARKER_KEY}, sort_keys=True)
         old_marker = cohorts.read_marker(built.organization)
-        marker = cohorts.update_marker(built.organization, github_return={"reason": "connected", "at": "t"},
-            publish_automatically=None, owner_click_required=True,
-            setup_approval={"runId": "r", "merge": "manual", "at": "t", "by": 1})
-        self.assertEqual(marker["githubReturn"], {"reason": "connected", "at": "t"})
-        self.assertTrue(marker["ownerClickRequired"])
-        self.assertEqual(marker["setupApproval"]["merge"], "manual")
-        self.assertIsNone(marker["publishAutomatically"])
-        for key in ("cohort", "assignedAt", "assignedBy", "createdCompanyId"):
-            self.assertEqual(marker[key], old_marker[key], key)
+        marker = cohorts.update_marker(built.organization, github_return=CAME_BACK)
+        self.assertEqual(marker, {**old_marker, "githubReturn": CAME_BACK})
         stored = _config(built.organization).pillar_strategy
         self.assertEqual(json.dumps({k: v for k, v in stored.items() if k != cohorts.MARKER_KEY}, sort_keys=True), before)
         self.assertEqual(stored[cohorts.MARKER_KEY], marker)
-        # Only the arguments passed change.
-        again = cohorts.update_marker(built.organization, owner_click_required=False)
-        self.assertEqual(again["githubReturn"], {"reason": "connected", "at": "t"})
-        self.assertFalse(again["ownerClickRequired"])
-        with self.assertRaises(TypeError):
-            cohorts.update_marker(built.organization, cohort="legacy")
 
     def test_a_startup_from_before_keeps_the_marker_it_has(self):
         built = make_named_legacy_org("talathrive")
         old_marker = cohorts.read_marker(built.organization)
-        marker = cohorts.update_marker(built.organization, github_return={"reason": "connected", "at": "t"})
-        self.assertEqual(marker, {**old_marker, "githubReturn": {"reason": "connected", "at": "t"}})
+        marker = cohorts.update_marker(built.organization, github_return=CAME_BACK)
+        self.assertEqual(marker, {**old_marker, "githubReturn": CAME_BACK})
         self.assertEqual(cohorts.read_marker(built.organization), marker)
 
     def test_a_startup_without_a_marker_gets_one_at_its_first_use(self):
         for built in (make_named_legacy_org("vyavos", marker=False), make_history_free_org()):
             with self.subTest(domain=built.organization.domain):
-                marker = cohorts.update_marker(built.organization, owner_click_required=True)
-                self.assertEqual((marker["version"], marker["cohort"], marker["assignedBy"]),
-                                 (1, "new_journey", "first_use"))
-                self.assertTrue(marker["ownerClickRequired"])
+                marker = cohorts.update_marker(built.organization, github_return=CAME_BACK)
+                self.assertEqual((marker["version"], marker["cohort"], marker["assignedBy"], marker["githubReturn"]),
+                                 (1, "new_journey", "first_use", CAME_BACK))
                 self.assertEqual(cohorts.read_marker(built.organization), marker)
 
     def test_a_malformed_marker_is_replaced_by_a_valid_one(self):
@@ -186,29 +137,18 @@ class UpdateMarkerTests(TestCase):
             with self.subTest(marker=bad):
                 org = _org()
                 _set_marker(_config(org), bad)
-                marker = cohorts.update_marker(org, owner_click_required=True)
+                marker = cohorts.update_marker(org, github_return=CAME_BACK)
                 self.assertEqual((marker["version"], marker["assignedBy"]), (1, "first_use"))
                 self.assertIs(type(marker["version"]), int)
 
     def test_a_missing_config_is_created(self):
         org = _org(config=False)
-        marker = cohorts.update_marker(org, owner_click_required=True)
+        marker = cohorts.update_marker(org, github_return=CAME_BACK)
         self.assertEqual(_config(org).pillar_strategy[cohorts.MARKER_KEY], marker)
 
-    def test_while_the_switch_is_off_only_a_startup_with_a_marker_is_written_to(self):
-        marked = make_new_journey_org()
-        unmarked, bare = make_history_free_org(), _org(config=False)
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-            self.assertTrue(cohorts.update_marker(marked.organization, owner_click_required=True)["ownerClickRequired"])
-            for org in (unmarked.organization, bare):
-                self.assertIsNone(cohorts.update_marker(org, owner_click_required=True))
-        self.assertTrue(cohorts.read_marker(marked.organization)["ownerClickRequired"])
-        self.assertIsNone(cohorts.read_marker(unmarked.organization))
-        self.assertFalse(OrganizationContentConfig.objects.filter(organization=bare).exists())
-
     def test_nothing_to_write_to(self):
-        self.assertIsNone(cohorts.update_marker(None, owner_click_required=True))
-        self.assertIsNone(cohorts.update_marker(Organization(domain="unsaved.example.test"), owner_click_required=True))
+        self.assertIsNone(cohorts.update_marker(None, github_return=CAME_BACK))
+        self.assertIsNone(cohorts.update_marker(Organization(domain="unsaved.example.test"), github_return=CAME_BACK))
 
 
 @override_settings(**FLAGS)
@@ -225,12 +165,6 @@ class MarkCreatedTests(TestCase):
         before = cohorts.read_marker(built.organization)
         cohorts.mark_created(built.organization, company_id="c-2", create_key_sha256="e" * 64)
         self.assertEqual(cohorts.read_marker(built.organization), before)
-
-    def test_writes_nothing_while_the_switch_is_off(self):
-        org = _org(config=False)
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-            cohorts.mark_created(org, company_id="c-3")
-        self.assertFalse(OrganizationContentConfig.objects.filter(organization=org).exists())
 
     def test_find_company_for_create_key(self):
         key = "a" * 64
@@ -263,42 +197,24 @@ class WebsitePredicateTests(TestCase):
         self.assertFalse(cohorts.organization_has_website(None))
         connected = WebsiteConnection.objects.create(organization=self.org, github_repo="e/r",
                                                      state=WebsiteConnection.State.CONNECTED)
-        target = WebsiteConnectionTarget.objects.create(connection=connected, target_key="articles", generation=1)
-        self.assertFalse(cohorts.has_connected_website(self.org))  # unverified
-        target.verified_at = timezone.now()
-        target.save()
+        self.assertFalse(cohorts.has_connected_website(self.org))  # Nobody pressed "Get it ready" yet.
+        setup = WebsiteSetup.objects.create(connection=connected)
+        self.assertFalse(cohorts.has_connected_website(self.org))  # MLAI is still learning how it takes an article.
+        setup.method_version = 1
+        setup.save()
         self.assertTrue(cohorts.has_connected_website(self.org))
         for state in (WebsiteConnection.State.PAUSED, WebsiteConnection.State.DISCONNECTED, WebsiteConnection.State.REVOKED):
             with self.subTest(state=state):
                 WebsiteConnection.objects.filter(pk=connected.pk).update(state=state)
                 self.assertFalse(cohorts.has_connected_website(self.org))
 
-    def test_only_the_current_generation_counts(self):
-        connection_row = WebsiteConnection.objects.create(organization=self.org, github_repo="e/r", generation=2,
-                                                          state=WebsiteConnection.State.CONNECTED)
-        WebsiteConnectionTarget.objects.create(connection=connection_row, target_key="articles", generation=1,
-                                               verified_at=timezone.now() - timedelta(days=9))
-        current = WebsiteConnectionTarget.objects.create(connection=connection_row, target_key="articles", generation=2)
-        # A reconnect left the old generation's verified target behind.
-        self.assertFalse(cohorts.has_connected_website(self.org))
-        current.verified_at = timezone.now()
-        current.save()
-        self.assertTrue(cohorts.has_connected_website(self.org))
-
 
 class PrivateStrategyKeyTests(SimpleTestCase):
     KEYS = ("founder_journey", "founder_first_profile", "founder_posted_articles")
 
-    def test_cf_strategy_sync_keeps_and_workers_never_see_founder_keys(self):
-        existing = {"pillars": [{"slug": "old"}], **{key: {"kept": key} for key in self.KEYS}}
-        incoming = {"pillars": [{"slug": "new"}], "founder_journey": {"cohort": "new_journey", "version": 1}}
-        merged = editorial_catalog.merge_strategy(existing, incoming)
-        self.assertEqual(merged["pillars"], [{"slug": "new"}])
-        for key in self.KEYS:
-            self.assertEqual(merged[key], {"kept": key})
-        self.assertNotIn("founder_first_profile", editorial_catalog.merge_strategy({}, {"founder_first_profile": {"x": 1}}))
-        public = editorial_catalog.public_strategy(merged)
-        self.assertEqual(set(public), {"pillars"})
+    def test_the_writer_never_sees_founder_keys(self):
+        strategy = {"pillars": [{"slug": "one"}], **{key: {"kept": key} for key in self.KEYS}}
+        self.assertEqual(editorial_catalog.public_strategy(strategy), {"pillars": [{"slug": "one"}]})
 
     def test_island_refresh_eligibility_ignores_founder_keys(self):
         config = OrganizationContentConfig(pillar_strategy={key: {"x": 1} for key in self.KEYS})
@@ -316,12 +232,6 @@ class SettingsTests(SimpleTestCase):
         self.assertEqual(settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["community_chat_invite_resolve"], "30/minute")
         self.assertEqual(set(ALL_P1_FLAGS_ON) - set(P1_SETTING_DEFAULTS), set())
 
-    def test_every_flag_defaults_off(self):
-        self.assertFalse(cohorts.v2_enabled())
-        self.assertFalse(cohorts.is_new_journey(Organization(pk=1, domain="saved.example.test")))
-        self.assertIsNone(cohorts.public_payload(None))
-        self.assertIsNone(cohorts.account_payload(None))
-
 
 class ProductionShapeTests(TestCase):
     """The five startups from before, as the other tests build them."""
@@ -331,7 +241,7 @@ class ProductionShapeTests(TestCase):
         self.assertEqual(cohorts.read_marker(tala.organization)["cohort"], "legacy")
         self.assertIsNone(cohorts.read_marker(make_named_legacy_org(
             "talathrive", marker=False, domain="tala-no-marker.example.test").organization))
-        self.assertTrue(cohorts.has_connected_website(tala.organization))
+        self.assertFalse(cohorts.has_connected_website(tala.organization))  # It begins with one press, "Get it ready".
         self.assertTrue(all(run.run_request["delivery_mode"] == "review_draft" for run in tala.runs))
         la_vie = make_named_legacy_org("la_vie")
         self.assertEqual(la_vie.target.contract["mode"], "adopted_registry")
@@ -376,9 +286,9 @@ class LockOrderTests(TestCase):
 
     def test_update_marker(self):
         built = make_new_journey_org()
-        calls = self._locks(lambda: cohorts.update_marker(built.organization, owner_click_required=True))
+        calls = self._locks(lambda: cohorts.update_marker(built.organization, github_return=CAME_BACK))
         self.assertOrganizationLockedFirst(calls)
-        self.assertTrue(cohorts.read_marker(built.organization)["ownerClickRequired"])
+        self.assertEqual(cohorts.read_marker(built.organization)["githubReturn"], CAME_BACK)
 
     def test_mark_created(self):
         built = make_new_journey_org(marker=False)

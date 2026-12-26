@@ -11,7 +11,6 @@ from content_factory import founder_journey_cohort, founder_setup_state
 from content_factory.models import OrganizationContentConfig
 from content_factory.website_models import WebsiteConnection
 from founder_tools.models import VibeRaisingCompany
-import website_adapter
 
 from .. import queue, tell, words
 from ..models import WebsiteChange, WebsiteJob, WebsiteSetup
@@ -262,28 +261,7 @@ class WebsiteScreen(TestCase):
 
     def test_the_older_list_of_steps_says_the_same(self):
         self.site()
-        config = OrganizationContentConfig.objects.get(organization=self.website.organization)
-        said = founder_setup_state._articles_page_facts(self.website.organization, company=self.company, config=config, user=self.user, marker={},
-                                                        connection=self.website, setup_run=None)
-        self.assertEqual(said, {"articlesPage": "verified"})
-
-    def test_buttons_of_older_apps(self):
-        self.connecting({"state": "needs_founder", "problem": "needs_setting"})
-
-        def press(action):
-            return self.app.http.post(f"/api/v1/my-startup/vibe-marketing/website-connection/{action}", {"company_id": str(self.company.pk), "website_connection_id": str(self.website.pk),
-                                                      "connection_generation": self.website.generation}, format="json")
-
-        for action in ("verify", "prepare", "reconnect"):
-            WebsiteJob.objects.update(state="needs_founder", problem="needs_setting")
-            answer = press(action)
-            self.assertLess(answer.status_code, 300, (action, answer.content))
-            self.assertEqual(website_adapter.state_of(self.website)["state"], "getting_ready", action)
-        for action in ("pause", "reset"):
-            answer = press(action)
-            self.assertIn(answer.status_code, (400, 404, 409), action)
-            self.assertEqual(WebsiteConnection.objects.get().state, "connected", action)
-        self.assertIn("Update your app", press("pause").content.decode())
+        self.assertEqual(founder_setup_state._articles_page_facts(self.website), {"articlesPage": "verified"})
 
     # --- letters
 

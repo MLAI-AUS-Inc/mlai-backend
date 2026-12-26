@@ -1,27 +1,17 @@
-"""E6: the server-owned setup state, the same for every startup (decision D15).
+"""The four guided steps of the apps from before 2027: GitHub, target readers, authors, articles page.
 
-The founder journey answers with ``setup`` when the client asks for it
-(``?setup=1``): the four guided steps in the approved order (GitHub, target
-readers, authors, articles page), the one current step and at most one ask.
-Target readers and Authors are optional: they show done when saved and todo
-otherwise, and are never the current step, so only GitHub and the articles
-page can hold setup or the first article.
-It is computed here from the facts the clients read for themselves today
-(Chat ``setupProgress.ts`` and mobile ``startup_setup_progress.dart``), so the
-clients stop deriving the step and only render it.
+The founder journey answers with ``setup`` when a client asks for it
+(``?setup=1``): the steps, the one current step and at most one ask. Target
+readers and Authors are optional: they show done when saved and todo
+otherwise, and are never the current step.
 
 Every state is one of three: the founder's turn (one named ask), working on it
-(nothing for the founder to do), or we're fixing it (ours to fix, staff are
-told by the existing alert paths).
+(nothing for the founder to do), or we're fixing it (ours to fix).
 
-This is a read projection. Nothing here writes, spends, starts a run or
-widens any authority; every command it points to rechecks its own guards.
+Today's apps show the website page instead. Besides released apps, only
+``founder_reengagement`` reads this. It writes nothing.
 """
 from __future__ import annotations
-
-import logging
-
-logger = logging.getLogger(__name__)
 
 SETUP_VERSION = 1
 STEP_IDS = ("github", "readers", "authors", "articles_page")
@@ -31,9 +21,7 @@ STEP_IDS = ("github", "readers", "authors", "articles_page")
 # Their asks stay in SETUP_ASK_LABELS: the schema and older clients name them.
 OPTIONAL_STEP_IDS = frozenset({"readers", "authors"})
 COMPLETE = "complete"
-# Step states. ``todo`` is a later step that is not current yet.
-STEP_STATES = ("done", "your_turn", "working", "fixing", "todo")
-CURRENT_STATES = ("your_turn", "working", "fixing", "done")
+_UNREAD = object()
 
 # The closed list of setup asks and the button each one carries. A client that
 # cannot render an ask natively shows the generic continue card (plan E14).
@@ -45,22 +33,8 @@ SETUP_ASK_LABELS = {
     "describe_customer": "Describe your customer",
     "add_authors": "Add your authors",
     "set_up_articles_page": "Set up your articles page",
-    "approve_setup": "Take a look",
-    "approve_on_github": "Open on GitHub",
-    "choose_articles_page": "Choose a page",
     "deploy_site": "How to fix this",
 }
-SETUP_ASKS = tuple(SETUP_ASK_LABELS)
-
-# Facts for the GitHub step, in the order they are checked.
-GITHUB_FACTS = ("no_website", "none", "disconnected", "revoked", "no_repository", "connected")
-# Facts for the articles-page step. ``ask`` carries an ask id beside it.
-ARTICLES_PAGE_FACTS = ("verified", "ask", "working", "fixing", "not_started")
-
-_SETUP_ACTIVE = frozenset({"queued", "running", "processing", "pending", "starting", "in_progress",
-                           "awaiting_approval", "approval_required", "awaiting_confirmation",
-                           "awaiting_delivery_mode", "preview_building", "preview_verifying",
-                           "repair_preview_building", "completed"})
 
 
 def _mapping(value):
@@ -90,10 +64,10 @@ def _articles_page_step(fact, ask):
 def decide_setup(facts: dict) -> dict:
     """The setup body for a dict of facts. Pure: no reads, no clock.
 
-    ``facts`` keys: ``github`` (one of :data:`GITHUB_FACTS`), ``readers`` and
-    ``authors`` (booleans), ``articlesPage`` (one of
-    :data:`ARTICLES_PAGE_FACTS`), and optionally ``articlesPageAsk``,
-    ``askUrl`` and ``askLabel`` for an operation's ask.
+    ``facts`` keys: ``github`` (what :func:`_github_fact` says), ``readers``
+    and ``authors`` (booleans), ``articlesPage`` ("verified", "ask",
+    "working", "fixing" or "not_started"), and with "ask" also
+    ``articlesPageAsk``, ``askUrl`` and ``askLabel``.
 
     The current step is the first required step (GitHub, articles page), in
     the approved order, that is not done; once both are done it is
@@ -170,71 +144,32 @@ def authors_saved(organization, config=None) -> bool:
     return isinstance(names, list) and any(str(name or "").strip() for name in names)
 
 
-def _articles_page_facts(organization, *, company, config, user, marker, connection, setup_run):
-    from . import founder_journey as journey
-    from . import founder_journey_cohort as cohorts
-    from website_adapter import comes_here
-    if connection is not None and comes_here(connection):
-        from website_adapter.older_screens import articles_page
-        return articles_page(connection)
-    if cohorts.has_connected_website(organization):
-        return {"articlesPage": "verified"}
-    decision = None
-    if connection is not None or setup_run is not None:
-        try:
-            decision = journey._setup_decision(organization=organization, company=company, config=config, user=user,
-                                               marker=marker or {}, connection=connection, setup_run=setup_run,
-                                               run=None)
-        except Exception:  # noqa: BLE001 - a fact read never breaks the journey poll
-            logger.warning("founder_setup_state_setup_decision_failed org=%s", organization.pk, exc_info=True)
-            decision = None
-    action = _mapping(_mapping(decision).get("action"))
-    if action.get("id") in SETUP_ASK_LABELS:
-        return {"articlesPage": "ask", "articlesPageAsk": action["id"], "askUrl": action.get("url"),
-                "askLabel": action.get("label") if action["id"] == journey.DEPLOY_ACTION else None}
-    if setup_run is None:
+def _articles_page_facts(connection):
+    if connection is None:
         return {"articlesPage": "not_started"}
-    if setup_run.status in _SETUP_ACTIVE:
-        return {"articlesPage": "working"}
-    if ((setup_run.status == "cancelled" and journey.is_owner_initiated_stop(setup_run))
-            or journey.is_stale_setup_run(setup_run, connection, config)):
-        # The owner's cancel, Clear saved setup, a disconnect or Stop, or a stop
-        # a later reset left behind: not ours to fix, so setup starts again.
-        return {"articlesPage": "not_started"}
-    # A stopped setup with no founder ask is ours to fix.
-    return {"articlesPage": "fixing"}
+    from website_adapter.older_screens import articles_page
+    return articles_page(connection)
 
 
-def setup_facts(organization, *, company=None, config=None, user=None, marker=None, connection=None,
-                setup_run=None) -> dict:
-    """Read the facts :func:`decide_setup` needs. ``connection`` and ``setup_run`` are the journey's own reads."""
+def setup_facts(organization, *, config=None, connection=None) -> dict:
+    """Read the facts :func:`decide_setup` needs. ``connection`` is the journey's own read."""
     return {
         "github": _github_fact(organization, connection),
         "readers": readers_approved(config),
         "authors": authors_saved(organization, config),
-        **_articles_page_facts(organization, company=company, config=config, user=user, marker=marker,
-                               connection=connection, setup_run=setup_run),
+        **_articles_page_facts(connection),
     }
 
 
-def setup_state(organization, *, company=None, config=None, user=None, marker=None, connection=None,
-                setup_run=None, read_runs=True) -> dict:
-    """The ``setup`` body for ``organization``.
-
-    With ``read_runs`` the latest connection and setup run are read here;
-    the journey passes the ones it already read.
-    """
+def setup_state(organization, *, config=None, connection=_UNREAD) -> dict:
+    """The ``setup`` body for ``organization``. What isn't given is read here."""
     from . import founder_journey as journey
     from . import founder_journey_cohort as cohorts
     if config is None:
         config = cohorts._config_for(organization)
-    if read_runs:
+    if connection is _UNREAD:
         connection = journey._connection(organization)
-        setup_run = journey._setup_run(organization)
-    if marker is None:
-        marker = cohorts.read_marker(organization, config) if config is not None else {}
-    return decide_setup(setup_facts(organization, company=company, config=config, user=user, marker=marker,
-                                    connection=connection, setup_run=setup_run))
+    return decide_setup(setup_facts(organization, config=config, connection=connection))
 
 
 def requested(value) -> bool:

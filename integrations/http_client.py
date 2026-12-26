@@ -138,6 +138,17 @@ def _headers_with_close(headers: Mapping[str, str] | None) -> dict[str, str]:
     return resolved_headers
 
 
+def require_unlocked_remote_call() -> None:
+    """Refuse to ask another service from inside a database transaction.
+
+    That would keep our locks for as long as the other side takes, and what it sends us meanwhile may wait for them.
+    """
+    from django.db import transaction
+
+    if any(not getattr(block, "_from_testcase", False) for block in transaction.get_connection().atomic_blocks):
+        raise RuntimeError("Content Factory HTTP must run outside database transactions")
+
+
 def request(method: str, url: str, **kwargs: Any) -> requests.Response:
     kwargs["timeout"] = _split_timeout(kwargs.get("timeout"))
     kwargs["headers"] = _headers_with_close(kwargs.get("headers"))

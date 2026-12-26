@@ -113,27 +113,6 @@ class CustomerProfilePersistenceTests(CustomerProfileFixtures, TestCase):
         self.assertEqual(callback.original_editorial_snapshot, first.original_editorial_snapshot)
         self.assertEqual(WrittenArticle.objects.count(), 1)
 
-    def test_publish_child_preserves_parent_snapshot_and_late_publish_cannot_replace_revision(self):
-        from .vibe_marketing_views import _apply_publish_child_evidence_to_article
-        first = self.run_record("first")
-        article = self.write(first)
-        original = deepcopy(article.editorial_snapshot)
-        child = ContentFactoryRun.objects.create(organization=self.org, domain=self.org.domain, run_id="publish",
-            workflow="article_generation", run_request={"source_run_id": first.run_id, "delivery_mode": "publish_code"},
-            result={"pr_url": "https://github.com/example/repo/pull/1", "pr_number": 1})
-        article, _ = upsert_written_article(organization=self.org, slug=article.slug, source_run_id=child.run_id,
-            defaults={"pr_url": child.result["pr_url"], "pr_number": 1, "publish_status": "pr_open"})
-        self.assertEqual(article.editorial_snapshot, original)
-        self.assertEqual(article.source_run_id, first.run_id)
-        revision = self.run_record("revision", parent=first.run_id)
-        self.write(revision)
-        _apply_publish_child_evidence_to_article(self.org, first, child)
-        self.write(first)
-        article.refresh_from_db()
-        self.assertEqual(article.source_run_id, revision.run_id)
-        self.assertEqual(article.editorial_snapshot["writing_run_id"], revision.run_id)
-        self.assertEqual(article.original_editorial_snapshot, original)
-
 
 class CustomerProfileRegistryTests(CustomerProfileFixtures, TestCase):
     def setUp(self):

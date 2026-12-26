@@ -11,6 +11,7 @@ from django.test.utils import CaptureQueriesContext
 
 from content_factory.billing import build_roo_points_authorization_payload
 from content_factory.models import ContentIslandRefreshDispatch, OrganizationContentConfig, ResearchedKeyword
+from content_factory.portable_drafts import PORTABLE_CONSENT
 from content_factory.run_queue_position import (
     INTERACTIVE_QUEUE_CLASS,
     interactive_queue_class,
@@ -64,11 +65,10 @@ class InteractiveQueueClassTests(SimpleTestCase):
             "reused article": _gate("article_generation", billing_status="reused", ledger_id=7),
             "charged topic batch": _gate("content_island_topic_generation", billing_status="charged", ledger_id=8),
             "gated topic discovery": _gate("topic_discovery", billing_status="gated"),
-            "gated repo scan": _gate("repo_scan", billing_status="gated"),
             "free website baseline": _gate("website_baseline", billing_status="free"),
             "entitled without the first-article marker": _gate("article_generation", billing_status="entitled", ledger_id=9),
             "first-article marker on an unrelated action": _gate(
-                "repo_scan", billing_status="entitled", ledger_id=9, roo_points_entitlement="first_article"),
+                "website_baseline", billing_status="entitled", ledger_id=9, roo_points_entitlement="first_article"),
             "no billing at all": {"domain": "founder.example.com"},
         }
         for label, payload in cases.items():
@@ -180,7 +180,7 @@ class _WebResponse(_Response):
 
 @override_settings(CONTENT_FACTORY_URL="https://cf.example.test", CONTENT_FACTORY_API_KEY="secret-key", IS_LOCAL_ENV=False)
 class WebStartQueueClassTests(TestCase):
-    """Founder web starts POST through _queue_content_factory_run_authorized, so the class is attached there too."""
+    """Founder web starts POST through _queue_content_factory_run, so the class is attached there too."""
 
     def setUp(self):
         self.user = get_user_model().objects.create_user(email="queue-class@example.com", password="password")
@@ -207,7 +207,7 @@ class WebStartQueueClassTests(TestCase):
         self.assertNotIn("queue_class", payload)
 
     def test_an_entitled_web_first_article_asks_for_the_interactive_queue(self):
-        payload = {"domain": "founder.example.com", "target_keyword": "ai grants", "delivery_mode": "content_only",
+        payload = {"domain": "founder.example.com", "target_keyword": "ai grants", **PORTABLE_CONSENT,
                    **_entitled("article_generation")}
         body = self._post_body(endpoint="article", workflow="article_generation", payload=payload)
         self.assertEqual(body["queue_class"], "interactive")
@@ -219,7 +219,7 @@ class WebStartQueueClassTests(TestCase):
         self.assertEqual(body["queue_class"], "interactive")
 
     def test_a_web_article_outside_the_entitlement_keeps_the_default_queue(self):
-        payload = {"domain": "founder.example.com", "target_keyword": "ai grants", "delivery_mode": "content_only",
+        payload = {"domain": "founder.example.com", "target_keyword": "ai grants", **PORTABLE_CONSENT,
                    **_gate("article_generation", billing_status="gated")}
         body = self._post_body(endpoint="article", workflow="article_generation", payload=payload)
         self.assertNotIn("queue_class", body)
@@ -414,7 +414,7 @@ class QueuePositionTests(TestCase):
         me = _queued("me", queued_at=NOW - timedelta(minutes=4))
         for mode in ("status", "full"):
             with self.subTest(mode=mode), patch("content_factory.run_queue_position.timezone.now", return_value=NOW):
-                payload = _serialize_run(me, mode=mode, include_workflow_progress=False)
+                payload = _serialize_run(me, mode=mode)
                 self.assertEqual(payload["queuePosition"], 2)
                 self.assertEqual(payload["queueAhead"], 1)
                 self.assertIn("queueEtaSeconds", payload)
@@ -422,6 +422,6 @@ class QueuePositionTests(TestCase):
 
         ContentFactoryRun.objects.filter(pk=me.pk).update(status="running")
         me.refresh_from_db()
-        payload = _serialize_run(me, mode="status", include_workflow_progress=False)
+        payload = _serialize_run(me, mode="status")
         for key in ("queuePosition", "queueAhead", "queueEtaSeconds", "queueObservedAt"):
             self.assertNotIn(key, payload)

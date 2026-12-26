@@ -1,10 +1,10 @@
-"""IF-P1-21: the founder-journey minute sweeps run only while V2 is on, and never stop the scheduler."""
+"""IF-P1-21: the founder-journey minute sweeps run with every tick of the scheduler, and never stop it."""
 import sys
 import types
 from io import StringIO
 from unittest.mock import Mock, patch
 
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase
 
 from . import founder_journey_sweeps as sweeps
 
@@ -66,15 +66,6 @@ class RunnerTests(SimpleTestCase):
         self.assertIn("founder_journey_sweep_failed sweep=p1_fake_a:boom error=RuntimeError", logs.output[0])
         self.assertNotIn("synthetic", logs.output[0].splitlines()[0])
 
-    def test_scheduler_entry_runs_only_while_v2_is_on(self):
-        with patch.object(sweeps, "run_founder_journey_sweeps", return_value={"status": "completed"}) as run:
-            with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-                self.assertEqual(sweeps.scheduled_founder_journey_sweeps(), {"status": "disabled"})
-            run.assert_not_called()
-            with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True):
-                self.assertEqual(sweeps.scheduled_founder_journey_sweeps(), {"status": "completed"})
-            run.assert_called_once_with()
-
 
 class SchedulerWiringTests(SimpleTestCase):
     def _tick(self):
@@ -102,13 +93,8 @@ class SchedulerWiringTests(SimpleTestCase):
             scheduler.Command(stdout=StringIO()).handle()
         return seen, run
 
-    def test_run_scheduled_discovery_calls_the_runner_only_when_v2_is_on(self):
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-            seen, run = self._tick()
+    def test_run_scheduled_discovery_calls_the_runner_once(self):
+        seen, run = self._tick()
         self.assertEqual(seen["names"].count("founder_journey_sweeps"), 1)
-        self.assertEqual(seen["result"], {"status": "disabled"})
-        run.assert_not_called()
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True):
-            seen, run = self._tick()
         self.assertEqual(seen["result"], {"status": "completed", "errors": 0})
         run.assert_called_once_with()

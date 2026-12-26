@@ -10,7 +10,6 @@ from django.db.models import F, Func, Q, Value
 from django.db.models.expressions import RawSQL
 from django.utils import timezone
 
-from content_factory.run_ownership import OWNER_RESULT_KEY
 from startup_updates.execution import access_refusal, claim_execution, superseded
 from startup_updates.run_queue import HOLD_KEY, MAX_AUTOMATIC_RETRIES
 from startup_updates.services import OPEN_RUN_STATUSES, STARTUP_UPDATE_WORKFLOW
@@ -21,7 +20,6 @@ def recoverable_runs():
     return (
         ContentFactoryRun.objects.filter(workflow=STARTUP_UPDATE_WORKFLOW)
         .exclude(run_request__has_key=HOLD_KEY)
-        .exclude(result__has_key=OWNER_RESULT_KEY)
         .filter(Q(status__in=OPEN_RUN_STATUSES) | Q(status="failed", resume_available=True))
     )
 

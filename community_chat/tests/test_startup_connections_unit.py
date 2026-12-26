@@ -14,7 +14,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from community_chat.startups import connections, views, source_preferences as prefs
 from community_chat.startups.oauth_context import valid_chat_oauth_context
-from content_factory.editorial_catalog import merge_strategy, public_strategy
+from content_factory.editorial_catalog import public_strategy
 from integrations import api_views_connectors as connectors
 from integrations.services.chat_oauth_return import native_chat_connection_return_url, oauth_return_redirect
 
@@ -163,12 +163,9 @@ class SourcePreferenceStorageTests(SimpleTestCase):
             self.company.profile.user_id = 8
             self.assertEqual(prefs.source_preferences(self.company), {"luma": False})
 
-    def test_generated_strategy_cannot_overwrite_or_expose_private_defaults(self):
-        merged = merge_strategy(self.strategy, {prefs.PREFERENCE_KEY: {"attacker": True}, "pillars": ["new"]})
-        self.assertEqual(merged[prefs.PREFERENCE_KEY], self.strategy[prefs.PREFERENCE_KEY])
-        self.assertNotIn(prefs.PREFERENCE_KEY, public_strategy(merged))
-        self.assertEqual(public_strategy(merged)["pillars"], ["new"])
-        self.assertNotIn(prefs.PREFERENCE_KEY, merge_strategy({}, {prefs.PREFERENCE_KEY: {"attacker": True}}))
+    def test_what_others_read_of_a_strategy_leaves_the_private_defaults_out(self):
+        self.assertIn(prefs.PREFERENCE_KEY, self.strategy)
+        self.assertEqual(public_strategy({prefs.PREFERENCE_KEY: self.strategy[prefs.PREFERENCE_KEY], "pillars": ["new"]}), {"pillars": ["new"]})
 
     def test_syncing_missing_selection_and_website_sources_cannot_be_update_inputs(self):
         for provider, status_value, selected in (("slack", "syncing", True), ("google_drive", "connected", True), ("github", "connected", True)):
