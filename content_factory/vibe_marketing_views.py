@@ -3497,7 +3497,8 @@ def _serialize_article_draft(run, *, written_keys):
         title = "Untitled article draft"
     from .run_user_resume import project_reverified_draft
     run = project_reverified_draft(run)
-    from founder_articles import runs as saved_articles
+    from founder_articles import runs as saved_articles, unwritten
+    order = unwritten.ordered(run)
     run, article = saved_articles.shown(run)
     title = article.document["title"] if article else title
     action_kind, action_label = _article_draft_action(run)
@@ -3516,6 +3517,7 @@ def _serialize_article_draft(run, *, written_keys):
         "updatedAt": run.updated_at.isoformat() if run.updated_at else None,
         "createdAt": run.created_at.isoformat() if run.created_at else None,
         **({"notice": notice} if notice else {}),
+        **({"order": order} if order else {}),
     }
 
 

@@ -145,12 +145,24 @@ class UnwrittenTests(_OnNewPath):
                     # Without a state no app writes one above it. The phone app wrote "Done".
                     self.assertEqual(journey, (None, "We couldn't write this one", body, way_on))
                 # With a run the way on leads back to that article. There is none to go back to when it was the topic's fault.
-                self.assertEqual(self.journey(run)["next"]["runId"], run.run_id if way_on == "Try again" else None)
+                back = run.run_id if way_on == "Try again" else None
+                self.assertEqual(self.journey(run)["next"]["runId"], back)
                 # The page of the run in the phone app draws its own last word from these.
                 self.assertEqual(self.get(f"vibe-marketing/runs/{run.run_id}").data["lastWord"],
-                                 {"headline": "We couldn't write this one", "body": body, "button": way_on})
+                                 {"headline": "We couldn't write this one", "body": body, "button": way_on, "runId": back})
                 self.assertEqual(founder_transitions._copy("article_stopped", {"run": ContentFactoryRun.objects.get(pk=run.pk)}, self.organization)[1],
                                  f"We couldn't write {unwritten.name_of(run)}. {body}")
+
+    def test_the_list_says_what_was_ordered_so_that_it_can_be_ordered_again(self):
+        brief = {"audience_id": "gardeners", "audience_version": 1, "country": "NZ", "conversion_intent": "offer", "offer_id": "walk", "offer_version": 2,
+                 "no_offer_reason": None, "reader_task": "Pick a tree", "distinct_contribution": "What our arborists see", "acceptance_criteria": ["Names three trees"]}
+        chosen = {"topic_candidate_id": "topic:run:r1:street-trees", "author_id": "mei", "editorial_brief": brief}
+        self.run_(status="failed", document=False, request=chosen)
+        self.run_(status="failed", document=False, keyword="hedges", marked=False, request=chosen)
+        listed = {card["targetKeyword"]: card.get("order") for card in views._recent_article_drafts(self.organization)}
+        self.assertEqual(listed, {"hedges": None, "street trees": {
+            "topicCandidateId": "topic:run:r1:street-trees", "authorId": "mei", "audienceId": "gardeners", "country": "NZ", "offerId": "walk",
+            "readerTask": "Pick a tree", "contribution": "What our arborists see", "criteria": ["Names three trees"]}})
 
     def test_a_run_that_was_held_back_ends_the_same_way_and_keeps_its_status(self):
         first, second = (self.stopped(status="blocked", self_heal_v1=GIVEN_UP) for _ in range(2))

@@ -91,6 +91,25 @@ def over(run) -> bool:
                            and not is_owner_initiated_stop(run))
 
 
+def topic_at_fault(run) -> bool:
+    """Whether the topic was why there is no article. Only then does a founder need another one."""
+    from content_factory.founder_journey_alerts import run_stop_code
+
+    return run_stop_code(run.result) in ABOUT_THE_TOPIC
+
+
+def ordered(run) -> Dict[str, Any]:
+    """What a founder chose for an article beside its words, so that the apps can fill it in when it is written again."""
+    from .runs import marked
+
+    request = _mapping(run.run_request)
+    brief = _mapping(request.get("editorial_brief"))
+    return {"topicCandidateId": request.get("topic_candidate_id") or None, "authorId": request.get("author_id") or None,
+            "audienceId": brief["audience_id"], "country": brief.get("country"), "offerId": brief.get("offer_id"),
+            "readerTask": brief.get("reader_task"), "contribution": brief.get("distinct_contribution"),
+            "criteria": brief.get("acceptance_criteria")} if marked(run) and brief.get("audience_id") else {}
+
+
 def _to_close(run) -> bool:
     return (run.status in STOPPED and not closed(run) and given_up(run)
             and not Article.objects.filter(run_id=run.pk).exists())
@@ -176,12 +195,12 @@ def last_word(run) -> Dict[str, Any]:
     from content_factory.founder_journey_alerts import run_stop_code
     from content_factory.founder_journey_p2 import line
 
-    code, outcome = run_stop_code(run.result), points(run)
+    outcome = points(run)
     said = line("stopped", run=run, outcome=outcome)
-    said["body"] = f"{WHY.get(code, OURS)} {said['body']}"
+    said["body"] = f"{WHY.get(run_stop_code(run.result), OURS)} {said['body']}"
     # There is no article, so it is no "Done", which is what the phone app writes above a state of that name.
     said["state"], said["settling"] = None, outcome["state"] == "pending"
-    if code not in ABOUT_THE_TOPIC and said["next"]["kind"] == "write_article":
+    if not topic_at_fault(run) and said["next"]["kind"] == "write_article":
         said["next"].update(label="Try again", runId=run.run_id)
     return said
 

@@ -75,9 +75,12 @@ except the ones that were denied or cancelled.
   the topic is free again, and the founder gets one letter that names the article. The status of the run stays as it is.
 - `last_word` is what a founder reads then, in every app, in the letter and in the chat: why there is no article, what became
   of the points, and the way on. The topic is only given up when it was at fault ("Try another topic"), otherwise the same one
-  can be ordered again ("Try again"). A run says it as `lastWord: {headline, body, button}`. In a founder's journey it has no
-  `state`, because the phone app writes "Done" above a step that is `done`, and `next.runId` names the article that can be
-  ordered again: without one there is nothing to go back to.
+  can be ordered again ("Try again"). A run says it as `lastWord: {headline, body, button, runId}`. In a founder's journey it
+  has no `state`, because the phone app writes "Done" above a step that is `done`. `next.runId`, like that `runId`, names the
+  article that can be ordered again: without one there is nothing to go back to. What was ordered is in
+  `draftArticles[].order` of the bootstrap (topic, reader, author and plan), and the apps fill it in. Nothing is ordered
+  before the founder presses with the price in sight. The card of a free first article leads with the topic of the one that
+  failed, also when it was an idea of the founder's own, and has a topic that was at fault last.
 - While points are on their way back, `pollAfterMs` is five seconds. That line is what a founder waits for then.
 - A start that content-factory turned down (`dispatch_rejected`) ends the same way. The sweep of `reconciliation.py` asks about
   a start that hasn't reported after a minute, because content-factory doesn't say it by itself.

@@ -246,7 +246,7 @@ def told(run, article: Optional[Article]) -> Dict[str, Any]:
     if article is None and unwritten.over(run):
         said = unwritten.last_word(run)
         words["copyId"], words["lastWord"] = "stopped", {
-            "headline": said["headline"], "body": said["body"], "button": said["next"]["label"]}
+            "headline": said["headline"], "body": said["body"], "button": said["next"]["label"], "runId": said["next"]["runId"]}
     if "copyId" in words or article is None and is_owner_initiated_stop(run):
         words["pointsOutcome"] = unwritten.points(run)
     return words
