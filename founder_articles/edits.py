@@ -14,9 +14,9 @@ import re
 from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set
 
 from . import inline
-from .document import (AUTHOR_FIELDS, BUTTON, CODE, FILE, HEADING, ID, LIST, MAX_DOCUMENT, MAX_PARTS, NotAnArticle, PICTURE,
-                       QUESTION, QUOTE, SOURCE, TEXT, checked_author, checked_part, checked_picture, line, new_id, position,
-                       topics_of, web_name)
+from .document import (AUTHOR_FIELDS, BUTTON, CODE, FILE, HEADING, ID, LIST, LONGEST, MAX_DOCUMENT, MAX_PARTS, NotAnArticle,
+                       PICTURE, QUESTION, QUOTE, SOURCE, TEXT, checked_author, checked_part, checked_picture, line, new_id,
+                       position, topics_of, web_name, whole_line)
 
 MAX_COMMANDS = 200
 _DETAILS = ("title", "description", "seo_title", "slug", "topics", "author", "main_picture", "notes")
@@ -58,7 +58,7 @@ def _set_words(document: Dict[str, Any], command: Mapping) -> None:
     if not isinstance(html, str) or not isinstance(at, str) or len(html) > MAX_DOCUMENT:
         raise NotAnArticle("That change could not be read.")
     if part_id in ("title", "description"):
-        text = line(inline.words_of_html(html), longest=300 if part_id == "title" else 1_000)
+        text = whole_line(inline.words_of_html(html), longest=LONGEST[part_id])
         if part_id == "title" and not text:
             raise NotAnArticle("An article needs a title.")
         document[part_id] = text
@@ -66,7 +66,8 @@ def _set_words(document: Dict[str, Any], command: Mapping) -> None:
     if part_id == "author":
         if at not in AUTHOR_FIELDS[:3]:
             raise NotAnArticle("That change could not be read.")
-        document["author"] = checked_author({**document["author"], at: inline.words_of_html(html)}, pictures=document["pictures"])
+        document["author"] = checked_author({**document["author"], at: whole_line(inline.words_of_html(html), longest=LONGEST[at])},
+                                            pictures=document["pictures"])
         return
     if part_id == "main-picture":
         _describe(document, document["main_picture"], at, html)
@@ -79,7 +80,7 @@ def _set_words(document: Dict[str, Any], command: Mapping) -> None:
         return
     if name in ("text", "question") and not rest and isinstance(part.get(name), str):
         part[name] = html_code(html) if part["kind"] == CODE else (
-            line(inline.words(text)) if name == "question" or part["kind"] in (BUTTON, SOURCE, FILE) else text)
+            whole_line(inline.words(text)) if name == "question" or part["kind"] in (BUTTON, SOURCE, FILE) else text)
     else:
         holder: Any = part.get(name)
         steps = rest.split(".") if rest else []
@@ -96,7 +97,7 @@ def _set_words(document: Dict[str, Any], command: Mapping) -> None:
 def _describe(document: Dict[str, Any], picture: str, at: str, html: str) -> None:
     if picture not in document["pictures"] or at not in ("alt", "caption"):
         raise NotAnArticle("That change could not be read.")
-    document["pictures"][picture][at] = line(inline.words_of_html(html))
+    document["pictures"][picture][at] = whole_line(inline.words_of_html(html))
 
 
 def html_code(html: str) -> str:
@@ -209,9 +210,9 @@ def _about(document: Dict[str, Any], command: Mapping) -> None:
     if not isinstance(values, Mapping) or not values or not set(values) <= {"seo_title", "slug", "topics", "author", "description"}:
         raise NotAnArticle("That change could not be read.")
     if "seo_title" in values:
-        document["seo_title"] = line(values["seo_title"], longest=300)
+        document["seo_title"] = line(values["seo_title"], longest=LONGEST["seo_title"])
     if "description" in values:
-        document["description"] = line(values["description"], longest=1_000)
+        document["description"] = line(values["description"], longest=LONGEST["description"])
     if "slug" in values:
         document["slug"] = web_name(values["slug"], title=document["title"])
     if "topics" in values:

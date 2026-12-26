@@ -173,6 +173,20 @@ class StoppedTests(_Pressed):
         self.assertStopped(run)
         self.assertEqual(self.stops, [])
 
+    def test_a_page_that_knows_an_article_only_by_the_name_of_its_order_can_stop_it(self):
+        self.is_ = "deaf"
+        first = self.order().run_id
+        self.is_ = "here"
+        self.minute(minutes=5)
+        run = self.run_of(first)
+        self.assertEqual(run.run_id, self.orders[first])
+        answer = self.post(f"vibe-marketing/runs/{first}/cancel", {})
+        self.assertEqual((answer.status_code, answer.data["status"], answer.data["runId"]), (202, "cancelled", run.run_id), answer.data)
+        self.assertEqual([stop[0] for stop in self.stops], [run.run_id])
+        self.minute()
+        self.assertStopped(run)
+        self.assertEqual(self.post("vibe-marketing/runs/no-such-article/cancel", {}).status_code, 404)
+
     def test_a_stop_while_the_order_is_on_its_way(self):
         self.meanwhile = lambda: self.stop(ContentFactoryRun.objects.get(organization=self.organization))
         answer = self.press(self.user)

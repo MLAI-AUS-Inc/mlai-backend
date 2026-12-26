@@ -36,6 +36,7 @@ from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import DatabaseError, OperationalError, connection, transaction
 from django.db.models import Count, Max, Prefetch, Q
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.utils.text import slugify
 from django.utils.dateparse import parse_datetime
@@ -66,9 +67,7 @@ from content_factory.article_voice import (
 )
 from content_factory.google_baseline import collect_verified_google_metrics, google_baseline_connection_status
 from content_factory.run_state import ARTICLE_WORKFLOWS, active_retry_signal, clear_obsolete_active_run_blockers
-from content_analytics.services.config import (
-    analytics_config_for_content_factory,
-)
+from content_analytics.services.config import public_analytics_config
 from content_factory.article_placements import current_articles, shown_articles
 from content_factory.article_publish_status import (
     article_bucket,
@@ -7758,14 +7757,8 @@ def start_article_generation(*, user, context, data, request_hash=None, notifica
     editorial_brief = start.brief
     if editorial_brief is not None:
         payload["editorial_brief"] = editorial_brief
-    # P1.6 (IF-P1-08): a startup with no website has no site to measure, so
-    # no analytics site is provisioned for its placeholder domain.
-    from .no_website_capabilities import applies as no_website_applies
-    payload["analytics_config"] = analytics_config_for_content_factory(
-        context.organization,
-        analytics_article_id=payload["analytics_article_id"],
-        provision_if_missing=not no_website_applies(context.organization, config),
-    )
+    payload["analytics_config"] = public_analytics_config(
+        context.organization, analytics_article_id=payload["analytics_article_id"])
     # Byline: resolve the per-article author pick (else the org default) and carry the resolved
     # profile so content-factory's renderer stamps the right author for this run.
     article_authors = normalize_authors(config.authors)
@@ -7997,7 +7990,14 @@ class VibeMarketingRunCancelView(APIView):
         context, error_response = _resolve_context_or_response(request, require_domain=False)
         if error_response:
             return error_response
-        run = get_object_or_404(ContentFactoryRun, run_id=run_id)
+        try:
+            run = get_object_or_404(ContentFactoryRun, run_id=run_id)
+        except Http404:
+            # An order goes by its own name until the writer has given it one. The page of a founder who presses Stop
+            # may still know it by the first.
+            run = ContentFactoryRun.objects.filter(run_request__client_request_id=run_id).order_by("-id").first()
+            if run is None:
+                raise
         if not _run_belongs_to_context(run, context):
             return Response({"detail": "Run not found."}, status=status.HTTP_404_NOT_FOUND)
         return cancel_run(user=request.user, context=context, run=run, data=request.data)

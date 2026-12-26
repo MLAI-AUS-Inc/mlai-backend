@@ -168,7 +168,16 @@ class ContentAnalyticsContractTests(TestCase):
         self.assertEqual(result.milestones["outbound_click_count"], 0)
         self.assertFalse(result.source_attribution_complete)
 
+    def _visits(self, visits):
+        return ArticleBehaviorDaily.objects.update_or_create(
+            organization=self.organization,
+            article=self.article,
+            date=timezone.now().date() - timedelta(days=1),
+            defaults={"visits": visits},
+        )
+
     def test_status_exposes_frontend_contract_and_disable_semantics(self):
+        self._visits(1)
         payload = analytics_status_payload(self.organization)
 
         for key in ("status", "available", "enabled", "collecting", "provider", "lastSyncedAt", "message", "gsc"):
@@ -177,6 +186,18 @@ class ContentAnalyticsContractTests(TestCase):
         self.assertTrue(payload["enabled"])
         self.assertIn("collection", payload["behavior"]["disableSemantics"].lower())
         self.assertIn("mlai-backend stores only daily", payload["behavior"]["rawStoreSemantics"])
+
+    def test_a_website_without_our_counter_says_that_visits_are_not_counted(self):
+        for visits in (None, 0):
+            with self.subTest(visits=visits):
+                if visits is not None:
+                    self._visits(visits)  # What a day without the counter looks like once it was asked for.
+                payload = analytics_status_payload(self.organization)
+                self.assertFalse(payload["available"])
+                self.assertEqual(payload["message"], "Visits to the articles on this website are not counted.")
+
+        self._visits(1)
+        self.assertTrue(analytics_status_payload(self.organization)["available"])
 
     def test_collecting_requires_applied_scaffold_proof_not_only_a_completed_request(self):
         self.config.articles_scaffolded = True
@@ -221,7 +242,9 @@ class ContentAnalyticsContractTests(TestCase):
 
         run.result["article_seed_proof"]["analytics"]["article_manifest"]["applied_count"] = 2
         run.save(update_fields=["result", "updated_at"])
-        self.assertTrue(analytics_status_payload(self.organization)["collecting"])
+        payload = analytics_status_payload(self.organization)
+        self.assertTrue(payload["collecting"])
+        self.assertTrue(payload["available"])  # Nobody came yet, but the counter is there.
 
     @patch("content_analytics.services.search_console._search_console_service")
     def test_search_console_rejects_cross_tenant_requested_property_before_api_access(self, service):
@@ -629,9 +652,8 @@ class ContentAnalyticsContractTests(TestCase):
             1,
         )
 
-    @patch("content_factory.vibe_marketing_views._queue_content_factory_run")
-    @patch("content_factory.vibe_marketing_views._charge_roo_points_for_article")
-    def test_article_request_allocates_uuid_before_dispatch(self, charge, queue):
+    def _start_article(self):
+        """What the worker is asked for when this founder starts an article."""
         captured = {}
 
         def fake_charge(request, *, context, payload):
@@ -641,18 +663,34 @@ class ContentAnalyticsContractTests(TestCase):
             captured.update(kwargs["payload"])
             return SimpleNamespace(run_id="analytics-article-run", status=ContentFactoryRunStatus.QUEUED)
 
-        charge.side_effect = fake_charge
-        queue.side_effect = fake_queue
-        response = self.client.post(
-            "/api/v1/vibe-marketing/article/",
-            {"expectedCostPoints": 12, "companyId": str(self.company.pk), "customTitle": "A new tracked article", "targetKeyword": "new tracked keyword"},
-            format="json",
-        )
-
+        views = "content_factory.vibe_marketing_views."
+        with (
+            patch(views + "_charge_roo_points_for_article", side_effect=fake_charge),
+            patch(views + "_queue_content_factory_run", side_effect=fake_queue),
+        ):
+            response = self.client.post(
+                "/api/v1/vibe-marketing/article/",
+                {"expectedCostPoints": 12, "companyId": str(self.company.pk), "customTitle": "A new tracked article", "targetKeyword": "new tracked keyword"},
+                format="json",
+            )
         self.assertEqual(response.status_code, 202, response.data)
+        return captured
+
+    def test_article_request_allocates_uuid_before_dispatch(self):
+        captured = self._start_article()
+
         self.assertEqual(str(uuid.UUID(captured["analytics_article_id"])), captured["analytics_article_id"])
         self.assertEqual(captured["analytics_config"]["analytics_article_id"], captured["analytics_article_id"])
         self.assertEqual(captured["analytics_config"]["website_id"], self.site.external_website_id)
+
+    @patch("content_analytics.services.config.UmamiClient")
+    def test_the_start_of_an_article_switches_no_counting_on(self, client):
+        self.site.delete()
+
+        self.assertFalse(self._start_article()["analytics_config"]["enabled"])
+
+        client.assert_not_called()
+        self.assertFalse(AnalyticsSite.objects.filter(organization=self.organization).exists())
 
 
 @override_settings(**ANALYTICS_SETTINGS)

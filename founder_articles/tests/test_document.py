@@ -80,6 +80,15 @@ class ChangeTests(unittest.TestCase):
         self.assertEqual((document["title"], part(document, "often")["question"]), ("A new title", "When & why?"))
         self.assertEqual((document["pictures"]["shade"]["caption"], document["author"]["name"]), ("Noon", "Grace"))
 
+    def test_a_line_that_is_too_long_is_refused_and_never_cut(self):
+        for name, at, longest in (("title", "text", 300), ("description", "text", 1_000), ("author", "name", 200), ("author", "bio", 2_000),
+                                  ("often", "question", 1_000), ("book", "text", 1_000), ("bureau", "text", 1_000), ("map", "caption", 1_000)):
+            with self.subTest(part=name, at=at):
+                command = {"do": "words", "part": name, "at": at}
+                self.assertIn("a" * longest, json.dumps(change(article(), {**command, "html": "a" * longest})))
+                with self.assertRaisesRegex(NotAnArticle, f"up to {longest:,} characters"):
+                    change(article(), {**command, "html": "a" * (longest + 1)})
+
     def test_a_part_can_become_another_kind_and_back(self):
         document = change(article(), {"do": "become", "part": "steps", "kind": "text"})
         names = [item["id"] for item in document["parts"]]
