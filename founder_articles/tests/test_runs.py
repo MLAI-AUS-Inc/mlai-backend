@@ -455,8 +455,12 @@ class ProgressTests(_OnNewPath):
         self.at(run, over=5)
         run.steps.filter(status="completed").update(completed_at=now - timedelta(minutes=9))
         writing, waiting = "Writing it and checking the facts", "Waiting for its turn. Other articles are being written right now"
-        self.assertEqual(self.journey(run)["body"], f"{writing}.", "nobody else is writing, so there is no line")
-        ContentFactoryRun.objects.create(run_id="somebody-elses", workflow="article", status="running")
+        ContentFactoryRun.objects.create(run_id="a-research", workflow="auto_discovery", status="running")
+        others = ContentFactoryRun.objects.filter(pk=ContentFactoryRun.objects.create(
+            run_id="somebody-elses", workflow="confirmed_topic", status="running").pk)
+        others.update(updated_at=now - timedelta(days=2))
+        self.assertEqual(self.journey(run)["body"], f"{writing}.", "no other article is being written, and an old one that nobody closed is none")
+        others.update(updated_at=now - timedelta(minutes=20))
         for ended, at_work, doing in ((1, "", writing), (9, "", waiting), (9, "assemble_article", writing)):
             with self.subTest(ended=ended, at_work=at_work):
                 self.at(run, over=5, now=at_work)

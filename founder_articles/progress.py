@@ -33,6 +33,7 @@ _HELD_UP = {"DATAFORSEO_UNAVAILABLE": "Waiting for our search service. We keep t
             "OPENAI_UNAVAILABLE": "Waiting for our writing service. We keep trying by ourselves"}
 _IN_LINE = "Waiting for its turn. Other articles are being written right now"
 _A_MOMENT = timedelta(minutes=2)        # Between two steps, before we say so.
+_AT_WORK = timedelta(hours=1)           # An article without a sign of life for longer is about to be ended.
 # An article takes longer while many are written at once, so what counts is how long the newest ones took. One that took hours
 # was held up, or it is a draft from before that was moved here and has the day of its last change.
 _NEWEST, _ENOUGH, _LATELY, _HELD_FOR_HOURS, _HOUR = 20, 5, timedelta(days=30), timedelta(hours=3), 3_600
@@ -86,9 +87,12 @@ def usual_minutes() -> Optional[int]:
 
 def _in_line(run, rows: Iterable[tuple]) -> bool:
     """Between two steps an article waits until one of the few places is free that all articles share."""
-    ended, states = [at for _, _, at in rows if at], {status for _, status, _ in rows}
+    from content_factory.run_state import ARTICLE_WORKFLOWS
+
+    now, ended, states = timezone.now(), [at for _, _, at in rows if at], {status for _, status, _ in rows}
     return (run.status == "running" and "pending" in states and states <= {"completed", "skipped", "pending"} and bool(ended)
-            and max(ended) < timezone.now() - _A_MOMENT and type(run).objects.filter(status="running").exclude(pk=run.pk).exists())
+            and max(ended) < now - _A_MOMENT and type(run).objects.filter(
+                workflow__in=ARTICLE_WORKFLOWS, status="running", updated_at__gte=now - _AT_WORK).exclude(pk=run.pk).exists())
 
 
 def _at(steps: Mapping[str, str]) -> int:

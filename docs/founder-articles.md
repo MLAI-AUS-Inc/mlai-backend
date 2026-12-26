@@ -9,6 +9,9 @@ a plain page. Publishing belongs to `website_adapter`, which asks `founder_artic
 | `Article` | each run that wrote a draft: the article as it is now, as typed parts, and what is being made for it |
 | `ArticleEdit` | each saved change, with the parts before and after. Rows are never altered: undo and redo are rows too |
 
+An article outlives the run that wrote it. It goes when its founder deletes it, or with the startup, so that whoever has the
+web address next doesn't read it (`founder_tools.services._purge_org_marketing_data`).
+
 ## From a request to a draft
 
 - Every startup is on this path. Only while the older code takes articles off its website, a new one is still written the
