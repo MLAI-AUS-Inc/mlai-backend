@@ -82,6 +82,7 @@
     return !RICH.has(kindOf(idOf(piece))) || at === "question";
   }
   function ready(root = document) {
+    if (root === document) { [...fresh].forEach(dropEmpty); leaveRoom(); }
     const found = [...(root.nodeType === 1 && root.dataset.at ? [root] : []), ...all("[data-at]", root)];
     for (const piece of found) {
       piece.setAttribute("contenteditable", "true");
@@ -102,6 +103,13 @@
     for (const element of all("[data-part]")) element.toggleAttribute("data-note", noted.has(element.dataset.part));
   }
 
+  /* A new part that nobody wrote in goes when they are somewhere else. The last one stays: it is the only place to write. */
+  function dropEmpty(id) {
+    if (!fresh.has(id) || !isEmpty(id) || order().length < 2 || outer(id).some((element) => element.contains(document.activeElement)) || bar.host.matches(":focus")) return;
+    fresh.delete(id);
+    takeAway(id);
+  }
+  function leaveRoom() { if (!order().length && marksOf("body").length) putAfter([], make("text")); }
   function coming() {
     const box = document.createElement("div");
     box.dataset.mlaiComing = "";
@@ -847,8 +855,9 @@
   /* After the first of these parts that is still there, or before all others. */
   function putAfter(parts, made) {
     const there = parts.find((id) => outer(id).length), first = order()[0];
-    if (there || first) place(there || first, made, Boolean(there));
-    else drawBetween("body", [made.elements.map((element) => element.outerHTML).join("")]);
+    if (there || first) { place(there || first, made, Boolean(there)); return; }
+    drawBetween("body", [made.elements.map((element) => element.outerHTML).join("")]);
+    outer(made.id).forEach((element) => ready(element));
   }
   function restAfterCaret(piece) {
     const range = getSelection().getRangeAt(0);
@@ -939,6 +948,7 @@
     const saved = !fresh.has(id);
     fresh.delete(id);
     if (id === "main-picture") { outer(id).forEach((element) => { element.hidden = true; }); around = { ...around, "main-picture.url": "" }; } else takeAway(id);
+    leaveRoom();
     if (saved) { queue.push({ do: "remove", part: id }); save(); }
   }
   function become(id, kind, more) {
@@ -1402,7 +1412,7 @@
       if (pieceOf(document.activeElement) === piece) return;
       if (id === "title" && !wordsOf(piece)) { bar.say("An article needs a title."); piece.textContent = document.title || "Untitled"; dirty.add(id); }
       await (dirty.has(id) ? save() : sent || sending); // What is typed in another place by now waits for its own pause.
-      if (fresh.has(id) && isEmpty(id) && !outer(id).some((element) => element.contains(document.activeElement)) && !bar.host.matches(":focus")) { fresh.delete(id); takeAway(id); }
+      dropEmpty(id);
       if (stale.has(id) && !dirty.has(id)) {
         stale.delete(id);
         const { status, body } = await ask("latest", { parts: [id] });

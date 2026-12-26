@@ -177,6 +177,8 @@ what it holds as if it was typed. That is read in the same way (`asPasted`). On 
 speaks, and they stay as the browser puts them in, as lines of one paragraph: an iPhone corrects what it wrote only where it
 finds the same text again before the caret. Safari asks for a new paragraph between them, and that is no press on Enter (`several`).
 
+**An article with nothing in it** keeps one empty paragraph to write in (`leaveRoom`). It is saved once it has words.
+
 **A browser that translates pages** leaves the words alone that can be edited (`translate="no"`). What it changes would be
 saved as the founder's own.
 
