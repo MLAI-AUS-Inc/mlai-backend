@@ -480,6 +480,10 @@ def entitlement_state(organization, user, *, config=None, now=None) -> dict:
         return {**state, "limit": "attempts"}
     if _account_limited(user, topics=False, now=now, organization=organization):
         return {**state, "limit": "account"}
+    from founder_tools.startup_team import only_invited
+    if only_invited(user, organization, config):
+        # They write from the startup's points, if its founder lets them. The free article stays the founder's.
+        return {**state, "limit": "account"}
     if _daily_cap_reached(now):
         return {**state, "limit": "daily_cap"}
     return {**state, "status": "available", "free": True}

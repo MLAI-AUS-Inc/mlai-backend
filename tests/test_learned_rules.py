@@ -2,7 +2,7 @@
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from content_factory import vibe_marketing_views as views
@@ -40,7 +40,7 @@ class LearnedRulesTests(TestCase):
         listed = self.client.get(RULES).data["rules"]
 
         self.assertEqual([(row["id"], row["rule"], row["scope"], row["status"], row["componentLabel"], row["sourceComment"]) for row in listed],
-                         [(rule.id, "Prefer brand illustrations over stock photography.", "durable_preference", "promoted", "Hero",
+                         [(str(rule.id), "Prefer brand illustrations over stock photography.", "durable_preference", "promoted", "Hero",
                            "Less stocky, please.")])
         everything = self.client.get(RULES, {"include_archived": "1"}).data["rules"]
         self.assertEqual({(row["scope"], row["status"]) for row in everything},
@@ -57,6 +57,24 @@ class LearnedRulesTests(TestCase):
         rule.refresh_from_db()
         self.assertEqual(rule.promotion_state, ContentFactoryHealingPromotionState.ARCHIVED)
         self.assertTrue(rule.promoted_payload["retracted_at"])
+
+    @override_settings(ROO_API_KEY="the-writers-key")
+    def test_the_writer_gets_the_rules_that_the_founder_reads_until_they_take_them_back(self):
+        def writer_reads():
+            answer = APIClient().get("/api/content-factory/org/config/", {"domain": "mlai.au"}, HTTP_X_API_KEY="the-writers-key")
+            self.assertEqual(answer.status_code, 200, answer.data)
+            return answer.data["editorial_feedback_hints"]
+
+        self.assertEqual(writer_reads(), [])
+        people = self.rule("Use pictures of real people.")
+        self.rule("Say founders, not entrepreneurs.")
+        self.rule("Shorten this paragraph.", scope="one_off")
+        self.rule("Not accepted yet.", state=ContentFactoryHealingPromotionState.CANDIDATE)
+        self.rule("Another startup's rule.", organization=Organization.objects.create(name="Other", domain="other.com"))
+        hero = {"component_type": "", "component_label": "Hero"}
+        self.assertEqual(writer_reads(), [{"rule": "Say founders, not entrepreneurs.", **hero}, {"rule": "Use pictures of real people.", **hero}])
+        self.assertEqual(self.client.delete(f"{RULES}{people.id}/").status_code, 200)
+        self.assertEqual([hint["rule"] for hint in writer_reads()], ["Say founders, not entrepreneurs."])
 
     def test_another_startup_s_rules_are_out_of_reach(self):
         other = self.rule("Other site rule.", organization=Organization.objects.create(name="Other", domain="other.com"))

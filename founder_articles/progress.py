@@ -22,9 +22,9 @@ _WAITING = ("queued", "pending")
 _STOPPED = ("failed", "blocked", "cancelled", "denied")
 # An article is finished without these when they fail. Any other step that failed is tried again.
 _EXTRAS = ("plan_resource_asset", "generate_resource_pdf", "generate_content_images")
-# What a founder reads in place of the line that an article stands at. Our search service being out says nothing about a topic.
-_HELD_UP = {"DATAFORSEO_UNAVAILABLE": "Waiting for our search service. We keep trying by ourselves"}
-_SEARCHING = ("reading", "facts")
+# What a founder reads in place of the line that an article stands at. A service of ours being out says nothing about a topic.
+_HELD_UP = {"DATAFORSEO_UNAVAILABLE": "Waiting for our search service. We keep trying by ourselves",
+            "OPENAI_UNAVAILABLE": "Waiting for our writing service. We keep trying by ourselves"}
 _IN_LINE = "Waiting for its turn. Other articles are being written right now"
 _A_MOMENT = timedelta(minutes=2)        # Between two steps, before we say so.
 
@@ -39,14 +39,16 @@ def lines(run) -> List[Dict[str, Any]]:
     shown = []
     for index, (name, words, _) in enumerate(LINES):
         status, standing = ("completed", "Done") if index < at else now if index == at else later
-        words = words if index != at else _IN_LINE if in_line else why if why and name in _SEARCHING else words
+        words = words if index != at else _IN_LINE if in_line else why or words
         shown.append({"id": name, "status": status, "copy": {"headline": words, "body": standing, "button": None}})
     return shown
 
 
 def held_up(run) -> str:
     """Why an article stands still that is tried again, when that isn't its own fault. Empty for all others."""
-    return _HELD_UP.get(str((run.result or {}).get("error_code") or ""), "") if run.status in ("failed", "blocked") else ""
+    from content_factory.founder_journey_alerts import run_stop_code
+
+    return _HELD_UP.get(run_stop_code(run.result), "") if run.status in ("failed", "blocked") else ""
 
 
 def doing(run) -> str:

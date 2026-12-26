@@ -155,6 +155,16 @@ def viewer_role(user, organization):
         return 'member' if enabled() and _member(roster, user) else None
 
 
+def only_invited(user, organization, config=None):
+    """Whether this person was invited to a startup of the older kind. In a shared one nobody is only invited.
+
+    For what a page shows, so nothing is locked. Who acts is asked again with the lock.
+    """
+    if not enabled() or not _valid_user(user) or _member(_roster(config or _config(organization)), user) is None:
+        return False
+    return membership.shared_workspace(organization) is None and _owner(organization) != user.pk
+
+
 def member_may_publish(user, organization):
     """Owners publish; only currently active members with explicit rights may."""
     if not _valid_user(user):

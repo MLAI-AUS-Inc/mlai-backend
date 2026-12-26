@@ -22,6 +22,11 @@ every run. Nothing can be written through it.
   overview that we make later and is empty for a new founder, so a writer that reads
   only that one knows nothing of the startup. An article may say what the startup
   offers with these words, and nobody else's.
+- `editorial_feedback_hints`: what the founder wants in every article. These are the rules
+  that they read as "Learned editorial rules" in the app and can take back there, the
+  newest twelve, each with `rule`, `component_type` and `component_label`
+  (`founder_articles/learned.py`). Rules that were not accepted, were taken back or held
+  for one article only are left out.
 - `country`: two upper-case letters, one of `AU`, `CA`, `GB`, `IE`, `IN`, `NZ`, `SG` and
   `US`. It is where the startup says it is, else the country in the ending of its
   website's address, else `AU` (`content_factory.editorial_first_audience.market`, the

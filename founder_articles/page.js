@@ -1244,6 +1244,8 @@
       for (const box of tools.sort((one, other) => other.top - one.top)) if (box.top < low && box.bottom > low - height) low = Math.max(box.top - 8, height + 6);
       note.style.bottom = `${innerHeight - low}px`;
     }
+    /* Everything above this line can be seen on a phone. */
+    const floor = () => (strip.hidden ? innerHeight - covered() : strip.getBoundingClientRect().top);
     /* While someone types, the tools don't cover the line above. They come back when the pointer moves or words are selected. */
     function aside(yes) { strip.toggleAttribute("data-aside", yes && !opened && innerWidth >= 700); }
     const tools = () => [...strip.querySelectorAll("button:not(:disabled)")];
@@ -1256,7 +1258,7 @@
       else if (at >= 0 && next) { event.preventDefault(); tools().at((at + next) % tools().length).focus(); }
     });
     const asksForPicture = () => opened === "ask" && Boolean(panel.querySelector("[data-own]"));
-    return { host, draw, settle, aside, focus, say, hush, close, isOpen: () => Boolean(opened), linkPanel, asksForPicture, note: notePanel, holds: (event) => event.composedPath().includes(host) };
+    return { host, draw, settle, floor, aside, focus, say, hush, close, isOpen: () => Boolean(opened), linkPanel, asksForPicture, note: notePanel, holds: (event) => event.composedPath().includes(host) };
   })();
 
   /* ---------------------------------------------------------------- what the founder does */
@@ -1382,11 +1384,20 @@
   let drawing = 0;
   document.addEventListener("selectionchange", () => {
     if (!pieceOf(document.activeElement) || drawing) return;
-    drawing = requestAnimationFrame(() => { drawing = 0; bar.draw(); if (!getSelection().isCollapsed) bar.aside(false); });
+    drawing = requestAnimationFrame(() => { drawing = 0; bar.draw(); keepInSight(); if (!getSelection().isCollapsed) bar.aside(false); });
   });
+  /* On a phone the tools and the keyboard lie over the end of the page. The line that somebody writes on stays above them. */
+  function keepInSight() {
+    const piece = pieceOf(document.activeElement);
+    if (!piece || innerWidth >= 700 || !getSelection().isCollapsed) return;
+    const box = caretBox(piece), under = Math.min(box.bottom + 8 - bar.floor(), box.top - 8);
+    if (under > 0) scrollBy({ top: under, behavior: "instant" });
+  }
+  let smaller = 0;
+  function resized() { bar.settle(); clearTimeout(smaller); smaller = setTimeout(keepInSight, 100); }
   addEventListener("scroll", () => { if (innerWidth < 700) bar.settle(); }, { passive: true });
-  addEventListener("resize", bar.settle);
-  window.visualViewport?.addEventListener("resize", bar.settle);
+  addEventListener("resize", resized);
+  window.visualViewport?.addEventListener("resize", resized);
   window.visualViewport?.addEventListener("scroll", bar.settle);
   document.addEventListener("visibilitychange", () => { if (document.hidden) save({ at_once: true }); else catchUp(); });
   addEventListener("focus", catchUp); // They were in another window, and this one stayed in sight.

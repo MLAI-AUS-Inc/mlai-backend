@@ -38,6 +38,12 @@ a plain page. Publishing belongs to `website_adapter`, which asks `founder_artic
   a shared startup, where everybody has the same rights (`founder_tools.membership`), and the older list of invited people,
   who need the right to spend the startup's points (`founder_tools.startup_team`). Everything that asks whether somebody may
   start an article has to ask through both: the press, the outbox that sends it on, and the writer before its first step.
+- The first article of a new startup is free (`first_article_entitlement`), and only our own answer counts for that:
+  `articleCapabilities.prices.article` and `companyBilling.articlePoints` both say 0 then, and a press for which an app had the
+  full price confirmed gets the free one all the same. In a shared startup it is for whoever presses. Who was only invited to
+  an older one pays from the startup's points, and the free one stays its founder's. When the free one is gone between the
+  look and the press, the press is refused with the price. An article is never started without either: content-factory turns
+  such an order down (402).
 - `ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE` asks a founder to connect a website before the first article. A website
   on the new path counts from the moment it is connected: the article is written while the website is prepared
   (`website.connected`).
@@ -59,10 +65,11 @@ a plain page. Publishing belongs to `website_adapter`, which asks `founder_artic
   again it is ten minutes.
 - A try ends at once when content-factory says for good that a run can't go on (`FINAL_REFUSALS` there). When it never takes a
   try, the hour begins with the first time it was asked.
-- While our search service is out of order (`DATAFORSEO_UNAVAILABLE`), an article waits and is tried again for up to a day. The
-  line that it stands at says so (`progress.py`). The number that the service answers with is in
-  the message to staff (`provider_code`), for example 40210 for an account without money. A research that failed isn't tried
-  again: its points come back at once, and the founder starts a new one.
+- While our search service or the model is away (`DATAFORSEO_UNAVAILABLE`, `OPENAI_UNAVAILABLE`), an article waits and is tried
+  again for up to a day. The line that it stands at says so (`progress.py`). The number that the search service answers with is
+  in the message to staff (`provider_code`). When our account there has no money left, that message says which one to top up;
+  the waiting articles go on by themselves then. A research that failed isn't tried again: its points come back at once, and
+  the founder starts a new one.
 - Then content-factory is asked once more. Only its `no_draft` closes the run. Half a draft is kept like a whole one.
 - Closing is for good and happens in the minute sweep, never while somebody looks. The points or the free article go back,
   the topic is free again, and the founder gets one letter that names the article. The status of the run stays as it is.

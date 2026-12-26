@@ -403,13 +403,14 @@ def _mark_roo_points_gate_authorized(payload: dict, *, domain: str, action: str,
     )
 
 
-def _quoted_price_response(request, *, cost_points, require_quote=False):
+def _quoted_price_response(request, *, cost_points, require_quote=False, ask_again=False):
+    """The refusal that names the price of today, or None when it was agreed to. ``ask_again`` refuses in any case."""
     expected = _request_value(request.data, "expectedCostPoints", "expected_cost_points", default=None)
-    if expected is None and not require_quote:
+    if expected is None and not require_quote and not ask_again:
         return None  # Research and verified original-paid retries retain compatibility.
     # A confirmed quote is a spending ceiling. A cheaper current price needs
     # no second confirmation; a higher one must be reviewed before admission.
-    if isinstance(expected, bool) or not isinstance(expected, int) or expected < cost_points:
+    if ask_again or isinstance(expected, bool) or not isinstance(expected, int) or expected < cost_points:
         return Response({"detail": "The Roo point price changed. Review the updated price before continuing.",
                          "code": "roo_points_quote_changed", "costPoints": cost_points}, status=409)
     return None
@@ -505,9 +506,11 @@ def _charge_roo_points_for_article(request, *, context, payload: dict):
             recheck_paid_http_claim(context, request.user, payload)
             entitlement = None
             if free_quote:
-                # Same organisation lock and transaction as the dispatch row.
+                # Same organisation lock and transaction as the dispatch row. The price is ours: an app may have shown
+                # the full one and had it confirmed, as the phone app does for an idea.
                 entitlement = first_article.reserve_entitlement(organization=context.organization, user=request.user,
-                    client_request_id=client_request_id, data=article_request, config=_get_config(context.organization))
+                    client_request_id=client_request_id, data={**article_request, "expected_cost_points": 0},
+                    config=_get_config(context.organization))
                 if entitlement is None:
                     raise _FreeArticleUnavailable()
             if entitlement is not None:
@@ -545,8 +548,10 @@ def _charge_roo_points_for_article(request, *, context, payload: dict):
                 billing_user_id=charged_user.pk, actor_id=actor_id)
     except _FreeArticleUnavailable:
         # The free attempt went elsewhere between quote and lock (a cap or a
-        # second press). Nothing was written: quote the price.
-        return None, None, None, _quoted_price_response(request, cost_points=article_price, require_quote=True)
+        # second press). Nothing was written: quote the price, also to who agreed
+        # to it. An answer without a refusal would start an article that nobody
+        # paid for and that is not the free one either.
+        return None, None, None, _quoted_price_response(request, cost_points=article_price, ask_again=True)
     except InsufficientRooPointsError as exc:
         return None, None, None, Response(
             getattr(exc, "payload", None) or build_roo_points_payload(
@@ -628,7 +633,7 @@ def _charge_roo_points_for_content_island_topic_generation(request, *, context, 
                 client_request_id=client_request_id, requested_topic_count=payload.get("requested_topic_count", 4))
             if grant is None:
                 # The free batch went elsewhere between quote and lock: quote the price.
-                return None, None, _quoted_price_response(request, cost_points=cost_points, require_quote=True)
+                return None, None, _quoted_price_response(request, cost_points=cost_points, ask_again=True)
         try:
             if grant is not None:
                 charged_user, charge_ledger, charge_amount = request.user, None, 0
@@ -6288,7 +6293,7 @@ def _serialize_learned_rule(record):
         else {}
     )
     return {
-        "id": record.id,
+        "id": str(record.id),        # The web and the Mac app pass over a rule whose id is a number.
         "rule": str(distilled.get("rule") or hint.get("rule") or record.snippet_or_rule or "").strip(),
         "scope": _editorial_feedback_record_scope(record),
         "status": record.promotion_state,

@@ -25,7 +25,8 @@ LATE = timedelta(hours=1)
 # Why there is no article, in a founder's words. What isn't named here went wrong on our side.
 TOO_FEW_SOURCES = "INSUFFICIENT_SOURCE_SUPPORT"
 WHY = {TOO_FEW_SOURCES: "There were too few good sources about this topic.",
-       "DATAFORSEO_UNAVAILABLE": "Our search service didn't answer, so there was nothing to write from."}
+       "DATAFORSEO_UNAVAILABLE": "Our search service didn't answer, so there was nothing to write from.",
+       "OPENAI_UNAVAILABLE": "Our writing service didn't answer for too long."}
 OURS = "Something went wrong on our side."
 
 

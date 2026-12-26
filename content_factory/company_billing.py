@@ -52,6 +52,7 @@ def billing_summary(organization, requester):
     """Return a fresh company-aware balance and the free preparation quote."""
     from roo.services import PointsService
     from .billing import get_content_factory_article_cost_points
+    from .first_article_entitlement import entitlement_state
     from founder_tools.services import user_may_use_organization
     from founder_tools.membership import shared_workspace
 
@@ -59,7 +60,9 @@ def billing_summary(organization, requester):
     payer = resolve_content_billing_user(requester, organization.domain)
     balance = PointsService.get_balance(payer)
     points = int(balance.get("digital_service_balance_microroo") or 0) // 1_000_000
-    cost = get_content_factory_article_cost_points(organization.domain, user=requester)
+    # The phone app takes the price of an idea's article from here.
+    free = entitlement_state(organization, requester)["free"]
+    cost = 0 if free else get_content_factory_article_cost_points(organization.domain, user=requester)
     return {"setupPoints": 0, "articlePoints": cost, "balance": points,
         "signedInAccount": mask_billing_email(requester.email),
         "billingAccount": mask_billing_email(payer.email) if owner or payer.pk == requester.pk else "Company points",

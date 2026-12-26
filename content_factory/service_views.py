@@ -316,6 +316,7 @@ class ContentFactoryOrgConfigView(APIView):
                 })
                 article_component_library.append(_entry)
 
+        from founder_articles import learned
         from .content_first_article import own_words
         from .editorial_first_audience import market
         from .website_contract import safe_template_seed
@@ -338,6 +339,8 @@ class ContentFactoryOrgConfigView(APIView):
             # The founder's own description, apart from the overview above that we make
             # ourselves: content-factory lets an article name what the startup offers with it.
             'startup': own_words(org, config),
+            # What the founder wants in every article. They read these rules in the app and can take each one back.
+            'editorial_feedback_hints': learned.rules(org),
             # A research of topics asks what people search for there.
             'country': market(org.founder_companies.exclude(location='').values_list('location', flat=True).first(), org.domain),
             'github_repo': config.github_repo if config else None,
