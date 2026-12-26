@@ -1,7 +1,7 @@
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase, override_settings
 
@@ -92,6 +92,27 @@ class FounderIncidentDeliveryTests(SimpleTestCase):
         run.result = {"error_code": "INTERNAL_ERROR"}
         details = staff_alert_rules.enrich_alert_details({}, organization=SimpleNamespace(billing_user_id=None), run=run)
         self.assertFalse({"provider", "provider_code"} & set(details))
+
+    def test_staff_read_which_of_our_accounts_is_used_up(self):
+        used_up = "Error code: 429 - {'error': {'message': 'You exceeded your current quota', 'code': 'insufficient_quota'}}"
+        for code, error, status_code, account in (
+            ("OPENAI_UNAVAILABLE", used_up, None, "OpenAI"),
+            ("OPENAI_UNAVAILABLE", "Error code: 429 - Rate limit reached", None, ""),
+            ("DATAFORSEO_UNAVAILABLE", "", 40210, "DataForSEO"),
+            ("DATAFORSEO_UNAVAILABLE", "", 50000, ""),
+            ("INTERNAL_ERROR", used_up, None, ""),
+        ):
+            with self.subTest(code=code, account=account):
+                run = MagicMock(pk=5, run_id="run", workflow="direct_generate", status="failed", error=error,
+                                result={"error_code": code, "diagnostics": {"status_code": status_code}})
+                receipt = {"run_pk": 5, "alert_reason": "run_terminal", "attempts": 1}
+                with patch.object(alerts.ContentFactoryRun.objects, "filter") as runs, patch.object(alerts, "_admin_link", return_value=""):
+                    runs.return_value.first.return_value = run
+                    text = alerts.alert_text(receipt, alerts._alert_context(SimpleNamespace(), receipt))
+                said = f"Code {code}. Our {account} account is used up. Top it up, and waiting articles go on by themselves."
+                self.assertIs(said in text, bool(account), text)
+                self.assertIs("used up" in text, bool(account), text)
+                self.assertNotIn("quota", text)
 
     @patch.object(founder_stuck_alerts, "_names", return_value=("Startup", "Founder"))
     def test_prepare_notice_distinguishes_worker_claims_from_actual_dispatches(self, _names):

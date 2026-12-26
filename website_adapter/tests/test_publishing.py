@@ -86,8 +86,9 @@ class Press(_Startup, TestCase):
         job = self.worker.claim()
         self.assertEqual((job["kind"], job["request"]["setup"], job["request"]["articles"][0]["title"], job["request"]["pressed"]["by"], job["author"]["login"]),
                          ("publish", page["id"], "How to pitch", self.founder.pk, "ada-codes"))
-        self.worker.beat(job, step="Adding it to your website")
-        self.assertEqual(self.app.see(self.one)["button"], {"text": "Adding it…", "does": "", "link": "", "busy": True, "step": "Adding it to your website"})
+        for step, text in (("Adding it to your website", "Adding it…"), ("Waiting for your website's own tests", "Testing it…")):
+            self.worker.beat(job, step=step)
+            self.assertEqual(self.app.see(self.one)["button"], {"text": text, "does": "", "link": "", "busy": True, "step": step})
         self.assertIn("You can leave this page", self.app.see(self.one)["words"])
         self.worker.finish(job, "later", again_in=15, changes=[{**page, "state": "live"}, self.article_change(self.one, state="live")])
         self.assertEqual(self.app.see(self.one)["state"], "publishing", "it is in their code, and no visitor has it yet")

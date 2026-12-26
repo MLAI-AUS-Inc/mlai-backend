@@ -1306,6 +1306,7 @@ def _alert_context(row, receipt) -> dict:
         "org_id": org_id, "domain": _safe(domain), "company_id": _safe(receipt.get("company_id")),
         "run_id": _safe(receipt.get("run_id")), "workflow": "", "run_status": "", "stop_code": "",
         "lead_code": "", "failed_step": "", "step_attempts": None, "staff_link": "", "owner_cancel": False,
+        "account_used_up": "",
     }
     run = None
     if receipt.get("run_pk") is not None:
@@ -1332,6 +1333,7 @@ def _alert_context(row, receipt) -> dict:
                        failed_step=failed_step, step_attempts=attempts,
                        owner_cancel=run.status == "cancelled" and (is_owner_cancel(run) or is_first_article_switch(run)),
                        incident_generation=_incident_generation(run.result),
+                       account_used_up=_account_used_up(run, stop_code),
                        staff_link=_admin_link("admin:workflow_runs_contentfactoryrun_change", run.pk))
     elif context["company_id"]:
         context["staff_link"] = _admin_link("admin:founder_tools_viberaisingcompany_change", context["company_id"])
@@ -1343,6 +1345,16 @@ def _alert_context(row, receipt) -> dict:
         from .staff_alert_rules import _run_reasons
         context["current_staff_rule"] = run is not None and "our_team_item" in _run_reasons(run, timezone.now())
     return context
+
+
+def _account_used_up(run, stop_code) -> str:
+    """The service that is away only because our account there has no money left. Staff alone can help then."""
+    outside = run.result.get("diagnostics") if isinstance(run.result, dict) else None
+    if stop_code == "OPENAI_UNAVAILABLE" and "quota" in str(getattr(run, "error", "") or "").lower():
+        return "OpenAI"
+    if stop_code == "DATAFORSEO_UNAVAILABLE" and isinstance(outside, dict) and str(outside.get("status_code")) == "40210":
+        return "DataForSEO"
+    return ""
 
 
 def run_stop_code(result) -> str:
@@ -1432,6 +1444,8 @@ def alert_text(receipt, context) -> str:
     if context["run_id"]:
         parts.append(f"Run {context['run_id']}. Workflow {context['workflow'] or 'unknown'}. Status {context['run_status'] or 'unknown'}.")
         parts.append(f"Code {context['stop_code'] or 'none reported'}.")
+        if context.get("account_used_up"):
+            parts.append(f"Our {context['account_used_up']} account is used up. Top it up, and waiting articles go on by themselves.")
         if context.get("failed_step"):
             parts.append(f"Failed step {context['failed_step']}.")
         if context["step_attempts"] is not None:

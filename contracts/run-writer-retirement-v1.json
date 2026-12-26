@@ -6391,7 +6391,7 @@
     {
       "path": "content_factory/vibe_marketing_views.py",
       "function": "_charge_roo_points_for_article",
-      "function_sha256": "889ccd6d48e21196a0a38bee03ff6b532770f7fc1e27640a54ff08cca495e5b3",
+      "function_sha256": "3e360b9ad9b42428fd1de05d04ff90c605a2d8ece0b76b81bdb4a03f8f372e06",
       "reason": "Normalize owned portable scope before first immutable admission and recheck trusted internal command consent inside its real debit transaction; legacy inputs remain exact. Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
       "test_refs": [
         "content_factory.tests_first_article_commands",
