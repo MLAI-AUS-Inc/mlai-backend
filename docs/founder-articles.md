@@ -166,8 +166,9 @@ an e-mail or a website puts on the clipboard, and for plain text with the signs 
 words go on where the caret stands, and the words behind it follow the last ones. In a list, a quote or an answer every line
 becomes one of its lines, and a heading or a cell of a table takes the words alone. So does the title, with only the first line of
 a whole article: the others become the beginning of what stands below it. No word is left out: a sign or a number that makes no
-list stays in the text, and so does a table with more than 12 columns, row by row. Only pictures in it are. What is too long for
-one line, such as a title of more than 300 characters, is refused with a sentence, never cut (`whole_line`).
+list stays in the text, and so does a table with more than 12 columns, row by row. Only pictures in it are, and the page says so
+(`picturesAmong`). What is too long for one line, such as a title of more than 300 characters, is refused with a sentence, never cut
+(`whole_line`).
 A PDF gives every line as it stands on its page, and `goesOn` finds the ones that belong together. A link within the founder's
 website has this server's address in front when it is copied here, and loses it again (`withoutThisPage`).
 

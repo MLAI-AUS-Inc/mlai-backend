@@ -244,6 +244,13 @@ const pasted = (() => {
   };
 })();
 
+/* Whether there are pictures among copied words. They stay behind, because only the program they come from can show them. Many don't say how
+ * large they are, and small ones are signs, such as an emoji. */
+function picturesAmong(html) {
+  const size = (picture, name) => parseFloat(picture.getAttribute(name) || picture.style[name]) || Infinity;
+  return [...new DOMParser().parseFromString(html, "text/html").images].some((picture) => Math.min(size(picture, "width"), size(picture, "height")) > 47);
+}
+
 /* Where a link goes. One within the founder's website has the address of this page in front when it is copied here. */
 function withoutThisPage(address) {
   const page = location.href.split("#")[0];

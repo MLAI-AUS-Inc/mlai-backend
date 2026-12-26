@@ -1082,7 +1082,9 @@
     if (kind === "code") { document.execCommand("insertText", false, text); return; }
     const address = text.trim(), plain = plainOnly(piece);
     if (!plain && !getSelection().isCollapsed && /^https?:\/\/\S+$/.test(address)) { document.execCommand("createLink", false, withoutThisPage(address)); touch(id); return; }
-    const parts = pasted(data?.getData("text/html") || "", text), lines = parts.flatMap(({ nodes }) => nodes), single = lines.length === 1;
+    const html = data?.getData("text/html") || "", parts = pasted(html, text), lines = parts.flatMap(({ nodes }) => nodes), single = lines.length === 1;
+    if (picturesAmong(html)) bar.say(lines.length ? "The pictures stayed behind. Choose Add, then Picture, to put in your own."
+      : "That picture can't be pasted from there. Save it as a file first, then choose Add and Picture.");
     if (!lines.length) return;
     if (/^(?:title|description)$/.test(id) && parts.length > 1 && /^(?:heading|text)$/.test(parts[0].kind) && order().length) { putBelow(parts, piece); return; }
     if (plain || (kind === "heading" && single) || (kind === "table" && !single)) insert(document.createTextNode(plainly(lines)));
