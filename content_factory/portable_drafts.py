@@ -25,7 +25,7 @@ PORTABLE_DISPATCH_RESERVATION = "portable_dispatch_intent_reserved"
 
 
 def portable_dispatch_snapshot_allowed(run, remote_run_id, payload):
-    """Bind a first snapshot only to a current, backend-reserved draft intent."""
+    """Bind a first snapshot only to a backend-reserved draft intent, also to one that was stopped since."""
     saved = getattr(run, "run_request", None)
     incoming = payload.get("run_request") if isinstance(payload, dict) else None
     if not isinstance(saved, dict) or not isinstance(incoming, dict):
@@ -33,7 +33,7 @@ def portable_dispatch_snapshot_allowed(run, remote_run_id, payload):
     key = str(saved.get("client_request_id") or "").strip()
     if (not key or key != str(getattr(run, "run_id", ""))
             or not saved.get(PORTABLE_DISPATCH_RESERVATION)
-            or getattr(run, "status", "") not in {"queued", "blocked"}
+            or getattr(run, "status", "") not in {"queued", "blocked", "cancelled"}
             or not saved.get("dispatch_pending_resolution")
             or incoming.get("client_request_id") != key
             or (payload.get("client_request_id") and payload["client_request_id"] != key)

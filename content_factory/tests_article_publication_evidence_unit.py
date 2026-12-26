@@ -121,6 +121,7 @@ class ArticleCancellationSettlementTests(SimpleTestCase):
         self.run.run_request["saved_article"] = True
         self.run.result["publication_evidence_v1"] = {**self.setup, "purpose": "article"}
         with patch.object(views.transaction, "atomic", return_value=nullcontext()), \
+                patch("founder_articles.runs.kept", return_value=False), \
                 patch.object(views.ContentFactoryRun.objects, "select_for_update") as locked, \
                 patch.object(views.ContentFactoryRun.objects, "prefetch_related") as selected, \
                 patch.object(views, "founder_actor_id_for_user", return_value="founder:4"), \

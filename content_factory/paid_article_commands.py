@@ -143,7 +143,8 @@ def _replay(context, receipt):
             or run is None and row.run_id):
         raise PaidArticleCommandRefusal()
     from .discovery_handoff import STARTED_ARTICLES
-    if run is not None and (run.workflow not in STARTED_ARTICLES or run.domain != request.get('domain')
+    # The writer's first report gives the run the name of its own workflow.
+    if run is not None and (run.workflow not in (*STARTED_ARTICLES, "confirmed_topic") or run.domain != request.get('domain')
             or row.run_id and row.run_id != run.run_id):
         raise PaidArticleCommandRefusal()
     run_id = run.run_id if run is not None else row.run_id or key

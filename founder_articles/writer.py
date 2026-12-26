@@ -46,6 +46,14 @@ def finished_article(run_id: str) -> Optional[Dict[str, Any]]:
     return {} if status == 404 and isinstance(said, dict) and said.get("state") == "no_draft" else None
 
 
+def stop(run_id: str, reason: str, by: str) -> bool:
+    """Tell the writer that a run was stopped. True once it heard that, or has no such run to stop."""
+    from content_factory.run_cancellation import cancellation_request_fields
+
+    return _call("POST", f"/api/runs/{quote(str(run_id), safe='')}/cancel", cancellation_request_fields(reason, by)).status in (
+        200, 202, 400, 404, 409)
+
+
 def ask(request: Mapping) -> Answer:
     """Start a change. The same ``job`` starts it once, however often it is sent."""
     return _call("POST", "/api/article-changes", request)

@@ -296,17 +296,31 @@ class FirstArticleSettlementTests(EntitlementFixture, TestCase):
         self.assertEqual(keys(self.org), ["attempt:1", "attempt:1:released"])
         self.assertEqual(self.state()["status"], "available")
 
-    def test_owner_cancel_without_a_stop_receipt_waits_for_the_stop_sweep(self):
-        # The worker may still be running: a release now could run two free drafts at once.
+    def test_owner_cancel_without_a_stop_receipt_releases_without_the_worker(self):
+        # Its founder never sees that draft, whatever the worker says later.
         run = self.make_run(self.started(), step="research_topic")
         cancelled = self.cancel(run, receipt=False)
         self.assertEqual(keys(self.org), ["attempt:1"])
         self.assertEqual((cancelled.result["article_terminal_refund"]["status"],
-            cancelled.result["reconciliation_refund_pending"]), ("stop_required", True))
+            cancelled.result["reconciliation_refund_pending"]), ("pending", True))
         from .billing import public_run_billing_receipt
         # Nothing was paid, so the client never sees a refund on the way.
         self.assertEqual(public_run_billing_receipt(cancelled.run_request, cancelled.result),
             {"billingStatus": "entitled", "refundStatus": "none"})
+        from .reconciliation import _settle_sweep_refunds
+        for _ in range(2):
+            _settle_sweep_refunds(limit=10)
+        self.assertEqual(keys(self.org), ["attempt:1", "attempt:1:released"])
+        cancelled.refresh_from_db()
+        self.assertEqual((cancelled.result["article_terminal_refund"]["status"],
+            cancelled.result["reconciliation_refund_pending"]), ("not_required", False))
+
+    def test_a_stop_from_before_waits_for_the_stop_sweep(self):
+        # Until the end of December 2026 a stop without the worker's word was kept like this.
+        cancelled = self.cancel(self.make_run(self.started(), step="research_topic"), receipt=False)
+        cancelled.result["article_terminal_refund"] = {"status": "stop_required", "job_id": cancelled.run_id,
+            "settlement_reason": "cancelled_without_stop"}
+        cancelled.save(update_fields=["result"])
         # The sweep asks the worker for its stop, which then releases the attempt once.
         from datetime import timedelta
         from django.utils import timezone

@@ -207,6 +207,24 @@ class NightlyRefreshReconciliationTests(TestCase):
 
 @override_settings(CONTENT_FACTORY_URL="http://cf.test", CONTENT_FACTORY_API_KEY="test-key")
 class ReconciliationSweepTests(TestCase):
+    def test_what_was_ordered_outlives_an_answer_that_does_not_repeat_it(self):
+        """The worker says how a draft is getting on, not what it was asked for. The founder still needs that: for the
+        list, for "Try again", and so that the topic is free again when nothing came of it."""
+        run = _make_run("a-draft")
+        ordered = {"client_request_id": "an-order", "delivery_mode": "content_only", "delivery_mode_confirmed": True,
+                   "topic": "How to pick a street tree", "target_keyword": "street trees", "author_id": "7",
+                   "roo_points_cost": 12}
+        for status in ("running", "failed", "completed"):
+            with self.subTest(status):
+                ContentFactoryRun.objects.filter(pk=run.pk).update(
+                    run_request=ordered, status="running", reconciled_at=None, updated_at=timezone.now() - timedelta(hours=1))
+                said = {"run_id": run.run_id, "workflow": "direct_generate", "status": status,
+                        "last_progress_at": timezone.now().isoformat()}
+                with patch("content_factory.reconciliation.requests.get", return_value=_FakeResponse(200, said)):
+                    run_content_factory_reconciliation_sweep()
+                run.refresh_from_db()
+                self.assertEqual((run.status, run.run_request), (status, ordered))
+
     def test_placeholder_run_fails_without_probing_content_factory(self):
         _make_run("vibe-marketing-direct_generate-abc123", status=ContentFactoryRunStatus.QUEUED)
 

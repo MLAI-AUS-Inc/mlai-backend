@@ -157,6 +157,27 @@ class PersistWebArticleBillingToJobTests(TestCase):
         job = ContentFactoryJob.objects.get(job_id="web-run-3")
         self.assertEqual(job.billing_ledger_id, real.id)  # untouched
 
+    def test_a_charge_that_was_paid_back_stays_paid_back(self):
+        """The answer to an order can come after its points went back. Its payload still calls them paid."""
+        from content_factory.models import ContentFactoryJob
+        from roo.models import Ledger
+        led = self._charge_ledger("vibe-article-job:web6")
+        back = Ledger.objects.create(source="CONTENT_FACTORY", kind="REFUND", delta=6, refund_of=led,
+            reference_id="vibe-article-job:web6", idempotency_key="content_factory:refund:vibe-article-job:web6")
+        ContentFactoryJob.objects.create(
+            job_id="web-run-6", slack_user_id="u", domain=PAID_DOMAIN,
+            billing_status="refunded", billing_amount=6, billing_ledger=back,
+            client_request_id="vibe-article-job:web6",
+        )
+        run = self._run("web-run-6")
+
+        _persist_web_article_billing_to_job(run, self._web_payload(led, "vibe-article-job:web6"))
+        _merge_job_billing_into_run_request(run, self._web_payload(led, "vibe-article-job:web6"))
+
+        job = ContentFactoryJob.objects.get(job_id="web-run-6")
+        self.assertEqual((job.billing_status, job.billing_ledger_id), ("refunded", back.id))
+        self.assertEqual(run.run_request, {})
+
     def test_no_charge_in_payload_is_a_noop(self):
         from content_factory.models import ContentFactoryJob
         run = self._run("web-run-4")
