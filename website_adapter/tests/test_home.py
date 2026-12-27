@@ -184,7 +184,7 @@ class Home(TestCase):
 
     def test_an_article_makes_way_for_the_website_once_it_is_online_or_known_not_to_come(self):
         """They have a day to read why there is none, and may try again while we are at work on the website."""
-        for over, says, keeps in ((self.draft, "Your article is live!", ("ready",)), (lambda: self.unwritten(timedelta(hours=25)), "We couldn't write this one", ("ready", *MEANWHILE)),
+        for over, says, keeps in ((self.draft, "Your article is live!", ("ready",)), (lambda: self.unwritten(timedelta(hours=25)), "We couldn't write this one", MEANWHILE),
                                   (lambda: self.unwritten(timedelta(hours=23)), "We couldn't write this one", tuple(STATES))):
             over()
             for state, (_, beside) in STATES.items():
@@ -194,8 +194,22 @@ class Home(TestCase):
                     if state in keeps:
                         self.assertEqual((now["headline"], now["runId"]), (says, now["article"]["runId"]))
                         self.assertTrue((now["body"] or "").endswith(beside), now["body"])
+                    elif state == "ready":
+                        self.assertEqual((now["stage"], now["runId"], now["article"], now["failure"], now.get("pointsOutcome")), ("first_article", None, None, None, None))
                     else:
                         self.assertAboutTheWebsite(now, state)
+
+    def test_an_article_that_is_not_to_come_makes_way_for_one_that_is_online(self):
+        """A ready website says nothing itself. Its founder reads the last good news then, unless their points aren't back yet."""
+        self.website("ready")
+        self.online_from_before()
+        run = self.unwritten(timedelta(hours=23))
+        self.assertEqual(self.home()["headline"], "We couldn't write this one")
+        ContentFactoryRun.objects.filter(pk=run.pk).update(updated_at=timezone.now() - timedelta(hours=25))
+        self.assertEqual(card(self.home()), ("Your article is live!", None, "View article"))
+        ContentFactoryRun.objects.filter(pk=run.pk).update(
+            run_request={**run.run_request, "roo_points_cost": 12}, result={"article_terminal_refund": {"status": "pending", "settlement_reason": "not_written"}})
+        self.assertEqual(self.home()["headline"], "We couldn't write this one")
 
     def test_what_stops_both_is_said_once(self):
         """Its publish can't go on because we lost our access. That is on the article's card already."""
@@ -209,8 +223,11 @@ class Home(TestCase):
         self.website("needs them")
         self.assertEqual(self.home(runId=run.run_id)["body"], READY)
         run = self.unwritten(timedelta(days=9))
-        self.assertEqual(self.home(runId=run.run_id)["headline"], "We couldn't write this one")
-        self.assertAboutTheWebsite(self.home(), "needs them")
+        for state in ("needs them", "ready"):
+            with self.subTest(state):
+                self.website(state)
+                self.assertEqual(self.home(runId=run.run_id)["headline"], "We couldn't write this one")
+                self.assertAboutTheWebsite(self.home(), state) if state != "ready" else self.assertEqual(self.home()["stage"], "first_article")
 
     # --- who, and when
 

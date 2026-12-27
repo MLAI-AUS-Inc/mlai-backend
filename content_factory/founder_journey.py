@@ -397,7 +397,7 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
         decision = _writing_decision(run, facts, organization=organization, user=user, company=company, config=config,
                                      first_article=first_article, notify=notify, now=now)
 
-    over = bool(website.card and decision is not None and _makes_way(decision, run, website, now))
+    over = run_id is None and decision is not None and _makes_way(decision, run, website, now)
     if over:
         decision = run = article = points = None
     elif decision is not None:
@@ -565,11 +565,14 @@ def _on_home(organization, user, *, may, began):
 
 
 def _makes_way(decision, run, website, now) -> bool:
-    """Whether an article leaves the card to the website. It does once it is online. One that couldn't be written does after a
-    day, unless its founder can try again while we are at work on the website."""
+    """Whether an article gives up the card. One that is online does for a website that has something to say. One that couldn't be
+    written does after a day, once its points are settled, unless its founder can try again while we are at work on the website."""
     from founder_articles import unwritten
-    return decision["stage"] == "done" and (
-        decision["state"] == "done" or not website.meanwhile and now - unwritten.ended_at(run) > UNWRITTEN_FOR)
+    if decision["stage"] != "done":
+        return False
+    if decision["state"] == "done":
+        return website.card is not None
+    return not website.meanwhile and not decision.get("settling") and now - unwritten.ended_at(run) > UNWRITTEN_FOR
 
 
 def _beside(website, decision, *, before=False) -> dict:
