@@ -3,6 +3,7 @@
 Shapes are documented in ``docs/community-chat-wrapped.md``.
 """
 
+from django.http import HttpResponse
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -105,11 +106,14 @@ class WrappedStartView(WrappedMemberView):
 
 
 class WrappedConfirmView(WrappedMemberView):
-    """``wrapped/confirm/``: reserved for the "Is this you?" step."""
+    """``wrapped/confirm/``: the "Is this you?" answers, the photos to leave out, and "make it"."""
 
     def post(self, request):
         body = _body(request)
-        wrapped.confirm(request.user, people=body.get("people", []), exclude_photos=body.get("exclude_photos", []))
+        wrapped.confirm(
+            request.user, people=body.get("people", []), exclude_photos=body.get("exclude_photos", []),
+            make=_flag(body.get("make"), default=False),
+        )
         return Response(wrapped.status(request.user))
 
 
@@ -122,13 +126,13 @@ class WrappedShareView(WrappedMemberView):
 
 
 class WrappedPhotoView(WrappedMemberView):
-    """``wrapped/photos/<n>/``: reserved for the confirm grid's thumbnails."""
+    """``wrapped/photos/<n>/``: one picture of the confirm step, fetched from media-intel for the member."""
 
     def get(self, request, number):
-        row = wrapped.current(request.user)
-        if not wrapped.available(request.user, row):
-            raise wrapped._unavailable()
-        raise wrapped.WrappedError("photo_not_found", "That photo isn't available.", 404)
+        data, content_type = wrapped.thumbnail(request.user, number)
+        response = HttpResponse(data, content_type=content_type)
+        response["X-Content-Type-Options"] = "nosniff"
+        return response
 
 
 class WrappedAdminView(MlaiAdminView):

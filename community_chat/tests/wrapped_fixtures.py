@@ -1,7 +1,9 @@
-"""An in-memory stand-in for the private bucket, and sample media, for Wrapped tests."""
+"""In-memory stand-ins for the private bucket and media-intel, and sample media, for Wrapped tests."""
 
 import io
+import json
 from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.parse import urlencode
 
 from google.api_core.exceptions import NotFound, PreconditionFailed
@@ -82,3 +84,222 @@ class FakeBucket:
 
     def names(self, prefix="wrapped/"):
         return sorted(name for name in self.objects if name.startswith(prefix))
+
+
+# ------------------------------------------------------------ a fake media-intel
+
+MI_BASE = "https://media-intel.example.test"
+MI_FILES = "https://files.media-intel.example.test"
+MI_WORKSPACE = "00000000-0000-4000-8000-00000000ws01"
+PERSON_A = "aaaaaaaa-0000-4000-8000-000000000001"
+PERSON_B = "aaaaaaaa-0000-4000-8000-000000000002"
+ASSETS = [f"bbbbbbbb-0000-4000-8000-00000000000{n}" for n in range(1, 5)]
+MI_SETTINGS = dict(
+    MEDIA_INTEL_BASE_URL=MI_BASE, MEDIA_INTEL_WORKSPACE_ID=MI_WORKSPACE, MEDIA_INTEL_ACCESS_TOKEN="mi_pat_test",
+    MEDIA_INTEL_TIMEOUT_SECONDS=5,
+)
+
+
+class FakeResponse:
+    def __init__(self, status_code=200, body=None, content=b"", content_type="application/json"):
+        self.status_code = status_code
+        self._body, self.content = body, content
+        self.headers = {"Content-Type": content_type}
+        if content:
+            self.headers["Content-Length"] = str(len(content))
+        self.text = json.dumps(body) if body is not None else ""
+
+    def json(self):
+        if self._body is None:
+            raise ValueError("no JSON")
+        return self._body
+
+    def iter_content(self, size):
+        for start in range(0, len(self.content), size):
+            yield self.content[start:start + size]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class FakeMediaIntel:
+    """media-intel's four show tools and the face-query upload, as specs/036 describes them. Labelled fake.
+
+    ``outcome`` decides what the next photo gives: "confirm" (one strong and
+    one possible candidate), "needs_photo" (no face), "no_match", "weak"
+    (``needs_admin`` with ``weak_match``) or "refuse". Tests move a show on
+    with ``advance``. Every tool call is kept in ``calls``.
+    """
+
+    def __init__(self):
+        self.calls, self.queries, self.shows, self.files = [], {}, {}, {}
+        self.outcome, self.down, self.counter = "confirm", False, 0
+        self.queue_position = 2
+
+    # --- what the client sees
+    def post(self, url, json=None, headers=None, timeout=None, allow_redirects=True):
+        assert url == f"{MI_BASE}/api/mcp" and headers["Authorization"] == "Bearer mi_pat_test"
+        assert allow_redirects is False
+        if self.down:
+            raise ConnectionError_()
+        params = json["params"]
+        arguments = dict(params["arguments"])
+        assert arguments.pop("workspace_id") == MI_WORKSPACE
+        self.calls.append((params["name"], arguments))
+        try:
+            content = getattr(self, "tool_" + params["name"])(**arguments)
+        except Refused as refusal:
+            return FakeResponse(body={"jsonrpc": "2.0", "id": 1, "result": {
+                "content": [{"type": "text", "text": str(refusal)}], "isError": True}})
+        return FakeResponse(body={"jsonrpc": "2.0", "id": 1, "result": {
+            "content": [{"type": "text", "text": "{}"}], "structuredContent": content, "isError": False}})
+
+    def put(self, url, data=None, headers=None, timeout=None, allow_redirects=True):
+        assert allow_redirects is False
+        query_id = url.split("/face-queries/")[1].split("?")[0]
+        if query_id not in self.queries or self.queries[query_id] is not None:
+            return FakeResponse(409, {"error": "gone"})
+        self.queries[query_id] = (bytes(data), headers["Content-Type"])
+        return FakeResponse(200, {"state": "received", "query_id": query_id})
+
+    def get(self, url, stream=False, timeout=None, allow_redirects=True):
+        assert allow_redirects is False
+        key = url.split("?")[0].removeprefix(MI_FILES + "/")
+        if key not in self.files:
+            return FakeResponse(404, {"error": "expired"})
+        data, content_type = self.files[key]
+        return FakeResponse(200, content=data, content_type=content_type)
+
+    # --- the tools
+    def _id(self):
+        self.counter += 1
+        return f"cccccccc-0000-4000-8000-{self.counter:012d}"
+
+    def _link(self, key, data, content_type="image/jpeg"):
+        self.files[key] = (data, content_type)
+        return f"{MI_FILES}/{key}?sig=60s"
+
+    def tool_find_person_by_photo(self, query_id=None):
+        assert query_id is None, "the backend never asks the lookup about a show's photo"
+        query = self._id()
+        self.queries[query] = None
+        return {"query_id": query, "upload_url": f"{MI_BASE}/api/mcp/face-queries/{query}?t=ticket",
+                "accepts": ["image/jpeg", "image/png"], "max_bytes": 16 * 1024 * 1024, "expires_in_secs": 600}
+
+    def tool_start_wrapped_show(self, query_id, show_id=None, **fields):
+        if self.queries.get(query_id) is None:
+            raise Refused("The photo hasn't arrived yet.")
+        self.queries.pop(query_id)
+        if self.outcome == "refuse":
+            raise Refused("Shows can't start yet: no show pack.")
+        if show_id is None:
+            assert "photo_consent" in fields
+            show_id = self._id()
+            self.shows[show_id] = {"fields": fields, "photos_tried": 0, "removed": [], "people": [], "plan": None}
+        show = self.shows.get(show_id)
+        if show is None:
+            raise Refused("No such show in this workspace.")
+        show["photos_tried"] += 1
+        show["state"], show["reason"] = {
+            "confirm": ("confirm", None), "needs_photo": ("needs_photo", "no_face"),
+            "no_match": ("needs_photo", "no_match"), "weak": ("needs_admin", "weak_match"),
+        }[self.outcome]
+        return self.view(show_id)
+
+    def tool_get_wrapped_show(self, show_id):
+        if show_id not in self.shows:
+            raise Refused("No such show in this workspace.")
+        return self.view(show_id)
+
+    def tool_confirm_wrapped_show(self, show_id, person_ids=None, remove_asset_ids=(), restore_asset_ids=(),
+                                  start=False, stock_character=False, max_cost_usd=None):
+        show = self.shows.get(show_id)
+        if show is None:
+            raise Refused("No such show in this workspace.")
+        if show["state"] not in ("confirm", "review"):
+            raise Refused("This show isn't waiting for the person.")
+        if person_ids is not None:
+            if not set(person_ids) <= {PERSON_A, PERSON_B}:
+                raise Refused("Only the candidates can be chosen.")
+            show["people"] = list(person_ids)
+            show["plan"] = list(ASSETS)
+        if show["plan"] is None:
+            raise Refused("Choose people first.")
+        show["removed"] = sorted((set(show["removed"]) | set(remove_asset_ids)) - set(restore_asset_ids))
+        show["state"] = "review"
+        if start:
+            if show["fields"]["photo_consent"] and not stock_character and max_cost_usd is None:
+                return {"started": False, "estimate_usd": 1.48, "left": 18.5, "message": "Not started.",
+                        "show_id": show_id}
+            if max_cost_usd is not None:
+                assert max_cost_usd == 1.48, "never more than media-intel's own estimate"
+            show["state"] = "queued"
+            show["character"] = "pending" if show["fields"]["photo_consent"] and not stock_character else "stock"
+        return self.view(show_id)
+
+    def tool_withdraw_wrapped_show(self, show_id):
+        if show_id not in self.shows:
+            raise Refused("No such show in this workspace.")
+        del self.shows[show_id]
+        return {"withdrawn": True, "show_id": show_id}
+
+    # --- moving a show on, as the media-intel worker would
+    def advance(self, show_id, state, **extra):
+        self.shows[show_id].update(state=state, **extra)
+
+    def view(self, show_id):
+        show = self.shows[show_id]
+        state = show["state"]
+        consent = show["fields"].get("photo_consent", False)
+        view = {"show_id": show_id, "state": state, "photo_consent": consent, "fake": True,
+                "character": {"source": show.get("character", "pending" if consent else "stock")}}
+        if state == "needs_photo":
+            view.update(reason=show["reason"], photos_left=max(0, 5 - show["photos_tried"]))
+        elif state == "confirm":
+            view["candidates"] = [
+                {"person_id": PERSON_A, "name": "Unknown person 01", "band": "strong", "chosen": False,
+                 "faces": [{"asset_id": ASSETS[0], "url": self._link(f"face-{PERSON_A}-0", photo(size=(96, 96)))},
+                           {"asset_id": ASSETS[1], "url": self._link(f"face-{PERSON_A}-1", photo(size=(96, 96)))}]},
+                {"person_id": PERSON_B, "name": "Sam", "band": "possible", "chosen": False,
+                 "faces": [{"asset_id": ASSETS[2], "url": self._link(f"face-{PERSON_B}-0", photo(size=(96, 96)))}]},
+            ]
+        elif state == "needs_admin":
+            view["reason"] = show["reason"]
+        elif state == "review":
+            kept = [asset for asset in show["plan"] if asset not in show["removed"]]
+            view.update(people=show["people"], removed_asset_ids=show["removed"], photos=len(kept), events=[
+                {"title": "Hack Night", "date": "2026-03",
+                 "photos": [{"asset_id": a, "shot": "solo" if i == 0 else "group",
+                             "url": self._link(f"photo-{a}", photo(size=(160, 120)))} for i, a in enumerate(kept)]},
+            ])
+        elif state in ("queued", "making"):
+            if state == "making":
+                view["stage"] = show.get("stage", "rendering")
+            if state == "queued" or show.get("retrying"):
+                view["queue"] = {"position": self.queue_position, "ahead": self.queue_position - 1,
+                                 "estimated_start_secs": 600, "estimated_ready_secs": 1200,
+                                 "based_on": "about ten minutes a show: none has been made here yet"}
+        elif state == "ready":
+            view.update(video_url=self._link(f"show-{show_id}.mp4", show.get("video", MP4), "video/mp4"),
+                        poster_url=self._link(f"show-{show_id}.jpg", show.get("poster", poster())),
+                        duration_ms=48000, video_bytes=len(MP4))
+        elif state == "failed":
+            view["reason"] = show.get("reason", "render_failed")
+        return view
+
+    def patches(self, module):
+        """The patches that route ``module.requests`` here."""
+        return [patch.object(module.requests, name, side_effect=getattr(self, name)) for name in ("post", "put", "get")]
+
+
+class Refused(Exception):
+    """A tool error: media-intel read the call and said no."""
+
+
+def ConnectionError_():
+    import requests
+
+    return requests.ConnectionError("down")

@@ -1,10 +1,10 @@
 """MLAI Wrapped self-serve: who may opt in, consent, the request's life and its media.
 
-A member opts in with one photo and two separate consent choices. In this
-first step an operator makes the video by hand and uploads it through the admin
-functions below; a later step hands the making to media-intel without changing
-the states or the member-facing shapes. The contract for clients is
-``docs/community-chat-wrapped.md``.
+A member opts in with one photo and two separate consent choices. An operator
+makes the video by hand and uploads it through the admin functions below, or,
+while ``COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED`` is on, a media-intel show
+makes it (``wrapped_media_intel``) with the same states and member-facing
+shapes. The contract for clients is ``docs/community-chat-wrapped.md``.
 
 Storage I/O stays outside database transactions. Before an object is written,
 its prefix is recorded in ``WrappedCleanup``; the record is removed only when a
@@ -25,9 +25,10 @@ from django.db import IntegrityError, transaction
 from django.db.models import Count, F, Q
 from django.utils import timezone
 
+from . import wrapped_media_intel as maker
 from . import wrapped_storage as store
 from .onboarding_models import CommunityMemberConsent
-from .wrapped_models import WrappedCleanup, WrappedEvent, WrappedRequest
+from .wrapped_models import MEDIA_INTEL, SHOW_CLEANUP, WrappedCleanup, WrappedEvent, WrappedRequest
 from .wrapped_snapshot import display_name, member_snapshot, stat_cards
 
 logger = logging.getLogger(__name__)
@@ -89,12 +90,17 @@ LABELS = {
     State.FAILED: "We couldn't make your Wrapped.",
 }
 FAILURE_MESSAGES = {
+    # Why a media-intel show waits for an admin (``wrapped_media_intel``).
+    "weak_match": "We're not sure that's you, so the MLAI team is taking a look. A clearer photo of you may help.",
+    "claimed": "Someone else's Wrapped already uses these photos, so the MLAI team is taking a look.",
+    "could_not_start": "We couldn't start your Wrapped, so the MLAI team is taking a look.",
     "photo_unusable": "We couldn't use that photo. Try one where your face is clear and you're the only person.",
     "photo_expired": "We didn't get to your Wrapped in time, so your photo was deleted. Add it again to continue.",
     "not_found_in_photos": "We couldn't find you in this year's event photos.",
     "could_not_make": "We couldn't make your Wrapped. You can try again.",
 }
-# States the member may send a photo from, besides having no live request.
+# States the member may send a photo from, besides having no live request. A media-intel show waiting
+# on an owner for a weak match also takes a clearer photo (``_takes_a_photo``).
 RESTARTABLE = {State.FAILED, State.NEEDS_PHOTO}
 # States an operator may set, and the failure code each defaults to.
 OPERATOR_STATES = {
@@ -294,13 +300,14 @@ def status(user, row=None, *, load=True):
         row = reachable(user)
     state = row.state if row is not None else "none"
     live = row is not None and state != State.WITHDRAWN
+    shown, label = maker.member_view(row if live else None)
     return {
         "available": available(user, row),
         "year": row.year if live else year(),
         "state": state,
         "working": state in POLL,
         "poll_after_seconds": POLL.get(state),
-        "progress_label": LABELS.get(state, ""),
+        "progress_label": label or LABELS.get(state, ""),
         "name": row.display_name if live else "",
         "character": bool(live and row.character),
         "consent": CONSENT,
@@ -313,8 +320,7 @@ def status(user, row=None, *, load=True):
         },
         "stats": stat_cards(row.stats) if live else [],
         "badges": list(row.badges or []) if live else [],
-        "candidates": [],
-        "photos": [],
+        **shown,
         "video": _video(row) if live else None,
         "share": {
             "public": bool(live and row.share_code),
@@ -366,12 +372,20 @@ def clean_photo(upload):
     return out.getvalue(), PHOTO_TYPES[kind]
 
 
+def _takes_a_photo(row):
+    """Whether a live request is waiting for (another) photo from the member."""
+    return row.state in RESTARTABLE or (
+        row.state == State.NEEDS_ATTENTION and row.maker == MEDIA_INTEL and row.show_id is not None
+        and row.failure_code == "weak_match"
+    )
+
+
 def _check_startable(row):
     if row is None or row.state == State.WITHDRAWN:
         return
-    if row.state not in RESTARTABLE:
+    if not _takes_a_photo(row):
         raise _wrong_state(row.state)
-    if row.state == State.NEEDS_PHOTO and row.attempts >= MAX_ATTEMPTS and row.failure_code != "photo_expired":
+    if row.state != State.FAILED and row.attempts >= MAX_ATTEMPTS and row.failure_code != "photo_expired":
         raise WrappedError(
             "photo_attempts_exhausted",
             "We've tried a few photos without luck. Ask the MLAI team for a hand.", 409,
@@ -393,7 +407,7 @@ def start(user, *, photo, consent_version, photo_match, pixel_character, client_
     _check_startable(row)
     data, content_type = clean_photo(photo)
 
-    reused = row is not None and row.state in RESTARTABLE
+    reused = row is not None and row.state != State.WITHDRAWN
     request_id = row.pk if reused else uuid.uuid4()
     folder = store.selfie_prefix(request_id, secrets.token_hex(8))
     _schedule(folder, ORPHAN_DELAY)
@@ -401,11 +415,12 @@ def start(user, *, photo, consent_version, photo_match, pixel_character, client_
     ref.update(content_type=content_type, size_bytes=len(data))
 
     now = timezone.now()
+    purge_after = []
     with transaction.atomic():
         _lock_user(user)
         row = current(user, lock=True)
         _check_startable(row)
-        if (row.pk if row is not None and row.state in RESTARTABLE else None) != (request_id if reused else None):
+        if (row.pk if row is not None and row.state != State.WITHDRAWN else None) != (request_id if reused else None):
             # The request changed while the photo was uploading. The scheduled cleanup removes it.
             raise _wrong_state(row.state if row is not None else "none")
         fresh = not reused or row.state == State.FAILED
@@ -415,14 +430,29 @@ def start(user, *, photo, consent_version, photo_match, pixel_character, client_
             row = WrappedRequest(id=request_id, user_id=user.pk, year=year())
         elif row.selfie:
             _schedule(_folder(row.selfie))
-        row.state = State.QUEUED
+        if fresh:
+            # A failed request starts over with whichever maker is switched on now.
+            ended = maker._end_show(row, "restarted")
+            if ended:
+                purge_after.append(ended)
+            row.maker = MEDIA_INTEL if maker.enabled() else ""
+        elif row.show_id and row.character != bool(pixel_character):
+            # A show keeps the character consent it started with, so a changed tick needs a new show.
+            purge_after.append(maker._end_show(row, "consent_changed"))
+        if not row.show_id:
+            # Nothing to carry over, such as earlier refusals to start, once a new photo comes.
+            row.show = None
+        by_media_intel = row.maker == MEDIA_INTEL
+        row.state = State.MATCHING if by_media_intel else State.QUEUED
+        row.sync_after = now if by_media_intel else None
         row.display_name = display_name(user)
         row.character = bool(pixel_character)
         row.consent_version = CONSENT_VERSION
         row.attempts = 1 if fresh else row.attempts + counted
         row.selfie, row.selfie_expires_at = ref, now + _retention()
         row.failure_code = row.failure_message = ""
-        row.alert_due = "new" if fresh else "photo"
+        # media-intel makes it unattended: admins hear only when a show waits for them.
+        row.alert_due = "" if by_media_intel else "new" if fresh else "photo"
         if fresh:
             row.stats, row.badges, row.snapshot_at = None, [], None
         row.save()
@@ -433,14 +463,22 @@ def start(user, *, photo, consent_version, photo_match, pixel_character, client_
         _event(row, "started" if fresh else "photo_sent", actor=user, platform=platform, client_id=client_id,
                character=bool(pixel_character), attempt=row.attempts, consent_version=CONSENT_VERSION)
     logger.info("Wrapped %s: account %s sent photo %s (%s)", row.pk, user.pk, row.attempts, platform or "unknown")
+    for prefix in purge_after:
+        purge(prefix)
     if row.snapshot_at is None:
         refresh_snapshot(row.pk)
+    if row.maker == MEDIA_INTEL:
+        try:
+            maker.forward(row.pk)
+        except Exception:
+            # The worker sends it on its next pass.
+            logger.exception("Wrapped %s: sending the photo to media-intel failed", row.pk)
     deliver_alert(row.pk)
     return WrappedRequest.objects.get(pk=row.pk)
 
 
-def confirm(user, *, people, exclude_photos):
-    """Reserved for step 2: nothing reaches ``confirm`` while an operator makes the videos."""
+def confirm(user, *, people, exclude_photos, make=False):
+    """The member's "Is this you?" answers and photo choices. Only a media-intel show asks for them."""
     row = current(user)
     if not available(user, row):
         raise _unavailable()
@@ -449,7 +487,21 @@ def confirm(user, *, people, exclude_photos):
             isinstance(value, str) and 0 < len(value) <= 64 for value in values
         ):
             raise _invalid()
-    raise _wrong_state(row.state if row is not None else "none")
+    if make not in (True, False):
+        raise _invalid("Say whether to make the video now.")
+    if not maker.is_media_intel(row):
+        raise _wrong_state(row.state if row is not None else "none")
+    return maker.confirm(user, people=people, exclude_photos=exclude_photos, make=make)
+
+
+def thumbnail(user, number):
+    """One picture of the confirm step, as (bytes, content type)."""
+    row = current(user)
+    if not available(user, row):
+        raise _unavailable()
+    if not maker.is_media_intel(row):
+        raise WrappedError("photo_not_found", "That photo isn't available.", 404)
+    return maker.thumbnail(row, number)
 
 
 def share(user, *, public):
@@ -490,6 +542,7 @@ def withdraw(user, *, client_id="", platform=""):
         if row is None or row.state == State.WITHDRAWN:
             return row
         _schedule(store.prefix(row.pk))
+        ended = maker._end_show(row, "withdrawn")
         row.state = State.WITHDRAWN
         row.withdrawn_at = timezone.now()
         row.selfie = row.selfie_expires_at = row.video = row.poster = row.upload = None
@@ -504,6 +557,8 @@ def withdraw(user, *, client_id="", platform=""):
         _event(row, "withdrawn", actor=user, platform=platform, client_id=client_id)
     logger.info("Wrapped %s: account %s withdrew", row.pk, user.pk)
     purge(store.prefix(row.pk))
+    if ended:
+        purge(ended)
     return row
 
 
@@ -548,6 +603,10 @@ def admin_request(row):
         "stats": row.stats,
         "badges": list(row.badges or []),
         "has_video": bool(row.video and row.poster),
+        "maker": "media_intel" if row.maker == MEDIA_INTEL else "operator",
+        "show": {
+            "id": str(row.show_id), "state": (row.show or {}).get("state"), "reason": (row.show or {}).get("reason"),
+        } if row.show_id else None,
         "share": {
             "public": bool(row.share_code), "views": row.share_views,
             "invite_clicks": row.invite_clicks, "reports": row.reports,
@@ -647,6 +706,7 @@ def begin_upload(actor, request_id, body):
         row = _get(request_id, lock=True)
         if row.state == State.WITHDRAWN:
             raise _wrong_state(row.state)
+        _not_media_intel(row)
         folder = store.show_prefix(row.pk, token)
         _schedule(folder, ORPHAN_DELAY)
         video["key"], poster["key"] = folder + "video.mp4", folder + "poster.jpg"
@@ -690,6 +750,7 @@ def complete_upload(actor, request_id, token):
         row = _get(request_id, lock=True)
         if row.state == State.WITHDRAWN:
             raise _wrong_state(row.state)
+        _not_media_intel(row)
         if (row.upload or {}).get("token") != token:
             raise WrappedError("upload_incomplete", "That upload isn't the current one. Start it again.", 409)
         if row.video:
@@ -713,6 +774,14 @@ def complete_upload(actor, request_id, token):
     return _get(request_id)
 
 
+def _not_media_intel(row):
+    """Operators leave a live media-intel show alone; ``failed`` (which withdraws it) is the exception."""
+    if row.maker == MEDIA_INTEL and row.show_id is not None:
+        raise WrappedError(
+            "made_by_media_intel", "media-intel is making this one. Mark it failed to stop it.", 409, state=row.state,
+        )
+
+
 def set_state(actor, request_id, *, state, code="", message=""):
     """An operator's manual step: making, back to the queue, another photo, a look, or failed."""
     if not isinstance(state, str) or state not in OPERATOR_STATES:
@@ -725,7 +794,14 @@ def set_state(actor, request_id, *, state, code="", message=""):
         # A ready video can only be taken down, which is what "failed" does to it.
         if row.state == State.WITHDRAWN or (row.state == State.READY and state != State.FAILED):
             raise _wrong_state(row.state)
+        if state != State.FAILED:
+            _not_media_intel(row)
         previous = row.state
+        if state == State.FAILED:
+            ended = maker._end_show(row, "operator")
+            if ended:
+                purge_now.append(ended)
+        row.sync_after = None
         # Neither state can continue with the photo on file, so it goes now.
         if state in (State.NEEDS_PHOTO, State.FAILED) and row.selfie:
             purge_now.append(_folder(row.selfie))
@@ -735,7 +811,8 @@ def set_state(actor, request_id, *, state, code="", message=""):
             purge_now.append(_folder(row.video or row.poster))
             row.video = row.poster = row.share_code = row.shared_at = row.ready_at = None
         for folder in purge_now:
-            _schedule(folder)
+            if not folder.startswith(SHOW_CLEANUP):
+                _schedule(folder)
         row.state = state
         row.failure_code = code.strip() or OPERATOR_STATES[state]
         row.failure_message = message.strip() if row.failure_code else ""
@@ -793,6 +870,16 @@ def _alert_text(row, kind):
     if kind == "report":
         return (f":warning: Someone reported {name}'s shared MLAI Wrapped {row.year}. "
                 f"Reports so far: {row.reports}. Request `{row.pk}`.")
+    if kind == "attention":
+        why = {
+            "weak_match": "their photo only possibly matches. Check the candidates in People, then let it go on or "
+                          "withdraw it in media-intel's Wrapped → Automatic shows",
+            "claimed": "someone they say they are is already in another member's show. Check it in media-intel's "
+                       "Wrapped → Automatic shows",
+            "could_not_start": "media-intel refused to start it. The request's events in the Wrapped admin have "
+                               "the reason; mark it needs_photo to let them try again once it is fixed",
+        }.get(row.failure_code, "it needs a look in media-intel's Wrapped → Automatic shows")
+        return f":mag: {name}'s MLAI Wrapped {row.year} is waiting for an admin: {why}. Request `{row.pk}`."
     head = (f":clapper: New MLAI Wrapped {row.year} request from {name}." if kind == "new"
             else f":camera: {name} sent another photo for their MLAI Wrapped {row.year}.")
     character = "yes" if row.character else "no (use the stock character)"
@@ -842,11 +929,14 @@ def refresh_snapshot(request_id):
 
 
 def purge(prefix):
-    """Empty a scheduled prefix now. Returns False when it must be retried."""
+    """Empty a scheduled prefix, or withdraw a scheduled media-intel show, now. Returns False when it must be retried."""
     try:
-        store.delete_prefix(prefix)
-        if store.has_objects(prefix):
-            raise OSError("Object removal pending")
+        if prefix.startswith(SHOW_CLEANUP):
+            maker.withdraw_show(prefix[len(SHOW_CLEANUP):])
+        else:
+            store.delete_prefix(prefix)
+            if store.has_objects(prefix):
+                raise OSError("Object removal pending")
     except Exception:
         logger.warning("Wrapped storage cleanup of %s will be retried", prefix, exc_info=True)
         WrappedCleanup.objects.filter(prefix=prefix).update(due=timezone.now() + timedelta(minutes=5))
@@ -872,6 +962,7 @@ def expire_photos(limit=50):
             if row.state in NEEDS_THE_PHOTO:
                 row.state = State.NEEDS_PHOTO
                 row.failure_code, row.failure_message = "photo_expired", ""
+                row.sync_after = None
             row.save()
             _event(row, "photo_deleted", reason="deadline")
         purge(folder)
@@ -898,6 +989,7 @@ def tick():
         "alerts": sum(deliver_alert(pk) for pk in owed),
         "snapshots": sum(refresh_snapshot(pk) for pk in missing),
         "photos_expired": expire_photos(),
+        **maker.tick(),
         "prefixes_cleaned": clean_objects(),
     }
 
@@ -914,4 +1006,5 @@ def worker_status():
         "photos_past_deadline": WrappedRequest.objects.filter(selfie__isnull=False, selfie_expires_at__lte=now).count(),
         "cleanup_due": WrappedCleanup.objects.filter(due__lte=now).count(),
         "cleanup_pending": WrappedCleanup.objects.count(),
+        **maker.worker_status(),
     }
