@@ -400,6 +400,8 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
     over = run_id is None and decision is not None and _makes_way(decision, run, website, now)
     if over:
         decision = run = article = points = None
+    elif points is not None and (first := _before_another(website, config, decision)):
+        decision, run, points = first, None, None
     elif decision is not None:
         decision = _beside(website, decision)
     if decision is None and getattr(connection, "state", None) == "revoked":
@@ -573,6 +575,15 @@ def _makes_way(decision, run, website, now) -> bool:
     if decision["state"] == "done":
         return website.card is not None
     return not website.meanwhile and not decision.get("settling") and now - unwritten.ended_at(run) > UNWRITTEN_FOR
+
+
+def _before_another(website, config, decision):
+    """The card of an article that couldn't be written, when no other one can be before their website is connected: what
+    became of it, and the way to the website in place of another try. None when they can try again."""
+    from .content_first_article import website_first
+    first = website_first(config) if website.card and not decision.get("settling") else None
+    return first and _about_the_website(website.card._replace(
+        headline=decision["headline"], body=f"{decision['body']} {first['words']}", button=first["button"]))
 
 
 def _beside(website, decision, *, before=False) -> dict:

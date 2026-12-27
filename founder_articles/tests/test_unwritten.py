@@ -38,7 +38,7 @@ REFUNDED = {"state": "refunded", "points": 12}
 
 
 @override_settings(**LIVE, RESEND_API_KEY="synthetic", COMMUNITY_CHAT_FRONTEND_URL="https://chat.example")
-class UnwrittenTests(_OnNewPath):
+class _WithPoints(_OnNewPath):
     def setUp(self):
         super().setUp()
         self.ready_website()
@@ -100,6 +100,8 @@ class UnwrittenTests(_OnNewPath):
         run.result = {**run.result, "self_heal_v1": healing or GIVEN_UP}
         run.save(update_fields=["result"])
 
+
+class UnwrittenTests(_WithPoints):
     def test_a_founder_gets_the_points_back_and_reads_so_as_soon_as_nothing_tries_the_run_again(self):
         run = self.stopped()
         self.assertEqual((self.closes(), self.balance(), self.topic()), (0, 0, KeywordStatus.IN_PROGRESS))

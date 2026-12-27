@@ -2936,6 +2936,8 @@ ARTICLES_FIRST_ARTICLE_CARD_ENABLED = _env_is_true("ARTICLES_FIRST_ARTICLE_CARD_
 # website is connected through GitHub.
 ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE = _env_is_true(
     "ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE", False)
+# The same for every article, also one that is paid with points. Off until the newest apps no longer offer the button.
+ARTICLES_REQUIRE_CONNECTED_WEBSITE = _env_is_true("ARTICLES_REQUIRE_CONNECTED_WEBSITE", False)
 # Pulse: Chat DM + email when a monthly update draft is ready or needs the founder.
 PULSE_RUN_NOTIFICATIONS_ENABLED = _env_is_true("PULSE_RUN_NOTIFICATIONS_ENABLED", False)
 # Pulse private sharing: members at or above this volunteer level are offered as invite chips. 0 hides them.

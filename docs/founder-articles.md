@@ -51,6 +51,13 @@ web address next doesn't read it (`founder_tools.services._purge_org_marketing_d
   on the new path counts from the moment it is connected: the article is written while the website is prepared
   (`website.connected`). A startup without a website can be added all the same (`founder_tools.one_field_start`), and its home
   asks for the website first.
+- `ARTICLES_REQUIRE_CONNECTED_WEBSITE` asks the same before every article, also one paid with points (the owner's rule of
+  9 November 2026). It is off until the newest apps offer no article then. `start_article_generation` asks
+  `content_first_article.require_website` before anything is charged, and answers 409 `website_not_connected` with the words of
+  `website_adapter.before_writing`. A website from before the new setup counts as connected.
+- For a few websites we find out only while we get them ready that they take no articles. An article that was ordered in that
+  time keeps its draft, and its points or the free article go back within a minute (`nowhere.py`). The home says so. That
+  holds for the first try at a startup's website: who tries again knows.
 - `runs.collect` runs every minute. It fetches each finished draft once, keeps it, and brings in changes that founders asked
   for before they left. A kept draft counts as delivered everywhere: for refunds, for the free first article and for retries.
 - The founder gets one notice, by email and as a chat message, once the article can be opened
@@ -79,7 +86,8 @@ web address next doesn't read it (`founder_tools.services._purge_org_marketing_d
   the topic is free again, and the founder gets one letter that names the article. The status of the run stays as it is.
 - `last_word` is what a founder reads then, in every app, in the letter and in the chat: why there is no article, what became
   of the points, and the way on. The topic is only given up when it was at fault ("Try another topic"), otherwise the same one
-  can be ordered again ("Try again"). A run says it as `lastWord: {headline, body, button, runId}`. In a founder's journey it
+  can be ordered again ("Try again"). While `ARTICLES_REQUIRE_CONNECTED_WEBSITE` keeps every article waiting for a website, the
+  founder's card leads there instead. A run says it as `lastWord: {headline, body, button, runId}`. In a founder's journey it
   has no `state`, because the phone app writes "Done" above a step that is `done`. `next.runId`, like that `runId`, names the
   article that can be ordered again: without one there is nothing to go back to. What was ordered is in
   `draftArticles[].order` of the bootstrap (topic, reader, author and plan), and the apps fill it in. It is there once the

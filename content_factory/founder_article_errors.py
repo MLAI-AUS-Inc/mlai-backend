@@ -21,6 +21,7 @@ REASON_COPY = {
     "next_step_by_owner": ("Choose another audience", "This audience needs a next step, and only the startup owner can add one. Choose another audience, or ask the owner.", "Review audience"),
     "plan_changed": ("Check who this article is for", "The audience or its next step changed after the page was opened. Look at them again, then press once more.", "Review audience"),
     "invalid_key": ("This request needs a new save attempt", "Your saved work is still here. Try the action again.", "Try again"),
+    "website_not_connected": ("Your website comes first", "Your article needs a website to go to. Under Website you see what comes first.", "Open Website"),
     "in_progress": ("Working on it", "Your original request is still being confirmed.", "View progress"),
     "not_available": ("This step isn't available right now", "Refresh your startup details, then try again.", "Try again"),
     "invalid_profile": ("Check your startup details", "Add your startup name and a short description, then try again.", "Edit details"),

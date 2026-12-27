@@ -678,6 +678,19 @@ class ConnectedWebsiteGateTests(CardFixture, TestCase):
         self.assertEqual(response.status_code, 201, response.data)
 
 
+class EveryArticleNeedsAWebsiteTests(CardFixture, TestCase):
+    """The same rule once it is on for every article: ARTICLES_REQUIRE_CONNECTED_WEBSITE."""
+
+    def test_a_first_article_hears_what_comes_first_and_takes_nothing(self):
+        with override_settings(ARTICLES_REQUIRE_CONNECTED_WEBSITE=True):
+            response = self.press()
+            self.assertEqual((response.status_code, response.data["reason"], response.data["detail"]),
+                             (409, "website_not_connected", "Connect your website first, so that your article has a place to go."))
+            self.assertFalse(self.runs().exists() or free_rows(self.org).exists())
+            with patch("founder_articles.website.before_writing", return_value=None):
+                self.assertEqual(self.press().status_code, 201)
+
+
 class EmailNormalisationTests(CardFixture, TestCase):
     """One free article per person: plus tags and Gmail dots do not make a new account."""
 
@@ -771,6 +784,12 @@ class SwitchTopicTests(CardFixture, TestCase):
         self.assertEqual((refused.status_code, refused.data),
             (409, {**original, "articleError": article_error_envelope(original)}))
         self.assertEqual(self.stops, [])
+
+    def test_an_article_that_is_being_written_isn_t_stopped_for_one_that_can_t_start(self):
+        run = self.slow_free_run()
+        with override_settings(ARTICLES_REQUIRE_CONNECTED_WEBSITE=True):
+            refused = self.switch(run)
+        self.assertEqual((refused.status_code, refused.data["reason"], self.stops), (409, "website_not_connected", []))
 
     def test_a_slow_free_run_is_superseded_and_attempt_two_starts_free(self):
         run = self.slow_free_run()

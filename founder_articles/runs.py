@@ -17,7 +17,7 @@ from django.core.cache import cache
 from django.db.models import Q
 from django.utils import timezone
 
-from . import MARK, asked, progress, store, unwritten, website, writer
+from . import MARK, asked, nowhere, progress, store, unwritten, website, writer
 from .document import NotAnArticle
 from .models import Article
 from .publishing import package_of
@@ -199,6 +199,7 @@ def _started_by(run):
 def collect(now=None, *, clock=time.monotonic) -> Dict[str, Any]:
     """Every minute: keep each draft that is finished, close the runs that will not bring one, tell the writer of the stops
     that it missed, and bring in what founders asked for before they left."""
+    from content_factory.content_first_article import every_article_needs_a_website
     from content_factory.founder_journey_alerts import queue_founder_journey_alert
     from workflow_runs.models import ContentFactoryRun
 
@@ -233,6 +234,12 @@ def collect(now=None, *, clock=time.monotonic) -> Dict[str, Any]:
             told += _tell_of_stop(run)
         except Exception:
             logger.exception("The writer could not be told that run %s was stopped.", run.run_id)
+            broken += 1
+    if every_article_needs_a_website():
+        try:
+            nowhere.give_back(now)
+        except Exception:
+            logger.exception("What an article took could not be given back.")
             broken += 1
     for article in Article.objects.select_related("organization", "run").exclude(working={}).order_by("pk")[:200]:
         if clock() >= deadline:

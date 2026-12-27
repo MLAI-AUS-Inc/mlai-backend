@@ -492,6 +492,32 @@ def requires_connected_website() -> bool:
     return bool(getattr(settings, "ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE", False))
 
 
+def every_article_needs_a_website() -> bool:
+    """The owner's rule of 9 November 2026, for every article, also one paid with points: ``ARTICLES_REQUIRE_CONNECTED_WEBSITE``.
+
+    It has its own setting because the older one is on already, and only asks at the first article.
+    """
+    return bool(getattr(settings, "ARTICLES_REQUIRE_CONNECTED_WEBSITE", False))
+
+
+def website_first(config) -> dict | None:
+    """What has to happen at a website before any article is written, or None when one can be.
+
+    A website that we get ready can have articles, and so can one from before the new setup.
+    """
+    if not every_article_needs_a_website():
+        return None
+    from founder_articles.website import before_writing
+    return before_writing(config)
+
+
+def require_website(config) -> None:
+    """Raise a 409 refusal while a website comes first."""
+    first = website_first(config)
+    if first:
+        raise FirstArticleRefusal(409, first["words"], "website_not_connected")
+
+
 def website_gate_open(organization) -> bool:
     """Whether a first article may be written: the gate is off, or the website is connected.
 
@@ -506,6 +532,7 @@ def website_gate_open(organization) -> bool:
 
 def require_connected_website(organization) -> None:
     """Raise a 409 refusal while the website is not connected and the gate is on."""
+    require_website(_config(organization))
     if not website_gate_open(organization):
         raise FirstArticleRefusal(409, DETAIL_WEBSITE_NOT_CONNECTED, "website_not_connected")
 
@@ -1122,6 +1149,8 @@ def _dispatch(context, user, prepared, brief, entitlement, *, attempt_source, co
         raise FirstArticleRefusal(400, DETAIL_INVALID_TOPIC, "invalid_topic", said if said.startswith("topic_") else "")
     logger.info("first_article_start_refused org=%s status=%s source=%s", organization.pk, response.status_code,
                 attempt_source)
+    if _mapping(response.data).get("reason") == "website_not_connected":
+        raise FirstArticleRefusal(409, response.data["detail"], "website_not_connected")
     raise FirstArticleRefusal(409, DETAIL_NOT_AVAILABLE, "not_available")
 
 
@@ -1194,6 +1223,7 @@ def switch_topic(context, user, data, *, idempotency_key=None):
     """
     from content_factory.service_capabilities import require_writable
     require_writable()
+    require_website(_config(context.organization))        # Before the article that is being written is stopped.
     if idempotency_key is not None and applies(context.organization):
         from .first_article_switch_commands import switch_topic_command
         return switch_topic_command(context, user, data, idempotency_key)
