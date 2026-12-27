@@ -950,6 +950,7 @@ class FanOutDeliveryTests(TestCase):
     @patch("integrations.services.notification_adapters.http_client.post")
     def test_topic_email_sends_rendered_cards_and_signed_confirmation_links(self, mock_post, send, mock_dm):
         import re
+        from html import unescape
 
         mock_post.return_value = _Response(200, {"sid": "SM-1"})
         send.return_value.provider_message_id = "re-1"
@@ -984,7 +985,8 @@ class FanOutDeliveryTests(TestCase):
         # Each topic must require a human confirmation even after a scanner opens the link.
         actions = [
             signing.loads(token, salt=AUTOMATION_ACTION_SALT)
-            for token in re.findall(r'href="[^"]+\?token=([^"]+)"', body)
+            for href in re.findall(r'href="([^"]+)"', body)
+            for token in parse_qs(urlparse(unescape(href)).query).get("token", [])
         ]
         picks = [action for action in actions if action["action"] == "approve_topic"]
         self.assertEqual([pick["option_index"] for pick in picks], [0, 1, 2])
