@@ -103,7 +103,13 @@ from content_factory.topic_feedback import (
     serialize_topic_feedback,
 )
 from .founder_library_commands import atomic_author_settings
-from content_factory.topic_coverage import AT_WORK, build_topic_coverage_memory, match_covered_topic
+from content_factory.topic_coverage import (
+    AT_WORK,
+    SaidOnce,
+    build_topic_coverage_memory,
+    each_topic_once,
+    match_covered_topic,
+)
 from content_factory.vibe_marketing_workflows import (
     DISCOVERY_WORKFLOWS,
     VIBE_MARKETING_WORKFLOWS,
@@ -1146,8 +1152,6 @@ def _topic_candidate_from_keyword(keyword, title=""):
     intent = str(keyword.intent or "").replace("_", " ").strip()
     difficulty_source = keyword.difficulty_source or "legacy_default"
     reason_parts = []
-    if keyword.opportunity_index:
-        reason_parts.append(f"Opportunity score {keyword.opportunity_index:g}")
     if keyword.volume:
         reason_parts.append(f"{keyword.volume:,} monthly searches")
     difficulty = difficulty_metrics({"difficulty": keyword.difficulty, "difficulty_source": difficulty_source})
@@ -1385,7 +1389,7 @@ def _canonicalize_topic_pillars(pillars):
     return canonical_pillars
 
 
-def _topic_pillars_from_strategy(config, *, compact=False):
+def _topic_pillars_from_strategy(config, *, compact=False, each_once=False):
     pillars = []
     candidate_limit = 8 if compact else 30
     for index, raw_pillar in enumerate(_pillar_strategy_entries(config)):
@@ -1406,6 +1410,8 @@ def _topic_pillars_from_strategy(config, *, compact=False):
             )
             if candidate
         ]
+        if each_once:
+            candidates = each_topic_once(candidates)
         visual = _pillar_visual(index)
         description = str(raw_pillar.get("description") or raw_pillar.get("summary") or "").strip()
         pillars.append(
@@ -1425,7 +1431,7 @@ def _topic_pillars_from_strategy(config, *, compact=False):
 
 
 def _topic_pillars_from_clusters(
-    organization, config, *, declined_keyword_keys=None, coverage_memory=None, compact=False, titles=None
+    organization, config, *, declined_keyword_keys=None, coverage_memory=None, compact=False, titles=None, each_once=False
 ):
     declined_keyword_keys = declined_keyword_keys or set()
     titles = titles or {}
@@ -1489,6 +1495,8 @@ def _topic_pillars_from_clusters(
             )
         if not candidates:
             continue
+        if each_once:
+            candidates = each_topic_once(candidates)
         visual = _pillar_visual(len(pillars))
         pillars.append(
             {
@@ -1532,7 +1540,7 @@ def _visible_islands_for_pillars(organization):
 
 
 def _topic_pillars_from_islands(
-    organization, config, *, declined_keyword_keys=None, coverage_memory=None, compact=False, titles=None
+    organization, config, *, declined_keyword_keys=None, coverage_memory=None, compact=False, titles=None, each_once=False
 ):
     declined_keyword_keys = declined_keyword_keys or set()
     titles = titles or {}
@@ -1565,6 +1573,8 @@ def _topic_pillars_from_islands(
                     "pillarKeyword": island.pillar_keyword,
                 }
             )
+        if each_once:
+            candidates = each_topic_once(candidates)
         # Unlike the cluster path, an island with zero available candidates is still
         # emitted: the discovery route action resolves a clicked graph node's slug
         # against topicPillars, so a missing entry makes Generate fail outright.
@@ -1586,7 +1596,7 @@ def _topic_pillars_from_islands(
 
 
 def _topic_pillars_for_bootstrap(
-    organization, config, *, declined_keyword_keys=None, coverage_memory=None, compact=False, titles=None
+    organization, config, *, declined_keyword_keys=None, coverage_memory=None, compact=False, titles=None, each_once=False
 ):
     if _content_islands_enabled():
         island_pillars = _topic_pillars_from_islands(
@@ -1596,6 +1606,7 @@ def _topic_pillars_for_bootstrap(
             coverage_memory=coverage_memory,
             compact=compact,
             titles=titles,
+            each_once=each_once,
         )
         if island_pillars:
             return island_pillars
@@ -1606,8 +1617,10 @@ def _topic_pillars_for_bootstrap(
         coverage_memory=coverage_memory,
         compact=compact,
         titles=titles,
+        each_once=each_once,
     )
-    fallback_pillars = cluster_pillars or _topic_pillars_from_strategy(config, compact=compact)
+    fallback_pillars = cluster_pillars or _topic_pillars_from_strategy(
+        config, compact=compact, each_once=each_once)
     # User-created themes remain available even when the automatic graph is off.
     from .custom_islands import custom_island_pillar
     manual_pillars = [custom_island_pillar(island) for island in ContentIsland.objects.filter(
@@ -1697,6 +1710,7 @@ def _stored_keyword_topic_candidates(
     declined_keyword_keys=None,
     coverage_memory=None,
     titles=None,
+    each_once=False,
 ):
     declined_keyword_keys = declined_keyword_keys or set()
     if coverage_memory is None:
@@ -1726,6 +1740,7 @@ def _stored_keyword_topic_candidates(
         .order_by("-opportunity_index", "-volume", "difficulty", "-metrics_updated_at")[:fetch_limit]
     )
     candidates = []
+    said = SaidOnce() if each_once else None
     for keyword in keywords:
         if normalize_topic_feedback_keyword(keyword.keyword) in declined_keyword_keys:
             continue
@@ -1740,7 +1755,10 @@ def _stored_keyword_topic_candidates(
         if not include_written and not keyword.times_selected and not _was_looked_up(keyword):
             continue  # The writer's own words for an article that is gone: nobody chose or researched them as a topic.
         title = (titles or {}).get(normalize_topic_feedback_keyword(keyword.keyword))
-        candidates.append(_apply_topic_coverage_to_candidate(_topic_candidate_from_keyword(keyword, title), coverage_match))
+        candidate = _topic_candidate_from_keyword(keyword, title)
+        if said and not said.is_new(candidate):
+            continue
+        candidates.append(_apply_topic_coverage_to_candidate(candidate, coverage_match))
         if len(candidates) >= limit:
             break
     return candidates
@@ -2046,7 +2064,9 @@ def _topic_candidates_from_runs(
     declined_keyword_keys=None,
     coverage_memory=None,
     written_memory=None,
+    each_once=False,
 ):
+    """The topics of these runs and of the research before them, best first. ``each_once`` leaves out what repeats another."""
     run_candidates = []
     island_order = {}
     preferred_source_run_id = None
@@ -2096,6 +2116,7 @@ def _topic_candidates_from_runs(
         declined_keyword_keys=declined_keyword_keys,
         coverage_memory=coverage_memory,
         titles=_researched_titles(runs),
+        each_once=each_once,
     )
     enriched_run_candidates = _enrich_topic_candidates(
         organization,
@@ -2120,6 +2141,8 @@ def _topic_candidates_from_runs(
     sorted_candidates = _balanced_topic_candidate_order(merged.values(), island_order)
     if preferred_source_run_id:
         sorted_candidates.sort(key=lambda item: item.get("sourceRunId") != preferred_source_run_id)
+    if each_once:
+        sorted_candidates = each_topic_once(sorted_candidates)
     return sorted_candidates[:limit] if limit else sorted_candidates
 
 
@@ -4163,6 +4186,7 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
         declined_keyword_keys=left_out_keyword_keys,
         coverage_memory=coverage_memory,
         written_memory=written_memory,
+        each_once=True,
     )
     topic_candidates = _canonicalize_topic_candidate_ids(topic_candidates, namespace="topic")
     lap("topics")
@@ -4173,6 +4197,7 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
         coverage_memory=coverage_memory,
         compact=compact,
         titles=titles,
+        each_once=True,
     )
     topic_pillars = _canonicalize_topic_pillars(topic_pillars)
     lap("pillars")
