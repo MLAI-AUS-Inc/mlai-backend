@@ -116,6 +116,7 @@ class PendingIntroHandoffTests(IntroFixture, TestCase):
         self.assertTrue(record.review_history[-1]["automatic"])
         self.assertEqual(record.review_history[-1]["decision"], "approve")
         self.assertEqual(record.ledger.reference_type, "FIRST_CHANNEL_POST")
+        self.assertEqual(record.ledger.description, "First channel post")
         retried = process_receipt(receipt)
         self.assertEqual(retried.status, "processed", retried.error)
         self.assertEqual(retried.recognition_id, record.pk)

@@ -76,15 +76,13 @@ from integrations.services import SlackService
 from community_chat.authentication import CommunityChatAccountAuthentication
 from core.authentication import CustomJWTAuthentication
 
-# Additional imports for Activity & Quests
 import logging
 from django.db import OperationalError, connection, transaction
 from .models import (
     PointsAdmin, Minter, Task, Ledger, PointsAccount,
     TaskSubmission, CoworkingBooking, CoworkingBookingOperation, CoworkingDayCapacity,
     RewardsCatalog, RewardRedemption, TaskTemplate, PointsRequest,
-    # Activity & Quests
-    ChannelFirstPost, QuestProgress
+    ChannelFirstPost,
 )
 from .serializers import (
     PointsAdminSerializer, MinterSerializer, TaskSerializer, LedgerSerializer,
@@ -92,8 +90,6 @@ from .serializers import (
     CoworkingBookingSerializer, CoworkingAvailabilitySerializer,
     CoworkingDayCapacitySerializer, RewardsCatalogSerializer, RewardRedemptionSerializer,
     TaskTemplateSerializer, PointsRequestSerializer,
-    # Quests
-    QuestProgressSerializer, QuestProgressInputSerializer, QuestCompleteInputSerializer
 )
 
 logger = logging.getLogger(__name__)
@@ -319,7 +315,7 @@ def award_first_channel_post_bonus(slack_user_id: str, channel_id: str) -> Tuple
             user=user,
             delta=FIRST_CHANNEL_POST_POINTS,
             source='EVENT',
-            description='Completed quest: First Contact',
+            description=ChannelFirstPost.AWARD_DESCRIPTION,
             created_by_slack_id='SYSTEM',
             idempotency_key=f"first_post_award:{slack_user_id}:{channel_id}",
             reference_type='FIRST_CHANNEL_POST',
@@ -3382,163 +3378,3 @@ class FirstChannelPostAwardView(APIView):
             response_data['new_balance'] = new_balance
             response_data['points_awarded'] = FIRST_CHANNEL_POST_POINTS
         return Response(response_data, status=status.HTTP_200_OK)
-
-
-# ============================================================
-# Quests Views
-# ============================================================
-
-class QuestProgressView(APIView):
-    """Get quest progress for a user."""
-    authentication_classes = []
-    permission_classes = [HasAPIKey | HasRooApiKey]
-
-    def get(self, request, slack_user_id, quest_id):
-        """GET /api/v1/quests/{slack_user_id}/{quest_id}/"""
-        try:
-            progress = QuestProgress.objects.get(
-                slack_user_id=slack_user_id, 
-                quest_id=quest_id
-            )
-            return Response(QuestProgressSerializer(progress).data)
-        except QuestProgress.DoesNotExist:
-            return Response(
-                {"detail": "No progress found for this quest"},
-                status=status.HTTP_404_NOT_FOUND
-            )
-
-
-class UserQuestProgressView(APIView):
-    """Get all quest progress for a user."""
-    authentication_classes = []
-    permission_classes = [HasAPIKey | HasRooApiKey]
-
-    def get(self, request, slack_user_id):
-        """GET /api/v1/quests/{slack_user_id}/"""
-        queryset = QuestProgress.objects.filter(slack_user_id=slack_user_id)
-        
-        # Optional filter by completion status
-        completed_param = request.query_params.get('completed')
-        if completed_param is not None:
-            completed = completed_param.lower() == 'true'
-            queryset = queryset.filter(completed=completed)
-        
-        quests_data = QuestProgressSerializer(queryset, many=True).data
-        return Response({
-            "slack_user_id": slack_user_id,
-            "quests": quests_data
-        })
-
-
-class QuestIncrementView(APIView):
-    """Increment quest progress."""
-    authentication_classes = []
-    permission_classes = [HasAPIKey | HasRooApiKey]
-
-    def post(self, request):
-        """POST /api/v1/quests/progress/"""
-        serializer = QuestProgressInputSerializer(data=request.data)
-        if not serializer.is_valid():
-            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-        
-        slack_user_id = serializer.validated_data['slack_user_id']
-        quest_id = serializer.validated_data['quest_id']
-        increment_by = serializer.validated_data.get('increment_by', 1)
-        
-        with transaction.atomic():
-            progress, created = QuestProgress.objects.select_for_update().get_or_create(
-                slack_user_id=slack_user_id,
-                quest_id=quest_id,
-                defaults={'current_count': 0}
-            )
-            
-            # Check if already completed
-            if progress.completed:
-                return Response({
-                    "detail": "Quest already completed",
-                    "completed_at": progress.completed_at.isoformat() if progress.completed_at else None
-                }, status=status.HTTP_409_CONFLICT)
-            
-            # Increment count
-            progress.current_count += increment_by
-            progress.save()
-        
-        return Response({
-            "slack_user_id": slack_user_id,
-            "quest_id": quest_id,
-            "current_count": progress.current_count,
-            "completed": progress.completed,
-            "message": "Progress incremented"
-        })
-
-
-class QuestCompleteView(APIView):
-    """Mark a quest as completed."""
-    authentication_classes = []
-    permission_classes = [HasAPIKey | HasRooApiKey]
-
-    def post(self, request):
-        """POST /api/v1/quests/complete/"""
-        serializer = QuestCompleteInputSerializer(data=request.data)
-        if not serializer.is_valid():
-            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-        
-        slack_user_id = serializer.validated_data['slack_user_id']
-        quest_id = serializer.validated_data['quest_id']
-        
-        with transaction.atomic():
-            progress, created = QuestProgress.objects.select_for_update().get_or_create(
-                slack_user_id=slack_user_id,
-                quest_id=quest_id,
-                defaults={'current_count': 0}
-            )
-            
-            # Check if already completed
-            if progress.completed:
-                return Response({
-                    "detail": "Quest already completed",
-                    "completed_at": progress.completed_at.isoformat() if progress.completed_at else None
-                }, status=status.HTTP_409_CONFLICT)
-            
-            # Mark as completed
-            progress.completed = True
-            progress.completed_at = timezone.now()
-            progress.save()
-        
-        return Response({
-            "slack_user_id": slack_user_id,
-            "quest_id": quest_id,
-            "current_count": progress.current_count,
-            "completed": True,
-            "completed_at": progress.completed_at.isoformat(),
-            "message": "Quest marked as completed"
-        })
-
-
-class QuestCompletionStatusView(APIView):
-    """Quick check if a quest is completed."""
-    authentication_classes = []
-    permission_classes = [HasAPIKey | HasRooApiKey]
-
-    def get(self, request, slack_user_id, quest_id):
-        """GET /api/v1/quests/{slack_user_id}/{quest_id}/completed/"""
-        try:
-            progress = QuestProgress.objects.get(
-                slack_user_id=slack_user_id,
-                quest_id=quest_id
-            )
-            if progress.completed:
-                return Response({
-                    "completed": True,
-                    "completed_at": progress.completed_at.isoformat() if progress.completed_at else None
-                })
-            else:
-                return Response({
-                    "completed": False,
-                    "current_count": progress.current_count
-                })
-        except QuestProgress.DoesNotExist:
-            return Response({
-                "completed": False,
-                "current_count": 0
-            })

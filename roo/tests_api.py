@@ -3538,7 +3538,7 @@ class FirstChannelPostAwardViewTests(APITestCase):
 
         ledger = Ledger.objects.get(idempotency_key='first_post_award:UINTRO:CSTART')
         self.assertEqual(ledger.delta, 4)
-        self.assertEqual(ledger.description, 'Completed quest: First Contact')
+        self.assertEqual(ledger.description, 'First channel post')
         self.assertEqual(ledger.created_by_slack_id, 'SYSTEM')
 
     @patch('core.permissions.HasAPIKey.has_permission', return_value=True)

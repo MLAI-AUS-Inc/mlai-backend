@@ -54,6 +54,8 @@ class CreditLabelTests(SimpleTestCase):
             ("TASK", "TASK_ASSIGNMENT", ""): (COUNTS, "rate_card_task"),
             ("MANUAL", "MANUAL_ADJUSTMENT", ""): (COUNTS, "manual_award"),
             ("MANUAL", "POINTS_REQUEST", ""): (COUNTS, "points_request"),
+            ("EVENT", "FIRST_CHANNEL_POST", "First channel post"): (COUNTS, "first_channel_post"),
+            # Entries from before retirement still count under their original reference.
             ("EVENT", "FIRST_CHANNEL_POST", "Completed quest: First Contact"): (
                 COUNTS,
                 "first_channel_post",
