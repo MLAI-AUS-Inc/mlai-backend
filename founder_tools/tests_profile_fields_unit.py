@@ -135,6 +135,13 @@ class LogoImagesTests(SimpleTestCase):
         self.assertEqual(result.getpixel((0, 0))[3], 0)
         self.assertEqual(result.getpixel((256, 256))[3], 128)
 
+    def test_a_photo_from_a_phone_with_a_second_picture_behind_it_can_be_a_logo(self):
+        phone = BytesIO()
+        Image.new("RGB", (32, 16), "red").save(phone, format="MPO", save_all=True, append_images=[Image.new("RGB", (32, 16), "blue")])
+        result = Image.open(encode_company_logo(SimpleUploadedFile("logo.jpg", phone.getvalue(), content_type="image/jpeg")))
+        self.assertEqual((result.format, result.size), ("PNG", (512, 512)))
+        self.assertGreater(result.getpixel((256, 256))[0], 150)
+
     def test_invalid_and_oversized_uploads_fail_before_storage(self):
         for upload in (SimpleUploadedFile("logo.png", b"not an image"),
                        Obj(size=MAX_LOGO_BYTES + 1)):

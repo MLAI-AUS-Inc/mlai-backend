@@ -5,7 +5,8 @@ One poll replaces the dashboard's parallel reads. It says which stage the founde
 step. The words come from here, and the apps show them verbatim.
 
 A website has a page of its own in the apps (``website_adapter``), and an article says itself how it stands
-(``founder_articles``). Here is only what comes next.
+(``founder_articles``). Here is only what comes next. An article that is under way keeps the card. When none is, and something
+goes on at the website or waits for its founder, the card is about that, in the words of ``website_adapter.shown_home``.
 """
 from __future__ import annotations
 
@@ -40,6 +41,8 @@ REPOSITORY_PICKER_ACTION = "choose_repository"
 POLL_AFTER_MS = {"working": 5000, "publishing": 15000, "your_turn": 30000, None: 30000, "done": 60000}
 SLOW_AFTER_CAP_SECONDS = 1800
 GITHUB_RETURN_WINDOW = timedelta(minutes=15)
+# How long an article that couldn't be written keeps the card from their website.
+UNWRITTEN_FOR = timedelta(days=1)
 LATEST_RUN_SCAN = 20
 
 ACTIVE_STATUSES = frozenset({"queued", "running", "processing", "pending", "starting", "in_progress",
@@ -360,6 +363,7 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
     sent ``?setup=1``) it carries the E6 ``setup`` state.
     """
     from founder_articles import publishing, runs as saved_articles, unwritten
+    from website_adapter import shown_home
 
     from . import founder_journey_p2 as p2, startup_onboarding
     from .activation import first_article_capability
@@ -367,6 +371,8 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
     company_id = str(getattr(company, "pk", "") or "")
     config = cohorts._config_for(organization) or cohorts._EmptyConfig
     now = now or timezone.now()
+    role = (p2.optional("founder_tools.startup_team", "viewer_role", user, organization)
+            if getattr(settings, "MY_STARTUP_TEAM_ENABLED", False) else None)
     marker = cohorts.read_marker(organization, config) or {}
     first_article = first_article_capability(entitlement_state(organization, user, config=config, now=now))
     notify = draft_ready_notifications(organization, user)
@@ -377,6 +383,9 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
     run, article = saved_articles.shown(run, someone_waits=run_id is not None)
     facts = {"etaSeconds": None, "queuePosition": None, "switchTopicAvailable": False}
     points = unwritten.points(run) if run is not None and article is None and unwritten.over(run) else None
+    # The page of one article is about that article alone.
+    website = (_on_home(organization, user, may=role != "member", began=connection is not None or run is not None)
+               if run_id is None else shown_home.OnHome())
 
     # An article says itself how it stands.
     decision = _published_article(run, article)
@@ -388,13 +397,16 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
         decision = _writing_decision(run, facts, organization=organization, user=user, company=company, config=config,
                                      first_article=first_article, notify=notify, now=now)
 
+    over = bool(website.card and decision is not None and _makes_way(decision, run, website, now))
+    if over:
+        decision = run = article = points = None
+    elif decision is not None:
+        decision = _beside(website, decision)
     if decision is None and getattr(connection, "state", None) == "revoked":
-        decision = p2.line("ask_authorize_github_revoked")
-    if decision is None and getattr(settings, "MY_STARTUP_TEAM_ENABLED", False):
-        role = p2.optional("founder_tools.startup_team", "viewer_role", user, organization)
-        pending = p2.optional("founder_tools.startup_team", "pending_request_count", organization, default=0)
-        if role == "owner" and pending:
-            decision = p2.line("ask_approve_join_request")
+        decision = {**p2.line("ask_authorize_github_revoked"), "body": website.card.body if website.card else None}
+    if decision is None and role == "owner" and p2.optional("founder_tools.startup_team", "pending_request_count",
+                                                            organization, default=0):
+        decision = p2.line("ask_approve_join_request")
     if decision is None and terms_out_of_date(user):
         decision = p2.line("ask_agree_terms")
 
@@ -407,14 +419,19 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
         decision = _decide("website", "your_turn", "confirm_profile", action="confirm_profile",
                            url=f"/my-startup/start?company_id={company_id}")
 
-    if decision is None and connection is None:
+    if decision is None:
         decision = _owner_request_decision(organization=organization, company=company, config=config,
                                            user=user, now=now)
+
+    if decision is None and website.card and (over or not website.meanwhile):
+        decision = _about_the_website(website.card)
+        run = article = points = None                       # The apps refuse an article that the card doesn't speak of.
 
     if decision is None and run is None:
         live_url = _https_or_none(getattr(_live_article(organization), "live_url", None))
         if live_url:
-            decision = _decide("done", "done", "done_live", next_kind="view_article", url=live_url)
+            decision = (_about_the_website(website.card) if website.card else
+                        _beside(website, _decide("done", "done", "done_live", next_kind="view_article", url=live_url)))
 
     if decision is None and not has_website and not _one_liner(organization):
         decision = _decide("website", None, "website", next_kind="add_website")
@@ -426,8 +443,8 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
             decision = _decide("website", None, "connect_github", next_kind="add_website")
 
     if decision is None:
-        decision = _first_article_decision(organization=organization, company=company, config=config, user=user,
-                                           first_article=first_article)
+        decision = _beside(website, _first_article_decision(organization=organization, company=company, config=config,
+                                                            user=user, first_article=first_article), before=True)
 
     if run_id is not None:
         if is_owner_initiated_stop(run):
@@ -466,7 +483,6 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
     if points is not None:
         payload["pointsOutcome"] = points
     if getattr(settings, "MY_STARTUP_TEAM_ENABLED", False):
-        role = p2.optional("founder_tools.startup_team", "viewer_role", user, organization)
         if role == "member":
             payload["viewerRole"] = "member"
         elif role == "owner":
@@ -536,6 +552,40 @@ def _one_liner(organization) -> str:
     from startup_updates.models import StartupProfile
     profile = StartupProfile.objects.filter(organization_id=organization.pk).only("short_description").first()
     return str(getattr(profile, "short_description", "") or "").strip()
+
+
+def _on_home(organization, user, *, may, began):
+    """What Home says about their website. Home itself never fails for it."""
+    from website_adapter import shown_home
+    try:
+        return shown_home.read(organization, user, may=may, began=began)
+    except Exception:
+        logger.exception("founder_journey_website_unavailable org=%s", organization.pk)
+        return shown_home.OnHome()
+
+
+def _makes_way(decision, run, website, now) -> bool:
+    """Whether an article leaves the card to the website. It does once it is online. One that couldn't be written does after a
+    day, unless its founder can try again while we are at work on the website."""
+    from founder_articles import unwritten
+    return decision["stage"] == "done" and (
+        decision["state"] == "done" or not website.meanwhile and now - unwritten.ended_at(run) > UNWRITTEN_FOR)
+
+
+def _beside(website, decision, *, before=False) -> dict:
+    """The card with one sentence about the website, unless it says already what stops that."""
+    body = decision["body"] or ""
+    if not website.beside or website.reason and website.reason in body:
+        return decision
+    return {**decision, "body": " ".join(filter(None, (website.beside, body) if before else (body, website.beside)))}
+
+
+def _about_the_website(card) -> dict:
+    """The website's own card. Its button opens the website's page, in every app that is out there. Without one it only says
+    what goes on."""
+    return {"stage": "setup", "state": "your_turn" if card.button else "working", "headline": card.headline, "body": card.body,
+            "holdingReason": None, "action": _action("authorize_github", card.button) if card.button else None, "next": None,
+            "runId": None}
 
 
 def _owner_request_decision(*, organization, company, config, user, now):

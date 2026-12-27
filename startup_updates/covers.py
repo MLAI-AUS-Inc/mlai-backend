@@ -14,8 +14,10 @@ from django.core.cache import cache
 from django.utils.html import strip_tags
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from core.still_pictures import kind_of, moves
+
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
-MAX_PIXELS = 24_000_000
+MAX_PIXELS = 25_000_000  # An iPhone takes 5712 x 4284.
 JOB_TTL = 3600
 IMAGE_MODEL = "gpt-image-2.5-flare"
 STYLE = """Create exactly one beautiful editorial cover illustration for a startup update.
@@ -39,11 +41,11 @@ def normalize_image(raw):
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             with Image.open(io.BytesIO(raw)) as original:
-                if original.format not in {"PNG", "JPEG", "WEBP"}:
+                if kind_of(original) not in {"PNG", "JPEG", "WEBP"}:
                     raise ValueError("Choose a PNG, JPEG or WebP image.")
                 if original.width * original.height > MAX_PIXELS:
-                    raise ValueError("Choose an image smaller than 24 megapixels.")
-                if getattr(original, "is_animated", False):
+                    raise ValueError("Choose an image smaller than 25 megapixels.")
+                if moves(original):
                     raise ValueError("Choose a still image for your cover.")
                 original.load()
                 img = ImageOps.exif_transpose(original).convert("RGB")

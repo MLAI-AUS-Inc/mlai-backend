@@ -31,6 +31,7 @@ from founder_tools import startup_team
 from founder_tools.services import FounderCompanyContext
 from startup_updates.models import StartupProfile
 import website_adapter
+from website_adapter.models import WebsiteJob, WebsiteSetup
 from workflow_runs.models import ContentFactoryRun
 
 LONG_AGO = timedelta(minutes=30)
@@ -58,6 +59,11 @@ class _OnNewPath(TestCase):
         patcher = mock.patch.object(target, name, **how)
         self.addCleanup(patcher.stop)
         return patcher.start()
+
+    def ready_website(self):
+        """A website that is ready for articles, about which the home page has nothing to say (``website_adapter/tests/test_home.py``)."""
+        connection, _ = _connect(self.organization, self.made.config, repo="example/website")
+        WebsiteSetup.objects.create(connection=connection, method={"format": "mlai-method-1"}, method_version=1)
 
     def context(self):
         return FounderCompanyContext(profile=self.company.profile, company=self.company, organization=self.organization)
@@ -125,7 +131,7 @@ class StartTests(_OnNewPath):
         def home():
             journey = project_founder_journey(self.organization, user=self.user, company=self.company)
             step = next(step["state"] for step in journey["steps"] if step["id"] == "website")
-            return journey["next"]["kind"], journey["capabilities"]["canWriteArticle"], step == "done"
+            return journey["next"] and journey["next"]["kind"], journey["capabilities"]["canWriteArticle"], step == "done"
 
         def first_article():
             return self.post("first-article/start/", {"customTopic": "Street trees", "expectedCostPoints": 0})
@@ -135,10 +141,12 @@ class StartTests(_OnNewPath):
         self.assertEqual(home(), ("add_website", False, False))
         self.assertEqual(first_article().data["reason"], "website_not_connected")
         connection, _ = _connect(self.organization, self.made.config, repo="example/website")
-        self.assertEqual(home(), ("write_first_article", True, True))
         self.adapter = adapter(on=False)
-        self.assertEqual(home(), ("add_website", False, False))
+        self.assertEqual(home(), (None, False, False), "one from before begins with a press on its own page")
         self.adapter = adapter()
+        WebsiteSetup.objects.create(connection=connection)
+        WebsiteJob.objects.create(connection=connection, kind=WebsiteJob.CONNECT)
+        self.assertEqual(home(), ("write_first_article", True, True))
         for state, may_write in (("paused", True), ("revoked", True), ("disconnected", False), ("connected", True)):
             with self.subTest(state):
                 connection.state = state
@@ -331,6 +339,10 @@ class NoticeTests(_OnNewPath):
 
 
 class HomeCardTests(_OnNewPath):
+    def setUp(self):
+        super().setUp()
+        self.ready_website()
+
     def card(self):
         answer = self.get("journey")
         self.assertEqual(answer.status_code, 200, answer.data)
@@ -381,6 +393,10 @@ class ProgressTests(_OnNewPath):
     """What a founder sees while an article is written."""
     STEPS = ("fetch_org_config", "load_context", "discover_research_landscape", "collect_research_bundle", "plan_article", "assemble_article",
              "plan_resource_asset", "generate_resource_pdf", "generate_content_images", "package_content_delivery", "finalize")
+
+    def setUp(self):
+        super().setUp()
+        self.ready_website()
 
     def at(self, run, *, over, now="", state="running"):
         """The run with its first steps over, and the next one in a state."""

@@ -15,15 +15,17 @@ On this path:
 - ``timezone`` is stored when it is a valid IANA zone and ignored otherwise;
 - website and LinkedIn input is normalised, never rejected;
 - plan E4: while the GitHub-first gate
-  (``ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE``) is on, a website is
-  required here, and only here (``ensure_company_organization`` and every
-  fundraising and connector create still make or bind domainless companies).
-  No website, or a placeholder ``.invalid`` one, is 400 ``website_required``.
-  While the website preflight (``MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED``) is
-  also on, the create re-runs it (cached per domain): an address that does
-  not exist is 400 ``website_not_found`` with any typo suggestion, unless the
-  founder pressed "Use it anyway" (``useAnyway: true``). That override is
-  never treated as a verified website: nothing here verifies anything;
+  (``ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE``) is on, the address
+  that a founder types here has to be one of a website: a placeholder
+  ``.invalid`` one or no hostname at all is 400 ``website_required``. Without
+  any address a startup may be added, as "I don't have a website yet" promises
+  (the owner, 20 November 2026): its Dashboard asks for the website before an
+  article. While the website preflight
+  (``MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED``) is also on, the create re-runs it
+  (cached per domain): an address that does not exist is 400
+  ``website_not_found`` with any typo suggestion, unless the founder pressed
+  "Use it anyway" (``useAnyway: true``). That override is never treated as a
+  verified website: nothing here verifies anything;
 - plan E2: the name, when none is given, is the preflight's
   ``suggestedName`` (the homepage's own name, else the one name rule in
   ``website_hosts``).
@@ -91,7 +93,7 @@ def normalize_website(value) -> str:
 
 
 def website_required() -> bool:
-    """E4: the one-field create needs a website while the GitHub-first gate is on."""
+    """E4: an address that is typed in the one-field create has to be a website's while the GitHub-first gate is on."""
     return bool(getattr(settings, "ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE", False))
 
 
@@ -115,8 +117,8 @@ def check_website(data):
                 preflight = website_preflight.cached_check(host)
             except Exception:  # noqa: BLE001 - our fault is never the founder's
                 logger.warning("founder_company_create_preflight_failed", exc_info=True)
-    if not website_required():
-        return None, preflight
+    if not website_required() or not str(data.get("domain") or "").strip():
+        return None, preflight  # No website yet: prepare_body asks for the one sentence instead.
     host = host_of(domain)
     if not host or host.endswith(".invalid"):
         return dict(WEBSITE_REQUIRED), None

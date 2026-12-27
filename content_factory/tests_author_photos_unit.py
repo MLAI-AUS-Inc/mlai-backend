@@ -95,6 +95,17 @@ class EncodePhotoTests(SimpleTestCase):
         self.assertEqual(content_type, "image/jpeg")
         self.assertEqual(Image.open(BytesIO(data)).size, (800, 600))
 
+    def test_a_second_picture_behind_a_photo_from_a_phone_is_left_out(self):
+        phone, exif = BytesIO(), Image.Exif()
+        exif[274] = 6  # Held upright.
+        Image.new("RGB", (1200, 900), (200, 40, 40)).save(phone, format="MPO", save_all=True, exif=exif,
+                                                          append_images=[Image.new("RGB", (600, 450), (40, 200, 40))])
+        self.assertTrue(phone.getvalue().startswith(b"\xff\xd8\xff"))  # It is a JPG.
+        data, content_type = photos.encode_photo(phone.getvalue(), photos.STORED_PHOTO_SIZE)
+        kept = Image.open(BytesIO(data))
+        self.assertEqual((content_type, kept.format, kept.size), ("image/jpeg", "JPEG", (600, 800)))
+        self.assertGreater(kept.getpixel((300, 400))[0], 150)  # The first picture, not the one behind it.
+
     def test_transparent_photo_stays_png(self):
         data, content_type = photos.encode_photo(image_bytes("PNG", "RGBA", (300, 300)), 256)
         self.assertEqual(content_type, "image/png")
@@ -256,8 +267,9 @@ class UploadedPhotoTests(SimpleTestCase):
         invalid = SimpleUploadedFile("fake.jpg", b"not an image", content_type="image/jpeg")
         with patch("core.firebase_utils.upload_file_to_storage") as storage:
             for uploaded in (oversized, invalid):
-                with self.assertRaises(photos.AuthorPhotoError):
+                with self.assertRaises(photos.AuthorPhotoError) as refused:
                     photos.upload_photo(uploaded, company_id="company")
+                self.assertNotIn("link", str(refused.exception))  # Nobody pasted one.
         oversized.read.assert_not_called()
         storage.assert_not_called()
 

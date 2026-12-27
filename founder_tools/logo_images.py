@@ -2,6 +2,8 @@
 from io import BytesIO
 import warnings
 
+from core.still_pictures import kind_of, moves
+
 MAX_LOGO_BYTES = 10 * 1024 * 1024
 MAX_LOGO_PIXELS = 40_000_000
 MAX_LOGO_DIMENSION = 16_384
@@ -18,11 +20,11 @@ def encode_company_logo(upload):
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             image = Image.open(upload)
-            if image.format not in {"PNG", "JPEG", "WEBP"}:
+            if kind_of(image) not in {"PNG", "JPEG", "WEBP"}:
                 raise ValueError("Choose a PNG, JPG or WebP image.")
             if image.width * image.height > MAX_LOGO_PIXELS or max(image.size) > MAX_LOGO_DIMENSION:
                 raise ValueError("The image dimensions are too large. Choose a smaller image.")
-            if getattr(image, "n_frames", 1) != 1:
+            if moves(image):
                 raise ValueError("Choose a still PNG, JPG or WebP image.")
             image.load()
             image = ImageOps.exif_transpose(image).convert("RGBA")

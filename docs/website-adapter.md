@@ -83,6 +83,23 @@ GitHub itself (`granted.py`, which hears of each change GitHub tells us about). 
 staff hears about it. The founder reads in about how many hours we begin (`queue.begins_tomorrow`). Publishing goes on. The
 GitHub variable of that name sets the amount with the next release. With `0` both wait until it is raised again.
 
+The home of a startup has one card for everything, and says there in short how its website is (`shown_home.py`):
+
+- An article that is under way keeps the card, and gets one sentence about the website after its own. A card that says already
+  what stops the website gets none.
+- When none is under way, the card is about the website, as long as something goes on there or waits for its founder. An
+  article makes way for it once it is online, or a day after its founder read why there is none.
+- While we are at work on the website they can have an article written. An offer of one then keeps the card, and gets the
+  sentence before its own.
+- `founder_journey` sends the website's card as stage `setup`. Its button is the action `authorize_github`, because that opens
+  the website's page in every app that is out there. A card without a button only says what goes on.
+- The words are the ones of that page, so both always say the same. A sentence that needs the page's title or its buttons has
+  an `in_short` for the home.
+- A ready website says nothing there. A startup that never had a website or an article here is new, and other cards lead it to
+  its website. Who can't change anything about the website only gets the sentences about what goes on by itself.
+- Home asks every few seconds, so asking for this never starts anything. Only the website's own page tells us that the founder
+  is back.
+
 Older apps see where the website stands in their list of steps (`older_screens.py`), and every other question of their older
 screens gets one answer: update the app (`content_factory.older_pages`), until 1 July 2027.
 
@@ -155,7 +172,8 @@ Reading needs the right to read the startup, and the press needs the right to pu
   disconnected: what stayed there is the founder's own code, and they can delete the article here.
 - `state` is one of `not_connected`, `getting_ready`, `needs_you`, `on_us`, `cannot`, `leaving`, `not_ready`, `ready`,
   `publishing`, `removing`, `live`, `changed`. A screen needs it for its colours only: `words`, `button`, `other` and
-  `label` (for a list) say everything.
+  `label` (for a list) say everything. While something is on its way, `label` also has what the button says: "Publishing:
+  testing it".
 - An article that was edited after its last publish is `changed`. Its `label` says "Live, without your last changes" once a
   visitor found any version of it. Until then it says "Not live yet", and no button leads to the page. That is so while it is
   going live, and for as long as a founder who puts their website online themselves hasn't done that (`shown.waits`).

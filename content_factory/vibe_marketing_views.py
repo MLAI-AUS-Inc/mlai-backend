@@ -4132,6 +4132,7 @@ def _article_improvements_payload(context, request=None):
 
 def _compute_bootstrap_payload(context, request=None, *, view="summary", config=None, latest_runs=None):
     from core.middleware import step_clock
+    from .founder_journey_cohort import organization_has_website
     lap = step_clock(request, "c")
     compact = view == "summary"
     if config is None:
@@ -4196,7 +4197,8 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
         "organization": {
             "id": context.organization.id,
             "name": context.organization.name,
-            "domain": context.organization.domain,
+            # Without a website it has a name of ours there, which nobody should read.
+            "domain": context.organization.domain if organization_has_website(context.organization) else "",
             "companyLinkedInUrl": context.organization.company_linkedin_url,
             "competitors": context.organization.competitors,
             "seedKeywords": context.organization.seed_keywords,
