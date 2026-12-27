@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any, Dict, Iterable, List, Optional
@@ -142,10 +143,20 @@ def _one_of(word: str) -> str:
     return word[:-1] if word.endswith("s") else word
 
 
-def _what_it_is_about(value: Any) -> frozenset[str]:
-    """The words that carry a topic, in any order, for one or for many. Digits count: "Web 3" isn't "web"."""
-    words = [word for word in normalize_topic_text(value).split() if word not in GENERIC_TOPIC_TOKENS]
-    return frozenset(_one_of(word) for word in words if len(word) > 1 or word.isdigit())
+def _what_it_is_about(value: Any) -> tuple[str, ...]:
+    """Compare display choices without losing non-English names, single letters or travel direction."""
+    text = unicodedata.normalize("NFC", str(value or "").casefold())
+    words = re.findall(r"[^\W_]+", text)
+    parts = []
+    for word in words:
+        if word == "to" and parts:
+            parts.append(word)
+        elif word == "ai":
+            parts.extend(("artificial", "intelligence"))
+        elif word not in GENERIC_TOPIC_TOKENS:
+            parts.append(_one_of(word))
+    # Word order normally doesn't matter. Sydney to Tokyo and Tokyo to Sydney are different journeys.
+    return tuple(parts) if "to" in parts else tuple(sorted(set(parts)))
 
 
 class SaidOnce:
@@ -157,13 +168,22 @@ class SaidOnce:
     """
 
     def __init__(self):
-        self._said: set[frozenset[str]] = set()
+        self._said: set[tuple[str, ...]] = set()
 
     def is_new(self, candidate: Dict[str, Any]) -> bool:
-        about = {_what_it_is_about(candidate.get(name)) for name in ("keyword", "title")} - {frozenset()}
-        if about & self._said:
+        # A shared headline alone cannot erase a keyword's audience or location. Use a title
+        # as the comparison key only when the candidate has no meaningful keyword.
+        about = _what_it_is_about(candidate.get("keyword"))
+        if not about:
+            about = _what_it_is_about(candidate.get("title"))
+        elif "rental" in about and "hire" in _what_it_is_about(candidate.get("title")):
+            # Equate hire and rental only when the candidate's own headline uses hire.
+            about = tuple(sorted((set(about) - {"rental"}) | {"hire"})) if "to" not in about else about
+        if not about:
+            return True
+        if about in self._said:
             return False
-        self._said |= about
+        self._said.add(about)
         return True
 
 
