@@ -418,12 +418,10 @@ def all_topics(*, organization, config, facts, audience=None) -> list[dict]:
     this whole list, so a description topic the card showed still resolves
     after the free topic batch lands.
     """
-    seen, chosen = set(), []
+    chosen = []
     for topic in [*research_topics(organization, config), *description_topics(facts, audience)]:
-        key = normalise_title(topic["title"])
-        if key in seen or repeats_existing_post(topic["title"], config):
+        if repeats_existing_post(topic["title"], config):
             continue
-        seen.add(key)
         chosen.append(topic)
     return _asked_before(chosen, organization)
 
@@ -441,10 +439,12 @@ def _asked_before(topics, organization) -> list[dict]:
     if run is None or not unwritten.over(run):
         return topics
     title = _cut_at_word(" ".join(_article_draft_title_keyword(run)[0].split()), CUSTOM_TOPIC_MAX)
-    known = {_mapping(run.run_request).get("topic_candidate_id") or "", normalise_title(title)} - {""}
-    if not known:
+    selected = _mapping(run.run_request).get("topic_candidate_id")
+    if not selected and not normalise_title(title):
         return topics
-    theirs = [topic for topic in topics if known & {topic["id"], normalise_title(topic["title"])}]
+    theirs = [topic for topic in topics if topic["id"] == selected]
+    if not theirs and normalise_title(title):
+        theirs = [topic for topic in topics if normalise_title(topic["title"]) == normalise_title(title)]
     others = [topic for topic in topics if topic not in theirs]
     if unwritten.topic_at_fault(run):
         return [*others, *theirs]
@@ -459,17 +459,33 @@ def topics_for(*, organization, config, facts, audience=None, running=None) -> l
     from founder_articles.runs import being_written
     from .topic_coverage import build_topic_coverage_memory, each_topic_once, match_covered_topic
     topics = all_topics(organization=organization, config=config, facts=facts, audience=audience)
-    apart = each_topic_once(topics)[:TOPIC_COUNT]
-    if [topic["source"] for topic in apart] == ["research"] * TOPIC_COUNT:
-        return apart                                   # Researched topics with an article were left out before.
-    written = build_topic_coverage_memory(organization, at_work=being_written(organization))
-    now = normalise_title(_mapping(running.run_request).get("topic")) if running is not None else None
+    request = _mapping(running.run_request) if running is not None else {}
+    selected = request.get("topic_candidate_id")
+    by_id = selected and any(topic["id"] == selected for topic in topics)
+    now = normalise_title(request.get("topic"))
 
     def is_running(topic):
-        return normalise_title(topic["title"]) == now
+        return topic["id"] == selected if by_id else bool(now) and normalise_title(topic["title"]) == now
+
+    # A selected idea can be a lower-ranked variation of another. Put it first before reducing the list.
+    if running is not None:
+        topics = sorted(topics, key=is_running, reverse=True)
+    apart = each_topic_once(topics)[:TOPIC_COUNT]
+    if [topic["source"] for topic in apart] == ["research"] * TOPIC_COUNT:
+        return _label_choices(apart)                    # Researched topics with an article were left out before.
+    written = build_topic_coverage_memory(organization, at_work=being_written(organization))
     left = [topic for topic in topics if topic["source"] == "research" or is_running(topic)
             or not match_covered_topic(keyword=topic["title"], memory=written)]
-    return each_topic_once(sorted(left, key=is_running, reverse=True))[:TOPIC_COUNT]
+    return _label_choices(each_topic_once(left)[:TOPIC_COUNT])
+
+
+def _label_choices(topics: list[dict]) -> list[dict]:
+    """Show what distinguishes identically titled choices. Keep the saved titles and selection IDs intact."""
+    from collections import Counter
+
+    counts = Counter(topic["title"].casefold() for topic in topics)
+    return [{**topic, "title": topic["keyword"]} if counts[topic["title"].casefold()] > 1 and topic.get("keyword")
+            else topic for topic in topics]
 
 
 def first_topic(*, organization, company, config, facts=None) -> dict | None:

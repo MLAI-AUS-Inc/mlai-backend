@@ -206,6 +206,52 @@ class TopicMetricsAPIUnitTests(unittest.TestCase):
                 self.assertEqual(len(shown), 1 if same else 2)
         self.assertEqual(len(each_topic_once([{"keyword": "how to"}, {"title": "What is it?"}])), 2)  # Nothing to go by.
 
+    def test_shared_headlines_keep_distinct_places_audiences_and_directions(self):
+        from .topic_coverage import each_topic_once
+
+        for first, second in (
+            ("kayak hire Sydney", "kayak hire Melbourne"),
+            ("savings for students", "savings for parents"),
+            ("visas from Sydney to Tokyo", "visas from Tokyo to Sydney"),
+            ("trips to 東京", "trips to 大阪"),
+            ("study for grade A", "study for grade B"),
+        ):
+            with self.subTest(first=first, second=second):
+                ideas = [{"keyword": word, "title": "Getting started"} for word in (first, second)]
+                self.assertEqual(each_topic_once(ideas), ideas)
+                titles = [{"title": word} for word in (first, second)]
+                self.assertEqual(each_topic_once(titles), titles)
+
+    def test_first_article_shows_the_difference_and_still_resolves_an_older_choice(self):
+        from . import content_first_article as cards
+
+        ideas = [{"keyword": text, "id": str(n), "title": "Kayak hire guide", "source": "research"}
+                 for n, text in enumerate(("kayak hire Sydney", "Sydney kayaks for hire", "kayak hire Melbourne"))]
+        with patch.object(cards, "research_topics", return_value=ideas), \
+             patch.object(cards, "description_topics", return_value=[]), \
+             patch.object(cards, "repeats_existing_post", return_value=False), \
+             patch.object(cards, "_asked_before", side_effect=lambda topics, org: topics), \
+             patch("founder_articles.runs.being_written", return_value=[]), \
+             patch("content_factory.topic_coverage.build_topic_coverage_memory", return_value=[]):
+            choices = cards.topics_for(organization=None, config=None, facts={})
+            self.assertEqual([item["id"] for item in choices], ["0", "2"])
+            self.assertIn("Sydney", choices[0]["title"])
+            self.assertIn("Melbourne", choices[1]["title"])
+            pool = cards.all_topics(organization=None, config=None, facts={})
+            self.assertEqual(cards._resolve_topic({"topicId": "1", "customTopic": ""}, pool), ideas[1])
+            self.assertEqual(ideas[0]["title"], "Kayak hire guide")
+            ideas.append({"keyword": "kayak hire Brisbane", "id": "3", "title": "More choices", "source": "research"})
+            active = SimpleNamespace(run_request={"topic_candidate_id": "1", "topic": "Kayak hire guide"})
+            choices = cards.topics_for(organization=None, config=None, facts={}, running=active)
+            self.assertEqual([item["id"] for item in choices], ["1", "2", "3"])
+
+    def test_title_only_topics_and_ordinary_plurals_still_share_a_choice(self):
+        from .topic_coverage import each_topic_once
+
+        first = {"keyword": "kayak hire Sydney", "title": "Where to hire a kayak in Sydney"}
+        ideas = [first, {"title": "Sydney kayaks for hire"}, {"keyword": "Kayaks for hire Sydney"}]
+        self.assertEqual(each_topic_once(ideas), [first])
+
     def test_custom_research_priority_keeps_current_availability_filters(self):
         run = SimpleNamespace(run_id="custom", workflow="auto_discovery", status="awaiting_confirmation",
             run_request={"custom_topic_title": "An explicit idea"}, result={"topic_candidates": [
