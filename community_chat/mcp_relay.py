@@ -28,6 +28,7 @@ from .models import CommunityChatAccountSession, CommunityChatDevice, DeviceBind
 from .nostr import InvalidDeviceProof, normalize_public_key
 
 MESSAGE_KINDS = [9, 40002, 45001, 45003]
+PROJECT_READ_KINDS = [39100, 39101, 39102, 39103, 44009, 44007, 9]
 
 
 def configuration():
@@ -102,6 +103,21 @@ def signed_event(grant_id, *, content, channel_id, request_id, owner, client_nam
         "kind": kind, "tags": tags, "content": text, "sig": signer.sign_schnorr(digest).hex()}
 
 
+def signed_tracker_event(grant_id, *, kind, content, team_id, request_id, owner, client_name,
+                         extra_tags=None, append_attribution=False):
+    """Sign a NIP-WT tracker command or item comment with server-supplied attribution."""
+    signer = actor_key(grant_id)
+    actor = signer.public_key.format(compressed=True)[1:].hex()
+    label = re.sub(r"[\r\n\x00-\x1f]", " ", str(client_name or "AI assistant")).encode()[:100].decode("utf-8", errors="ignore").strip() or "AI assistant"
+    tags = [["h", team_id], *(extra_tags or []), ["mlai-mcp", owner, request_id], ["client", label]]
+    body = content.rstrip() + f"\n\n_Sent with {label} via MLAI MCP for {owner[:8]}._" if append_attribution else content
+    timestamp = int(time.time())
+    digest = hashlib.sha256(json.dumps([0, actor, timestamp, kind, tags, body],
+        ensure_ascii=False, separators=(",", ":")).encode()).digest()
+    return {"id": digest.hex(), "pubkey": actor, "created_at": timestamp,
+        "kind": kind, "tags": tags, "content": body, "sig": signer.sign_schnorr(digest).hex()}
+
+
 def request(path, *, owner, scope, grant_id, channel_ids, payload, actor=None, community_id=None):
     """Send one bound delegation; redirects, provider detail and secrets stay private."""
     origin, secret = configuration()
@@ -173,3 +189,57 @@ def validate_channel_selection(user, session, channel_ids):
     if set(selected) - available.keys():
         raise PermissionDenied("Select only public channels where your current device is a member.")
     return [available[item] for item in selected]
+
+
+def consent_project_teams(user, session):
+    """List live tracker teams where the verified device is an active member."""
+    owner = current_owner(user, session)
+    payload = request("/query", owner=owner, scope="projects:consent", grant_id="consent",
+        channel_ids=[], payload=[{"kinds": [39100], "mcp_projects": True, "limit": 100}])
+    origin, _ = configuration()
+    if (not isinstance(payload, dict) or payload.get("relayUrl") != origin
+            or payload.get("ownerPubkey") != owner or not isinstance(payload.get("teams"), list)):
+        raise ValidationError("The native Projects team list is unavailable.")
+    try:
+        community_id = str(UUID(str(payload.get("communityId"))))
+    except ValueError as exc:
+        raise ValidationError("The native Projects team list is unavailable.") from exc
+    teams = []
+    for item in payload["teams"]:
+        if not isinstance(item, dict):
+            raise ValidationError("The native Projects team list is unavailable.")
+        try:
+            team_id = str(UUID(str(item.get("id"))))
+        except ValueError as exc:
+            raise ValidationError("The native Projects team list is unavailable.") from exc
+        role = str(item.get("role") or "")
+        if role not in {"owner", "admin", "member", "guest"}:
+            continue
+        teams.append({
+            "id": team_id,
+            "name": str(item.get("name", ""))[:200],
+            "visibility": str(item.get("visibility") or "private"),
+            "role": role,
+            "relayUrl": origin,
+            "ownerPubkey": owner,
+            "communityId": community_id,
+        })
+    return teams
+
+
+def validate_project_team_selection(user, session, team_ids, *, require_admin=False):
+    """Store authoritative tracker team resources, never caller-supplied hosts or roles."""
+    if (not isinstance(team_ids, list) or not 1 <= len(team_ids) <= 100
+            or any(not isinstance(item, str) for item in team_ids) or len(set(team_ids)) != len(team_ids)):
+        raise ValidationError("Select between one and 100 distinct Projects teams.")
+    try:
+        selected = [str(UUID(item)) for item in team_ids]
+    except ValueError as exc:
+        raise ValidationError("Select valid Projects team IDs.") from exc
+    available = {item["id"]: item for item in consent_project_teams(user, session)}
+    if set(selected) - available.keys():
+        raise PermissionDenied("Select only Projects teams where your current device is a member.")
+    chosen = [available[item] for item in selected]
+    if require_admin and any(team["role"] not in {"owner", "admin"} for team in chosen):
+        raise PermissionDenied("Managing modules and labels requires an owner or admin role on every selected Projects team.")
+    return chosen

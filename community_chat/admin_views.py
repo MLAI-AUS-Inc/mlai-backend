@@ -200,3 +200,35 @@ class AdminRecentBadgesView(BadgeProposalsSectionView):
         from . import admin_badges
 
         return Response(admin_badges.recent(request.query_params.get("date"), request.query_params.get("badge")))
+
+
+class AdminProjectsMcpView(MlaiAdminView):
+    """``admin/projects-mcp/``: inspect Projects MCP readiness/grants (GET) or toggle access (PATCH)."""
+
+    def get(self, request):
+        from . import admin_projects_mcp
+
+        return Response(admin_projects_mcp.get_status(request.user))
+
+    def patch(self, request):
+        from . import admin_projects_mcp
+
+        data = request.data if isinstance(request.data, dict) else {}
+        try:
+            payload = admin_projects_mcp.set_enabled(request.user, data.get("enabled"))
+        except admin_projects_mcp.ProjectsMcpAdminError as exc:
+            return Response({"error": exc.code}, status=exc.status)
+        return Response(payload)
+
+
+class AdminProjectsMcpGrantView(MlaiAdminView):
+    """``admin/projects-mcp/grants/<grant_id>/``: revoke one Projects MCP grant (DELETE)."""
+
+    def delete(self, request, grant_id):
+        from . import admin_projects_mcp
+
+        try:
+            payload = admin_projects_mcp.revoke_grant(request.user, grant_id)
+        except admin_projects_mcp.ProjectsMcpAdminError as exc:
+            return Response({"error": exc.code}, status=exc.status)
+        return Response(payload)
