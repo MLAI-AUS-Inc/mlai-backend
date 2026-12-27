@@ -41,6 +41,7 @@ REFUNDED = {"state": "refunded", "points": 12}
 class UnwrittenTests(_OnNewPath):
     def setUp(self):
         super().setUp()
+        self.ready_website()
         self.replace(views, "get_content_factory_article_cost_points", return_value=12)
         self.replace(views, "_refresh_article_editorial_payload", return_value=None)
 
