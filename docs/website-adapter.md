@@ -88,7 +88,8 @@ The home of a startup has one card for everything, and says there in short how i
 - An article that is under way keeps the card, and gets one sentence about the website after its own. A card that says already
   what stops the website gets none.
 - When none is under way, the card is about the website, as long as something goes on there or waits for its founder. An
-  article makes way for it once it is online, or a day after its founder read why there is none.
+  article makes way for it once it is online, or a day after its founder read why there is none. After that day the card also
+  goes on when the website has nothing to say: to the article that is online, or to the next one.
 - While we are at work on the website they can have an article written. An offer of one then keeps the card, and gets the
   sentence before its own.
 - `founder_journey` sends the website's card as stage `setup`. Its button is the action `authorize_github`, because that opens
