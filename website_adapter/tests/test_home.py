@@ -22,6 +22,7 @@ from ..models import WebsiteJob, WebsiteSetup
 from .support import KEY, App, Worker, founder, later, startup, website
 
 OURS = "Something went wrong on our side. Nothing is lost, and we are on it."
+BOOTSTRAP = "/api/v1/my-startup/vibe-marketing/bootstrap/"
 ACCESS = "Your GitHub connection doesn't work any more. Connect GitHub again and we carry on from here."
 LEAVES = "Your website is being disconnected"
 NEEDS_YOU = "Your website needs something from you, under Website."
@@ -228,6 +229,44 @@ class Home(TestCase):
                 self.website(state)
                 self.assertEqual(self.home(runId=run.run_id)["headline"], "We couldn't write this one")
                 self.assertAboutTheWebsite(self.home(), state) if state != "ready" else self.assertEqual(self.home()["stage"], "first_article")
+
+    # --- before an article is written
+
+    def first(self):
+        """What the apps show in place of every button that starts an article."""
+        answer = self.app.http.get(BOOTSTRAP, {"company_id": str(self.company.pk), "view": "summary"})
+        self.assertEqual(answer.status_code, 200, answer.content)
+        first = answer.json()["articleCapabilities"]["websiteFirst"]
+        return first and (first["words"], first["button"])
+
+    @override_settings(ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE=True)
+    def test_nobody_is_offered_an_article_before_a_website_is_connected(self):
+        """A website that is being prepared counts, and so does one from before this app."""
+        connect = ("Connect your website first, so that your article has a place to go.", "Connect your website")
+        leaves = ("Your website is being disconnected. You can write again once a website is connected.", "See how it stands")
+        first = {"disconnected": connect, "no access": (ACCESS, "Connect your website"), "cannot": (STATES["cannot"][1], "See what you can do"),
+                 **dict.fromkeys(("leaves", "leaves, our trouble", "leaves, needs them"), leaves)}
+        self.assertEqual(self.first(), connect, "never connected")
+        for state in STATES:
+            with self.subTest(state):
+                self.website(state)
+                self.assertEqual(self.first(), first.get(state))
+        self.website("disconnected")
+        with override_settings(ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE=False):
+            self.assertIsNone(self.first())
+
+    @override_settings(ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE=True)
+    def test_who_waits_for_an_owner_at_github_hears_that_before_writing(self):
+        self.website("disconnected")
+        OrganizationContentConfig.objects.filter(organization=self.organization).update(website_connection=None, article_system={
+            "github_owner_request": {"requested_at": timezone.now().isoformat(), "user_id": self.user.pk, "company_id": str(self.company.pk)}})
+        self.assertEqual(self.first(), ("An owner of your GitHub organisation has to approve MLAI first. Then we write for your website.", "See how it stands"))
+
+    @override_settings(ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE=True)
+    def test_the_articles_page_is_there_when_nobody_can_say_who_may_write(self):
+        self.website("disconnected")
+        with patch.object(shown_home, "before_writing", side_effect=RuntimeError("unwell")), self.assertLogs("founder_articles.website", "ERROR"):
+            self.assertIsNone(self.first())
 
     # --- who, and when
 

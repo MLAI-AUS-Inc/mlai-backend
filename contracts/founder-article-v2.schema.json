@@ -5396,6 +5396,31 @@
         "firstArticle": {
           "$ref": "#/$defs/FirstArticleEntitlement"
         },
+        "websiteFirst": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "words": {
+                  "type": "string",
+                  "maxLength": 500
+                },
+                "button": {
+                  "type": "string",
+                  "maxLength": 100
+                }
+              },
+              "required": [
+                "words",
+                "button"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "prices": {
           "type": "object",
           "additionalProperties": false,
