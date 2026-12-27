@@ -56,6 +56,28 @@ def before_writing(config):
     return work_out(config)
 
 
+def takes_no_articles(since, organization=None):
+    """The websites that turned out to take no articles since then: ``(organization_id, began, ended)`` of getting each ready.
+    ``organization``: only the ones of this one.
+
+    One that is given another try, or another address, is no longer among them. When that ends the same way it is, with the
+    times of its first try: from then on its founder knew."""
+    from .models import WebsiteJob
+    from .queue import ENDED
+    from .state import CANNOT, standing
+    from .words import NOBODY
+
+    in_vain = WebsiteJob.objects.filter(kind=WebsiteJob.CONNECT, problem__in=NOBODY, state__in=ENDED).defer("saved", "request")
+    recent = in_vain.filter(ended_at__gte=since).select_related("connection")
+    if organization is not None:
+        recent = recent.filter(connection__organization=organization)
+    for job in recent:
+        now, about = standing(job.connection)
+        if now["state"] == CANNOT and about is not None and about.pk == job.pk:
+            first = in_vain.filter(connection__organization_id=job.connection.organization_id).order_by("created_at").first()
+            yield job.connection.organization_id, first.created_at, first.ended_at
+
+
 def heard_from_github(event_type: str, payload: Any) -> None:
     """GitHub says that something happened in a repository, or with our access to it. It may be what a founder had to do, or
     what they undid."""

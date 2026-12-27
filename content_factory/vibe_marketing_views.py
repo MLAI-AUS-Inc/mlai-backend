@@ -3989,9 +3989,9 @@ def _overlay_live_bootstrap_fields(payload, *, context, request, config=None, ca
     from .service_capabilities import project_capabilities
     # The apps offer no article while this says what comes first, and show it with its button.
     from founder_articles.website import before_writing
-    from .content_first_article import requires_connected_website
+    from .content_first_article import requires_connected_website, website_first
     payload["articleCapabilities"] = {**project_capabilities(capabilities),  # Recheck even a cached live overlay.
-                                      "websiteFirst": before_writing(config) if requires_connected_website() else None}
+                                      "websiteFirst": before_writing(config) if requires_connected_website() else website_first(config)}
     lap("capabilities")
     # Apps from before 25 December 2026 ask here how the setup of a website is going, and whose screens a startup has.
     # Take both out on 1 July 2027.
@@ -7561,8 +7561,9 @@ def start_article_generation(*, user, context, data, request_hash=None, notifica
                     status=status.HTTP_202_ACCEPTED)
             return Response({"detail": "These topic choices changed. Open your saved topics to continue.",
                 "field": "topicCandidateId", "reason": "topic_changed"}, status=status.HTTP_409_CONFLICT)
-    from .content_first_article import FirstArticleRefusal, with_current_plan, with_described_customer
+    from .content_first_article import FirstArticleRefusal, require_website, with_current_plan, with_described_customer
     try:
+        require_website(config)
         data = with_described_customer(context, user, config, command.data)
         if request_hash is None:  # Pressed by a person, who read what the page says.
             data = with_current_plan(context, user, config, data)

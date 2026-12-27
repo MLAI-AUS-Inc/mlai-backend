@@ -18,7 +18,8 @@ This guide holds the rules around it, and those of the accounts that Pulse reads
 
 Whether the *first* article waits for a connected website is a rule of its own:
 the setting `ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE` and
-`content_first_article.website_gate_open`.
+`content_first_article.website_gate_open`. Whether *every* article waits for one is
+`ARTICLES_REQUIRE_CONNECTED_WEBSITE` and `content_first_article.require_website`.
 
 The writer asks again before every step that costs money:
 `GET /api/content-factory/org/config?article_admission=1` with `domain`,

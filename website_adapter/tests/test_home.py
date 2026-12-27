@@ -1,5 +1,6 @@
 """What the home of a startup says about its website, where there is one card for everything: alone, and beside an article."""
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.core.cache import cache
@@ -267,6 +268,55 @@ class Home(TestCase):
         self.website("disconnected")
         with patch.object(shown_home, "before_writing", side_effect=RuntimeError("unwell")), self.assertLogs("founder_articles.website", "ERROR"):
             self.assertIsNone(self.first())
+
+    def order(self, **more):
+        return self.app.http.post(f"/api/v1/my-startup/vibe-marketing/article/?company_id={self.company.pk}", {"topic": "Street trees", "clientRequestId": "press-1", **more},
+                                  format="json")
+
+    def test_no_article_is_ordered_before_a_website_is_connected_once_the_rule_is_on(self):
+        """The owner's rule for every article, also one paid with points. What the apps say first and what a press hears are the same."""
+        charged = self.enterContext(patch("content_factory.vibe_marketing_views._charge_roo_points_for_article", return_value=(self.user, None, {}, None)))
+        self.enterContext(patch("content_factory.vibe_marketing_views._queue_content_factory_run", return_value=SimpleNamespace(run_id="new-run", status="queued")))
+        self.enterContext(patch("content_factory.vibe_marketing_views._mark_keyword_in_progress"))
+        self.assertIsNone(self.first())
+        self.assertEqual(self.order(clientRequestId="press-0").status_code, 202, "the rule is off until its setting is on")
+        with override_settings(ARTICLES_REQUIRE_CONNECTED_WEBSITE=True):
+            refused = set()
+            for number, state in enumerate((None, *STATES)):
+                with self.subTest(state):
+                    charged.reset_mock()
+                    if state:
+                        self.website(state)
+                    first, answer = self.first(), self.order(clientRequestId=f"press-of-{number}")
+                    if first:
+                        refused.add(state)
+                        self.assertEqual((answer.status_code, answer.json()["detail"], answer.json()["reason"]), (409, first[0], "website_not_connected"))
+                        self.assertEqual(answer.json()["articleError"]["failure"]["copy"]["headline"], "Your website comes first")
+                    else:
+                        self.assertEqual(answer.status_code, 202, answer.content)
+                    self.assertEqual(charged.called, not first)
+            self.assertEqual(refused, {None, "disconnected", "no access", "cannot", "leaves", "leaves, our trouble", "leaves, needs them"})
+            self.website("disconnected")
+            self.assertEqual(self.order().status_code, 409)
+            WebsiteConnection.objects.update(state="connected")
+            self.assertEqual(self.order().status_code, 202, "the same press again, once it is connected")
+
+    def test_who_can_t_write_another_article_is_led_to_the_website_in_place_of_another_try(self):
+        """An article couldn't be written, and then the rule keeps the next one waiting for a website."""
+        self.unwritten(timedelta(hours=1))
+        with override_settings(ARTICLES_REQUIRE_CONNECTED_WEBSITE=True):
+            for state in STATES:
+                with self.subTest(state):
+                    self.website(state)
+                    first, now = self.first(), self.home()
+                    self.assertEqual(now["headline"], "We couldn't write this one")
+                    self.assertTrue(now["body"].startswith("Something went wrong on our side. No charge."), now["body"])
+                    if first:
+                        self.assertTrue(now["body"].endswith(first[0]), now["body"])
+                        self.assertEqual((now["stage"], now["state"], now["action"]["id"], now["action"]["label"]), ("setup", "your_turn", "authorize_github", first[1]))
+                        self.assertEqual((now["next"], now["runId"], now["article"], now["failure"], now.get("pointsOutcome")), (None,) * 5)
+                    else:
+                        self.assertEqual((now["next"]["label"], now["runId"]), ("Try again", now["article"]["runId"]))
 
     # --- who, and when
 

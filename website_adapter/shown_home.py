@@ -64,7 +64,11 @@ def read(organization, user, *, may: bool, began: bool) -> OnHome:
     if not may:
         return OnHome()
     if state in _WAITS:
+        from founder_articles.nowhere import came_back
+
         press, beside = _WAITS[state]
+        if state == CANNOT and (back := came_back(organization)):
+            words, beside = f"{words} {back}", f"{beside} {back}"
         return OnHome(Card(said.title, words, press), beside, reason)
     if website.begins_here:
         return OnHome(Card(said.title, words, said.button["text"]), _GET_READY)

@@ -11,6 +11,7 @@ whose globally unique idempotency key names the organisation and the step::
     content_factory:first_article:org:{org}:attempt:{n}:released  released (terminal)
     content_factory:first_article:org:{org}:consumed              consumed (terminal, one per org)
     content_factory:first_article:org:{org}:topics                the free first topic batch
+    content_factory:first_article:org:{org}:consumed:again        delivered once more, after the first was given back
     content_factory:first_article:org:{org}:topics:released       that batch never started
     content_factory:first_article:org:{org}:topics:retry          its one free re-run
 
@@ -18,7 +19,8 @@ An attempt's reference_id is the ledger reference of its original request id,
 so a replay or transport retry finds the same row, and a consumed or released
 row carries the reference of the attempt it settles. The state is derived from
 these rows only: each attempt is reserved, then exactly one of consumed or
-released, and both are terminal.
+released, and both are terminal. One that has both rows was given back
+(return_entitlement), and the startup may have one more.
 
 An attempt's lineage is every article run stamped with its row id: the
 original run, and for an article from before also the restarts and revisions
@@ -84,7 +86,7 @@ STOPPED_STATUSES = frozenset({"completed", "failed", "cancelled", "denied", "blo
 FAILED_STATUSES = frozenset({"failed", "cancelled", "denied"})
 
 _KEY_PREFIX = "content_factory:first_article:org:"
-_KEY = re.compile(r"^content_factory:first_article:org:(\d+):(attempt:(\d+)(:released)?|consumed|topics(:released|:retry)?)$")
+_KEY = re.compile(r"^content_factory:first_article:org:(\d+):(attempt:(\d+)(:released)?|consumed(?::again)?|topics(:released|:retry)?)$")
 
 
 def _key(organization_id, suffix: str) -> str:
@@ -114,9 +116,15 @@ class _Rows:
     attempts: dict = field(default_factory=dict)
     released: set = field(default_factory=set)
     consumed: object = None
+    returned: object = None         # The attempt that was used and given back: its website takes no articles.
     topics: object = None
     topics_released: bool = False
     topics_retry: object = None
+
+    @property
+    def tries(self) -> int:
+        """How many attempts count towards ``ATTEMPTS_ALLOWED``. One that was given back doesn't."""
+        return len(self.attempts) - (self.returned is not None)
 
     def attempt_state(self, number: int) -> str:
         if number in self.released:
@@ -131,7 +139,7 @@ class _Rows:
 
 def _rows(organization_id) -> _Rows:
     from roo.models import Ledger
-    rows = _Rows()
+    rows, used = _Rows(), {}
     for row in Ledger.objects.filter(reference_type=REFERENCE_TYPE, idempotency_key__startswith=_key(organization_id, "")):
         match = _KEY.match(row.idempotency_key or "")
         if not match or int(match.group(1)) != int(organization_id):
@@ -143,14 +151,19 @@ def _rows(organization_id) -> _Rows:
                 rows.released.add(number)
             else:
                 rows.attempts[number] = row
-        elif step == "consumed":
-            rows.consumed = row
+        elif step.startswith("consumed"):
+            used[step] = row
         elif step == "topics":
             rows.topics = row
         elif step == "topics:released":
             rows.topics_released = True
         elif step == "topics:retry":
             rows.topics_retry = row
+    rows.consumed = used.get("consumed")
+    if rows.consumed is not None:
+        number, attempt = rows.attempt_for_reference(rows.consumed.reference_id)
+        if number in rows.released:          # Only return_entitlement releases what was used.
+            rows.returned, rows.consumed = attempt, used.get("consumed:again")
     return rows
 
 
@@ -349,6 +362,10 @@ def _delivered(run) -> bool:
     return getattr(run, "status", None) == "completed" or useful_delivery(run)
 
 
+def _given_back(rows: _Rows, run) -> bool:
+    return rows.returned is not None and str(_mapping(run.run_request).get("roo_points_ledger_id") or "") == str(rows.returned.pk)
+
+
 def _entitled_runs(organization_id, attempt=None):
     """Article runs on the free grant (oldest first), optionally one attempt's lineage."""
     from workflow_runs.models import ContentFactoryRun
@@ -458,11 +475,11 @@ def entitlement_state(organization, user, *, config=None, now=None) -> dict:
         return {**state, "limit": "established" if established else "disabled"}
     now = now or timezone.now()
     rows = _rows(organization.pk)
-    state["attempts_used"] = len(rows.attempts)
+    state["attempts_used"] = rows.tries
     runs = _entitled_runs(organization.pk)
     # Any run on the grant counts: a restart that delivered after its failed
     # original, or a late delivery after a release.
-    delivered = next((run for run in runs if _delivered(run)), None)
+    delivered = next((run for run in runs if _delivered(run) and not _given_back(rows, run)), None)
     if rows.consumed is not None or delivered is not None:
         # A late delivery of a released attempt still counts as the free article.
         run = delivered or _run_for_attempt(runs, next((row for row in rows.attempts.values()
@@ -476,7 +493,7 @@ def entitlement_state(organization, user, *, config=None, now=None) -> dict:
         return {**state, "status": "in_progress", "run_id": getattr(run, "run_id", None)}
     if established:
         return {**state, "limit": "established"}
-    if len(rows.attempts) >= ATTEMPTS_ALLOWED:
+    if rows.tries >= ATTEMPTS_ALLOWED:
         return {**state, "limit": "attempts"}
     if _account_limited(user, topics=False, now=now, organization=organization):
         return {**state, "limit": "account"}
@@ -506,9 +523,9 @@ def next_attempt_admissible(organization, user, run, *, config=None, now=None) -
     number, attempt = _matching_attempt(rows, getattr(run, "run_request", None))
     if attempt is None or rows.attempt_state(number) != "reserved" or rows.consumed is not None:
         return False
-    if len(rows.attempts) >= ATTEMPTS_ALLOWED:
+    if rows.tries >= ATTEMPTS_ALLOWED:
         return False
-    if any(_delivered(other) for other in _entitled_runs(organization.pk)):
+    if any(_delivered(other) and not _given_back(rows, other) for other in _entitled_runs(organization.pk)):
         return False
     if _established_for_entitlement(organization, config):
         return False
@@ -520,7 +537,7 @@ def next_attempt_admissible(organization, user, run, *, config=None, now=None) -
 
 def tries_left(run) -> bool:
     """Whether this run's startup may start one more free first article. A released attempt still counts."""
-    return len(_rows(run.organization_id).attempts) < ATTEMPTS_ALLOWED
+    return _rows(run.organization_id).tries < ATTEMPTS_ALLOWED
 
 
 def reserve_allowed(data, config) -> bool:
@@ -596,7 +613,8 @@ def consume_entitlement(*, organization, run) -> bool:
             return state == "consumed"
         if rows.consumed is not None:
             return False
-        _write(organization_id=organization_id, suffix="consumed", user=attempt.user, reference_id=attempt.reference_id)
+        _write(organization_id=organization_id, suffix="consumed:again" if rows.returned else "consumed", user=attempt.user,
+            reference_id=attempt.reference_id)
     logger.info("first_article_entitlement_consumed org_id=%s attempt=%s run_id=%s", organization_id, number,
         getattr(run, "run_id", ""))
     return True
@@ -641,6 +659,31 @@ def _release(organization_id, request, *, reason, run=None, run_id="", client_re
     logger.info("first_article_entitlement_released org_id=%s attempt=%s run_id=%s reason=%s", organization_id,
         number, run_id, str(reason or "")[:120])
     return True
+
+
+def return_entitlement(run) -> bool:
+    """Give a used free article back, though its draft is there; True only the first time.
+
+    For an article that was written while we got its website ready, when that website then takes no articles.
+    """
+    organization_id, request = _organization_id(None, run), _mapping(getattr(run, "run_request", None))
+    if organization_id is None or not entitled_request(request):
+        return False
+    settle_entitlement_for_run(run)
+    with transaction.atomic():
+        rows, number, attempt = _lock_attempt(organization_id, request)
+        if attempt is None or rows.returned is not None or rows.attempt_state(number) != "consumed":
+            return False
+        _write(organization_id=organization_id, suffix=f"attempt:{number}:released", user=attempt.user,
+            reference_id=attempt.reference_id)
+    logger.info("first_article_entitlement_returned org_id=%s attempt=%s run_id=%s", organization_id, number,
+        getattr(run, "run_id", ""))
+    return True
+
+
+def was_returned(run) -> bool:
+    """Whether the free article that this run used was given back."""
+    return bool(run.organization_id) and _given_back(_rows(run.organization_id), run)
 
 
 def settle_entitlement_for_run(run) -> None:
@@ -704,7 +747,8 @@ def entitlement_payload(run) -> dict:
     attempt = next(((number, row) for number, row in rows.attempts.items() if str(row.pk) == stamp), None)
     if attempt is None:
         return {"entitlementStatus": None, "entitlementRetryAvailable": False}
-    status = rows.attempt_state(attempt[0])
+    # A draft whose free article was given back is still a finished draft: nothing there is to be tried again.
+    status = "consumed" if _given_back(rows, run) and _delivered(run) else rows.attempt_state(attempt[0])
     retry = False
     if status == "released":
         from organizations.models import Organization

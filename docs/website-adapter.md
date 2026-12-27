@@ -101,8 +101,9 @@ The home of a startup has one card for everything, and says there in short how i
 - `articleCapabilities.websiteFirst` in the answer for the Articles page holds a sentence and the text of a button while no
   article can be written: nothing is connected, we lost our access, it is being disconnected, or we can't add articles to it.
   The apps then offer no article anywhere, and lead to the website. A website that we get ready counts as connected, and so
-  does one from before this app. It is empty while `ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE` is off. It only says
-  what to show: a request for an article isn't refused by it.
+  does one from before this app. It is empty while `ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE` and
+  `ARTICLES_REQUIRE_CONNECTED_WEBSITE` are both off. The second one also refuses the request for an article
+  (`docs/founder-articles.md`).
 - Home asks every few seconds, so asking for this never starts anything. Only the website's own page tells us that the founder
   is back.
 

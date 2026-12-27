@@ -280,6 +280,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "ARTICLES_REQUIRE_CONNECTED_WEBSITE",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "ARTICLES_RUN_JOB_DUAL_WRITE_ENABLED",
       "default": "false",
       "owner": "platform",
