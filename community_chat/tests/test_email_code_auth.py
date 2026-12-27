@@ -44,8 +44,7 @@ def public_key(private_int):
     COMMUNITY_CHAT_EMAIL_CODE_PEPPER="test-code-pepper",
     COMMUNITY_CHAT_EMAIL_CODE_RESEND_SECONDS=60,
     COMMUNITY_CHAT_EMAIL_CODE_TTL_SECONDS=600,
-    CUSTOMERIO_API_KEY="customerio-test-key",
-    CUSTOMERIO_COMMUNITY_CHAT_CODE_MESSAGE_ID="chat-code-template",
+    SYSTEM_EMAIL_RESEND_MESSAGES=("all",),
 )
 class CommunityChatEmailCodeAuthTests(APITestCase):
     def setUp(self):

@@ -37,8 +37,7 @@ ORIGIN = "https://chat.mlai.au"
     COMMUNITY_CHAT_EMAIL_CODE_DELIVERY_SECRET="test-delivery-secret",
     COMMUNITY_CHAT_EMAIL_CODE_MIN_RESPONSE_SECONDS=0,
     COMMUNITY_CHAT_EMAIL_CODE_PEPPER="test-code-pepper",
-    CUSTOMERIO_API_KEY="test-key",
-    CUSTOMERIO_COMMUNITY_CHAT_CODE_MESSAGE_ID="test-template",
+    SYSTEM_EMAIL_RESEND_MESSAGES=("all",),
 )
 class MemberOnboardingTests(TestCase):
     def setUp(self):

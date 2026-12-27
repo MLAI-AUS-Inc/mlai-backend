@@ -965,21 +965,15 @@ No new schema is required.
 
 ## System email and sign-in monitoring (Phase 7)
 
-Existing system mail keeps main's sender and credential. Review approvals,
-founder draft notices, website goal notifications and notification adapters
-send from `RESEND_FROM_EMAIL` (empty keeps main's verified
-`Roo <notifications@mlai.au>`; review approvals keep `MLAI <notifications@mlai.au>`)
-with `RESEND_API_KEY`. They never inherit `MLAI_SYSTEM_FROM_EMAIL`, which is the
-system_email app's own sender (default `MLAI <notifications@notify.mlai.au>`).
-Moving existing mail to notify.mlai.au is a separate, explicit cutover after
-that domain and its restricted key are verified. Both senders pass through the
-normal deploy configuration; an empty repository variable keeps the host value.
+Sign-in and registered transactional mail use the [dedicated Resend
+sender](system-email.md#production-routing). Its own `SystemEmail` records,
+webhooks and health checks cover these messages. Disable tracking on the
+notify domain in Resend. Optional notification preferences and unsubscribe
+links remain in the caller's routing and message bodies.
 
-Customer.io remains the sign-in provider. `CUSTOMERIO_FROM_EMAIL` is sent
-only when configured; otherwise the template keeps its own sender, as on main.
-Customer.io requests set `tracked=false`; Resend tracking must be disabled
-on the notify domain in the provider. Optional notification preferences and
-unsubscribe links remain in their existing routing and message bodies.
+Inline Resend notifications retain `RESEND_FROM_EMAIL` and `RESEND_API_KEY`.
+They never inherit `MLAI_SYSTEM_FROM_EMAIL`. The CRM observer covers these
+existing integrations separately from the dedicated system sender.
 
 `CRM_TRANSACTIONAL_MONITOR_ENABLED=false` independently gates payload-free
 transport observations and a minute scheduler. It does not require marketing
@@ -993,19 +987,15 @@ over 15 minutes. More than 5% failures raises a red, alert-only incident.
 Notify Resend callbacks measure deduplicated hard bounces and sent-to-delivered
 p95. More than 120 seconds continuously observed for 15 minutes alerts;
 missing, truncated or unobserved data never becomes healthy. Limits and
-thresholds are configurable. Customer.io API acceptance supports failure
-monitoring but does not prove delivery, bounce rates or latency: those stay
-unknown because this application has no authenticated Customer.io delivery
-callback. Health and the digest explicitly retain that distinction.
+thresholds are configurable. The monitor still reads historical Customer.io
+observations. `CUSTOMERIO_FROM_EMAIL` and `CRM_CUSTOMERIO_NOTIFY_DKIM_VERIFIED`
+describe past sender alignment only. The monitor has no delivery feedback
+for that provider and these values cannot route mail.
 
-`CRM_CUSTOMERIO_NOTIFY_DKIM_VERIFIED` is a default-false operator attestation,
-not a DNS lookup or permission to send. Verify the exact Customer.io From
-domain and provider-issued DKIM records before setting it. Resend notify DNS,
-webhook coverage and domain tracking remain covered by the external monitor.
 No incident or acknowledgement pauses, throttles, caps, reroutes or demotes
 transactional mail. Red incidents require owner review.
 
-Release gates: configure and verify the exact notify domain at both providers,
+For sender changes, verify the exact notify domain in Resend,
 its restricted key, tracking settings, callback route, sender alignment and a
 separately authorized staging message before cutover. DMARC remains a people
 operation: only after aggregate reports show every legitimate source aligned,
@@ -1013,7 +1003,6 @@ review `p=quarantine; pct=25`, then 100, then `p=reject`, setting `sp=`
 explicitly each time and checking reports between changes. Do not publish a
 stronger record from this implementation or treat a missing report as clean.
 
-Provider contracts: [Customer.io From overrides and tracking](https://docs.customer.io/integrations/api/app/tag/send-messages/sendemail/),
 [Resend domain tracking](https://github.com/resend/resend-skills/blob/main/skills/resend/references/sending/overview.md).
 
 ## MLAI Arcade prize stock and email

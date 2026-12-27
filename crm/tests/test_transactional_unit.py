@@ -11,7 +11,7 @@ from integrations import system_mail
 
 class TransactionalUnitTests(SimpleTestCase):
     @override_settings(CRM_TRANSACTIONAL_MONITOR_ENABLED=True, CRM_NOTIFY_API_KEY='notify-only',
-        RESEND_API_KEY='legacy-key', CUSTOMERIO_API_KEY='', RESEND_FROM_EMAIL='',
+        RESEND_API_KEY='legacy-key', RESEND_FROM_EMAIL='',
         MLAI_SYSTEM_FROM_EMAIL='MLAI <system@notify.example.test>')
     def test_notification_route_keeps_mains_key_and_sender_and_does_not_mark_malformed_responses_accepted(self):
         from integrations.services import notification_adapters as adapters
@@ -45,16 +45,6 @@ class TransactionalUnitTests(SimpleTestCase):
         self.assertEqual(onboarding_admin.REVIEW_CLEARED_FROM, 'MLAI <notifications@mlai.au>')
         for value in (system_mail.sender(), founder._sender(), onboarding_admin.REVIEW_CLEARED_FROM):
             self.assertNotIn('notify.', value)
-
-    @override_settings(CUSTOMERIO_API_KEY='synthetic-key', CUSTOMERIO_COMMUNITY_CHAT_CODE_MESSAGE_ID='9', CUSTOMERIO_FROM_EMAIL='', SYSTEM_EMAIL_RESEND_MESSAGES=(),
-        MLAI_SYSTEM_FROM_EMAIL='MLAI <system@notify.example.test>', CRM_TRANSACTIONAL_MONITOR_ENABLED=False)
-    def test_customerio_keeps_its_template_sender_when_none_is_configured(self):
-        from community_chat import email_delivery
-        user = SimpleNamespace(id=7, email='member@example.test', full_name='', first_name='Synthetic')
-        with patch.object(email_delivery, 'APIClient') as client:
-            client.return_value.send_email.return_value = {'delivery_id': 'synthetic'}
-            email_delivery.send_community_chat_email_code(user, '123456')
-        self.assertNotIn('from', client.return_value.send_email.call_args.args[0])
 
     @override_settings(CRM_NOTIFY_API_KEY='notify-restricted', RESEND_API_KEY='legacy')
     def test_existing_system_mail_keeps_mains_resend_credential(self):
@@ -92,19 +82,17 @@ class TransactionalUnitTests(SimpleTestCase):
         self.assertFalse(record.call_args.args[1]['ok'])
         self.assertNotIn('private', json.dumps(record.call_args.args[1]))
 
-    @override_settings(CRM_TRANSACTIONAL_MONITOR_ENABLED=True, CUSTOMERIO_API_KEY='synthetic',
-        CUSTOMERIO_COMMUNITY_CHAT_CODE_MESSAGE_ID='synthetic-template', CUSTOMERIO_FROM_EMAIL='codes@notify.example.test')
-    def test_signin_request_disables_tracking_and_observes_only_the_provider_call(self):
+    @override_settings(CRM_TRANSACTIONAL_MONITOR_ENABLED=True, SYSTEM_EMAIL_RESEND_MESSAGES=('all',))
+    def test_signin_success_and_failure_stay_outside_crm(self):
         from community_chat.email_delivery import send_community_chat_email_code
+        from system_email.transport_resend import SystemEmailRetryable
+
         user = SimpleNamespace(pk=1, id=1, email='member@example.test', full_name='Synthetic Member', first_name='Synthetic')
-        with patch('community_chat.email_delivery.APIClient') as client, patch.object(system_mail, '_record') as record:
-            client.return_value.send_email.return_value = {'delivery_id': 'cio-synthetic'}
-            self.assertEqual(send_community_chat_email_code(user, '123456'), {'delivery_id': 'cio-synthetic'})
-        payload = client.return_value.send_email.call_args.args[0]
-        self.assertIs(payload['tracked'], False)
-        self.assertEqual(payload['from'], 'codes@notify.example.test')
-        self.assertTrue(record.call_args.args[1]['ok'])
-        with override_settings(CUSTOMERIO_API_KEY=''), patch.object(system_mail, '_record') as record:
-            with self.assertRaises(RuntimeError):
+        with patch('system_email.api.send') as send, patch.object(system_mail, '_record') as record:
+            send.return_value.provider_message_id = 're-synthetic'
+            self.assertEqual(send_community_chat_email_code(user, '123456'), {'id': 're-synthetic'})
+            self.assertNotIn('from', send.call_args.kwargs)
+            send.side_effect = SystemEmailRetryable('resend_429')
+            with self.assertRaises(SystemEmailRetryable):
                 send_community_chat_email_code(user, '123456')
         record.assert_not_called()

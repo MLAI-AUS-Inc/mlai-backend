@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import logging
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
@@ -17,7 +16,6 @@ from django.db.models import Min
 from django.utils import timezone
 
 from founder_tools.models import VibeRaisingCompany
-from integrations.services.notification_adapters import _customerio_client
 from system_email.api import routes_to_resend
 from roo.services import CoworkingService
 from vibe_raising.registration import company_is_verified
@@ -30,8 +28,6 @@ from .models import (
     MonthlyUpdateReminderStatus,
     UserStartupBinding,
 )
-
-logger = logging.getLogger(__name__)
 
 REMINDER_DAY_OFFSETS = {
     MonthlyUpdateReminderKind.SEVEN_DAY: 7,
@@ -64,15 +60,6 @@ class MonthlyUpdateReminderTarget:
     reminder_kind: str
     reminder_date: date
     update_url: str
-
-
-def _template_id(reminder_kind: str) -> str:
-    setting_name = (
-        "CUSTOMERIO_MONTHLY_UPDATE_7D_TEMPLATE_ID"
-        if reminder_kind == MonthlyUpdateReminderKind.SEVEN_DAY
-        else "CUSTOMERIO_MONTHLY_UPDATE_1D_TEMPLATE_ID"
-    )
-    return str(getattr(settings, setting_name, "") or "").strip()
 
 
 def _display_date(value: date) -> str:
@@ -315,7 +302,7 @@ def release_held_reminder(delivery_pk: int) -> dict[str, Any]:
 
 def _dispatch_group(targets: list[MonthlyUpdateReminderTarget]) -> dict[str, Any]:
     first = targets[0]
-    template_id = _template_id(first.reminder_kind)
+    template_id = _system_email_key(first.reminder_kind)
     idempotency_key = (
         f"monthly-update-reminder:{first.user_id}:{first.reminder_kind}:{first.reminder_date.isoformat()}"
     )
@@ -365,59 +352,7 @@ def _dispatch_group(targets: list[MonthlyUpdateReminderTarget]) -> dict[str, Any
             ]
         )
 
-    message_key = _system_email_key(first.reminder_kind)
-    if routes_to_resend(message_key):
-        return _dispatch_via_system_email(delivery, message_key, _message_data(targets))
-
-    request_body: dict[str, Any] = {
-        "to": first.recipient_email,
-        "identifiers": {"id": str(first.user_id)},
-        "transactional_message_id": template_id,
-        "message_data": _message_data(targets),
-        "send_to_unsubscribed": False,
-        "tracked": True,
-        "queue_draft": bool(getattr(settings, "MONTHLY_UPDATE_REMINDERS_QUEUE_DRAFT", True)),
-    }
-    from_email = str(getattr(settings, "CUSTOMERIO_FROM_EMAIL", "") or "").strip()
-    if from_email:
-        request_body["from"] = from_email
-
-    try:
-        client = _customerio_client()
-        if client is None:
-            raise RuntimeError("CUSTOMERIO_API_KEY is not configured")
-        response = client.send_email(request_body)
-        response_payload = response if isinstance(response, dict) else {"response": str(response)}
-        response_payload = json.loads(json.dumps(response_payload, default=str))
-    except Exception as exc:
-        # A network timeout may occur after Customer.io accepted the request.
-        # Quarantine the row instead of automatically retrying a possible send.
-        MonthlyUpdateReminderDelivery.objects.filter(pk=delivery.pk).update(
-            status=MonthlyUpdateReminderStatus.UNKNOWN,
-            last_error=str(exc),
-        )
-        logger.exception("Monthly-update reminder delivery became unknown: %s", idempotency_key)
-        return {"status": "unknown", "delivery_id": delivery.pk, "error": str(exc)}
-
-    queued_as_draft = bool(getattr(settings, "MONTHLY_UPDATE_REMINDERS_QUEUE_DRAFT", True))
-    final_status = MonthlyUpdateReminderStatus.DRAFTED if queued_as_draft else MonthlyUpdateReminderStatus.SENT
-    provider_delivery_id = str(response_payload.get("delivery_id") or "")
-    with transaction.atomic():
-        delivery = MonthlyUpdateReminderDelivery.objects.select_for_update().get(pk=delivery.pk)
-        # Chat delivery has an independent state in this same existing ledger.
-        # Preserve it when an email completes concurrently.
-        provider_response = {**delivery.provider_response, **response_payload}
-        if "roo_chat" in delivery.provider_response:
-            # This namespace belongs to us, not the email provider.
-            provider_response["roo_chat"] = delivery.provider_response["roo_chat"]
-        delivery.status = final_status
-        delivery.customerio_delivery_id = provider_delivery_id
-        delivery.provider_response = provider_response
-        delivery.dispatched_at = timezone.now()
-        delivery.save(update_fields=[
-            "status", "customerio_delivery_id", "provider_response", "dispatched_at", "updated_at",
-        ])
-    return {"status": final_status, "delivery_id": delivery.pk, "customerio_delivery_id": provider_delivery_id}
+    return _dispatch_via_system_email(delivery, template_id, _message_data(targets))
 
 
 def run_monthly_update_reminder_scheduler(
@@ -465,12 +400,14 @@ def run_monthly_update_reminder_scheduler(
         if chat_enabled and kind == MonthlyUpdateReminderKind.ONE_DAY
     ]
     email_groups = groups if email_enabled else {}
-    legacy_kinds = {kind for _, kind in email_groups if not routes_to_resend(_system_email_key(kind))}
-    missing_templates = sorted(kind for kind in legacy_kinds if not _template_id(kind))
-    if email_groups and missing_templates:
-        return {"status": "failed", "reason": "missing_template_ids", "reminder_kinds": missing_templates, "chat_outcomes": chat_outcomes}
-    if legacy_kinds and not str(getattr(settings, "CUSTOMERIO_API_KEY", "") or "").strip():
-        return {"status": "failed", "reason": "missing_customerio_api_key", "chat_outcomes": chat_outcomes}
+    disabled = {kind for _, kind in email_groups if not routes_to_resend(_system_email_key(kind))}
+    if disabled:
+        return {
+            "status": "failed",
+            "reason": "missing_resend_routes",
+            "reminder_kinds": sorted(disabled),
+            "chat_outcomes": chat_outcomes,
+        }
 
     outcomes = [_dispatch_group(group) for group in email_groups.values()]
     return {

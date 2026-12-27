@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import html
 import logging
-from typing import Any, Optional
+from typing import Any
 
 from django.conf import settings
 from django.utils.safestring import mark_safe
@@ -145,44 +145,6 @@ def _report_email_html(report: ArticlePerformanceReport) -> str:
     )
 
 
-def _report_email_message_data(
-    report: ArticlePerformanceReport,
-    channel: Optional[NotificationChannel] = None,
-) -> dict[str, Any]:
-    """message_data for the Customer.io report transactional template."""
-    headline = _headline(report)
-    payload = report.payload if isinstance(report.payload, dict) else {}
-    articles = payload.get("articles")
-    articles = articles if isinstance(articles, list) else []
-    top_articles = [
-        {
-            "title": str(row.get("title") or ""),
-            "visits": int((row.get("metrics") or {}).get("visits") or 0),
-            "conversion_display": _pct_display(
-                (row.get("metrics") or {}).get("ctaConversionRate"), decimals=1
-            ),
-            "category_label": str(row.get("categoryLabel") or ""),
-        }
-        for row in articles[:3]
-        if isinstance(row, dict)
-    ]
-    user = channel.user if channel else None
-    return {
-        "first_name": str(getattr(user, "first_name", "") or "").strip(),
-        "domain": report.organization.domain,
-        "report_date": report.report_date.isoformat(),
-        "window_days": _window_days(report),
-        "human_visits": int(headline.get("humanVisits") or 0),
-        "visits_delta_display": _delta_display(headline.get("visitsDelta")),
-        "engaged_rate_display": _pct_display(headline.get("engagedReaderRate")),
-        "cta_clickers": int(headline.get("ctaClickers") or 0),
-        "conversion_display": _pct_display(headline.get("ctaConversionRate"), decimals=1),
-        "categories": _categories(report),
-        "top_articles": top_articles,
-        "brief_url": _brief_url(),
-    }
-
-
 def _active_channels_for_report(report: ArticlePerformanceReport) -> list[NotificationChannel]:
     """Same targeting rule as the automation fan-out: consented + selected."""
     channels = list(
@@ -209,7 +171,6 @@ def send_report_ready(report: ArticlePerformanceReport) -> list[NotificationDeli
         f"{report.report_date.isoformat()}"
     )
     html_body = None
-    template_id = str(getattr(settings, "CUSTOMERIO_REPORT_TEMPLATE_ID", "") or "").strip()
 
     deliveries: list[NotificationDelivery] = []
     for channel in _active_channels_for_report(report):
@@ -249,10 +210,6 @@ def send_report_ready(report: ArticlePerformanceReport) -> list[NotificationDeli
                     text=text,
                     html_body=html_body,
                     idempotency_key=delivery.idempotency_key,
-                    message_data=(
-                        _report_email_message_data(report, channel) if template_id else None
-                    ),
-                    transactional_message_id=template_id,
                     message_key="article_report_ready",
                 )
             elif channel.channel_type == NotificationChannelType.WHATSAPP:

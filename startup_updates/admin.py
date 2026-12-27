@@ -11,6 +11,7 @@ from .models import (
     LinearProjectUpdateArtifact,
     MonthlyUpdateDraft,
     MonthlyUpdateReminderDelivery,
+    MonthlyUpdateReminderStatus,
     SlackChannelSelection,
     SlackMessageArtifact,
     SlackThreadArtifact,
@@ -200,30 +201,45 @@ class MonthlyUpdateDraftAdmin(admin.ModelAdmin):
     list_filter = ("status", "groundedness_status", "month")
 
 
+class ReminderStatusFilter(admin.SimpleListFilter):
+    title = "status"
+    parameter_name = "status__exact"
+
+    def lookups(self, request, model_admin):
+        # The stored choice label predates local drafts held for staff review.
+        return [
+            (value, "Drafted" if value == MonthlyUpdateReminderStatus.DRAFTED else label)
+            for value, label in MonthlyUpdateReminderStatus.choices
+        ]
+
+    def queryset(self, request, queryset):
+        return queryset.filter(status=self.value()) if self.value() else queryset
+
+
 @admin.register(MonthlyUpdateReminderDelivery)
 class MonthlyUpdateReminderDeliveryAdmin(admin.ModelAdmin):
     list_display = (
         "user",
         "reminder_kind",
         "reminder_date",
-        "status",
+        "delivery_status",
         "recipient_email",
-        "customerio_delivery_id",
+        "provider_id",
         "attempt_count",
         "dispatched_at",
     )
     search_fields = ("user__email", "recipient_email", "idempotency_key", "customerio_delivery_id")
-    list_filter = ("reminder_kind", "status", "reminder_date")
+    list_filter = ("reminder_kind", ReminderStatusFilter, "reminder_date")
     readonly_fields = (
         "user",
         "reminder_kind",
         "reminder_date",
-        "status",
+        "delivery_status",
         "idempotency_key",
         "recipient_email",
         "template_id",
         "target_snapshot",
-        "customerio_delivery_id",
+        "provider_id",
         "provider_response",
         "attempt_count",
         "last_error",
@@ -231,7 +247,18 @@ class MonthlyUpdateReminderDeliveryAdmin(admin.ModelAdmin):
         "created_at",
         "updated_at",
     )
+    fields = readonly_fields
     actions = ("send_held_reminders",)
+
+    @admin.display(description="Status", ordering="status")
+    def delivery_status(self, obj):
+        if obj.status == MonthlyUpdateReminderStatus.DRAFTED and obj.provider_response.get("held_for_review"):
+            return "Held for staff review"
+        return obj.get_status_display()
+
+    @admin.display(description="Provider delivery ID", ordering="customerio_delivery_id")
+    def provider_id(self, obj):
+        return obj.customerio_delivery_id
 
     def has_add_permission(self, request):
         return False

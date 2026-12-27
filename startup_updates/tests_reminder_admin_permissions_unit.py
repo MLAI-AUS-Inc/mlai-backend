@@ -54,6 +54,15 @@ class HeldReminderActionPermissionTests(SimpleTestCase):
         queryset.values_list.return_value = list(pks)
         return queryset
 
+    def test_held_drafts_and_provider_receipts_use_current_labels(self):
+        row = MonthlyUpdateReminderDelivery(
+            status="drafted", provider_response={"held_for_review": True}, customerio_delivery_id="re-123"
+        )
+        self.assertEqual(self.model_admin.delivery_status(row), "Held for staff review")
+        self.assertEqual(self.model_admin.provider_id(row), "re-123")
+        row.provider_response = {}
+        self.assertEqual(self.model_admin.delivery_status(row), row.get_status_display())
+
     def test_view_only_staff_cannot_see_the_action(self):
         self.assertNotIn("send_held_reminders", self.model_admin.get_actions(self.request(VIEW)))
         self.assertIn("send_held_reminders", self.model_admin.get_actions(self.request(VIEW, CHANGE)))

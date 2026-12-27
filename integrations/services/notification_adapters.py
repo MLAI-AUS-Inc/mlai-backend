@@ -418,42 +418,6 @@ def _performance_email_html(digest: Optional[dict[str, Any]]) -> str:
     return "".join(parts)
 
 
-def _performance_message_data(digest: Optional[dict[str, Any]]) -> dict[str, Any]:
-    """Customer.io message_data block; available=False keeps Liquid guards simple."""
-    if not digest:
-        return {"available": False}
-    return {
-        "available": True,
-        "report_date": str(digest.get("report_date") or ""),
-        "window_days": int(digest.get("window_days") or 0),
-        "human_visits": int(digest.get("human_visits") or 0),
-        "visits_delta_display": str(digest.get("visits_delta_display") or ""),
-        "engaged_rate_display": str(digest.get("engaged_rate_display") or ""),
-        "cta_clickers": int(digest.get("cta_clickers") or 0),
-        "conversion_display": str(digest.get("conversion_display") or ""),
-        "summary_line": str(digest.get("summary_line") or ""),
-        "top_pages": [
-            {
-                "rank": int(page.get("rank") or 0),
-                "title": str(page.get("title") or ""),
-                "url": str(page.get("url") or ""),
-                "summary": str(page.get("summary") or ""),
-            }
-            for page in (digest.get("top_pages") or [])
-        ],
-        "attention_pages": [
-            {
-                "title": str(page.get("title") or ""),
-                "url": str(page.get("url") or ""),
-                "summary": str(page.get("summary") or ""),
-            }
-            for page in (digest.get("attention_pages") or [])
-        ],
-        "extra_attention_count": int(digest.get("extra_attention_count") or 0),
-        "brief_url": str(digest.get("brief_url") or ""),
-    }
-
-
 def _topic_cards(run: AutomationRun, data: dict[str, Any], *, confirmation_required: bool = False):
     """The shared topic cards (content_factory.topic_choice_message) for one run."""
     from content_factory.topic_choice_message import cards_from_topics
@@ -528,13 +492,6 @@ def _topic_email_html(
     )
 
 
-def _recipient_first_name(run: AutomationRun) -> str:
-    user = run.automation.user or run.automation.notification_channel.user
-    if user is None:
-        return ""
-    return str(getattr(user, "first_name", "") or "").strip()
-
-
 def _email_link_url(value: Any, *, https_only: bool = False) -> str:
     """Allow only absolute web URLs with no credentials into email markup."""
     raw = str(value or "").strip()
@@ -548,57 +505,6 @@ def _email_link_url(value: Any, *, https_only: bool = False) -> str:
     if parsed.scheme not in schemes or not parsed.hostname or parsed.username or parsed.password:
         return ""
     return raw
-
-
-def _topic_email_message_data(
-    run: AutomationRun,
-    data: dict[str, Any],
-    channel: Optional[NotificationChannel] = None,
-    digest: Optional[dict[str, Any]] = None,
-) -> dict[str, Any]:
-    """message_data for the Customer.io daily-topics transactional template.
-
-    Field names match docs/customerio-daily-topics-email.html. Each topic's
-    confirm_url is a signed confirmation landing page. Its GET is read-only so
-    email link scanners cannot start an article; an explicit POST approves the
-    topic through the same endpoint used by the other channels.
-    """
-    domain = str(data.get("domain") or run.automation.organization.domain or "your site")
-    topics: list[dict[str, Any]] = []
-    for index, option in enumerate(_topic_options(data)):
-        topics.append(
-            {
-                "rank": index + 1,
-                "keyword": _option_keyword(option),
-                "display_title": str(option.get("display_title") or _option_title(option)),
-                "volume_display": str(option.get("volume_display") or ""),
-                "difficulty": option.get("difficulty"),
-                "opportunity_index": option.get("opportunity_index"),
-                "tier_label": str(option.get("tier_label") or ""),
-                "ai_volume_display": str(option.get("ai_volume_display") or ""),
-                "why_recommended": str(option.get("why_recommended") or option.get("explanation") or ""),
-                "recommended": bool(option.get("recommended")),
-                "trend_source_label": str(option.get("trend_source_label") or ""),
-                "trend_period_label": str(option.get("trend_period_label") or ""),
-                "trend_summary": str(option.get("trend_summary") or ""),
-                "trend_percent": option.get("trend_percent"),
-                "chart_url": _email_link_url(option.get("chart_url"), https_only=True),
-                "chart_alt": str(option.get("chart_alt") or ""),
-                "confirm_url": build_action_url(
-                    run,
-                    "approve_topic",
-                    option_index=index,
-                    confirmation_required=True,
-                ),
-            }
-        )
-    return {
-        "first_name": _recipient_first_name(run),
-        "domain": domain,
-        "analytics": _performance_message_data(digest),
-        "topics": topics,
-        "unsubscribe_url": _unsubscribe_url(run, channel),
-    }
 
 
 WHATSAPP_TOPIC_TITLE_SLOTS = 3
@@ -702,56 +608,6 @@ def _send_slack(channel: NotificationChannel, *, text: str, blocks: Optional[lis
     return sent, str(message_ts or ""), {"message_ts": message_ts or ""}
 
 
-def _customerio_client():
-    from customerio import APIClient
-
-    api_key = str(getattr(settings, "CUSTOMERIO_API_KEY", "") or "").strip()
-    return APIClient(api_key) if api_key else None
-
-
-def _send_email_via_customerio(
-    channel: NotificationChannel,
-    *,
-    subject: str,
-    text: str,
-    html_body: str,
-    message_data: Optional[dict[str, Any]] = None,
-    transactional_message_id: str = "",
-) -> tuple[bool, str, dict]:
-    client = _customerio_client()
-    if client is None:
-        return False, "", {"error": "CUSTOMERIO_API_KEY is not configured"}
-    to_email = str(channel.route_id or "").strip()
-    request_body: dict[str, Any] = {
-        "to": to_email,
-        "tracked": False,
-        # Customer.io requires a person identifier; route by user id when the
-        # channel is user-linked (matches core/email_utils magic-link sends).
-        "identifiers": {"id": str(channel.user_id)} if channel.user_id else {"email": to_email},
-    }
-    if transactional_message_id and message_data is not None:
-        # Render through a Customer.io transactional template (Liquid + message_data).
-        # Subject/body live in the template, so we send neither here.
-        request_body["transactional_message_id"] = str(transactional_message_id)
-        request_body["message_data"] = message_data
-    else:
-        # Inline raw body (no template configured): subject/body shipped directly.
-        request_body["subject"] = subject
-        request_body["body"] = html_body
-        request_body["body_plain"] = text
-    from_email = str(getattr(settings, "CUSTOMERIO_FROM_EMAIL", "") or "").strip()
-    if from_email:
-        request_body["from"] = from_email
-    try:
-        with system_mail.observe("customerio") as attempt:
-            response = client.send_email(request_body)
-            attempt.accepted(response)
-    except Exception as exc:
-        return False, "", {"error": str(exc)}
-    response_payload = response if isinstance(response, dict) else {"response": str(response)}
-    return True, str(response_payload.get("delivery_id") or ""), response_payload
-
-
 def _send_email_via_resend(
     channel: NotificationChannel,
     *,
@@ -842,17 +698,11 @@ def _send_email(
     text: str,
     html_body: Optional[str],
     idempotency_key: str,
-    message_data: Optional[dict[str, Any]] = None,
-    transactional_message_id: str = "",
     message_key: str = "",
     unsubscribe_url: str = "",
 ) -> tuple[bool, str, dict]:
-    """Send one notification email.
-
-    Registered messages switched to Resend use the transactional domain.
-    The ``all`` setting also keeps uncategorized notifications off Customer.io.
-    """
-    from system_email.api import resend_message_keys, routes_to_resend
+    """Use the dedicated sender when routed, otherwise use inline Resend."""
+    from system_email.api import routes_to_resend
 
     html_body = html_body or render_transactional_email(
         title=subject, paragraphs=(text,), unsubscribe_url=unsubscribe_url,
@@ -866,15 +716,6 @@ def _send_email(
             html_body=html_body,
             idempotency_key=idempotency_key,
             unsubscribe_url=unsubscribe_url,
-        )
-    if "all" not in resend_message_keys() and str(getattr(settings, "CUSTOMERIO_API_KEY", "") or "").strip():
-        return _send_email_via_customerio(
-            channel,
-            subject=subject,
-            text=text,
-            html_body=html_body,
-            message_data=message_data,
-            transactional_message_id=transactional_message_id,
         )
     if system_mail.resend_key():
         return _send_email_via_resend(
@@ -989,8 +830,6 @@ def _send_channel_delivery(
     blocks: Optional[list] = None,
     html_body: Optional[str] = None,
     whatsapp_variables: Optional[dict[str, str]] = None,
-    email_message_data: Optional[dict[str, Any]] = None,
-    email_transactional_message_id: str = "",
 ) -> NotificationDelivery:
     if channel.consent_state != NotificationConsentState.ACTIVE:
         return record_delivery_status(
@@ -1009,8 +848,6 @@ def _send_channel_delivery(
                 text=text,
                 html_body=html_body,
                 idempotency_key=delivery.idempotency_key,
-                message_data=email_message_data,
-                transactional_message_id=email_transactional_message_id,
                 message_key=SYSTEM_EMAIL_KEY_FOR_EVENT.get(event_type, ""),
                 unsubscribe_url=_unsubscribe_url(run, channel),
             )
@@ -1146,17 +983,11 @@ def send_topic_selection(data: dict[str, Any]) -> list[NotificationDelivery]:
             ),
             "subject": f"Article topics for {run.automation.organization.domain}",
             "blocks": _topic_slack_blocks(run, data, channel, digest=digest),
-            # Raw-HTML fallback used when no Customer.io template id is configured
-            # (or when email goes via Resend).
             "html_body": (
                 _topic_email_html(run, data, channel, digest=digest)
                 if channel.channel_type == NotificationChannelType.EMAIL else None
             ),
             "whatsapp_variables": _whatsapp_topic_variables(run, data, digest=digest),
-            "email_message_data": _topic_email_message_data(run, data, channel, digest=digest),
-            "email_transactional_message_id": str(
-                getattr(settings, "CUSTOMERIO_TOPIC_TEMPLATE_ID", "") or ""
-            ).strip(),
         },
     )
 

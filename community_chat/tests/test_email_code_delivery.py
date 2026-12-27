@@ -19,8 +19,7 @@ from community_chat.models import (
 @override_settings(
     COMMUNITY_CHAT_EMAIL_CODE_DELIVERY_SECRET="test-delivery-secret",
     COMMUNITY_CHAT_EMAIL_CODE_TTL_SECONDS=600,
-    CUSTOMERIO_API_KEY="customerio-test-key",
-    CUSTOMERIO_COMMUNITY_CHAT_CODE_MESSAGE_ID="chat-code-template",
+    SYSTEM_EMAIL_RESEND_MESSAGES=("all",),
 )
 class CommunityChatEmailCodeDeliveryTests(TestCase):
     def setUp(self):
@@ -48,26 +47,28 @@ class CommunityChatEmailCodeDeliveryTests(TestCase):
             encrypted_code=encrypt_email_code("042817"),
         )
 
-    @patch("community_chat.email_delivery.APIClient")
-    def test_worker_sends_customerio_template_and_clears_code(self, api_client):
+    @patch("system_email.api.send")
+    def test_worker_sends_resend_template_and_clears_code(self, send):
         delivery = self.create_delivery()
-        api_client.return_value.send_email.return_value = {"delivery_id": "cio-123"}
+        send.return_value.provider_message_id = "re-123"
 
         call_command("run_email_code_worker", "--once", stdout=StringIO())
 
         delivery.refresh_from_db()
         self.assertEqual(delivery.status, EmailCodeDeliveryStatus.SENT)
         self.assertEqual(delivery.encrypted_code, "")
-        self.assertEqual(delivery.provider_delivery_id, "cio-123")
-        payload = api_client.return_value.send_email.call_args.args[0]
-        self.assertEqual(payload["transactional_message_id"], "chat-code-template")
-        self.assertEqual(payload["message_data"]["verification_code"], "042817")
-        self.assertEqual(payload["message_data"]["expires_minutes"], 10)
+        self.assertEqual(delivery.provider_delivery_id, "re-123")
+        send.assert_called_once()
+        payload = send.call_args.kwargs
+        self.assertEqual(send.call_args.args, ("chat_sign_in_code",))
+        self.assertEqual(payload["idempotency_key"], f"chat-code/{delivery.pk}")
+        self.assertEqual(payload["context"]["verification_code"], "042817")
+        self.assertEqual(payload["context"]["expires_minutes"], 10)
         self.assertEqual(payload["to"], self.user.email)
         self.assertNotEqual(encrypt_email_code("042817"), "042817")
 
-    @patch("community_chat.email_delivery.APIClient")
-    def test_expired_challenge_is_cancelled_without_sending(self, api_client):
+    @patch("system_email.api.send")
+    def test_expired_challenge_is_cancelled_without_sending(self, send):
         delivery = self.create_delivery(
             expires_at=timezone.now() - timedelta(seconds=1)
         )
@@ -77,12 +78,12 @@ class CommunityChatEmailCodeDeliveryTests(TestCase):
         delivery.refresh_from_db()
         self.assertEqual(delivery.status, EmailCodeDeliveryStatus.CANCELLED)
         self.assertEqual(delivery.encrypted_code, "")
-        api_client.assert_not_called()
+        send.assert_not_called()
 
-    @patch("community_chat.email_delivery.APIClient")
-    def test_provider_failure_retries_without_persisting_error_text(self, api_client):
+    @patch("system_email.api.send")
+    def test_provider_failure_retries_without_persisting_error_text(self, send):
         delivery = self.create_delivery()
-        api_client.return_value.send_email.side_effect = RuntimeError(
+        send.side_effect = RuntimeError(
             "provider unavailable code=042817"
         )
 
@@ -95,7 +96,7 @@ class CommunityChatEmailCodeDeliveryTests(TestCase):
         self.assertNotIn("042817", delivery.last_error_code)
         self.assertTrue(delivery.encrypted_code)
 
-    @override_settings(CUSTOMERIO_COMMUNITY_CHAT_CODE_MESSAGE_ID="")
+    @override_settings(SYSTEM_EMAIL_RESEND_MESSAGES=())
     def test_missing_provider_configuration_retries(self):
         delivery = self.create_delivery()
 

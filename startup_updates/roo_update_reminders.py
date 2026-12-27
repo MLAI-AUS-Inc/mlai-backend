@@ -135,7 +135,7 @@ def dispatch_roo_reminder(targets, *, now: datetime | None = None) -> dict[str, 
     if grant is None:
         return {"status": "skipped", "reason": "no_active_chat_connection"}
 
-    from .monthly_update_reminders import _snapshot, _template_id
+    from .monthly_update_reminders import _snapshot, _system_email_key
 
     key = f"monthly-update-reminder:{first.user_id}:{first.reminder_kind}:{first.reminder_date.isoformat()}"
     claim = str(uuid.uuid4())
@@ -147,7 +147,7 @@ def dispatch_roo_reminder(targets, *, now: datetime | None = None) -> dict[str, 
                 "reminder_kind": first.reminder_kind,
                 "reminder_date": first.reminder_date,
                 "recipient_email": first.recipient_email,
-                "template_id": _template_id(first.reminder_kind),
+                "template_id": _system_email_key(first.reminder_kind),
                 "target_snapshot": _snapshot(targets),
             },
         )

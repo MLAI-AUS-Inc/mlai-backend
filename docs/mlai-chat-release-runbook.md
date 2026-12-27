@@ -59,14 +59,13 @@ MLAI Chat launches with `COMMUNITY_CHAT_EMAIL_CODE_AUTH_ENABLED=true`,
 `COMMUNITY_CHAT_DEVICE_AUTH_ENABLED=true`. Email codes remain the human account
 proof in the browser; the device-auth switch enables the state- and PKCE-bound
 browser-to-desktop handoff and is not a password or alternate identity path.
-`validate_prod_urls` rejects a production configuration that enables password
-authentication, disables either required flow, omits the exact Tauri CORS
-origins, or omits `CUSTOMERIO_COMMUNITY_CHAT_CODE_MESSAGE_ID`.
+`validate_prod_urls` requires email codes, device auth, the exact Tauri CORS
+origins and [production Resend routing](system-email.md#production-routing).
 
 Before deploying the web/API process, provision independent values for
 `COMMUNITY_CHAT_EMAIL_CODE_PEPPER` and
-`COMMUNITY_CHAT_EMAIL_CODE_DELIVERY_SECRET`, publish the Customer.io six-digit
-code template, and start `run_email_code_worker` under the same immutable
+`COMMUNITY_CHAT_EMAIL_CODE_DELIVERY_SECRET`, verify the `chat_sign_in_code`
+template, and start `run_email_code_worker` under the same immutable
 release. Test request, delivery, expiry, resend, invalid-attempt lockout, scoped
 session refresh, explicit browser approval, missing/tampered/cross-request/
 expired/replayed authorization-code and PKCE exchange, Tauri CORS preflight,
