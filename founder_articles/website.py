@@ -131,6 +131,17 @@ def no_older_steps(connection, company_id) -> Optional[Dict[str, Any]]:
             **dict.fromkeys(("goalId", "target", "operationId", "updatedAt", "nextAttemptAt", "expectedTime"))}
 
 
+def before_writing(config) -> Optional[Dict[str, str]]:
+    """What a startup has to do about its website before it writes an article: ``{"words", "button"}``, or None when it can
+    write, or when that can't be read."""
+    try:
+        adapter = _adapter()
+        return adapter.before_writing(config) if adapter else None
+    except Exception:
+        logger.exception("Whether a startup can write yet could not be read.")
+        return None
+
+
 def start_check(organization, package: Mapping, user) -> Optional[str]:
     """Build and check an article on the website ahead of time. A website that is not ready is no reason to stop."""
     try:

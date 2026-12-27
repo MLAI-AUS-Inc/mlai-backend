@@ -6,11 +6,13 @@ The words are the ones of the website's own page (``shown_website.says``), and a
 """
 from __future__ import annotations
 
-from typing import NamedTuple, Optional
+from typing import Dict, NamedTuple, Optional
 
 from content_factory.article_placements import shown_articles
+from content_factory.website_models import WebsiteConnection
+from integrations.services import github_owner_requests
 
-from . import publishing, shown_website
+from . import is_leaving, publishing, shown_website
 from .state import CANNOT, GETTING_READY, LEAVING, NEEDS_YOU, READY, WE_ARE_ON_IT, standing
 
 _TITLE = "Your website isn't connected"
@@ -24,6 +26,10 @@ _FIRST_CONNECT = "Before you can publish, connect your website."
 _FIRST_THEIR_OWNER = "Before you can publish, an owner of your GitHub organisation has to approve MLAI."
 _LEAVES = "Your website is being disconnected."
 _TOLD = "We'll tell you when it's ready."
+_CONNECT, _HOW_FAR = "Connect your website", "See how it stands"
+_WRITE_LATER = "Connect your website first, so that your article has a place to go."
+_WRITE_LATER_OWNER = "An owner of your GitHub organisation has to approve MLAI first. Then we write for your website."
+_WRITE_LATER_LEAVES = "Your website is being disconnected. You can write again once a website is connected."
 
 
 class Card(NamedTuple):
@@ -84,9 +90,33 @@ def _not_connected(said, reason: str, *, began: bool, articles: bool) -> OnHome:
     nothing_new = said.words in (shown_website.CONNECT, shown_website.WHICH)            # From GitHub.
     body = _SAFE if articles and nothing_new else said.in_short or said.words
     beside = reason or (_FIRST_THEIR_OWNER if said.words == shown_website.OWNER else _FIRST_CONNECT)
-    return OnHome(Card(_TITLE, body, "Connect your website"), beside, reason)
+    return OnHome(Card(_TITLE, body, _CONNECT), beside, reason)
 
 
 def _has_articles(organization) -> bool:
     """Whether they have an article here, also one from before that they still see."""
     return bool(publishing._articles(organization)[:1]) or shown_articles(organization).exists()
+
+
+def before_writing(config) -> Optional[Dict[str, str]]:
+    """What has to happen at a startup's website before an article is written for it, and the button that leads there. None
+    when they can write: also while we get it ready, and for a website from before this app, which only waits for one press.
+
+    An article goes on its founder's own website, so nothing is written without one."""
+    connection = config.website_connection
+    if connection is None or connection.state == WebsiteConnection.State.DISCONNECTED:
+        waits = (github_owner_requests.wait_status(config) or {}).get("state") == "waiting"
+        return _first(_WRITE_LATER_OWNER, _HOW_FAR) if waits else _first(_WRITE_LATER, _CONNECT)
+    if is_leaving(connection):
+        return _first(_WRITE_LATER_LEAVES, _HOW_FAR)
+    now = standing(connection)[0]
+    if now["state"] == CANNOT:
+        press, words = _WAITS[CANNOT]
+        return _first(words, press)
+    if connection.state == WebsiteConnection.State.REVOKED:
+        return _first(now["words"] or _WRITE_LATER, _CONNECT)
+    return None
+
+
+def _first(words: str, press: str) -> Dict[str, str]:
+    return {"words": words, "button": press}

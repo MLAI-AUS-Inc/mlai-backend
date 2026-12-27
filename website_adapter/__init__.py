@@ -49,6 +49,13 @@ def is_ready(connection) -> bool:
     return on_new_path(connection) and state_of(connection)["state"] == READY
 
 
+def before_writing(config):
+    """What has to happen at a startup's website before an article is written for it: ``{"words", "button"}``, or None."""
+    from .shown_home import before_writing as work_out
+
+    return work_out(config)
+
+
 def heard_from_github(event_type: str, payload: Any) -> None:
     """GitHub says that something happened in a repository, or with our access to it. It may be what a founder had to do, or
     what they undid."""

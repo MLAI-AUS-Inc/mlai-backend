@@ -3987,7 +3987,11 @@ def _overlay_live_bootstrap_fields(payload, *, context, request, config=None, ca
         capabilities = apply_no_website_capabilities(_article_capabilities_for_context(context, config),
             organization=context.organization, config=config)
     from .service_capabilities import project_capabilities
-    payload["articleCapabilities"] = project_capabilities(capabilities)  # Recheck even a cached live overlay.
+    # The apps offer no article while this says what comes first, and show it with its button.
+    from founder_articles.website import before_writing
+    from .content_first_article import requires_connected_website
+    payload["articleCapabilities"] = {**project_capabilities(capabilities),  # Recheck even a cached live overlay.
+                                      "websiteFirst": before_writing(config) if requires_connected_website() else None}
     lap("capabilities")
     # Apps from before 25 December 2026 ask here how the setup of a website is going, and whose screens a startup has.
     # Take both out on 1 July 2027.
