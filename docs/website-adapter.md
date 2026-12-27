@@ -172,7 +172,8 @@ Reading needs the right to read the startup, and the press needs the right to pu
   disconnected: what stayed there is the founder's own code, and they can delete the article here.
 - `state` is one of `not_connected`, `getting_ready`, `needs_you`, `on_us`, `cannot`, `leaving`, `not_ready`, `ready`,
   `publishing`, `removing`, `live`, `changed`. A screen needs it for its colours only: `words`, `button`, `other` and
-  `label` (for a list) say everything.
+  `label` (for a list) say everything. While something is on its way, `label` also has what the button says: "Publishing:
+  testing it".
 - An article that was edited after its last publish is `changed`. Its `label` says "Live, without your last changes" once a
   visitor found any version of it. Until then it says "Not live yet", and no button leads to the page. That is so while it is
   going live, and for as long as a founder who puts their website online themselves hasn't done that (`shown.waits`).
