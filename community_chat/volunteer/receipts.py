@@ -626,7 +626,7 @@ def award_legacy_intro(user, slack_user_id, channel_id):
         user=user,
         delta=4,
         source="EVENT",
-        description="Completed quest: First Contact",
+        description=ChannelFirstPost.AWARD_DESCRIPTION,
         created_by_slack_id="SYSTEM",
         idempotency_key=f"first_post_award:{slack_user_id}:{channel_id}",
         reference_type="FIRST_CHANNEL_POST",
@@ -663,7 +663,7 @@ def award_legacy_intro(user, slack_user_id, channel_id):
             status="approved",
             reward_microroo=ledger.delta_microroo,
             ledger=ledger,
-            note="Existing first-contact award",
+            note="Existing introduction award",
             review_history=[review],
         )
     from .credits import one_record_enabled

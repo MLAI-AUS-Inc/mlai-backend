@@ -1374,7 +1374,7 @@ jobs:
           roo.tests_committee_candidates \
           roo.tests_committee_sync \
           roo.tests_permissions \
-          roo.tests_quests \
+          roo.tests_quest_retirement \
           startup_updates.tests_data_deletion_authz \
           startup_updates.tests_monthly_dispatch \
           tests.test_article_performance_reports \

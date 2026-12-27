@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import SimpleTestCase, TestCase
+from django.test import TestCase
 from django.utils import timezone
 
 from core.models import User
@@ -29,7 +29,6 @@ from .models import (
     OfficeManagerDay,
     OfficeManagerProvenanceReconciliation,
     PointsAccount,
-    QuestProgress,
 )
 from .services import CoworkingService, PointsService
 
@@ -45,40 +44,6 @@ def _audit():
     except CommandError as exc:
         error = exc
     return json.loads(stdout.getvalue().splitlines()[0]), error
-
-
-class QuestSchemaAuditTests(SimpleTestCase):
-    def audit(self, recorded, columns):
-        from core.management.commands import audit_roo_migrations as command
-
-        with (
-            patch.object(command, "_applied_migration_names", return_value=recorded),
-            patch.object(command, "_schema_snapshot", return_value=columns),
-            patch.object(command, "unreconciled_paid_bookings", return_value={
-                "checked": False, "column_present": False, "bookings": [],
-            }),
-        ):
-            return _audit()
-
-    def test_recorded_quest_migration_requires_physical_table_and_all_columns(self):
-        for snapshot in ({}, {"roo_questprogress": ["id", "quest_id"]}):
-            with self.subTest(snapshot=snapshot):
-                report, error = self.audit(["0011_questprogress"], snapshot)
-                self.assertIsNotNone(error)
-                self.assertEqual(report["status"], "unsafe")
-                self.assertIn("0011", report["inspected_prefixes"])
-                missing = report["schema_groups"]["quest_progress"]["missing"]
-                self.assertIn("current_count", missing["roo_questprogress"])
-
-    def test_current_quest_columns_require_the_matching_migration_record(self):
-        snapshot = {"roo_questprogress": [field.column for field in QuestProgress._meta.fields]}
-        report, error = self.audit([], snapshot)
-        self.assertIsNotNone(error)
-        self.assertEqual(report["status"], "unsafe")
-        report, error = self.audit(["0011_questprogress"], snapshot)
-        self.assertIsNone(error)
-        self.assertEqual(report["status"], "safe")
-        self.assertTrue(report["schema_groups"]["quest_progress"]["complete"])
 
 
 class ProvenanceFixtures:

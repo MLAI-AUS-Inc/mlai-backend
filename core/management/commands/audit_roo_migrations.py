@@ -4,7 +4,7 @@ The audit never writes. It checks four things before an operator runs
 migrations or retires historical tables:
 
 1. Colliding historical migration identities, which need an attestation.
-2. Schema markers for quest progress, boost, microroo and meeting-room migrations.
+2. Schema markers for the boost, microroo and meeting-room migrations.
 3. That the append-only 0036-0039 chain on disk and in ``django_migrations``
    holds exactly the reviewed identities, in order. These names belong to the
    retired free-day pilot's history and are kept here only as identities.
@@ -30,7 +30,6 @@ from django.db import connection
 REPORT_VERSION = 1
 MELBOURNE = ZoneInfo("Australia/Melbourne")
 MIGRATION_PREFIXES = (
-    "0011",
     "0029",
     "0030",
     "0031",
@@ -43,7 +42,6 @@ MIGRATION_PREFIXES = (
     "0039",
 )
 CANONICAL_IDENTITIES = {
-    "quest_progress": "0011_questprogress",
     "boost": "0029_boostpostadmission_and_more",
     "microroo": "0030_microroo_and_coding_billing",
     "meeting_room": "0031_meeting_room_booking",
@@ -84,19 +82,6 @@ HISTORICAL_IDENTITIES = {
     "0031_small_and_big_meeting_rooms": "0032_small_and_big_meeting_rooms",
 }
 REQUIRED_SCHEMA = {
-    "quest_progress": {
-        "roo_questprogress": {
-            "id",
-            "slack_user_id",
-            "quest_id",
-            "current_count",
-            "completed",
-            "first_progress_at",
-            "completed_at",
-            "created_at",
-            "updated_at",
-        },
-    },
     "boost": {
         "roo_boostpostadmission": {"id", "submission_key"},
     },
