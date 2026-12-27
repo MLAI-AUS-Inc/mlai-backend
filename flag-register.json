@@ -171,6 +171,13 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "ARTICLES_COMPONENTS_ORGANIZATIONS",
+      "default": "",
+      "owner": "platform",
+      "expiry": "2027-03-31",
+      "reason": "Limit new component bindings to organisations with verified editor, worker and website support."
+    },
+    {
       "name": "ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE",
       "default": "false",
       "owner": "platform",
@@ -278,6 +285,13 @@
       "default": "true",
       "owner": "platform",
       "expiry": "2027-02-28"
+    },
+    {
+      "name": "ARTICLES_QUICK_ANSWERS_ORGANIZATIONS",
+      "default": "",
+      "owner": "platform",
+      "expiry": "2027-03-31",
+      "reason": "Keep enrolment for the opening question group separate while the full catalogue rolls out."
     },
     {
       "name": "ARTICLES_REQUIRE_CONNECTED_WEBSITE",
