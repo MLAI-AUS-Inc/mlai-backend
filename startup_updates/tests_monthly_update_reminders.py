@@ -1,5 +1,5 @@
 from datetime import date, datetime
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from django.contrib.auth import get_user_model
@@ -29,9 +29,7 @@ from startup_updates.monthly_update_reminders import (
     MONTHLY_UPDATE_REMINDER_MINUTE=0,
     MONTHLY_UPDATE_REMINDERS_QUEUE_DRAFT=False,
     MONTHLY_UPDATE_REMINDER_APP_URL="https://mlai.au",
-    CUSTOMERIO_API_KEY="test-key",
-    CUSTOMERIO_MONTHLY_UPDATE_7D_TEMPLATE_ID="template-seven",
-    CUSTOMERIO_MONTHLY_UPDATE_1D_TEMPLATE_ID="template-one",
+    SYSTEM_EMAIL_RESEND_MESSAGES=("all",),
 )
 class MonthlyUpdateReminderTests(TestCase):
     def setUp(self):
@@ -87,11 +85,9 @@ class MonthlyUpdateReminderTests(TestCase):
         self.assertIn("companyId%3D", target.update_url)
         self.assertIn(str(self.company.pk), target.update_url)
 
-    @patch("startup_updates.monthly_update_reminders._customerio_client")
-    def test_sends_once_with_subscription_safe_customerio_payload(self, mock_client_factory):
-        client = Mock()
-        client.send_email.return_value = {"delivery_id": "cio-123"}
-        mock_client_factory.return_value = client
+    @patch("system_email.api.send")
+    def test_sends_once_with_registered_reminder_and_stable_key(self, send):
+        send.return_value.provider_message_id = "re-123"
         now = self._melbourne_at(2026, 7, 24)
 
         first = run_monthly_update_reminder_scheduler(now=now)
@@ -99,16 +95,17 @@ class MonthlyUpdateReminderTests(TestCase):
 
         self.assertEqual(first["status"], "completed")
         self.assertEqual(second["outcomes"][0]["reason"], "already_sent")
-        client.send_email.assert_called_once()
-        payload = client.send_email.call_args.args[0]
-        self.assertEqual(payload["transactional_message_id"], "template-seven")
-        self.assertEqual(payload["identifiers"], {"id": str(self.user.pk)})
-        self.assertFalse(payload["send_to_unsubscribed"])
-        self.assertFalse(payload["queue_draft"])
-        self.assertEqual(payload["message_data"]["startups"][0]["name"], "Acme Pty Ltd")
+        send.assert_called_once()
+        payload = send.call_args.kwargs
+        self.assertEqual(send.call_args.args, ("monthly_update_7d",))
+        self.assertEqual(payload["user_id"], self.user.pk)
+        self.assertEqual(payload["to"], self.user.email)
+        self.assertEqual(payload["context"]["startups"][0]["name"], "Acme Pty Ltd")
         delivery = MonthlyUpdateReminderDelivery.objects.get()
+        self.assertEqual(delivery.template_id, "monthly_update_7d")
+        self.assertEqual(payload["idempotency_key"], delivery.idempotency_key)
         self.assertEqual(delivery.status, MonthlyUpdateReminderStatus.SENT)
-        self.assertEqual(delivery.customerio_delivery_id, "cio-123")
+        self.assertEqual(delivery.customerio_delivery_id, "re-123")
         self.assertEqual(delivery.attempt_count, 1)
 
     def test_one_day_target_is_due_the_day_before_expiry(self):
@@ -178,8 +175,8 @@ class MonthlyUpdateReminderTests(TestCase):
         self.assertEqual(len(targets), 1)
         self.assertEqual(targets[0].organization_id, self.organization.pk)
 
-    @patch("startup_updates.monthly_update_reminders._customerio_client")
-    def test_dry_run_is_read_only_even_when_a_target_is_due(self, mock_client_factory):
+    @patch("system_email.api.send")
+    def test_dry_run_is_read_only_even_when_a_target_is_due(self, send):
         result = run_monthly_update_reminder_scheduler(
             now=self._melbourne_at(2026, 7, 24),
             dry_run=True,
@@ -188,24 +185,19 @@ class MonthlyUpdateReminderTests(TestCase):
         self.assertEqual(result["status"], "dry_run")
         self.assertEqual(result["recipient_count"], 1)
         self.assertEqual(result["target_count"], 1)
-        mock_client_factory.assert_not_called()
+        send.assert_not_called()
         self.assertFalse(MonthlyUpdateReminderDelivery.objects.exists())
 
     @override_settings(MONTHLY_UPDATE_REMINDERS_QUEUE_DRAFT=True)
-    @patch("startup_updates.monthly_update_reminders._customerio_client")
-    def test_rollout_can_queue_customerio_drafts(self, mock_client_factory):
-        client = Mock()
-        client.send_email.return_value = {"delivery_id": "draft-123"}
-        mock_client_factory.return_value = client
-
+    @patch("system_email.api.send")
+    def test_rollout_can_hold_drafts_for_staff_review(self, send):
         run_monthly_update_reminder_scheduler(now=self._melbourne_at(2026, 7, 24))
 
-        payload = client.send_email.call_args.args[0]
-        self.assertTrue(payload["queue_draft"])
-        self.assertEqual(
-            MonthlyUpdateReminderDelivery.objects.get().status,
-            MonthlyUpdateReminderStatus.DRAFTED,
-        )
+        send.assert_not_called()
+        delivery = MonthlyUpdateReminderDelivery.objects.get()
+        self.assertEqual(delivery.status, MonthlyUpdateReminderStatus.DRAFTED)
+        self.assertTrue(delivery.provider_response["held_for_review"])
+        self.assertEqual(delivery.provider_response["message_key"], "monthly_update_7d")
 
     @override_settings(MONTHLY_UPDATE_REMINDERS_ENABLED=False)
     def test_scheduler_is_disabled_by_default_but_dry_run_still_works(self):

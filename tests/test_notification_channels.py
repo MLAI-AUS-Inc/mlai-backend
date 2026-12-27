@@ -238,7 +238,7 @@ class WhatsAppOtpTests(TestCase):
 @override_settings(
     DEFAULT_BACKEND_URL="https://api.test",
     RESEND_API_KEY="resend-key",
-    CUSTOMERIO_API_KEY="",
+    SYSTEM_EMAIL_RESEND_MESSAGES=(),
     FOUNDER_TOOLS_URL="https://app.test",
 )
 class EmailVerificationTests(TestCase):
@@ -788,56 +788,44 @@ class EnsureAutomationTests(TestCase):
 @override_settings(
     DEFAULT_BACKEND_URL="https://api.test",
     RESEND_API_KEY="",
-    CUSTOMERIO_API_KEY="cio-key",
-    CUSTOMERIO_FROM_EMAIL="Roo <roo@mlai.au>",
+    SYSTEM_EMAIL_RESEND_MESSAGES=("all",),
 )
-class CustomerioEmailVerificationTests(TestCase):
-    """Customer.io is the preferred transport when its key is configured."""
-
+class SystemEmailVerificationTests(TestCase):
     def setUp(self):
-        self.org = Organization.objects.create(name="CIO Co", domain="cio.example.com")
+        self.org = Organization.objects.create(name="Example Co", domain="notify.example.com")
         self.user = User.objects.create_user(email="founder@example.com")
 
-    @patch("integrations.services.notification_adapters._customerio_client")
-    def test_verification_email_sends_via_customerio(self, mock_cio):
-        from unittest.mock import MagicMock
-
-        client = MagicMock()
-        client.send_email.return_value = {"delivery_id": "dl-1"}
-        mock_cio.return_value = client
-        channel = initiate_email_channel(organization=self.org, user=self.user)
-
+    @patch("system_email.api.send")
+    def test_verification_email_uses_system_sender(self, send):
         from integrations.services.notification_channels import send_email_verification
 
+        send.return_value.provider_message_id = "re-1"
+        channel = initiate_email_channel(organization=self.org, user=self.user)
         send_email_verification(channel)
 
-        request_body = client.send_email.call_args.args[0]
-        self.assertEqual(request_body["to"], "founder@example.com")
-        self.assertEqual(request_body["identifiers"], {"id": str(self.user.id)})
-        self.assertEqual(request_body["from"], "Roo <roo@mlai.au>")
-        self.assertIn(
-            "/api/content-factory/notification-channels/verify-email",
-            request_body["body_plain"],
-        )
-        self.assertIn("token=", request_body["body_plain"])
-        self.assertIn("Confirm this email", request_body["body"])
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args, ("notification_channel_verify",))
+        kwargs = send.call_args.kwargs
+        self.assertEqual(kwargs["to"], "founder@example.com")
+        self.assertEqual(kwargs["user_id"], self.user.id)
+        self.assertTrue(kwargs["idempotency_key"].startswith(f"channel-verify:{channel.id}:"))
+        self.assertIn("/api/content-factory/notification-channels/verify-email", kwargs["prerendered"].text)
+        self.assertIn("token=", kwargs["prerendered"].text)
+        self.assertIn("Confirm this email", kwargs["prerendered"].html)
 
-    @patch("integrations.services.notification_adapters._customerio_client")
-    def test_customerio_failure_maps_to_send_failed(self, mock_cio):
-        from unittest.mock import MagicMock
-
-        client = MagicMock()
-        client.send_email.side_effect = RuntimeError("workspace rejected the send")
-        mock_cio.return_value = client
-        channel = initiate_email_channel(organization=self.org, user=self.user)
-
+    @patch("system_email.api.send")
+    def test_resend_failure_maps_to_send_failed(self, send):
         from integrations.services.notification_channels import send_email_verification
+        from system_email.transport_resend import SystemEmailRetryable
+
+        send.side_effect = SystemEmailRetryable("resend_429")
+        channel = initiate_email_channel(organization=self.org, user=self.user)
 
         with self.assertRaises(ChannelActionError) as ctx:
             send_email_verification(channel)
         self.assertEqual(ctx.exception.code, "send_failed")
 
-    @override_settings(CUSTOMERIO_API_KEY="", RESEND_API_KEY="")
+    @override_settings(SYSTEM_EMAIL_RESEND_MESSAGES=(), RESEND_API_KEY="")
     def test_no_provider_configured_returns_503(self):
         channel = initiate_email_channel(organization=self.org, user=self.user)
 
@@ -851,7 +839,7 @@ class CustomerioEmailVerificationTests(TestCase):
 
 @override_settings(
     RESEND_API_KEY="resend-key",
-    CUSTOMERIO_API_KEY="",
+    SYSTEM_EMAIL_RESEND_MESSAGES=(),
     DEFAULT_BACKEND_URL="https://api.test",
 )
 class NotificationChannelEndpointTests(TestCase):

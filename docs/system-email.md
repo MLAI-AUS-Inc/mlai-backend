@@ -1,9 +1,8 @@
 # System email (transactional mail through Resend)
 
-The `system_email` app sends the email MLAI's own code sends to one person:
-sign-in codes, magic links, password resets, notification-channel checks,
-article notifications, performance briefs and monthly-update reminders. It
-replaces Customer.io one message at a time.
+The `system_email` app sends sign-in codes, magic links, password resets,
+notification-channel checks, article notifications, performance briefs and
+monthly-update reminders through Resend.
 
 It is separate from CRM sending on purpose. It never uses `SenderMailbox`,
 warm-up caps, waves or the CRM guardian, and it has its own Resend key, From
@@ -56,30 +55,39 @@ key. Let in-flight system emails finish on the current release, and
 reconcile uncertain deliveries before retrying them across the rollout.
 Founder transition retries with a checkpointed payload retain that payload.
 
-## Switching a message over (and back)
+## Production routing
 
-`SYSTEM_EMAIL_RESEND_MESSAGES=all` routes all registered messages through the
-dedicated Resend sender and keeps remaining inline notifications on their
-existing Resend transport. Resend delivery failures stay with the original
-sender and idempotency key. A partial list is useful for installations with both
-providers active. If the HTML templates need to be rolled back after Customer.io
-is retired, retain the routing code and `all` setting.
+Production requires `SYSTEM_EMAIL_RESEND_MESSAGES=all`. Registered messages use
+the dedicated Resend sender. Uncategorized notifications keep their existing
+inline Resend transport. A Resend failure stays with the original sender and
+idempotency key. No send can switch to Customer.io. To roll back a template
+change, restore the previous template and keep the production routing setting.
 
-Before the first key: create `notify.mlai.au` in Resend with open/click
-tracking off, a sending-only API key for that domain
-(`SYSTEM_EMAIL_RESEND_API_KEY`), and a webhook to
-`/api/v1/system-email/webhooks/resend/` (secret in
-`SYSTEM_EMAIL_RESEND_WEBHOOK_SECRET`). `validate_prod_urls` refuses to start
-production with keys routed but these unset, or with the CRM key reused.
+Development hosts may restrict the allowlist. Unlisted auth messages raise a
+configuration error. With missing reminder routes the scheduler reports
+`missing_resend_routes`, preserving any separate chat outcome. Unrouted
+notification emails can use inline Resend when configured.
+
+Configure `notify.mlai.au` in Resend with open and click tracking off, a
+sending-only API key for that domain (`SYSTEM_EMAIL_RESEND_API_KEY`) and a
+webhook to `/api/v1/system-email/webhooks/resend/` with its secret in
+`SYSTEM_EMAIL_RESEND_WEBHOOK_SECRET`. `validate_prod_urls` requires the
+production routing setting, key, sender and webhook secret and checks the
+key differs from `RESEND_API_KEY`.
 
 Production values come from GitHub: secrets `SYSTEM_EMAIL_RESEND_API_KEY` and
 `SYSTEM_EMAIL_RESEND_WEBHOOK_SECRET`, and repository variables
 `SYSTEM_EMAIL_RESEND_MESSAGES`, `MLAI_SYSTEM_FROM_EMAIL`, `SYSTEM_EMAIL_REPLY_TO`,
 `SYSTEM_EMAIL_UNSUBSCRIBE_MAILTO`, `SYSTEM_EMAIL_TEST_RECIPIENTS` and
 `SYSTEM_EMAIL_ALERT_SLACK_CHANNEL_ID`. `deploy.sh` copies them to the host on
-each deploy. `SYSTEM_EMAIL_RESEND_MESSAGES` is always copied, so clearing the
-variable and redeploying rolls every message back; the others keep the host's
-value when empty.
+each deploy. Keep `SYSTEM_EMAIL_RESEND_MESSAGES` set to `all`. The other
+values retain the host's current value when empty.
+
+After release, verify sign-in delivery, notifications, held reminders and
+webhook health before retiring the old key. Confirm no other application
+uses that key. Removing it from the host and revoking it at the provider
+are separate operator actions. Historical reminder receipts and optional
+CRM monitoring metadata remain readable.
 
 Check a template end to end with
 `python manage.py send_system_email_test --message <key> --to <address>`;
@@ -104,8 +112,6 @@ run **Send held reminders (Resend)**.
   `SYSTEM_EMAIL_ALERT_SLACK_CHANNEL_ID` when more than 5 % of a category fails
   in 15 minutes (at least 5 sends), p95 delivery passes 2 minutes, or sign-in
   mail gets a complaint. It never pauses sending.
-
-Build plan: project file `plans/customerio-to-resend-transactional.md`.
 
 ### Startup team invitations
 

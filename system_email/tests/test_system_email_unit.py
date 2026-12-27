@@ -264,15 +264,14 @@ class HealthTests(SimpleTestCase):
 
 
 class CallerRoutingTests(SimpleTestCase):
-    """Each legacy caller stays on Customer.io until its key is listed."""
+    """Registered messages use the dedicated Resend sender."""
 
     def _result(self):
         return api.SendResult(provider_message_id="re_123", log_id="log-1")
 
     @override_settings(SYSTEM_EMAIL_RESEND_MESSAGES=("chat_sign_in_code",), COMMUNITY_CHAT_EMAIL_CODE_TTL_SECONDS=600)
-    @patch("community_chat.email_delivery.APIClient")
     @patch("system_email.api.send")
-    def test_chat_code_routed(self, send, cio):
+    def test_chat_code_routed(self, send):
         from types import SimpleNamespace
 
         from community_chat.email_delivery import send_community_chat_email_code
@@ -280,32 +279,46 @@ class CallerRoutingTests(SimpleTestCase):
         send.return_value = self._result()
         user = SimpleNamespace(id=7, email="a@example.com", first_name="Sam", full_name="Sam D")
         self.assertEqual(send_community_chat_email_code(user, "654321", delivery_id=42), {"id": "re_123"})
-        cio.assert_not_called()
         kwargs = send.call_args.kwargs
         self.assertEqual(send.call_args.args[0], "chat_sign_in_code")
         self.assertEqual(kwargs["idempotency_key"], "chat-code/42")
         self.assertEqual(kwargs["context"]["verification_code"], "654321")
         self.assertEqual(kwargs["context"]["expires_minutes"], 10)
 
-    @override_settings(SYSTEM_EMAIL_RESEND_MESSAGES=(), CUSTOMERIO_API_KEY="cio",
-                       CUSTOMERIO_COMMUNITY_CHAT_CODE_MESSAGE_ID="mlai_chat_sign_in_code",
-                       COMMUNITY_CHAT_EMAIL_CODE_TTL_SECONDS=600)
-    @patch("community_chat.email_delivery.APIClient")
+    @override_settings(SYSTEM_EMAIL_RESEND_MESSAGES=())
     @patch("system_email.api.send")
-    def test_chat_code_default_stays_on_customerio(self, send, cio):
+    def test_disabled_auth_messages_fail_closed(self, send):
         from types import SimpleNamespace
 
         from community_chat.email_delivery import send_community_chat_email_code
+        from core.email_utils import send_magic_link_email, send_password_reset_email
 
         user = SimpleNamespace(id=7, email="a@example.com", first_name="Sam", full_name="Sam D")
-        send_community_chat_email_code(user, "654321", delivery_id=42)
+        for deliver in (send_community_chat_email_code, send_magic_link_email, send_password_reset_email):
+            with self.subTest(sender=deliver.__name__), self.assertRaisesRegex(RuntimeError, "Resend"):
+                deliver(user, "synthetic")
         send.assert_not_called()
-        cio.return_value.send_email.assert_called_once()
+
+    @override_settings(SYSTEM_EMAIL_RESEND_MESSAGES=("all",))
+    @patch("system_email.api.send")
+    def test_auth_failure_propagates_for_outbox_retries(self, send):
+        from types import SimpleNamespace
+
+        from community_chat.email_delivery import send_community_chat_email_code
+        from core.email_utils import send_password_reset_email
+
+        user = SimpleNamespace(id=7, email="a@example.com", first_name="Sam", full_name="Sam D")
+        send.side_effect = transport_resend.SystemEmailRetryable("resend_429")
+        for deliver, key in ((send_community_chat_email_code, "chat-code/42"), (send_password_reset_email, "pwreset/42")):
+            with self.subTest(sender=deliver.__name__):
+                with self.assertRaises(transport_resend.SystemEmailRetryable):
+                    deliver(user, "synthetic", delivery_id=42)
+                self.assertEqual(send.call_args.kwargs["idempotency_key"], key)
+        self.assertEqual(send.call_count, 2)
 
     @override_settings(SYSTEM_EMAIL_RESEND_MESSAGES=("magic_link", "password_reset"), PASSWORD_RESET_TTL_SECONDS=3600)
-    @patch("core.email_utils.APIClient")
     @patch("system_email.api.send")
-    def test_magic_link_and_reset_routed(self, send, cio):
+    def test_magic_link_and_reset_routed(self, send):
         from types import SimpleNamespace
 
         from core.email_utils import send_magic_link_email, send_password_reset_email
@@ -319,12 +332,10 @@ class CallerRoutingTests(SimpleTestCase):
         self.assertEqual(send.call_args.args[0], "password_reset")
         self.assertEqual(send.call_args.kwargs["idempotency_key"], "pwreset/9")
         self.assertEqual(send.call_args.kwargs["context"]["expires_minutes"], 60)
-        cio.assert_not_called()
 
-    @override_settings(SYSTEM_EMAIL_RESEND_MESSAGES=("article_review_ready",), CUSTOMERIO_API_KEY="cio")
-    @patch("integrations.services.notification_adapters._send_email_via_customerio")
+    @override_settings(SYSTEM_EMAIL_RESEND_MESSAGES=("article_review_ready",))
     @patch("system_email.api.send")
-    def test_notification_email_routed_by_key(self, send, cio):
+    def test_notification_email_routed_by_key(self, send):
         from types import SimpleNamespace
 
         from integrations.services.notification_adapters import _send_email
@@ -337,15 +348,12 @@ class CallerRoutingTests(SimpleTestCase):
         self.assertTrue(ok)
         self.assertEqual(provider_id, "re_123")
         self.assertEqual(send.call_args.kwargs["unsubscribe_url"], "https://mlai.au/u")
-        cio.assert_not_called()
-        cio.return_value = (True, "cio-1", {})
-        _send_email(channel, subject="S", text="T", html_body=None, idempotency_key="k2",
-                    message_key="article_content_ready")
-        cio.assert_called_once()
+        send.assert_called_once()
 
     @override_settings(SYSTEM_EMAIL_RESEND_MESSAGES=("article_review_ready",))
     @patch("system_email.api.send")
-    def test_notification_failure_reports_code(self, send):
+    @patch("integrations.services.notification_adapters._send_email_via_resend")
+    def test_notification_failure_reports_code(self, inline, send):
         from types import SimpleNamespace
 
         from integrations.services.notification_adapters import _send_email
@@ -356,11 +364,11 @@ class CallerRoutingTests(SimpleTestCase):
                                      message_key="article_review_ready")
         self.assertFalse(ok)
         self.assertEqual(payload, {"error": "resend_429", "retryable": True})
+        inline.assert_not_called()
 
-    @override_settings(SYSTEM_EMAIL_RESEND_MESSAGES=("all",), CUSTOMERIO_API_KEY="legacy")
-    @patch("integrations.services.notification_adapters._send_email_via_customerio")
+    @override_settings(SYSTEM_EMAIL_RESEND_MESSAGES=("all",))
     @patch("system_email.api.send")
-    def test_research_status_notices_use_registered_resend_routes(self, send, customerio):
+    def test_research_status_notices_use_registered_resend_routes(self, send):
         from types import SimpleNamespace
 
         from integrations.services.notification_adapters import SYSTEM_EMAIL_KEY_FOR_EVENT, _send_email
@@ -384,12 +392,10 @@ class CallerRoutingTests(SimpleTestCase):
                 self.assertEqual(send.call_args.kwargs["idempotency_key"], event)
                 self.assertIn("/mlai-roo.png", send.call_args.kwargs["prerendered"].html)
                 self.assertEqual(send.call_args.kwargs["unsubscribe_url"], "https://mlai.au/unsubscribe")
-        customerio.assert_not_called()
 
-    @override_settings(SYSTEM_EMAIL_RESEND_MESSAGES=("all",), CUSTOMERIO_API_KEY="legacy", RESEND_API_KEY="resend")
-    @patch("integrations.services.notification_adapters._send_email_via_customerio")
+    @override_settings(SYSTEM_EMAIL_RESEND_MESSAGES=("all",), RESEND_API_KEY="resend")
     @patch("integrations.services.notification_adapters._send_email_via_resend")
-    def test_resend_only_mode_keeps_uncategorized_mail_off_customerio(self, resend, customerio):
+    def test_uncategorized_mail_uses_inline_resend(self, resend):
         from types import SimpleNamespace
 
         from integrations.services.notification_adapters import _send_email
@@ -401,4 +407,3 @@ class CallerRoutingTests(SimpleTestCase):
         )
         self.assertEqual(result, (True, "re_123", {}))
         self.assertEqual(resend.call_args.kwargs["idempotency_key"], "unchanged-key")
-        customerio.assert_not_called()

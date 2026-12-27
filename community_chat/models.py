@@ -426,7 +426,7 @@ class CommunityChatEmailCodeChallenge(models.Model):
 
 
 class CommunityChatEmailCodeDelivery(models.Model):
-    """Durable Customer.io outbox row containing an encrypted login code."""
+    """Durable email outbox row containing an encrypted login code."""
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     challenge = models.OneToOneField(

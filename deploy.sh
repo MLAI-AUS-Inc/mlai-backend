@@ -72,8 +72,7 @@ done
 LISTMONK_API_TOKEN="${LISTMONK_API_TOKEN:-}"
 python3 scripts/validate_crm_deploy_config.py
 # Transactional system email (system_email app). SYSTEM_EMAIL_RESEND_MESSAGES
-# is always installed, so clearing the repository variable rolls every message
-# back to its legacy provider. The other settings keep the host's own when empty.
+# must include all in production. Other settings keep the host value when empty.
 SYSTEM_EMAIL_RESEND_MESSAGES="${SYSTEM_EMAIL_RESEND_MESSAGES:-}"
 SYSTEM_EMAIL_DEPLOY_SETTINGS="MLAI_SYSTEM_FROM_EMAIL SYSTEM_EMAIL_REPLY_TO SYSTEM_EMAIL_UNSUBSCRIBE_MAILTO SYSTEM_EMAIL_TEST_RECIPIENTS SYSTEM_EMAIL_ALERT_SLACK_CHANNEL_ID"
 for system_email_setting in $SYSTEM_EMAIL_DEPLOY_SETTINGS; do
@@ -997,7 +996,6 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
     upsert_env_value COMMUNITY_CHAT_EMAIL_CODE_AUTH_ENABLED "true"
     upsert_env_value COMMUNITY_CHAT_PASSWORD_AUTH_ENABLED "$COMMUNITY_CHAT_PASSWORD_AUTH_ENABLED"
     upsert_env_value COMMUNITY_CHAT_DEVICE_AUTH_ENABLED "true"
-    upsert_env_value CUSTOMERIO_COMMUNITY_CHAT_CODE_MESSAGE_ID "mlai_chat_sign_in_code"
     upsert_env_value COMMUNITY_CHAT_ALLOWED_ORIGINS "https://chat.mlai.au,tauri://localhost,http://tauri.localhost,mlaichat://callback"
     upsert_env_value MEETING_ROOM_BOOKING_ENABLED "\$meeting_room_booking_enabled"
     upsert_env_value COMMUNITY_BRIDGE_PRODUCTION_ENABLED "\$community_bridge_production_enabled"
@@ -1104,7 +1102,7 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
         *[!0-9]*) echo "Invalid existing web timeout; refusing to replace it." >&2; exit 1 ;;
     esac
     upsert_env_value GUNICORN_TIMEOUT "\$gunicorn_timeout"
-    print_redacted_env_status CONTENT_FACTORY_URL GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY VALLEY_HARNESS_URL REDIS_URL ROO_SERVICE_URL ROO_SIM_PATIENT_KEY HEALTH_HACK_API_KEY ROO_API_KEY INTERNAL_API_KEY UMAMI_BASE_URL CONTENT_ANALYTICS_HOST_URL COMMUNITY_CHAT_ADAPTER_URL COMMUNITY_CHAT_ADAPTER_TOKEN COMMUNITY_CHAT_EMAIL_CODE_PEPPER COMMUNITY_CHAT_EMAIL_CODE_DELIVERY_SECRET CUSTOMERIO_API_KEY CUSTOMERIO_COMMUNITY_CHAT_CODE_MESSAGE_ID SYSTEM_EMAIL_RESEND_API_KEY SYSTEM_EMAIL_RESEND_WEBHOOK_SECRET SYSTEM_EMAIL_RESEND_MESSAGES
+    print_redacted_env_status CONTENT_FACTORY_URL GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY VALLEY_HARNESS_URL REDIS_URL ROO_SERVICE_URL ROO_SIM_PATIENT_KEY HEALTH_HACK_API_KEY ROO_API_KEY INTERNAL_API_KEY UMAMI_BASE_URL CONTENT_ANALYTICS_HOST_URL COMMUNITY_CHAT_ADAPTER_URL COMMUNITY_CHAT_ADAPTER_TOKEN COMMUNITY_CHAT_EMAIL_CODE_PEPPER COMMUNITY_CHAT_EMAIL_CODE_DELIVERY_SECRET SYSTEM_EMAIL_RESEND_API_KEY SYSTEM_EMAIL_RESEND_WEBHOOK_SECRET SYSTEM_EMAIL_RESEND_MESSAGES
     require_env_value CONTENT_FACTORY_URL "Set CONTENT_FACTORY_URL to http://<content-factory-private-ip>:8000 for the cross-droplet Content Factory deployment."
     require_env_value GITHUB_APP_ID "Set GITHUB_APP_ID to the MLAI Tools GitHub App id so Content Factory can receive installation tokens."
     require_env_value GITHUB_APP_PRIVATE_KEY "Set GITHUB_APP_PRIVATE_KEY to the MLAI Tools GitHub App private key with escaped newlines."

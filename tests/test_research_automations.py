@@ -36,7 +36,6 @@ from integrations.services.notification_adapters import (
     _article_performance_digest,
     _plain_topic_message,
     _topic_email_html,
-    _topic_email_message_data,
     _topic_slack_blocks,
     _whatsapp_topic_variables,
     build_action_url,
@@ -404,7 +403,7 @@ class ResearchAutomationSchedulerTests(TestCase):
     DEFAULT_BACKEND_URL="https://api.test",
     RESEND_API_KEY="resend-key",
     RESEND_FROM_EMAIL="Roo <roo@example.com>",
-    CUSTOMERIO_API_KEY="",
+    SYSTEM_EMAIL_RESEND_MESSAGES=(),
     FOUNDER_TOOLS_URL="https://app.test",
 )
 class ResearchAutomationCallbackTests(TestCase):
@@ -763,7 +762,7 @@ class WhatsAppAutomationWebhookTests(TestCase):
 @override_settings(
     DEFAULT_BACKEND_URL="https://api.test",
     RESEND_API_KEY="resend-key",
-    CUSTOMERIO_API_KEY="",
+    SYSTEM_EMAIL_RESEND_MESSAGES=(),
     TWILIO_ACCOUNT_SID="AC-test",
     TWILIO_AUTH_TOKEN="twilio-auth-token",
     TWILIO_WHATSAPP_FROM="+61480000000",
@@ -945,37 +944,16 @@ class FanOutDeliveryTests(TestCase):
         mock_post.assert_not_called()
         mock_dm.assert_not_called()
 
-    @override_settings(CUSTOMERIO_API_KEY="cio-key", CUSTOMERIO_TOPIC_TEMPLATE_ID="")
+    @override_settings(SYSTEM_EMAIL_RESEND_MESSAGES=("all",))
     @patch("integrations.services.notification_adapters.SlackService.send_dm", return_value=(True, "1.0"))
-    @patch("integrations.services.notification_adapters._customerio_client")
+    @patch("system_email.api.send")
     @patch("integrations.services.notification_adapters.http_client.post")
-    def test_topic_email_routes_via_customerio_when_configured(self, mock_post, mock_cio, mock_dm):
-        from unittest.mock import MagicMock
+    def test_topic_email_sends_rendered_cards_and_signed_confirmation_links(self, mock_post, send, mock_dm):
+        import re
+        from html import unescape
 
         mock_post.return_value = _Response(200, {"sid": "SM-1"})
-        client = MagicMock()
-        client.send_email.return_value = {"delivery_id": "dl-9"}
-        mock_cio.return_value = client
-        self.email.user = self.user
-        self.email.save(update_fields=["user"])
-
-        deliveries = send_topic_selection(self.callback_data)
-
-        self.assertTrue(any(d.channel_id == self.email.id for d in deliveries))
-        client.send_email.assert_called_once()
-        self.assertFalse(any("resend.com" in call.args[0] for call in mock_post.call_args_list))
-
-    @override_settings(CUSTOMERIO_API_KEY="cio-key", CUSTOMERIO_TOPIC_TEMPLATE_ID="tmpl-77")
-    @patch("integrations.services.notification_adapters.SlackService.send_dm", return_value=(True, "1.0"))
-    @patch("integrations.services.notification_adapters._customerio_client")
-    @patch("integrations.services.notification_adapters.http_client.post")
-    def test_topic_email_renders_through_customerio_template(self, mock_post, mock_cio, mock_dm):
-        from unittest.mock import MagicMock
-
-        mock_post.return_value = _Response(200, {"sid": "SM-1"})
-        client = MagicMock()
-        client.send_email.return_value = {"delivery_id": "dl-template"}
-        mock_cio.return_value = client
+        send.return_value.provider_message_id = "re-1"
         self.email.user = self.user
         self.email.save(update_fields=["user"])
         self.callback_data["selection"]["options"][0].update(
@@ -993,25 +971,27 @@ class FanOutDeliveryTests(TestCase):
         deliveries = send_topic_selection(self.callback_data)
 
         self.assertTrue(any(d.channel_id == self.email.id for d in deliveries))
-        client.send_email.assert_called_once()
-        message_data = _topic_email_message_data(self.run, self.callback_data, self.email)
-        self.assertEqual(message_data["domain"], "fanout.example.com")
-        topics = message_data["topics"]
-        self.assertEqual(len(topics), 3)
-        self.assertEqual(topics[0]["display_title"], "Topic One")
-        self.assertEqual(topics[0]["rank"], 1)
-        self.assertEqual(topics[0]["chart_url"], "https://storage.example.test/topic-one.png")
-        self.assertEqual(topics[0]["chart_alt"], "Demand trend for Topic One, up 24%.")
-        self.assertEqual(topics[0]["trend_period_label"], "past 30 days")
-        self.assertEqual(topics[0]["trend_percent"], 24)
-        self.assertEqual(topics[1]["chart_url"], "")
-        # Each topic carries its own signed, scanner-safe confirmation URL.
-        self.assertIn("token=", topics[0]["confirm_url"])
-        self.assertNotEqual(topics[0]["confirm_url"], topics[1]["confirm_url"])
-        first_token = parse_qs(urlparse(topics[0]["confirm_url"]).query)["token"][0]
-        payload = signing.loads(first_token, salt=AUTOMATION_ACTION_SALT)
-        self.assertTrue(payload["confirmation_required"])
-        unsubscribe_token = parse_qs(urlparse(message_data["unsubscribe_url"]).query)["token"][0]
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args, ("daily_research_topics",))
+        self.assertFalse(any("resend.com" in call.args[0] for call in mock_post.call_args_list))
+        kwargs = send.call_args.kwargs
+        body = kwargs["prerendered"].html
+        self.assertIn("fanout.example.com", body)
+        for title in ("Topic One", "Topic Two", "Topic Three"):
+            self.assertIn(title, body)
+        self.assertIn("https://storage.example.test/topic-one.png", body)
+        self.assertIn("Demand trend for Topic One, up 24%.", body)
+        self.assertNotIn("javascript:", body)
+        # Each topic must require a human confirmation even after a scanner opens the link.
+        actions = [
+            signing.loads(token, salt=AUTOMATION_ACTION_SALT)
+            for href in re.findall(r'href="([^"]+)"', body)
+            for token in parse_qs(urlparse(unescape(href)).query).get("token", [])
+        ]
+        picks = [action for action in actions if action["action"] == "approve_topic"]
+        self.assertEqual([pick["option_index"] for pick in picks], [0, 1, 2])
+        self.assertTrue(all(pick["confirmation_required"] for pick in picks))
+        unsubscribe_token = parse_qs(urlparse(kwargs["unsubscribe_url"]).query)["token"][0]
         unsubscribe_payload = signing.loads(unsubscribe_token, salt=AUTOMATION_ACTION_SALT)
         self.assertTrue(unsubscribe_payload["confirmation_required"])
 
@@ -1433,21 +1413,13 @@ class ReminderPerformanceDigestTests(TestCase):
         )
         self.assertIn("Needs attention", body)
 
-    def test_email_message_data_carries_analytics_block(self):
+    def test_rendered_email_includes_only_available_analytics(self):
         self._create_report()
         digest = _article_performance_digest(self.run)
-        message_data = _topic_email_message_data(
-            self.run, self.callback_data, self.slack, digest=digest
-        )
-        analytics = message_data["analytics"]
-        self.assertTrue(analytics["available"])
-        self.assertEqual(analytics["human_visits"], 11)
-        self.assertEqual(analytics["top_pages"][0]["title"], "Winning Guide")
-        self.assertEqual(analytics["attention_pages"][0]["title"], "Slipping Page")
-        self.assertEqual(
-            _topic_email_message_data(self.run, self.callback_data, self.slack)["analytics"],
-            {"available": False},
-        )
+        body = _topic_email_html(self.run, self.callback_data, self.slack, digest=digest)
+        self.assertIn("Winning Guide", body)
+        self.assertIn("Slipping Page", body)
+        self.assertNotIn("Article performance", _topic_email_html(self.run, self.callback_data, self.slack))
 
     def test_slack_blocks_without_digest_are_unchanged(self):
         blocks = _topic_slack_blocks(self.run, self.callback_data, self.slack)

@@ -71,12 +71,8 @@ Companion Chat changes explain private/shared rewards in desktop audience
 selection and review, registration setup, and mobile approval. Public/community
 badges say “Up to 20”; the prior public “24” promise exceeded the backend tier.
 Website setup guidance, Roo booking guidance/boost notices, renewal chat copy
-and both checked-in Customer.io email templates carry the sharing condition.
-
-The checked-in Customer.io templates are source artifacts. The external
-Customer.io template bodies must be updated during an authorized rollout;
-changing these files does not update the remote service. No message is sent by
-this implementation task. Existing billing reservations and recorded booking
+and both [Resend reminder templates](monthly-update-reminders.md#email-setup)
+carry the sharing condition. Existing billing reservations and recorded booking
 prices retain their historical receipts.
 
 ## Earlier sharing-policy verification

@@ -40,10 +40,7 @@ def resend_message_keys() -> frozenset[str]:
 
 
 def routes_to_resend(message_key: str) -> bool:
-    """True when ``message_key`` is switched over to our Resend sender.
-
-    Unlisted keys stay on the caller's legacy provider. ``all`` moves every key.
-    """
+    """Check the dedicated Resend allowlist. Production requires all keys."""
     get_spec(message_key)
     keys = resend_message_keys()
     return "all" in keys or message_key in keys

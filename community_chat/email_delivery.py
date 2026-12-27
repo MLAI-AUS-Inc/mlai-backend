@@ -7,9 +7,7 @@ from types import SimpleNamespace
 from datetime import timedelta
 
 from cryptography.fernet import Fernet, InvalidToken
-from customerio import APIClient
 from django.conf import settings
-from integrations import system_mail
 from django.db import connection, transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -47,64 +45,30 @@ def decrypt_signup_email(encrypted):
 
 
 def send_community_chat_email_code(user, code, delivery_id=None):
-    """Send one code: through system_email when ``chat_sign_in_code`` is
-    switched to Resend, otherwise through the dedicated Customer.io transaction.
-
-    ``delivery_id`` (the outbox row) makes Resend retries idempotent.
-    """
+    """Send a single code using the outbox row as the Resend retry key."""
     from system_email import api as system_email
 
-    if system_email.routes_to_resend("chat_sign_in_code"):
-        display_name = user.full_name or user.first_name or ""
-        result = system_email.send(
-            "chat_sign_in_code",
-            to=user.email,
-            idempotency_key=(
-                f"chat-code/{delivery_id}" if delivery_id is not None else f"chat-code/{uuid.uuid4()}"
-            ),
-            context={
-                "verification_code": code,
-                "expires_minutes": max(
-                    1, math.ceil(settings.COMMUNITY_CHAT_EMAIL_CODE_TTL_SECONDS / 60)
-                ),
-                "first_name": user.first_name or display_name,
-                "product_name": "MLAI Chat",
-                "support_url": "https://mlai.au/support",
-            },
-            user_id=user.id,
-        )
-        return {"id": result.provider_message_id}
-
-    api_key = str(settings.CUSTOMERIO_API_KEY).strip()
-    message_id = str(settings.CUSTOMERIO_COMMUNITY_CHAT_CODE_MESSAGE_ID).strip()
-    if not api_key or not message_id:
-        raise RuntimeError("community_chat_email_provider_unconfigured")
-
-    display_name = user.full_name or user.first_name or "MLAI member"
-    request_body = {
-        "transactional_message_id": message_id,
-        "tracked": False,
-        "message_data": {
+    if not system_email.routes_to_resend("chat_sign_in_code"):
+        raise RuntimeError("Resend route disabled for chat_sign_in_code")
+    display_name = user.full_name or user.first_name or ""
+    result = system_email.send(
+        "chat_sign_in_code",
+        to=user.email,
+        idempotency_key=(
+            f"chat-code/{delivery_id}" if delivery_id is not None else f"chat-code/{uuid.uuid4()}"
+        ),
+        context={
             "verification_code": code,
             "expires_minutes": max(
-                1,
-                math.ceil(settings.COMMUNITY_CHAT_EMAIL_CODE_TTL_SECONDS / 60),
+                1, math.ceil(settings.COMMUNITY_CHAT_EMAIL_CODE_TTL_SECONDS / 60)
             ),
             "first_name": user.first_name or display_name,
-            "full_name": display_name,
             "product_name": "MLAI Chat",
             "support_url": "https://mlai.au/support",
         },
-        "to": user.email,
-        "identifiers": {"id": str(user.id)} if user.id is not None else {"email": user.email},
-    }
-    from_email = str(getattr(settings, "CUSTOMERIO_FROM_EMAIL", "") or "").strip()
-    if from_email:  # Otherwise the Customer.io template keeps its own sender, as on main.
-        request_body["from"] = from_email
-    with system_mail.observe("customerio", "signin") as attempt:
-        response = APIClient(api_key).send_email(request_body)
-        attempt.accepted(response)
-        return response
+        user_id=user.id,
+    )
+    return {"id": result.provider_message_id}
 
 
 def _lock(queryset):

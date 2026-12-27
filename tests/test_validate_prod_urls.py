@@ -32,8 +32,10 @@ VALID_PROD_URL_SETTINGS = {
     "COMMUNITY_CHAT_EMAIL_CODE_AUTH_ENABLED": True,
     "COMMUNITY_CHAT_PASSWORD_AUTH_ENABLED": False,
     "COMMUNITY_CHAT_DEVICE_AUTH_ENABLED": True,
-    "CUSTOMERIO_COMMUNITY_CHAT_CODE_MESSAGE_ID": "community-chat-code",
-    "CUSTOMERIO_API_KEY": "customerio-production-test-key",
+    "SYSTEM_EMAIL_RESEND_MESSAGES": ("all",),
+    "SYSTEM_EMAIL_RESEND_API_KEY": "synthetic-system-key",
+    "MLAI_SYSTEM_FROM_EMAIL": "MLAI <notifications@notify.mlai.au>",
+    "SYSTEM_EMAIL_RESEND_WEBHOOK_SECRET": "synthetic-webhook-secret",
     "SECRET_KEY": "django-production-test-key-independent",
     "COMMUNITY_CHAT_ALLOWED_ORIGINS": [
         "https://chat.mlai.au",
@@ -249,7 +251,7 @@ class ValidateProdUrlsTests(SimpleTestCase):
         self.assertIn('COMMUNITY_CHAT_PASSWORD_AUTH_ENABLED: "true"', workflow)
         self.assertIn("COMMUNITY_CHAT_PASSWORD_AUTH_ENABLED: ${{ vars.COMMUNITY_CHAT_PASSWORD_AUTH_ENABLED || 'false' }}", workflow)
         self.assertIn('COMMUNITY_CHAT_DEVICE_AUTH_ENABLED: "true"', workflow)
-        self.assertIn("CUSTOMERIO_COMMUNITY_CHAT_CODE_MESSAGE_ID:", workflow)
+        self.assertIn("SYSTEM_EMAIL_RESEND_MESSAGES: all", workflow)
         self.assertIn(
             "COMMUNITY_CHAT_ALLOWED_ORIGINS: "
             "https://chat.mlai.au,tauri://localhost,http://tauri.localhost,mlaichat://callback",
@@ -293,7 +295,7 @@ class ValidateProdUrlsTests(SimpleTestCase):
             COMMUNITY_CHAT_EMAIL_CODE_AUTH_ENABLED=False,
             COMMUNITY_CHAT_PASSWORD_AUTH_ENABLED=True,
             COMMUNITY_CHAT_DEVICE_AUTH_ENABLED=False,
-            CUSTOMERIO_COMMUNITY_CHAT_CODE_MESSAGE_ID="",
+            SYSTEM_EMAIL_RESEND_MESSAGES=("chat_sign_in_code",),
         )
 
         self.assertIn(
@@ -305,7 +307,7 @@ class ValidateProdUrlsTests(SimpleTestCase):
             errors,
         )
         self.assertIn(
-            "CUSTOMERIO_COMMUNITY_CHAT_CODE_MESSAGE_ID is required in production.",
+            "SYSTEM_EMAIL_RESEND_MESSAGES must include all in production.",
             errors,
         )
 
@@ -316,7 +318,6 @@ class ValidateProdUrlsTests(SimpleTestCase):
             COMMUNITY_CHAT_ADAPTER_TOKEN=shared_secret,
             COMMUNITY_CHAT_EMAIL_CODE_PEPPER=shared_secret,
             COMMUNITY_CHAT_EMAIL_CODE_DELIVERY_SECRET="short",
-            CUSTOMERIO_API_KEY="",
         )
 
         self.assertIn(
@@ -335,10 +336,13 @@ class ValidateProdUrlsTests(SimpleTestCase):
             "MLAI Chat email and membership-adapter secrets must be independent.",
             errors,
         )
-        self.assertIn(
-            "CUSTOMERIO_API_KEY is required for MLAI Chat email-code delivery.",
-            errors,
-        )
+
+    def test_system_mail_requires_separate_credentials_and_sender(self):
+        for name in ("SYSTEM_EMAIL_RESEND_API_KEY", "SYSTEM_EMAIL_RESEND_WEBHOOK_SECRET", "MLAI_SYSTEM_FROM_EMAIL"):
+            with self.subTest(setting=name):
+                self.assertIn(f"{name} is required in production.", self._validation_errors(**{name: ""}))
+        errors = self._validation_errors(RESEND_API_KEY="synthetic-system-key")
+        self.assertIn("SYSTEM_EMAIL_RESEND_API_KEY must be a separate key from RESEND_API_KEY.", errors)
 
     def test_command_succeeds_for_valid_prod_urls(self):
         out = StringIO()

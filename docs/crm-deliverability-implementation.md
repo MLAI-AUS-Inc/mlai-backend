@@ -346,9 +346,9 @@ checks passed. The lifecycle UI uses explicit correction confirmation and
 owner-prepared reconfirmation drafts; the focused browser regression passed
 31 campaign, contact, event and Health scenarios.
 
-Phase 7 adds the canonical system sender to all five named transports,
-Customer.io From and tracking controls, dedicated notify-key preference and
-an independent default-off system-mail monitor. Start/result metadata is
+Phase 7 added the system sender and an independent default-off system-mail
+monitor. The [system email runbook](system-email.md#production-routing)
+covers the subsequent Resend cutover. Start/result metadata is
 payload-free and savepoint-isolated. Provider and purpose failure rates,
 Resend hard bounces and sustained delivery p95 can only alert. Missing
 Customer.io delivery feedback and unverified DKIM remain unknown. The

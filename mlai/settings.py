@@ -887,10 +887,6 @@ COMMUNITY_CHAT_SESSION_ACCESS_TTL_SECONDS = int(
 COMMUNITY_CHAT_SESSION_REFRESH_TTL_DAYS = int(
     os.getenv('COMMUNITY_CHAT_SESSION_REFRESH_TTL_DAYS', '30')
 )
-CUSTOMERIO_COMMUNITY_CHAT_CODE_MESSAGE_ID = os.getenv(
-    'CUSTOMERIO_COMMUNITY_CHAT_CODE_MESSAGE_ID',
-    '',
-)
 COMMUNITY_CHAT_FRONTEND_URL = os.getenv(
     'COMMUNITY_CHAT_FRONTEND_URL',
     'http://localhost:3001' if DEBUG else 'https://chat.mlai.au',
@@ -1426,8 +1422,7 @@ RESEND_API_KEY = os.getenv('RESEND_API_KEY', '')
 RESEND_FROM_EMAIL = os.getenv('RESEND_FROM_EMAIL', 'Roo <notifications@mlai.au>')
 # Transactional email sent by our own code through Resend (system_email app).
 # Separate key, domain and webhook from CRM sending; never uses CRM mailboxes or
-# warm-up caps. Each message key listed in SYSTEM_EMAIL_RESEND_MESSAGES (or
-# "all") is sent this way; unlisted keys stay on their legacy provider.
+# warm-up caps. Production requires SYSTEM_EMAIL_RESEND_MESSAGES=all.
 SYSTEM_EMAIL_RESEND_API_KEY = os.getenv('SYSTEM_EMAIL_RESEND_API_KEY', '').strip()
 MLAI_SYSTEM_FROM_EMAIL = os.getenv(
     'MLAI_SYSTEM_FROM_EMAIL', 'MLAI <notifications@notify.mlai.au>'
@@ -1442,20 +1437,9 @@ SYSTEM_EMAIL_TEST_RECIPIENTS = tuple(
     value.strip().lower() for value in os.getenv('SYSTEM_EMAIL_TEST_RECIPIENTS', '').split(',') if value.strip()
 )
 SYSTEM_EMAIL_ALERT_SLACK_CHANNEL_ID = os.getenv('SYSTEM_EMAIL_ALERT_SLACK_CHANNEL_ID', '').strip()
-# Customer.io App API key (already used for magic-link emails). When set, it is
-# the preferred transport for notification-channel emails; Resend is fallback.
-CUSTOMERIO_API_KEY = os.getenv('CUSTOMERIO_API_KEY', '')
+# Historical sender identity for the optional CRM transactional monitor only.
 CUSTOMERIO_FROM_EMAIL = os.getenv('CUSTOMERIO_FROM_EMAIL', '')
-# Transactional message id of the Victor:AI completed-registration receipt.
-CUSTOMERIO_VICTOR_REGISTRATION_TEMPLATE_ID = os.getenv(
-    'CUSTOMERIO_VICTOR_REGISTRATION_TEMPLATE_ID', '4'
-)
-# Transactional message id of the "Vibe Marketing Daily Reminder" template in
-# Customer.io. When set, the daily topic_selection email renders through that
-# template (Liquid loop over message_data.topics) instead of a raw HTML body.
-CUSTOMERIO_TOPIC_TEMPLATE_ID = os.getenv('CUSTOMERIO_TOPIC_TEMPLATE_ID', '3')
-# Friendly monthly-update renewal reminders. Production delivery stays off
-# until both Customer.io templates have been reviewed and their ids configured.
+# Monthly reminders can be held for staff review before delivery.
 MONTHLY_UPDATE_REMINDERS_ENABLED = _env_is_true('MONTHLY_UPDATE_REMINDERS_ENABLED', False)
 MONTHLY_UPDATE_ROO_REMINDERS_ENABLED = _env_is_true('MONTHLY_UPDATE_ROO_REMINDERS_ENABLED', False)
 MONTHLY_UPDATE_REMINDER_TIMEZONE = os.getenv(
@@ -1465,12 +1449,6 @@ MONTHLY_UPDATE_REMINDER_HOUR = int(os.getenv('MONTHLY_UPDATE_REMINDER_HOUR', '9'
 MONTHLY_UPDATE_REMINDER_MINUTE = int(os.getenv('MONTHLY_UPDATE_REMINDER_MINUTE', '0'))
 MONTHLY_UPDATE_REMINDERS_QUEUE_DRAFT = _env_is_true(
     'MONTHLY_UPDATE_REMINDERS_QUEUE_DRAFT', True
-)
-CUSTOMERIO_MONTHLY_UPDATE_7D_TEMPLATE_ID = os.getenv(
-    'CUSTOMERIO_MONTHLY_UPDATE_7D_TEMPLATE_ID', ''
-)
-CUSTOMERIO_MONTHLY_UPDATE_1D_TEMPLATE_ID = os.getenv(
-    'CUSTOMERIO_MONTHLY_UPDATE_1D_TEMPLATE_ID', ''
 )
 MONTHLY_UPDATE_REMINDER_APP_URL = os.getenv(
     'MONTHLY_UPDATE_REMINDER_APP_URL', 'https://mlai.au'
@@ -1791,9 +1769,6 @@ CONTENT_ANALYTICS_REPORT_DEFAULT_TIMEZONE = (
 CONTENT_ANALYTICS_REPORT_NOTIFICATIONS_ENABLED = _env_is_true(
     "CONTENT_ANALYTICS_REPORT_NOTIFICATIONS_ENABLED", False
 )
-# Customer.io transactional template for the report email; inline HTML is the
-# fallback when unset (and Resend below that).
-CUSTOMERIO_REPORT_TEMPLATE_ID = os.environ.get("CUSTOMERIO_REPORT_TEMPLATE_ID", "").strip()
 
 # Content islands (the topic graph on founder-tools.marketing). Storage lives
 # here; content-factory computes the clusters and syncs them through

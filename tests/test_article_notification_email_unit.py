@@ -53,6 +53,41 @@ class ArticleNotificationEmailTests(SimpleTestCase):
         self.assertEqual([action["option_index"] for action in actions[:2]], [0, 1])
         self.assertEqual(actions[2]["channel_id"], self.channel.id)
 
+    @override_settings(SYSTEM_EMAIL_RESEND_MESSAGES=("all",))
+    @patch("system_email.api.send")
+    def test_daily_topics_and_analytics_share_a_single_resend_message(self, send):
+        send.return_value.provider_message_id = "re-topics"
+        options = [{"keyword": "research", "suggested_title": f"Article {n}"} for n in (1, 2, 3)]
+        digest = {
+            "domain": "founder.example.test", "window_days": 7, "summary_line": "11 visits · 2 clicks",
+            "top_pages": [{"title": "Winning Guide", "summary": "5 visits"}],
+        }
+        self.run.automation.status = notifications.ResearchAutomationStatus.ACTIVE
+        self.run.selected_topic = ""
+        self.run.deliveries = Mock()
+        self.run.deliveries.filter.return_value.exists.return_value = False
+        with (
+            patch.object(notifications, "resolve_automation_run", return_value=self.run),
+            patch("integrations.services.daily_research_policy.pause_if_unanswered", return_value=False),
+            patch("integrations.services.daily_research_policy.reset_empty_streak"),
+            patch.object(notifications, "_article_performance_digest", return_value=digest),
+            patch.object(notifications, "_fan_out_event", side_effect=lambda **kw: kw["build_kwargs"](self.channel)),
+        ):
+            message = notifications.send_topic_selection({"selection": {"options": options}})
+        result = notifications._send_email(
+            self.channel, subject=message["subject"], text=message["text"], html_body=message["html_body"],
+            idempotency_key="daily-key", message_key=notifications.SYSTEM_EMAIL_KEY_FOR_EVENT["topic_selection"],
+            unsubscribe_url=notifications._unsubscribe_url(self.run, self.channel),
+        )
+        self.assertEqual(result[:2], (True, "re-topics"))
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args, ("daily_research_topics",))
+        self.assertEqual(send.call_args.kwargs["idempotency_key"], "daily-key")
+        rendered = send.call_args.kwargs["prerendered"].html
+        self.assertEqual(rendered.count("Write this one"), 3)
+        self.assertIn("11 visits · 2 clicks", rendered)
+        self.assertLess(rendered.index("Winning Guide"), rendered.index("Write this one"))
+
     def test_an_article_that_is_ready_has_one_way_to_go(self):
         url = "https://chat.example.test/article?one=1&two=2"
         with (
@@ -121,27 +156,17 @@ class ArticleNotificationEmailTests(SimpleTestCase):
         self.assertIn(f'href="{target}"', send.call_args.kwargs["html_body"])
         self.assertIn("Confirm this email", send.call_args.kwargs["html_body"])
 
-    @override_settings(CUSTOMERIO_API_KEY="api-test", CUSTOMERIO_FROM_EMAIL="notifications@example.test")
-    def test_inline_fallback_is_branded_and_customerio_template_path_stays_provider_rendered(self):
-        client = Mock()
-        client.send_email.return_value = {"delivery_id": "accepted"}
-        with (
-            patch.object(notifications, "_customerio_client", return_value=client),
-            patch.object(notifications.system_mail, "_record"),
-        ):
+    @override_settings(RESEND_API_KEY="resend-test")
+    def test_inline_resend_fallback_keeps_branded_html_and_plain_text(self):
+        with patch.object(notifications, "_send_email_via_resend", return_value=(True, "re-123", {})) as send:
             kwargs = dict(subject="Sample notice", text="Keep the <plain> fallback.", html_body=None,
                           idempotency_key="sample-notice")
             notifications._send_email(self.channel, **kwargs)
-            notifications._send_email(
-                self.channel, **kwargs, message_data={"sample": True}, transactional_message_id="template-3",
-            )
-        inline, hosted = [call.args[0] for call in client.send_email.call_args_list]
-        self.assertEqual(inline["body_plain"], kwargs["text"])
-        self.assertIn("Keep the &lt;plain&gt; fallback.", inline["body"])
-        self.assertIn("mlai-roo.png", inline["body"])
-        self.assertEqual(hosted["transactional_message_id"], "template-3")
-        self.assertEqual(hosted["message_data"], {"sample": True})
-        self.assertNotIn("body", hosted)
+        send.assert_called_once()
+        inline = send.call_args.kwargs
+        self.assertEqual(inline["text"], kwargs["text"])
+        self.assertIn("Keep the &lt;plain&gt; fallback.", inline["html_body"])
+        self.assertIn("mlai-roo.png", inline["html_body"])
 
     @override_settings(FOUNDER_TOOLS_URL="https://chat.example.test")
     def test_performance_brief_keeps_metrics_and_destination(self):

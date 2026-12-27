@@ -148,28 +148,18 @@ class ReportNotificationTests(TestCase):
         self.assertEqual(statuses[NotificationChannelType.SLACK], NotificationDeliveryStatus.SENT)
         self.assertEqual(NotificationDelivery.objects.count(), 2)
 
-    def test_email_uses_template_when_configured(self):
+    def test_report_uses_registered_email_with_metrics_and_destination(self):
         self._channel(NotificationChannelType.EMAIL, "founder@notify.example")
         report = self._report()
 
         with patch.object(report_notifications, "_send_email", return_value=SENT) as email:
             send_report_ready(report)
         kwargs = email.call_args.kwargs
-        self.assertEqual(kwargs["transactional_message_id"], "")
-        self.assertIsNone(kwargs["message_data"])
-
-        NotificationDelivery.objects.all().delete()
-        with override_settings(CUSTOMERIO_REPORT_TEMPLATE_ID="tpl-report-1"):
-            with patch.object(report_notifications, "_send_email", return_value=SENT) as email:
-                send_report_ready(report)
-        kwargs = email.call_args.kwargs
-        self.assertEqual(kwargs["transactional_message_id"], "tpl-report-1")
-        data = kwargs["message_data"]
-        self.assertEqual(data["domain"], "notify.example")
-        self.assertEqual(data["human_visits"], 120)
-        self.assertEqual(data["conversion_display"], "7.5%")
-        self.assertEqual(data["top_articles"][0]["title"], "Best article")
-        self.assertEqual(data["brief_url"], "https://mlai.au/founder-tools/marketing#analytics")
+        self.assertEqual(kwargs["message_key"], "article_report_ready")
+        self.assertIn("notify.example", kwargs["html_body"])
+        self.assertIn("<strong>120</strong> visits", kwargs["html_body"])
+        self.assertIn("7.5% conversion", kwargs["html_body"])
+        self.assertIn("https://mlai.au/founder-tools/marketing#analytics", kwargs["html_body"])
 
     def test_report_text_contents(self):
         report = self._report()

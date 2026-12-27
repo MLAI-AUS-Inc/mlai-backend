@@ -173,10 +173,10 @@ class RooUpdateReminderTests(SimpleTestCase):
     MONTHLY_UPDATE_REMINDER_TIMEZONE="Australia/Melbourne",
     MONTHLY_UPDATE_REMINDER_HOUR=9,
     MONTHLY_UPDATE_REMINDER_MINUTE=0,
-    CUSTOMERIO_API_KEY="", CUSTOMERIO_MONTHLY_UPDATE_1D_TEMPLATE_ID="",
+    SYSTEM_EMAIL_RESEND_MESSAGES=(),
 )
 class ReminderSchedulerUnitTests(SimpleTestCase):
-    def test_chat_does_not_require_customerio_config(self):
+    def test_chat_does_not_require_email_config(self):
         with (
             patch.object(reminders, "collect_monthly_update_reminder_targets", return_value=[target()]),
             patch.object(chat, "dispatch_roo_reminder", return_value={"status": "sent"}) as send,
@@ -185,6 +185,18 @@ class ReminderSchedulerUnitTests(SimpleTestCase):
             result = reminders.run_monthly_update_reminder_scheduler(now=datetime(2026, 7, 30, 9, tzinfo=MELBOURNE))
         self.assertEqual(result["chat_outcomes"], [{"status": "sent"}])
         send.assert_called_once()
+        email.assert_not_called()
+
+    @override_settings(MONTHLY_UPDATE_REMINDERS_ENABLED=True)
+    def test_disabled_resend_route_preserves_chat_outcome_without_email(self):
+        with (
+            patch.object(reminders, "collect_monthly_update_reminder_targets", return_value=[target()]),
+            patch.object(chat, "dispatch_roo_reminder", return_value={"status": "sent"}),
+            patch.object(reminders, "_dispatch_group") as email,
+        ):
+            result = reminders.run_monthly_update_reminder_scheduler(now=datetime(2026, 7, 30, 9, tzinfo=MELBOURNE))
+        self.assertEqual(result["chat_outcomes"], [{"status": "sent"}])
+        self.assertEqual(result["reason"], "missing_resend_routes")
         email.assert_not_called()
 
     def test_preview_and_before_schedule_never_send(self):
@@ -340,13 +352,14 @@ class ReminderEligibilityUnitTests(SimpleTestCase):
 
 
 @override_settings(
-    CUSTOMERIO_MONTHLY_UPDATE_1D_TEMPLATE_ID="synthetic-one-day",
+    SYSTEM_EMAIL_RESEND_MESSAGES=("all",),
     MONTHLY_UPDATE_REMINDERS_QUEUE_DRAFT=False,
 )
 class ReminderChannelMergeTests(SimpleTestCase):
     def test_email_completion_reads_latest_locked_chat_receipt(self):
         initial = SimpleNamespace(
             pk=1, status="pending", provider_response={}, attempt_count=0, save=Mock(),
+            user_id=target().user_id, idempotency_key="monthly-test",
         )
         chat_receipt = {"status": "sent", "claim": "chat-worker", "message_ts": "100.123"}
         latest = SimpleNamespace(pk=1, provider_response={"roo_chat": chat_receipt}, save=Mock())
@@ -355,22 +368,43 @@ class ReminderChannelMergeTests(SimpleTestCase):
         # The email network call releases the lock. Another worker completes
         # the chat delivery before email reacquires it to persist its response.
         ledger.select_for_update.return_value.get.side_effect = [initial, latest]
-        client = Mock()
-        client.send_email.return_value = {
-            "delivery_id": "email-receipt",
-            "roo_chat": {"status": "provider-must-not-override-our-state"},
-        }
         with (
             patch.object(reminders.MonthlyUpdateReminderDelivery, "objects", ledger),
             patch.object(reminders.transaction, "atomic", side_effect=lambda: nullcontext()),
             patch.object(reminders, "collect_monthly_update_reminder_targets", return_value=[target()]),
-            patch.object(reminders, "_customerio_client", return_value=client),
+            patch("system_email.api.send", return_value=SimpleNamespace(provider_message_id="email-receipt")) as send,
         ):
             outcome = reminders._dispatch_group([target()])
         self.assertEqual(outcome["status"], "sent")
         self.assertEqual(latest.provider_response["roo_chat"], chat_receipt)
-        self.assertEqual(latest.provider_response["delivery_id"], "email-receipt")
+        self.assertEqual(send.call_args.args, ("monthly_update_1d",))
+        self.assertEqual(send.call_args.kwargs["idempotency_key"], initial.idempotency_key)
+        self.assertEqual(latest.customerio_delivery_id, "email-receipt")
         self.assertEqual(ledger.select_for_update.return_value.get.call_count, 2)
+
+    def test_draft_held_for_review_without_sending(self):
+        with (
+            override_settings(MONTHLY_UPDATE_REMINDERS_QUEUE_DRAFT=True),
+            patch.object(reminders, "_store_outcome") as store,
+            patch("system_email.api.send") as send,
+        ):
+            result = reminders._dispatch_via_system_email(SimpleNamespace(pk=1), "monthly_update_1d", {"startups": []})
+        send.assert_not_called()
+        self.assertTrue(result["held_for_review"])
+        self.assertEqual(store.call_args.kwargs["response_payload"]["held_message_data"], {"startups": []})
+
+    def test_retryable_failure_preserves_delivery_for_next_scheduler_pass(self):
+        from system_email.transport_resend import SystemEmailRetryable
+
+        delivery = SimpleNamespace(pk=1, user_id=7, recipient_email="test@example.test", idempotency_key="monthly-test")
+        with (
+            patch.object(reminders, "_store_outcome") as store,
+            patch("system_email.api.send", side_effect=SystemEmailRetryable("resend_429")) as send,
+        ):
+            result = reminders._dispatch_via_system_email(delivery, "monthly_update_1d", {})
+        self.assertEqual(send.call_args.kwargs["idempotency_key"], delivery.idempotency_key)
+        self.assertEqual(result["status"], "retry")
+        self.assertEqual(store.call_args.kwargs["status"], "pending")
 
     def test_chat_completion_preserves_email_receipt_written_during_post(self):
         latest = SimpleNamespace(
