@@ -41,7 +41,11 @@ tools appear:
   messages after the member's read position and up to the reported head
   (others' messages only, 50 per room, 300 total, 20 calls an hour). Slack-
   mirrored rooms are listed as skipped. It returns a signed `catchUpToken`
-  (30 minutes) holding each room's captured-read point.
+  (30 minutes) holding a room's captured-read point only if the digest
+  includes that exact head message. Missing, filtered or budget-limited
+  heads leave the room visible with `canMarkRead: false`. Fetch a fresh
+  digest before marking read after upgrading from v1 tokens. Existing
+  undo tokens remain valid for their original lifetime.
 - `mark_channels_read` (`community:read-state`): sends one `{"op":"read"}`
   per room with the token's anchor, base revision, review boundary and
   binding generation. The relay applies it through the Catch Up captured
