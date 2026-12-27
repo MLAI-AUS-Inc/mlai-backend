@@ -5,7 +5,7 @@ from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Set
 
 from django.db import transaction
 
-from . import edits
+from . import edits, quick_answers
 from .document import checked, signed
 from .models import Article, ArticleEdit
 
@@ -23,10 +23,11 @@ class NothingToTakeBack(Exception):
     pass
 
 
-def keep(run, document: Mapping) -> Article:
+def keep(run, document: Mapping, *, composition=None) -> Article:
     """The article of a run. The first hand-over counts: later ones never replace what a founder may have changed."""
+    clean = signed(checked(document), _name_of(run.organization))
     article, _ = Article.objects.get_or_create(run=run, defaults={
-        "organization_id": run.organization_id, "document": signed(checked(document), _name_of(run.organization))})
+        "organization_id": run.organization_id, "document": quick_answers.for_draft(clean, composition, run.organization)})
     return article
 
 

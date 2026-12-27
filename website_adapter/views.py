@@ -78,7 +78,11 @@ class ClaimView(_Worker):
         kinds = self.said.get("kinds")
         if not isinstance(kinds, list) or not kinds or not set(map(str, kinds)) <= set(WebsiteJob.KINDS):
             raise changes.NotAllowed("Say which kinds of work you do")
-        job = queue.claim(self.worker, kinds)
+        capabilities = self.said.get("capabilities", [])
+        if not isinstance(capabilities, list) or len(capabilities) > 32 or not all(
+                isinstance(name, str) and 0 < len(name) <= 64 for name in capabilities):
+            raise changes.NotAllowed("Send worker capabilities as a list of names")
+        job = queue.claim(self.worker, kinds, capabilities=capabilities)
         return Response({"job": job}) if job else Response(status=204)
 
 
@@ -108,9 +112,12 @@ class TokenView(_Worker):
     """A key to this one repository. When the founder took it away, the answer says so and the job tells them."""
 
     def post(self, request, job_id):
-        job = queue.held(job_id, self.worker)
+        write = self.said.get("write") is True
+        job = queue.held(job_id, self.worker, write=write)
+        if write and not queue.may_write(job):
+            return Response({"problem": "needs_a_person", "words": "The approved layout or publishing access changed."})
         try:
-            key = access.key_for(job.connection, write=self.said.get("write") is True, workflows=older.may_have_checks(job))
+            key = access.key_for(job.connection, write=write, workflows=older.may_have_checks(job))
         except access.NoAccess as why:
             return Response({"problem": "reconnect_github", "words": str(why), "link": ""})
         return Response({"token": key.token, "seconds": key.seconds, "workflows": key.workflows})

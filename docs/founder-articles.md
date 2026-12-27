@@ -326,3 +326,53 @@ A connection for private drafts only never reaches an article that has been publ
 - `founder_articles.tests.test_words`, `test_document` and `test_page` need no database.
 - `founder_articles.tests.test_store`, `test_runs`, `test_unwritten`, `test_agents` and `test_built` need PostgreSQL.
   `test_unwritten` runs with the switch values that founders have today.
+
+## Quick Answers pilot
+
+`ARTICLES_QUICK_ANSWERS_ORGANIZATIONS` is a comma-separated list of organisation UUIDs. The default is empty.
+Only enrolled collectors ask the writer for `?composition=article-roles-1`. The optional `composition` points
+at the opening H2, two to four distinct H3 questions and one to six paragraphs per answer by final part ID.
+The heading text and the FAQ do not trigger a match. The writer still owns all the words.
+
+On the first save, `quick_answers.for_draft` checks the current organisation, [website method](website-adapter.md#quick-answers-pilot),
+saved look, editable tags, part order and Markdown spans. It stores a server-owned `_quick_answers` binding in
+`Article.document` together with the article. Old drafts and repeat collections keep their first document.
+A missing hint, unsupported site, wrapper holding the edit handle or failed lookup leaves an ordinary draft.
+The website and draft both use existing JSON fields. No schema change or backfill is needed.
+
+The editor and publication package resolve the same parts. Ordinary text edits keep their layout. Breaking
+the group removes the treatment, and an exact Undo restores it. Copy and Markdown still come from the parts.
+A private pin survives an invalid group so a layout change still requires review. A compatible editor frame
+returns `layout`, `variant`, `treatment` and a signed `review` reference. The client forwards the reference
+only after the matching saved frame has painted. A new layout invalidates a pending press even if Undo returns
+to the first layout. A reference binds organisation, article, user, edit number, layout and delivery version
+for 15 minutes. Existing notes, image readiness and publication permissions still apply.
+
+A stale reference needs a fresh editor view. A changed destination, method or saved design blocks enhanced
+publication even after reopening. Editing and copying remain available. There is no automatic rebind in this
+pilot. Turning off enrolment does not make already bound drafts publishable by older clients or workers.
+See `founder_articles.tests.test_quick_answers` for the first-save, editor, version and approval checks.
+
+## Full article catalogue
+
+`ARTICLES_COMPONENTS_ORGANIZATIONS` is a separate, empty-by-default UUID allowlist. A current proved method
+is required before collection can request `article-roles-2`. A site with only the Quick Answers proof gets
+the v1 contract. Missing proof or a failed lookup uses ordinary collection. Existing articles keep their
+first saved document. The full method stores a 46-entry `article_components` catalogue in `WebsiteSetup.method`.
+
+The new hint partitions the writer's final part IDs in order. The backend checks the partition and uses
+the existing private binding field with schema `article-components-1`. It contains no copied article text.
+Header, byline, metadata, navigation, hero and footer stay in established site slots. Inline citations stay
+with their words. Captions retain their picture handle. No extra markup is generated for unavailable slots.
+Each styled block is tied to an exact Markdown range. Multiple elements of the same part, such as the
+question and paragraphs of an FAQ, have independent occurrence indices in the editor.
+
+Moved, incomplete or incompatible groups revert to their original parts. A changed claim, quotation or
+source loses the corresponding evidence-dependent treatment. A missing answer or missing visual alternative
+also drops only the affected treatment. Exact Undo restores the original mapping. Signed review is required
+even when an edited binding now renders as ordinary prose. Recheck the [website agreement](website-adapter.md)
+before enabling publication. Keep the two copies of `component_spec.py` in sync. Version incompatible changes
+and retain readers for all live and pinned versions.
+
+Tests in `founder_articles.tests.test_components` cover the negotiation, canonical copy, article fields,
+role eligibility, edit and Undo, evidence changes, ordinary output, approval and missing assets.

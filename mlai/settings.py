@@ -2936,6 +2936,14 @@ ARTICLES_FIRST_ARTICLE_CARD_ENABLED = _env_is_true("ARTICLES_FIRST_ARTICLE_CARD_
 # website is connected through GitHub.
 ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE = _env_is_true(
     "ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE", False)
+# Empty by default. Only new drafts on a proved website can opt in.
+ARTICLES_QUICK_ANSWERS_ORGANIZATIONS = frozenset(
+    item for item in _env_list("ARTICLES_QUICK_ANSWERS_ORGANIZATIONS", []) if item != "disabled"
+)
+# A separate allowlist so a Quick Answers trial cannot silently switch to all components.
+ARTICLES_COMPONENTS_ORGANIZATIONS = frozenset(
+    item for item in _env_list("ARTICLES_COMPONENTS_ORGANIZATIONS", []) if item != "disabled"
+)
 # The same for every article, also one that is paid with points. Off until the newest apps no longer offer the button.
 ARTICLES_REQUIRE_CONNECTED_WEBSITE = _env_is_true("ARTICLES_REQUIRE_CONNECTED_WEBSITE", False)
 # Pulse: Chat DM + email when a monthly update draft is ready or needs the founder.

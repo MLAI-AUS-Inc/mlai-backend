@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from django.db import transaction
 from django.utils import timezone
 
-from . import files, queue, shown
+from . import files, presentation, queue, shown
 from .models import WebsiteChange, WebsiteJob
 from .publishing import Website, day_of
 from .state import GETTING_READY, READY, state_of
@@ -29,7 +29,11 @@ def start(connection, package: Mapping[str, Any], user=None) -> Optional[Website
     name = queue.of_article(article, version)
     queue.lock(connection.pk)
     website = Website(connection.organization, locked=True)
-    if website.connection != connection or website.standing["state"] != READY or website.is_live(name) or _pages(_tried(connection, article, version)) is not None:
+    if (website.connection != connection or website.standing["state"] != READY or website.is_live(name)
+            or not presentation.matches(package, website.connection, website.record)):
+        return None
+    tried = _tried(connection, article, version)
+    if _pages(tried) is not None and ("presentation" not in package or presentation.proved_change(tried, package["presentation"]["schema"])):
         return None
     same = [job for job in website.jobs if article in map(queue.id_in, job.about) and not queue.is_ending(job)]
     if any(job.kind != WebsiteJob.CHECK for job in same):

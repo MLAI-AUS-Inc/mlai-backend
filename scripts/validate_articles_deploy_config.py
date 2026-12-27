@@ -107,8 +107,11 @@ DISCOVERY_RECONCILIATION_SINCE = "CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE
 NIGHTLY_RECONCILIATION_SINCE = "CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_SINCE"
 # What connecting websites and checking articles may cost in one day (website_adapter). With 0 both wait until it is raised.
 ADAPTER_DAILY_USD = "WEBSITE_ADAPTER_DAILY_USD"
+ARTICLE_ORGANIZATIONS = ("ARTICLES_QUICK_ANSWERS_ORGANIZATIONS", "ARTICLES_COMPONENTS_ORGANIZATIONS")
+ORGANIZATION_ID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 KEYS = (ADAPTER_DAILY_USD, *FLAG_KEYS, *COUNT_KEYS, *POSITIVE_KEYS, ALERTS_SINCE, WORKSHOP_WINDOWS,
-        ONBOARDING_LAUNCHED_AT, INVITE_RESOLVE_RATE, DISCOVERY_RECONCILIATION_SINCE, NIGHTLY_RECONCILIATION_SINCE)
+        ONBOARDING_LAUNCHED_AT, INVITE_RESOLVE_RATE, DISCOVERY_RECONCILIATION_SINCE, NIGHTLY_RECONCILIATION_SINCE,
+        *ARTICLE_ORGANIZATIONS)
 
 MAX_WORKSHOP_WINDOWS = 50
 # An explicit offset is required: the scheduler reads a naive time as UTC,
@@ -157,6 +160,9 @@ def validate_single(key: str, value: str, *, optional: bool = False) -> None:
     if key == ADAPTER_DAILY_USD:
         if not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,2})?", value):
             raise ValueError(f"{key} must be an amount of dollars, 0 or more")
+    elif key in ARTICLE_ORGANIZATIONS:
+        if value != "disabled" and not all(ORGANIZATION_ID.fullmatch(item.strip(" ")) for item in value.split(",")):
+            raise ValueError(f"{key} must be comma-separated lowercase organization UUIDs or disabled")
     elif key in FLAG_KEYS:
         if value not in {"true", "false"}:
             raise ValueError(f"{key} must be true or false")

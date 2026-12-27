@@ -16,7 +16,7 @@ from rest_framework.views import APIView
 
 from community_chat.my_startup_views import MyStartupAccess
 
-from . import asked, built, deletion, lease, own_picture, page, publishing, store, website
+from . import asked, built, deletion, lease, own_picture, page, publishing, quick_answers, store, website
 from .document import NotAnArticle, current_notes
 from .edits import NoSuchPart
 from .models import Article, ArticleEdit
@@ -33,9 +33,17 @@ def _number(value: Any) -> int:
     return value
 
 
-def _state(article: Article) -> Dict[str, Any]:
+def _state(article: Article, *, in_frame=False) -> Dict[str, Any]:
     """What the page and the screen around it need beside the words."""
-    return {**store.state(article), "version": publishing.version(article), "notReady": not_ready(article)}
+    state = {**store.state(article), "version": publishing.version(article), "notReady": not_ready(article)}
+    if not in_frame and quick_answers.KEY in article.document:
+        state["layout"] = quick_answers.layout(article.document, quick_answers.resolve(article.document))
+    return state
+
+
+def _frame(article, user_id, look):
+    state = _state(article, in_frame=True)
+    return {**state, **publishing.review_state(article, user_id, look, state["version"])}
 
 
 def _press(value: Any) -> str:
@@ -116,7 +124,7 @@ class ArticlePageActionView(_ArticleOf, APIView):
 
     def _answer(self, article: Article, *, touched=(), whole: bool = False, status: int = 200, **more) -> Response:
         look = website.look_of(article.organization)
-        return Response({**page.answer(article.document, state=_state(article), look=look, touched=touched, whole=whole), **more}, status=status)
+        return Response({**page.answer(article.document, state=_frame(article, self.request.user.pk, look), look=look, touched=touched, whole=whole), **more}, status=status)
 
     def _current(self, article: Article, **more) -> Response:
         return self._answer(self.article(article.pk), whole=True, **more)
@@ -274,7 +282,8 @@ class ArticlePageView(APIView):
             return _gone("This page has expired. Open the article again.")
         article, key = found
         nonce = secrets.token_urlsafe(18)
-        state = {**_state(article), "key": key, "picture_price": asked.picture_price(article.organization), "day": website.live_since(article),
+        look = website.look_of(article.organization)
+        state = {**_frame(article, getattr(article, "page_user_id", None), look), "key": key, "picture_price": asked.picture_price(article.organization), "day": website.live_since(article),
                  "renewing": website.renew_look(article.organization)}
-        drawn = page.page(article.document, look=website.look_of(article.organization), state=state, nonce=nonce)
+        drawn = page.page(article.document, look=look, state=state, nonce=nonce)
         return _private(HttpResponse(drawn), page.rules(nonce, ancestors=lease.ancestors()))

@@ -14,6 +14,7 @@ import zlib
 from django.db.models import Max
 
 from .models import WebsiteChange
+from .presentation import ARTICLE_COMPONENTS, proved_change
 
 MOST_BYTES = 6 * 1024 * 1024            # Of one change, compressed.
 _MOST_UNPACKED = 64 * 1024 * 1024
@@ -29,17 +30,20 @@ class NotAllowed(ValueError):
 def sent(row: WebsiteChange, *, contents: bool) -> Dict[str, Any]:
     """One row as the worker gets it. Without ``contents`` it can ask for them, unless there are none."""
     found = {"id": str(row.pk), "number": row.number, **{name: getattr(row, _KEPT_AS.get(name, name)) for name in _SENT}}
+    if "presentation_schema" in row.checked:
+        found["check"] = {key: value for key, value in row.checked.items() if key != "presentation_schema"}
     found["replaces"] = str(row.replaces) if row.replaces else None
     if contents or not row.contents:
         found["contents"] = base64.b64encode(bytes(row.contents)).decode()
     return found
 
 
-def save(connection_id, changes: Sequence[Mapping[str, Any]]) -> None:
+def save(connection_id, changes: Sequence[Mapping[str, Any]], *, packages: Sequence[Mapping[str, Any]] = ()) -> None:
     """A row whose name is known is updated field by field, and how it landed field by field too. Any other row is added
     with the next number. Sending the same twice changes nothing."""
     if not changes:
         return
+    enhanced = {(package["article_id"], package["version"]): package["presentation"]["schema"] for package in packages if "presentation" in package}
     names = [name_of(change.get("id")) for change in changes]
     known = {row.pk: row for row in WebsiteChange.objects.select_for_update().filter(pk__in=names)}
     number = WebsiteChange.objects.filter(connection_id=connection_id).aggregate(last=Max("number"))["last"] or 0
@@ -50,7 +54,17 @@ def save(connection_id, changes: Sequence[Mapping[str, Any]]) -> None:
             row = known[name] = WebsiteChange(pk=name, connection_id=connection_id, number=number)
         elif row.connection_id != connection_id:
             raise NotAllowed("This change belongs to another website")
+        had_proof = "presentation" in row.checked
+        components = row.checked.get("presentation_schema") == ARTICLE_COMPONENTS
         _update(row, change)
+        schema = enhanced.get((row.article_id, row.article_version))
+        # Retain the backend's routing evidence across worker updates, even after the
+        # method is retired and the original article is no longer available to replay.
+        if components or schema == ARTICLE_COMPONENTS:
+            row.checked = {**row.checked, "presentation_schema": ARTICLE_COMPONENTS}
+        if had_proof or schema:
+            if not proved_change(row, schema):
+                raise NotAllowed("This change is missing its checked article layout")
         row.save()
 
 
@@ -71,7 +85,12 @@ def _update(row: WebsiteChange, change: Mapping[str, Any]) -> None:
             value = {**row.landed, **(value or {})}
         elif name == "made" and was_live and value != row.made:
             raise NotAllowed("What a live change was made of never changes")
-        elif name in ("made", "check", "approved"):
+        elif name == "check":
+            if value and not isinstance(value, Mapping):
+                raise NotAllowed("A check needs its result")
+            value = dict(value or {})
+            value.pop("presentation_schema", None)  # Reserved for routing by the backend.
+        elif name in ("made", "approved"):
             value = value or {}
         elif name in ("takes_out", "on_top_of"):
             value = [str(each) for each in value or ()]

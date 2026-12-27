@@ -22,7 +22,7 @@ from content_factory.website_models import WebsiteConnection
 from founder_tools.services import organization_owner_user_id
 from founder_tools.startup_team import member_may_publish
 
-from . import older as from_before, queue, shown
+from . import older as from_before, presentation, queue, shown
 from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .state import LEAVING, NEEDS_YOU, NOT_CONNECTED, READY, standing
@@ -74,11 +74,27 @@ def press(organization, user, *, articles: Sequence[Mapping[str, str]], articles
     article only that page is published."""
     if not may_publish(user, organization):
         raise CantPublish(shown.NOT_YOURS, 403)
-    packages = _packages(organization, articles, day)
+    if len(articles) > _MOST_AT_ONCE:
+        raise CantPublish(f"Publish at most {_MOST_AT_ONCE} articles at a time.", 400)
+    # Legacy requests keep the original pre-transaction package path. A pinned
+    # document (including a dissolved group) can't pass that path without review.
+    reviewing = any("review" in each for each in articles)
+    packages = {} if reviewing else _packages(organization, articles, day, user=user)
     with transaction.atomic():
-        if connection := connection_of(organization):
+        # Lock each article in primary-key order before its website and jobs. The
+        # second read below also sees a deletion that finished while we waited.
+        if reviewing and (written := _written()):
+            list(written.of(organization).order_by("pk").select_for_update(of=("self",)).filter(pk__in=[each["id"] for each in articles]))
+        connection = connection_of(organization)
+        if connection:
             queue.lock(connection.pk)
         website = Website(organization, locked=True)
+        if website.connection != connection:
+            raise CantPublish("Your website changed. Review the article before publishing again.")
+        if reviewing:
+            if not may_publish(user, organization):
+                raise CantPublish(shown.NOT_YOURS, 403)
+            packages = _packages(organization, articles, day, user=user, website=website)
         if website.standing["state"] != READY:
             raise CantPublish(shown.website_first(website)[1])
         if website.brings_page and str(website.setup.pk) != articles_page:
@@ -129,6 +145,7 @@ def _make_way(website: "Website", asked: Mapping[str, Any]) -> Dict[str, Any]:
     publish checks for itself. Only one that is just looking at this very version is waited for."""
     wanted: Dict[str, Any] = {}
     ids = set(map(queue.id_in, asked))
+    needs_layout = any(package and "presentation" in package for package in asked.values())
     for job in website.publishing():
         older = [name for name in job.about if queue.id_in(name) in ids]
         if queue.THERE_AGAIN in job.about:
@@ -138,6 +155,10 @@ def _make_way(website: "Website", asked: Mapping[str, Any]) -> Dict[str, Any]:
             if job.problem:
                 queue.stop(job)         # It is in. Whatever it waits for, the newer version waits for that as well.
         elif older or not job.step:
+            # Don't make a separate, ordinary press depend on a pilot worker.
+            # A founder can still explicitly publish both together.
+            if not older and (needs_layout or presentation.enhanced(job.request)):
+                continue
             queue.stop(job)
             packages = {queue.of_article(package["article_id"], package["version"]): package for package in job.request.get("articles") or ()}
             wanted.update({name: package for name, package in packages.items() if queue.id_in(name) not in ids and not website.is_live(name)})
@@ -212,10 +233,9 @@ def _articles(organization, only: Optional[Sequence[str]] = None) -> Iterable[An
     return articles if only is None else articles.filter(pk__in=only)
 
 
-def _packages(organization, asked: Sequence[Mapping[str, str]], day: str) -> Dict[str, Any]:
-    """Each article as it goes to the website, when it still is what the founder saw."""
-    if len(asked) > _MOST_AT_ONCE:
-        raise CantPublish(f"Publish at most {_MOST_AT_ONCE} articles at a time.", 400)
+def _packages(organization, asked: Sequence[Mapping[str, str]], day: str, *, user, website: Optional["Website"] = None) -> Dict[str, Any]:
+    """Each article as it goes to the website, when it still is what the founder saw. Never persist review tokens."""
+    connection, setup = (website.connection, website.record) if website else (None, None)
     found, packages = {str(article.pk): article for article in _articles(organization, [each["id"] for each in asked])}, {}
     today = day_of(organization, day)
     for each in asked:
@@ -227,6 +247,9 @@ def _packages(organization, asked: Sequence[Mapping[str, str]], day: str) -> Dic
         package = _written().package_of(article)
         if package["version"] != each["version"]:
             raise CantPublish("This article changed since you looked. Read it once more, then publish.")
+        if (not _written().reviewed(article, user, each.get("review"), connection, setup)
+                or not presentation.matches(package, connection, setup)):
+            raise CantPublish("Review the latest article layout before publishing.")
         packages[queue.of_article(each["id"], each["version"])] = {**package, "date": today}
     return packages
 
@@ -270,6 +293,7 @@ class Website:
         self.on: List[WebsiteChange] = []
         self.jobs: List[WebsiteJob] = []
         record = WebsiteSetup.objects.filter(connection=self.connection).only("facts").first() if self.connection else None
+        self.record = record
         self.known = record is not None                 # Whether this app looks after it.
         self.older = older and self.connection is not None and not self.known
         if not self.known and not self.older:

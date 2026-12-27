@@ -41,6 +41,7 @@ def redeem(token: str) -> Optional[tuple]:
         return None
     if user is None or article is None or not may_read(user, grant.get("company"), article.organization_id):
         return None
+    article.page_user_id = user.pk
     return article, _key(token)
 
 

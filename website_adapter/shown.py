@@ -55,7 +55,8 @@ _OLDER_LIVE = "Your website still shows it without your last changes."
 _OLDER_WAITS = "It is in your website's code without your last changes, and visitors don't see it yet."
 _NOT_YET = "Not live yet"
 #: Why something isn't there as it was published last, when nobody planned that in the app.
-ENDED = {"look_again": "Your articles page changed after you pressed Publish. Look at it once more, then publish again.",
+ENDED = {"layout_changed": "Your article's layout changed after you pressed Publish. Review the article before publishing again.",
+         "look_again": "Your articles page changed after you pressed Publish. Look at it once more, then publish again.",
          "closed_on_github": "This was closed on GitHub, so nothing changed on your website. Publish again when you want it there.",
          "taken_out": "What you published was taken out of your website's code. Publish again when you want it there."}
 
