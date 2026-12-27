@@ -168,6 +168,8 @@ rollout sequence.
 
 ## Roo
 
+- [Quest progress schema checks and recovery](quest-progress-recovery.md) — read-only checks for missing quest storage and the recovery decision
+
 - [Google Play Billing](google-play-billing.md) — Android points purchases, account binding, recovery and refunds.
 
 - [MLAI Arcade](mlai-arcade.md) — Pulse and level-up pulls, prize policy and account API.
