@@ -118,7 +118,7 @@ give it one, it would lie over the words, so it scrolls away with the page (`men
 | Address, below `/api/v1/my-startup/` | |
 |---|---|
 | `GET articles` | every article of the startup, newest first, and `canDelete` |
-| `GET articles/<id>` | one article: `page` (`url`, a path on this server that works for 15 minutes, and `key`), `notice` (why the page doesn't look like their website, or nothing), `notes`, `number`, `undo`, `redo`, `working`, `failed`, `version`, `notReady`, `canDelete`, `canOpenBuilt` (there is a website to see it on) |
+| `GET articles/<id>` | one article: `page` (`url`, a path on this server that works for 15 minutes, and `key`), `notice` (why the page doesn't look like their website, or nothing), `notes`, `number`, `undo`, `redo`, `working`, `failed`, `version`, `notReady` (why Publish waits: a change is being made, there is nothing to read in it, or places still need a look), `canDelete`, `canOpenBuilt` (there is a website to see it on) |
 | `GET articles/<id>/copy` | the article for the clipboard: `html`, and `text` as Markdown |
 | `DELETE articles/<id>` | 204, or 409 with `detail` while the website has it. Only the owner may |
 | `POST articles/<id>/page/<verb>` | what the page asks for: `edits`, `undo`, `redo`, `latest`, `change`, `picture` (made for them, or their own) |
@@ -166,8 +166,9 @@ an e-mail or a website puts on the clipboard, and for plain text with the signs 
 words go on where the caret stands, and the words behind it follow the last ones. In a list, a quote or an answer every line
 becomes one of its lines, and a heading or a cell of a table takes the words alone. So does the title, with only the first line of
 a whole article: the others become the beginning of what stands below it. No word is left out: a sign or a number that makes no
-list stays in the text, and so does a table with more than 12 columns, row by row. Only pictures in it are. What is too long for
-one line, such as a title of more than 300 characters, is refused with a sentence, never cut (`whole_line`).
+list stays in the text, and so does a table with more than 12 columns, row by row. Only pictures in it are, and the page says so
+(`picturesAmong`). What is too long for one line, such as a title of more than 300 characters, is refused with a sentence, never cut
+(`whole_line`).
 A PDF gives every line as it stands on its page, and `goesOn` finds the ones that belong together. A link within the founder's
 website has this server's address in front when it is copied here, and loses it again (`withoutThisPage`).
 
@@ -175,6 +176,14 @@ website has this server's address in front when it is copied here, and loses it 
 what it holds as if it was typed. That is read in the same way (`asPasted`). On other devices such lines come from somebody who
 speaks, and they stay as the browser puts them in, as lines of one paragraph: an iPhone corrects what it wrote only where it
 finds the same text again before the caret. Safari asks for a new paragraph between them, and that is no press on Enter (`several`).
+
+**Several parts at once.** A browser selects words within one place only, and every paragraph is a place of its own. So whoever
+draws the mouse on into another part chooses whole parts, and so does Shift with a press, or with the up and down keys at the
+edge of a part. Ctrl or Cmd with A selects the words of one place, and pressed again the whole body. Delete takes the chosen
+parts out, what is typed or pasted comes in their place, what is copied or cut can be pasted again, and the tools above them
+move them together. Taking them out is one step back, and what comes in their place is the next one. On a phone nothing changes.
+
+**An article with nothing in it** keeps one empty paragraph to write in (`leaveRoom`). It is saved once it has words.
 
 **A browser that translates pages** leaves the words alone that can be edited (`translate="no"`). What it changes would be
 saved as the founder's own.
@@ -190,9 +199,11 @@ it is one of the `notes`. Only the founder sees that place: it is left out of wh
 **A picture the founder has** (`own_picture.py`) comes with the verb `picture`: `{press, number, part, own: {name, data}}`, and
 `add` when it gets a new place after `part`. `data` is a data address. "Use your own" stands beside "Make the picture", and a
 picture can be pasted or dropped. It costs no points. The page makes it smaller before it is sent, and smaller again when the
-connection is slow. The server reads it once more and writes it anew, without where and when a photo was taken: at most 1,600
-pixels wide and 400 KB. All pictures of an article together weigh 4.5 MB at most, because they travel to the founder's
-repository in one change of their website, and that holds 6 MB. What doesn't fit is refused with 409 and a sentence.
+connection is slow, so the browser has to be able to open it. Photos from an iPhone (HEIC) open only in Safari and in the apps
+for Mac and iPhone. Elsewhere the page says how to make a JPG of one. The server reads a picture once more and writes it anew,
+without where and when a photo was taken: at most 1,600 pixels wide and 400 KB. All pictures of an article together weigh 4.5 MB
+at most, because they travel to the founder's repository in one change of their website, and that holds 6 MB. What doesn't fit
+is refused with 409 and a sentence.
 
 **A new picture** is fetched before the page shows it, and what the founder reads or types stays where it is on the screen. The
 page holds that place itself (`stayPut`), because Safari, and with it the Mac and iPhone apps, does nothing of that kind.
@@ -207,6 +218,9 @@ which fact is missing, or which button does what they asked for.
 somebody else changed the same parts since `number`. The answer then holds the article as it is, and nothing typed is lost.
 Saves, undo and redo go to the server one after the other, in the order in which the founder made them. What is typed without a
 pause is one save, however slow the server is, so that one Undo takes it back. Whoever never pauses is saved every ten seconds.
+After an outage many changes travel together. When one of them can't be kept, such as a title that is too long, the page says so
+and sends them again, those of each moment by themselves. So only what was typed or pasted with that one is lost. The words of
+a place are taken the moment the caret leaves it, so two places never share a moment.
 
 **Undo and redo** show at once: the page remembers every state it has seen on this visit, and the server follows. What the
 founder did before this visit is known to the server only, so the page says "Undoing…" until the answer is there. The page

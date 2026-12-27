@@ -24,7 +24,9 @@ from founder_articles.tests.test_page import site
 from founder_articles.writer import Answer
 from PIL import Image, ImageDraw
 from roo.permissions import InsufficientBalanceError
+from website_adapter import publishing as website_publishing
 from website_adapter.models import WebsiteChange, WebsiteJob, WebsiteSetup
+from website_adapter.publishing import CantPublish
 from workflow_runs.models import ContentFactoryRun
 
 
@@ -220,6 +222,19 @@ class OpeningTests(_WithArticle):
             self.assertEqual(started.call_args.args[1]["version"], settled.data["version"])
         self.assertIn("One place", self.ask("undo", press=press()).data["notReady"])
         self.assertEqual(self.words("Another opening.").data["notReady"], "")
+
+    def test_an_article_with_nothing_in_it_waits_for_words(self):
+        parts = [part["id"] for part in self.article.document["parts"]]
+        empty = self.ask("edits", number=0, press=press(), commands=[{"do": "remove", "part": part} for part in parts])
+        self.assertEqual((empty.status_code, empty.data["notReady"]), (200, "There is nothing to read in this article yet."))
+        self.article.refresh_from_db()
+        with self.assertRaisesMessage(CantPublish, "There is nothing to read in this article yet."):
+            website_publishing.press(self.organization, self.user, articles=[{"id": str(self.article.pk), "version": empty.data["version"]}])
+        self.assertIn("One place", self.ask("undo", press=press()).data["notReady"])
+        again = self.ask("redo", press=press())
+        written = self.ask("edits", number=again.data["number"], press=press(),
+                           commands=[{"do": "add", "after": "", "part": {"id": "p0123456789ab", "kind": "text", "html": True, "text": "A fresh start."}}])
+        self.assertEqual((written.status_code, written.data["notReady"]), (200, ""))
 
     def test_the_screen_says_why_the_page_does_not_look_like_the_website(self):
         with mock.patch.object(website, "state_of", return_value={"state": "getting_ready"}):

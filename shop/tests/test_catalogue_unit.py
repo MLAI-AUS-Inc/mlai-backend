@@ -29,12 +29,12 @@ def product_fields(**fields):
     }
 
 
-def upload(size=(40, 20), *, animated=False, format="PNG", orientation=1):
+def upload(size=(40, 20), *, more=False, format="PNG", orientation=1):
     target = BytesIO()
     exif = Image.Exif()
     exif[274] = orientation
     exif[270] = "private"
-    options = {"save_all": True, "append_images": [Image.new("RGB", size, "red")]} if animated else {}
+    options = {"save_all": True, "append_images": [Image.new("RGB", size, "red")]} if more else {}
     Image.new("RGB", size).save(target, format=format, exif=exif, **options)
     return SimpleUploadedFile("untrusted.jpg", target.getvalue(), "image/jpeg")
 
@@ -101,7 +101,8 @@ class PhotoTests(SimpleTestCase):
         for file, expected in [(upload((2000, 1000), format="JPEG", orientation=6),
                                 [(200, 400), (800, 1600)]),
                                (upload(), [(40, 20)] * 2),
-                               (upload(format="WEBP"), [(40, 20)] * 2)]:
+                               (upload(format="WEBP"), [(40, 20)] * 2),
+                               (upload(format="MPO", more=True), [(40, 20)] * 2)]:  # A JPG as phones write it.
             result = derivatives(file)
             self.assertEqual(set(result), {"thumbnail", "detail"})
             for key, size in zip(("thumbnail", "detail"), expected):
@@ -112,7 +113,7 @@ class PhotoTests(SimpleTestCase):
 
     def test_reject_oversize_corrupt_disguised_animated_and_excessive_pixels(self):
         for file in [SimpleNamespace(size=MAX_BYTES + 1), SimpleUploadedFile("tee.png", b""),
-                     SimpleUploadedFile("tee.jpg", b"<svg/>", "image/jpeg"), upload(animated=True)]:
+                     SimpleUploadedFile("tee.jpg", b"<svg/>", "image/jpeg"), upload(more=True)]:
             with self.assertRaises(ValueError):
                 derivatives(file)
         with patch("shop.images.MAX_PIXELS", 20), self.assertRaises(ValueError):

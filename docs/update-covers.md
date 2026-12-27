@@ -47,7 +47,7 @@ and monthly-update responses expose `coverImage`; monthly responses also expose
   use a provider idempotency key. The browser creates a new request ID only for a
   new generation attempt. Throttles: six generation starts/hour, twenty uploads/hour,
   thirty polls/minute per authenticated user.
-- Uploads accept actual JPEG/PNG/WebP raster data up to 10 MiB / 24 megapixels.
+- Uploads accept actual JPEG/PNG/WebP raster data up to 10 MiB / 25 megapixels.
   Animated, invalid and oversized images are rejected. EXIF orientation is applied;
   metadata is stripped and images are reencoded to WebP, at most 2400 pixels/edge.
 - Assets use `startup-update-covers/<organisation>/<unique-id>.webp` and the
