@@ -285,7 +285,7 @@ class Press(_OnTheirWebsite, TestCase):
                                  changes=[self.gone(article, page=last), *([{**change("setup"), "state": "waiting"}] if last else [])])
                 state, label, button = page()
                 self.assertEqual((state, label, button["text"], button["busy"]),
-                                 ("removing", "Being taken off", "Waiting…", True) if last else ("live", "Live", "View your articles page", False))
+                                 ("removing", "Being taken off: waiting", "Waiting…", True) if last else ("live", "Live", "View your articles page", False))
                 self.worker.finish(job, "done", result=self.told(article, articles_page="gone" if last else "stays"))
                 self.assertEqual(page()[:2], ["ready", "Not published"] if last else ["live", "Live"])
 

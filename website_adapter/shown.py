@@ -35,6 +35,8 @@ _IN_SHORT = {"Checking it with your newest code": "Checking", "Adding it to a co
              "Going live": "Going live",
              "Taking it out again": "Taking it back", "Putting it back": "Putting it back", "Leaving your website as it is": "Stopping"}
 _DOING = {WebsiteJob.PUBLISH: (PUBLISHING, "Publishing"), WebsiteJob.REMOVE: (REMOVING, "Taking it off"), WebsiteJob.DISCONNECT: (LEAVING, "Disconnecting")}
+#: A button that only says what its state says. Every other one also tells a list how far it is: "Publishing: testing it".
+_ITSELF = frozenset(f"{doing}…" for _, doing in _DOING.values())
 #: Milliseconds until a screen asks again. It also asks when the founder comes back to it.
 SOON, WHILE, LATER = 3_000, 20_000, 60_000
 #: Longer than a browser keeps a page. How long that is, its host says. At GitHub Pages it is ten minutes.
@@ -120,6 +122,8 @@ def _as_sent(thing: _Thing, shown: _Shown, may: bool) -> Dict[str, Any]:
         first, other = (None if each and each["does"] in ("publish", TAKE_OFF, STAY) else each for each in (first, other))
     older = _NOT_YET if thing.waits else _LABELS[CHANGED] if thing.live else "Not published"
     label = older if state == CHANGED else _LABELS.get(state, older)
+    if state in (PUBLISHING, REMOVING) and first and first["text"] not in _ITSELF:
+        label = f"{label}: {first['text'][:1].lower()}{first['text'][1:].rstrip('…')}"
     return {"state": state, "label": label, "words": words, "button": first, "other": other}
 
 

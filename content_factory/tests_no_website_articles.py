@@ -86,6 +86,8 @@ class NoWebsiteBootstrapTests(_NoWebsiteBase, TestCase):
                     self.assertEqual(response.status_code, 200, response.data)
                     self.assertNotIn("Company domain is required.", str(response.data))
                     self.assertEqual(response.data["organization"]["id"], company.organization_id)
+                    self.assertEqual((response.data["organization"]["domain"], response.data["company"]["domain"]), ("", None),
+                                     "our own placeholder is nothing to show")
                     self.assertEqual(response.data["founderJourney"]["cohort"], "new_journey")
                     capabilities = response.data["articleCapabilities"]
                     self.assertTrue(capabilities["canGeneratePortableDraft"])

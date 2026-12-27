@@ -2,7 +2,8 @@
 
 29 Oct 2026 funnel: 0 of 80 new users reached an article, and the dashboard asked them up to 9 different things at
 once. These tests hold the founder journey to one ask or one next step, never both, and to its words. How an article
-stands while it is written, read and published is tested beside the articles (``founder_articles/tests``).
+stands while it is written, read and published is tested beside the articles (``founder_articles/tests``), and what
+Home says about each state of a website beside the websites (``website_adapter/tests/test_home.py``).
 """
 from datetime import timedelta
 from unittest.mock import patch
@@ -13,6 +14,7 @@ from django.utils import timezone
 
 from roo.models import Ledger
 from startup_updates.models import StartupProfile
+from website_adapter.models import WebsiteSetup
 from workflow_runs.models import ContentFactoryRun
 
 from . import first_article_entitlement as first_article
@@ -108,6 +110,12 @@ class JourneyFixture:
         self.built.config.save(update_fields=["website_connection", "updated_at"])
         return connection
 
+    def ready_website(self):
+        """A website that is ready for articles, about which Home has nothing to say."""
+        connection = self.connection()
+        WebsiteSetup.objects.create(connection=connection, method={"format": "mlai-method-1"}, method_version=1)
+        return connection
+
     def remember(self, key, value):
         """Keep something in the startup's strategy, beside what is there."""
         self.built.config.refresh_from_db()
@@ -134,7 +142,7 @@ class FirstArticleTests(JourneyFixture, TestCase):
         self.assertEqual((body["website"]["publishAutomatically"], body["website"]["domain"]), ("available", self.org.domain))
 
     def test_what_an_older_setup_left_behind_says_and_asks_nothing(self):
-        """Its website begins afresh with one press on its own page, so Home goes on with the article."""
+        """Its website begins afresh with one press on its own page, and Home leads there."""
         self.connection()
         pull = "https://github.com/example/site/pull/7"
         needs = lambda ask: {"failure_class": "needs_user", "pr_html_url": pull, "failure": {"action": {"id": ask}}}  # noqa: E731
@@ -145,7 +153,9 @@ class FirstArticleTests(JourneyFixture, TestCase):
                                        "our repair": ("failed", {"error_code": "SETUP_ROUTE_GENERATION_FAILED"})}.items():
             with self.subTest(name):
                 self.older_setup(status, result=result)
-                self.assertStep(self.journey(), "first_article", None, next_kind="write_first_article")
+                body = self.journey()
+                self.assertStep(body, "setup", "your_turn", ask="authorize_github")
+                self.assertEqual((body["headline"], body["action"]["label"]), ("Let's get your website ready", "Get it ready"))
 
     def test_an_article_run_from_before_is_history(self):
         """What it wrote is a row of its own when it went online. The run itself says nothing any more."""
@@ -164,6 +174,7 @@ class FirstArticleTests(JourneyFixture, TestCase):
         self.assertEqual((body["runId"], body["next"]["label"]), (None, "Write an article · 12 points"))
 
     def test_an_article_that_is_online_from_before_is_the_last_word_until_the_next_one(self):
+        self.ready_website()
         link = f"https://{self.org.domain}/blog/live"
         WrittenArticle.objects.create(
             organization=self.org, title="Live", slug="live", category="guides", primary_keyword="live",
@@ -175,8 +186,8 @@ class FirstArticleTests(JourneyFixture, TestCase):
         run = make_run(self.org)
         self.assertEqual((self.journey()["stage"], self.journey()["runId"]), ("writing", run.run_id))
 
-    def test_a_connected_website_without_an_article_keeps_the_free_first_article(self):
-        self.connection()
+    def test_a_ready_website_without_an_article_keeps_the_free_first_article(self):
+        self.ready_website()
         body = self.journey()
         self.assertStep(body, "first_article", None, next_kind="write_first_article")
         self.assertEqual(body["next"]["label"], "Write my first article · free")
@@ -254,6 +265,10 @@ class NoDescriptionTests(JourneyFixture, TestCase):
 
 class WritingTests(JourneyFixture, TestCase):
     """Home while an article is written."""
+
+    def setUp(self):
+        super().setUp()
+        self.ready_website()
 
     def test_queued(self):
         run = make_run(self.org, status="queued", step="queued")
@@ -374,6 +389,10 @@ class AroundTheArticleTests(JourneyFixture, TestCase):
 
 class EmailClauseTests(JourneyFixture, TestCase):
     """The email clause appears only when an email about the finished draft can be sent."""
+
+    def setUp(self):
+        super().setUp()
+        self.ready_website()
 
     def test_running_copy_gains_the_clause_only_when_email_can_be_sent(self):
         make_run(self.org)

@@ -49,7 +49,8 @@ web address next doesn't read it (`founder_tools.services._purge_org_marketing_d
   such an order down (402).
 - `ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE` asks a founder to connect a website before the first article. A website
   on the new path counts from the moment it is connected: the article is written while the website is prepared
-  (`website.connected`).
+  (`website.connected`). A startup without a website can be added all the same (`founder_tools.one_field_start`), and its home
+  asks for the website first.
 - `runs.collect` runs every minute. It fetches each finished draft once, keeps it, and brings in changes that founders asked
   for before they left. A kept draft counts as delivered everywhere: for refunds, for the free first article and for retries.
 - The founder gets one notice, by email and as a chat message, once the article can be opened

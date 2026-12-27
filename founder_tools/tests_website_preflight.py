@@ -453,17 +453,28 @@ class PreflightEndpointTests(_ApiBase, TestCase):
 
 @override_settings(**{**ALL_P1_FLAGS_ON, GATE: True, PREFLIGHT: True})
 class WebsiteRequiredTests(_ApiBase, TestCase):
-    """E4: a website is required at the My Startup one-field create only."""
+    """E4: an address that is typed in the My Startup one-field create has to be one of a website."""
 
-    def test_create_without_a_domain_returns_website_required(self):
-        for body in ({"name": "Ledger Mates", "shortDescription": "Bookkeeping for tradies"},
-                     {"name": "Ledger Mates", "domain": ""},
-                     {"name": "Placeholder", "domain": "startup-5d7facfa.invalid"}):
-            with self.subTest(body):
-                response = self.create(body, key=f"k-{body['name']}-{body.get('domain')}")
+    def test_an_address_that_is_no_website_is_refused(self):
+        for domain in ("startup-5d7facfa.invalid", "not a website"):
+            with self.subTest(domain):
+                response = self.create({"name": "Placeholder", "shortDescription": "Bookkeeping for tradies", "domain": domain},
+                                       key=f"k-{domain[:3]}")
                 self.assertEqual(response.status_code, 400, response.data)
                 self.assertEqual(response.data["reason"], "website_required")
         self.assertFalse(VibeRaisingCompany.objects.exists())
+
+    @override_settings(MY_STARTUP_ONBOARDING_V3_ENABLED=True)
+    def test_who_has_no_website_yet_is_asked_for_one_sentence_and_gets_in(self):
+        """Its home then asks for the website before an article (``content_factory.tests_founder_journey_unit``)."""
+        for number, address in enumerate(({}, {"domain": ""}, {"domain": "  "})):
+            with self.subTest(address):
+                alone = self.create({"name": f"Ledger Mates {number}", **address}, key=f"k-alone-{number}")
+                self.assertEqual((alone.status_code, alone.data["reason"]), (400, "description_required"), alone.data)
+                added = self.create({"name": f"Ledger Mates {number}", "shortDescription": "Bookkeeping for tradies", **address}, key=f"k-added-{number}")
+                self.assertEqual(added.status_code, 201, added.data)
+                self.assertTrue(VibeRaisingCompany.objects.get(pk=added.data["id"]).organization.domain.endswith(".invalid"))
+        self.assertEqual(self.net.lookups, [])
 
     def test_an_address_that_does_not_exist_needs_use_it_anyway(self):
         response = self.create({"domain": "reidandcoconsuliting.com.au"}, key="k-typo")
