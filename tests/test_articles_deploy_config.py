@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from scripts.validate_articles_deploy_config import (
-    COUNT_KEYS, FLAG_KEYS, KEYS, POSITIVE_KEYS, validate, validate_single,
+    ARTICLE_ORGANIZATIONS, COUNT_KEYS, FLAG_KEYS, KEYS, POSITIVE_KEYS, validate, validate_single,
 )
 
 
@@ -18,6 +18,8 @@ WINDOWS = '[{"start": "2026-11-07T22:00:00Z", "end": "2026-11-08T03:00:00Z"}]'
 # The P1 founder journey keys that are neither switches nor counts.
 JOURNEY_VALUES = {
     "WEBSITE_ADAPTER_DAILY_USD": "0",
+    "ARTICLES_COMPONENTS_ORGANIZATIONS": "aabbccdd-1234-4a34-8123-123456789abc, ccbbaadd-3210-4123-8000-123456789abc",
+    "ARTICLES_QUICK_ANSWERS_ORGANIZATIONS": "aabbccdd-1234-4a34-8123-123456789abc",
     "MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT": "2026-11-21T09:00:00+11:00",
     "COMMUNITY_CHAT_INVITE_RESOLVE_RATE": "30/minute",
     "CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE": "2026-11-07T09:00:00+11:00",
@@ -34,6 +36,16 @@ class ArticlesDeployConfigTests(unittest.TestCase):
             with self.assertRaises(ValueError) as caught:
                 validate({"CONTENT_FACTORY_READ_ONLY": value})
             self.assertNotIn(value, str(caught.exception))
+
+    def test_component_rollout_requires_explicit_organization_ids_or_disabled(self):
+        for key in ARTICLE_ORGANIZATIONS:
+            self.assertIn(key, KEYS)
+            validate_single(key, "disabled")
+            for value in ("*", "true", "disabled," + JOURNEY_VALUES[key], JOURNEY_VALUES[key] + ",",
+                          JOURNEY_VALUES[key].upper(), JOURNEY_VALUES[key] + "\nINJECTED=1"):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError) as caught:
+                    validate_single(key, value)
+                self.assertNotIn(value, str(caught.exception))
 
     def test_every_setting_is_optional(self):
         validate({})
@@ -146,7 +158,8 @@ class ArticlesDeployConfigTests(unittest.TestCase):
             self.assertIn("MY_STARTUP_TEAM_ENABLED=true\n", text)
             for key, value in JOURNEY_VALUES.items():
                 self.assertIn(f"{key}={value}\n", text)
-            for key in ("CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE", "CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_SINCE"):
+            for key in ("CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE", "CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_SINCE",
+                        *ARTICLE_ORGANIZATIONS):
                 self.assertEqual(upsert(key, "disabled").returncode, 0)
                 self.assertIn(f"{key}=disabled\n", env_file.read_text())
 

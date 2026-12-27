@@ -19,13 +19,14 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import Case, Exists, IntegerField, OuterRef, Q, Sum, Value, When
+from django.db.models.fields.json import KT
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from content_factory.website_models import WebsiteConnection
 
-from . import changes as list_of_changes, ending, older, registry
+from . import changes as list_of_changes, ending, older, presentation, registry
 from .changes import NotAllowed
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .words import PROBLEMS
@@ -213,26 +214,99 @@ def _seen_at_once(*, quiet: int):
 
 # --- what the worker calls -----------------------------------------------------------------------------------------
 
-def claim(worker: str, kinds: Sequence[str]) -> Optional[Dict[str, Any]]:
+def claim(worker: str, kinds: Sequence[str], *, capabilities: Sequence[str] = ()) -> Optional[Dict[str, Any]]:
     """The next job, with everything the worker needs to know. None when there is nothing to do."""
     may = Q(kind__in=list(kinds))
     if money_is_spent():
         may &= ~Q(kind__in=WAITS_FOR_MONEY) | reduce(or_, (Q(about__contains=[name]) for name in BY_ITSELF))
-    for _ in range(20):
+    # A worker that can't carry an article leaves its lease, attempts and queue
+    # position alone. Skipping such a job doesn't use up a retry or block older workers.
+    skipped, retries = [], 0
+    while retries < 20:
         try:
             with transaction.atomic():
-                job = _next(may)
+                job = _next(may & ~Q(pk__in=skipped) if skipped else may)
                 if job is None:
                     return None
                 if job.state == WebsiteJob.WORKING and _is_over(job):
+                    retries += 1
                     continue
+                if not set(presentation.required(job.request, ())).issubset(capabilities):
+                    skipped.append(job.pk)
+                    continue
+                connection = WebsiteConnection.objects.select_related("organization").get(pk=job.connection_id)
+                setup = WebsiteSetup.objects.filter(pk=connection.pk).defer("look").first()
+                rows = list(WebsiteChange.objects.filter(connection=connection).order_by("number"))
+                live = list_of_changes.what_is_on(rows)
+                request = {**job.request, **_as_live(job, live)}
+                request.pop("approved_layout", None)  # Backend-only. Never trust a marker from a previous lease.
+                taking_out = (job.kind == WebsiteJob.REMOVE and job.request.get("all")) or (job.kind == WebsiteJob.DISCONNECT and KEEP not in job.about)
+                pending = [row for row in rows if row.state in (WebsiteChange.WAITING, WebsiteChange.PUBLISHING)]
+                required = presentation.required(request, live + pending, taking_out=taking_out, setup=setup)
+                request.pop("requires_article_components", None)
+                if required:
+                    if not set(required).issubset(capabilities):
+                        skipped.append(job.pk)
+                        continue
+                    if (job.kind in (WebsiteJob.CHECK, WebsiteJob.PUBLISH) and THERE_AGAIN not in job.about
+                            and not presentation.current(request, connection, setup, live)):
+                        _layout_changed(job, rows)
+                        retries += 1
+                        continue
                 job.state, job.worker, job.stop = WebsiteJob.WORKING, worker, ""
                 job.attempts, job.lease_until = job.attempts + 1, timezone.now() + LEASE
-                job.save(update_fields=["state", "worker", "stop", "attempts", "lease_until", "updated_at"])
-                return _with_its_website(job)
+                fields = ["state", "worker", "stop", "attempts", "lease_until", "updated_at"]
+                if (job.kind in (WebsiteJob.REMOVE, WebsiteJob.DISCONNECT) and presentation.ARTICLE_COMPONENTS in required
+                        and not job.request.get("requires_article_components")):
+                    # Subsequent turns may already see a landed removal and no remaining live proof.
+                    job.request["requires_article_components"] = True
+                    fields.append("request")
+                if job.kind == WebsiteJob.PUBLISH:
+                    stamp = presentation.stamp(connection, setup) if presentation.enhanced(request) and THERE_AGAIN not in job.about else ""
+                    if stamp != job.request.get("approved_layout", ""):
+                        job.request.pop("approved_layout", None)
+                        if stamp:
+                            job.request["approved_layout"] = stamp
+                        fields.append("request")
+                if job.kind == WebsiteJob.CONNECT and _offer_binding(job, connection, capabilities):
+                    request = job.request
+                    fields.append("request")
+                job.save(update_fields=fields)
+                return _with_its_website(job, connection, setup, rows, request)
         except IntegrityError:
+            retries += 1
             logger.info("website_job_taken worker=%s", worker)      # Other work on the same website began in the same moment.
     return None
+
+
+def _offer_binding(job: WebsiteJob, connection, capabilities: Sequence[str]) -> bool:
+    """Only a negotiated connect can enrol. A legacy worker still connects the website as usual."""
+    request = dict(job.request)
+    request.pop("quick_answers", None)
+    request.pop("article_components", None)
+    if presentation.QUICK_ANSWERS in capabilities and not request.get("only"):
+        from founder_articles import quick_answers
+
+        if presentation.ARTICLE_COMPONENTS in capabilities and quick_answers.components_eligible(connection.organization_id):
+            request.update(quick_answers=True, article_components=True)
+        elif quick_answers.eligible(connection.organization_id):
+            request["quick_answers"] = True
+    if request == job.request:
+        return False
+    job.request = request
+    return True
+
+
+def _layout_changed(job: WebsiteJob, rows: Sequence[WebsiteChange]) -> None:
+    """Never replay a different method. If GitHub might already have work, preserve it for inspection."""
+    if job.kind == WebsiteJob.PUBLISH and any(row.state in (WebsiteChange.PUBLISHING, WebsiteChange.LIVE)
+                                               and of_article(row.article_id, row.article_version) in job.about for row in rows):
+        job.state, job.problem, job.not_before = WebsiteJob.NEEDS_US, "needs_a_person", None
+        job.problem_words = "The approved article layout cannot be replayed. Check the existing change before continuing."
+    else:
+        _end(job, WebsiteJob.CANCELLED)
+        job.result = {"layout_changed": True}
+    _save(job)
 
 
 def money_is_spent() -> bool:
@@ -339,13 +413,29 @@ def _held(job_id, worker: str) -> WebsiteJob:
     return job
 
 
-def held(job_id, worker: str) -> WebsiteJob:
+def held(job_id, worker: str, *, write: bool = False) -> WebsiteJob:
     """The job, when it is this worker's now. Nothing is locked."""
-    job = WebsiteJob.objects.select_related("connection", "asked_by").defer(*_LARGE).filter(
-        pk=job_id, state=WebsiteJob.WORKING, worker=worker).first()
+    jobs = WebsiteJob.objects.select_related("connection", "asked_by").defer(*_LARGE)
+    if write:
+        jobs = jobs.annotate(approved_layout=KT("request__approved_layout"))
+    job = jobs.filter(pk=job_id, state=WebsiteJob.WORKING, worker=worker).first()
     if job is None:
         raise Lost
     return job
+
+
+def may_write(job: WebsiteJob) -> bool:
+    """Revalidate enhanced publication as the worker asks for a write token, without fetching the whole package."""
+    if not job.approved_layout:
+        return True
+    from .publishing import connection_of, may_publish
+
+    connection = job.connection
+    if (job.stop or not job.lease_until or job.lease_until <= timezone.now() or connection.state != WebsiteConnection.State.CONNECTED
+            or connection_of(connection.organization) != connection or not may_publish(job.asked_by, connection.organization)):
+        return False
+    setup = WebsiteSetup.objects.filter(pk=connection.pk).only("facts", "method").first()
+    return presentation.stamp(connection, setup) == job.approved_layout
 
 
 @transaction.atomic
@@ -365,7 +455,8 @@ def beat(job_id, worker: str, *, step: str = "", saved: Optional[Mapping[str, An
         fields.append("stop")
     job.save(update_fields=fields)
     if not _is_unwanted(job):
-        list_of_changes.save(job.connection_id, changes)
+        if changes:
+            list_of_changes.save(job.connection_id, changes, packages=job.request.get("articles") or ())
         _save_setup(job.connection_id, setup)
         if any((change.get("landed") or {}).get("seen_live_at") == "" for change in changes):
             _what_came_back(job.connection_id)
@@ -389,8 +480,9 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
         return
     if _is_unwanted(job):
         answer = {"state": WebsiteJob.CANCELLED, "usd": answer.get("usd")}
-    list_of_changes.save(job.connection_id, answer.get("changes") or ())
-    _save_setup(job.connection_id, answer.get("setup"))
+    list_of_changes.save(job.connection_id, answer.get("changes") or (), packages=job.request.get("articles") or ())
+    connected = kind == WebsiteJob.CONNECT and answer.get("state") == WebsiteJob.DONE and job.request.get("quick_answers") is True
+    _save_setup(job.connection_id, answer.get("setup"), connected=connected, components=connected and job.request.get("article_components") is True)
     job.saved, job.usd = dict(answer.get("saved") or {}), answer.get("usd") or 0
     state, words, again_in = answer.get("state"), str(answer.get("words") or ""), answer.get("again_in")
     if state == "again":
@@ -479,7 +571,7 @@ def _save(job: WebsiteJob) -> None:
                             "ended_at", "updated_at"])
 
 
-def _save_setup(connection_id, setup: Optional[Mapping[str, Any]]) -> None:
+def _save_setup(connection_id, setup: Optional[Mapping[str, Any]], *, connected: bool = False, components: bool = False) -> None:
     """What a worker learnt about a website. Only what it sends is changed. ``branch`` is the one their host puts online."""
     if not setup:
         return
@@ -489,6 +581,19 @@ def _save_setup(connection_id, setup: Optional[Mapping[str, Any]]) -> None:
     if row is None:
         raise NotAllowed("This website is not looked after here any more")
     fields = ["updated_at"]
+    look = list_of_changes.read_bytes(setup["look"], most=_MOST_LOOK) if setup.get("look") else None
+    if "method" not in setup and presentation.supported(row.method):
+        # A new commit containing only our own articles isn't a design change.
+        # A fresh capture can confirm the same page. It can never enrol a new one.
+        before = (row.facts.get("look_of") or {}).get("their_code")
+        after = ((setup.get("facts") or {}).get("look_of", row.facts.get("look_of")) or {}).get("their_code")
+        unchanged = before == after
+        if "look" in setup:
+            unchanged = presentation.same_look(row.look, look)
+            if unchanged:
+                look = row.look  # The original bytes identify the look on pinned articles.
+        if not before or not after or not unchanged or "branch" in setup:
+            setup = {**setup, "method": presentation.plain(row.method)}
     for name in _SETUP:
         if name not in setup:
             continue
@@ -496,10 +601,11 @@ def _save_setup(connection_id, setup: Optional[Mapping[str, Any]]) -> None:
         if name == "facts":
             value = {**row.facts, **(value or {})}
         elif name == "method":
+            value = presentation.proved_method(setup, connected=connected, components=components)
             row.method_version += 1
             fields.append("method_version")
         elif name == "look":
-            value = list_of_changes.read_bytes(value, most=_MOST_LOOK) if value else None
+            value = look
         elif name == "prepared_at":
             value = parse_datetime(str(value)) if value else None
         elif name == "prepared_commit":
@@ -511,23 +617,20 @@ def _save_setup(connection_id, setup: Optional[Mapping[str, Any]]) -> None:
 
 # --- what the worker gets -----------------------------------------------------------------------------------------
 
-def _with_its_website(job: WebsiteJob) -> Dict[str, Any]:
-    connection = WebsiteConnection.objects.select_related("organization").get(pk=job.connection_id)
-    setup = WebsiteSetup.objects.filter(pk=connection.pk).defer("look").first()
-    rows = list(WebsiteChange.objects.filter(connection=connection).order_by("number"))
-    # ``problem`` is what it waits for, when it only looks whether that is gone. Empty when somebody asked for another go.
-    request = {**job.request, **_as_live(job, rows), **older.look_back(job, connection, setup, rows)}
+def _with_its_website(job: WebsiteJob, connection, setup, rows, request) -> Dict[str, Any]:
+    # The exact packages checked before leasing, including the live version being replaced.
+    request = {**request, **older.look_back(job, connection, setup, rows)}
     return {"id": str(job.pk), "kind": job.kind, "request": request, "saved": job.saved, "attempts": job.attempts, "problem": job.problem,
             "website": about(connection, setup), "setup": _setup(setup), "author": author(job, connection),
             "changes": [list_of_changes.sent(row, contents=row.state in (WebsiteChange.WAITING, WebsiteChange.PUBLISHING)) for row in rows],
             "others": [{"id": str(other.pk), "kind": other.kind, "state": other.state} for other in unfinished(connection) if other.pk != job.pk]}
 
 
-def _as_live(job: WebsiteJob, rows: Iterable[WebsiteChange]) -> Dict[str, Any]:
+def _as_live(job: WebsiteJob, live: Iterable[WebsiteChange]) -> Dict[str, Any]:
     """``live``: the articles this job has a newer version of, as they are on the website now. The worker needs both, so that
     a page keeps its address and what the founder changed around it. One that went there before we kept them is left out."""
     asked = {name for name, _ in _packages(job.request)}
-    versions = {row.article_id: row.article_version for row in list_of_changes.what_is_on(rows) if row.article_id in asked}
+    versions = {row.article_id: row.article_version for row in live if row.article_id in asked}
     found = {}
     for article_id, version in versions.items():
         brought = WebsiteJob.objects.filter(connection_id=job.connection_id, about__contains=[of_article(article_id, version)])

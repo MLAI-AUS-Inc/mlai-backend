@@ -17,7 +17,7 @@ from django.core.cache import cache
 from django.db.models import Q
 from django.utils import timezone
 
-from . import MARK, asked, nowhere, progress, store, unwritten, website, writer
+from . import MARK, asked, nowhere, progress, quick_answers, store, unwritten, website, writer
 from .document import NotAnArticle
 from .models import Article
 from .publishing import package_of
@@ -144,18 +144,28 @@ def fetch(run, *, someone_waits: bool = False) -> Optional[Article]:
     else:
         # Less and less often, and at once when a run ended again or nothing will try it any more.
         due = _wait(f"swept:{run.pk}:{unwritten.ended_at(run).timestamp():.0f}:{given_up}", min(max(50.0, since.total_seconds() / 4), 3_600))
-    found = writer.finished_article(run.run_id) if due else None
+    if not due:
+        return None
+    enrolled = (quick_answers.collection(run.organization) if quick_answers.components_eligible(run.organization_id)
+                else quick_answers.CAPABILITY if quick_answers.eligible(run.organization_id) else None)
+    if enrolled == quick_answers.component_spec.SCHEMA:
+        found = writer.finished_article(run.run_id, components=True)
+    elif enrolled:
+        found = writer.finished_article(run.run_id, composition=True)
+    else:
+        found = writer.finished_article(run.run_id)
     if found is None or (found and not (found.get("complete") is True or since >= unwritten.SETTLED or given_up)):
         return None
-    article = _keep(run, found["document"]) if found else None
+    composition = found.get("composition") if enrolled and found else None
+    article = _keep(run, found["document"], composition) if found else None
     if article is None and not someone_waits:
         unwritten.close(run)
     return article
 
 
-def _keep(run, document: Mapping) -> Optional[Article]:
+def _keep(run, document: Mapping, composition=None) -> Optional[Article]:
     try:
-        article = store.keep(run, document)
+        article = store.keep(run, document, composition=composition) if composition else store.keep(run, document)
     except NotAnArticle:
         logger.exception("The draft of run %s can't be kept.", run.run_id)
         return None

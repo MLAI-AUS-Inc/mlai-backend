@@ -35,11 +35,12 @@ def _call(method: str, path: str, body: Optional[Mapping] = None) -> Answer:
         return Answer(0, {})
 
 
-def finished_article(run_id: str) -> Optional[Dict[str, Any]]:
+def finished_article(run_id: str, *, composition: bool = False, components: bool = False) -> Optional[Dict[str, Any]]:
     """What a run wrote: ``document`` in the form of document.py, and ``complete`` when nothing more will come of it.
 
     Empty when the run is over without a draft. None as long as that isn't certain."""
-    status, body = _call("GET", f"/api/runs/{quote(str(run_id), safe='')}/finished-article")
+    suffix = "?composition=article-roles-2" if components else "?composition=article-roles-1" if composition else ""
+    status, body = _call("GET", f"/api/runs/{quote(str(run_id), safe='')}/finished-article{suffix}")
     if status == 200 and isinstance(body.get("document"), dict):
         return body
     said = body.get("detail")

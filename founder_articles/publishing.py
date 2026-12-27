@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Tuple
 from django.db.models import Exists, F, Func, OuterRef, Q, TextField, Value
 from django.db.models.fields.json import KT
 
+from . import quick_answers
 from .document import current_notes
 from .models import Article
 from .package import body_markdown, package, version_of
@@ -22,11 +23,15 @@ def _worked_out(article: Article) -> Tuple[str, int, bool]:
     """The version, how many places are marked, and whether it has a body. Once for each change, because lists ask for every article."""
     key = (article.pk, article.number, article.updated_at)
     found = _known.get(key)
-    if found is None:
+    if found is not None:
+        return found  # Keep the deferred document on an ordinary list unread.
+    document = article.document
+    result = version_of(document), len(current_notes(document)), bool(body_markdown(document))
+    if quick_answers.KEY not in document:
         if len(_known) >= 5_000:
             _known.clear()
-        found = _known[key] = (version_of(article.document), len(current_notes(article.document)), bool(body_markdown(article.document)))
-    return found
+        _known[key] = result
+    return result
 
 
 def version(article: Article) -> str:
@@ -94,3 +99,43 @@ def listed(organization) -> List[Dict[str, Any]]:
         "id", "title", "description", "picture", "created_at", "updated_at", "run__run_id")
     return [{"id": str(row["id"]), "runId": row["run__run_id"], "title": row["title"], "description": row["description"],
              "picture": row["picture"] or "", "createdAt": row["created_at"], "updatedAt": row["updated_at"]} for row in rows]
+
+
+_REVIEW = "founder-article-quick-answers-v1"
+
+
+def _reference(article, user_id, layout, displayed):
+    return [str(article.pk), str(article.organization_id), str(user_id), article.number, layout, displayed]
+
+
+def review_state(article, user_id, look, displayed):
+    """Only a frame with the pinned look can acknowledge this version. An empty group is also a new design."""
+    from django.core import signing
+
+    state = quick_answers.editor_state(article.document, look)
+    if state and user_id is not None and quick_answers.compatible(article.document, look):
+        state["review"] = signing.dumps(_reference(article, user_id, state["layout"], displayed), salt=_REVIEW)
+    return state
+
+
+def reviewed(article, user, review, connection, setup) -> bool:
+    """Called under the publish lock. Recheck the exact article, requester, approved layout and destination."""
+    from django.core import signing
+    from website_adapter.presentation import method_digest, scope_digest, supported
+    from . import look
+
+    pin = article.document.get(quick_answers.KEY)
+    if pin is None:
+        return True
+    if (not review or not isinstance(review, str) or not connection or not setup or connection.state != "connected"
+            or connection.organization_id != article.organization_id or connection.pk != setup.connection_id
+            or not supported(setup.method) or pin["method_digest"] != method_digest(setup.method)
+            or pin["scope_digest"] != scope_digest(connection, setup)
+            or not quick_answers.compatible(article.document, look.read(setup.look))):
+        return False
+    try:
+        grant = signing.loads(review, salt=_REVIEW, max_age=900)
+    except (signing.BadSignature, ValueError, TypeError):
+        return False
+    layout = quick_answers.layout(article.document, quick_answers.resolve(article.document))
+    return grant == _reference(article, user.pk, layout, version(article))

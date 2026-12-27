@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Mapping
 
 from markdown_it import MarkdownIt
 
-from . import inline
+from . import inline, quick_answers
 from .document import BUTTON, CODE, FILE, HEADING, LIST, PICTURE, QUESTION, QUOTE, SOURCE, TABLE, TEXT
 
 PACKAGE = "mlai-article-2"
@@ -91,6 +91,12 @@ def part_markdown(part: Mapping, document: Mapping) -> str:
 
 def body_markdown(document: Mapping) -> str:
     """The whole body, without the title, the description and the main picture."""
+    return written_parts(document, ranges=False)[0]
+
+
+def written_parts(document: Mapping, *, ranges: bool = True):
+    """Canonical emitter and exact half-open character ranges, before asset substitution."""
+    spans, offset = {}, 0
     written: List[str] = []
     before = ""
     for part in document["parts"]:
@@ -99,9 +105,14 @@ def body_markdown(document: Mapping) -> str:
             continue
         # Sources in a row are one list.
         joined = "\n" if part["kind"] == before == SOURCE else "\n\n"
-        written.extend([joined if written else "", text])
+        separator = joined if written else ""
+        if ranges:
+            start = offset + len(separator)
+            offset = start + len(text)
+            spans[part["id"]] = (start, offset)
+        written.extend([separator, text])
         before = part["kind"]
-    return "".join(written) + ("\n" if written else "")
+    return "".join(written) + ("\n" if written else ""), spans
 
 
 def body_html(markdown: str) -> str:
@@ -149,6 +160,8 @@ def _content(document: Mapping) -> Dict[str, Any]:
 
 def version_of(document: Mapping) -> str:
     """The same words, pictures and details always have the same version, also after an undo."""
+    if quick_answers.KEY in document:
+        return package(document, article_id="")["version"]
     return hashlib.sha256(json.dumps(_content(document), sort_keys=True, ensure_ascii=False,
                                      separators=(",", ":")).encode()).hexdigest()
 
@@ -157,4 +170,5 @@ def package(document: Mapping, *, article_id: str) -> Dict[str, Any]:
     """The finished article for the website adapter. It sets ``date`` and ``updated`` itself."""
     content = _content(document)
     version = hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
-    return {"format": PACKAGE, "article_id": str(article_id), "version": version, "date": "", "updated": "", **content}
+    return {"format": PACKAGE, "article_id": str(article_id), "version": version, "date": "", "updated": "", **content,
+            **quick_answers.present(document, content, version)}

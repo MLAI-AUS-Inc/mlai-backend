@@ -148,4 +148,7 @@ def _article(value: Any) -> str:
 def _versions(value: Any) -> List[Dict[str, str]]:
     if not isinstance(value or [], list) or not all(isinstance(each, dict) and isinstance(each.get("version"), str) for each in value or []):
         raise ValidationError({"detail": "Say which version of each article to publish."})
-    return [{"id": _article(each.get("id")), "version": each["version"]} for each in value or []]
+    if any("review" in each and (not isinstance(each["review"], str) or len(each["review"]) > 4096) for each in value or []):
+        raise ValidationError({"detail": "Review your article again before publishing."})
+    return [{"id": _article(each.get("id")), "version": each["version"], **({"review": each["review"]} if "review" in each else {})}
+            for each in value or []]

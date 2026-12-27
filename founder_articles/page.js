@@ -270,6 +270,62 @@
     around = { ...around, ...values };
     return [...drawn];
   }
+  // Reassign only attributes, including on focused and unchanged neighbours. Never replace a
+  // contenteditable root just because an answer was removed, moved, or restored by Undo.
+  let painting = 0, answersSheet;
+  function present(body) {
+    if (!body.layout) return;
+    const current = ++painting;
+    about.layout = body.layout;
+    const nodes = body.treatment || [];
+    if (!answersSheet?.isConnected) {
+      answersSheet = document.createElement("style");
+      document.head.append(answersSheet);
+    }
+    for (const el of all("[data-part][data-mlai-qa]")) {
+      delete el.dataset.mlaiQa;
+      delete el.dataset.mlaiVariant;
+      delete el.dataset.mlaiOccurrence;
+    }
+    const styles = [];
+    for (const node of nodes) {
+      const occurrence = node.occurrence ?? 0;
+      const element = outer(node.id)[occurrence];
+      if (!element) continue;
+      element.dataset.mlaiQa = node.role;
+      element.dataset.mlaiVariant = body.variant;
+      element.dataset.mlaiOccurrence = String(occurrence);
+      // Saved website selectors can outrank the editor's stylesheet. Match the inline declarations
+      // on the built page without modifying the inline styles that the website template owns.
+      const rules = node.style.split(";").map(rule => rule + "!important").join(";");
+      styles.push(`[data-part="${CSS.escape(node.id)}"][data-mlai-qa][data-mlai-occurrence="${occurrence}"]{${rules}}`);
+    }
+    answersSheet.textContent = styles.join("\n");
+    if (!body.review || body.look !== look) {
+      notice = "Your website design has changed. You can still edit and copy this article. Reopen it to check the layout before publishing.";
+      return;
+    }
+    // Only acknowledge a completed redraw. An older frame can never approve a newer edit.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (current !== painting || other || behind || about.version !== body.version) return;
+      const shown = all("[data-part][data-mlai-qa]");
+      const probe = document.createElement("i");
+      const matches = (el, style) => {
+        probe.style.cssText = style;
+        const computed = getComputedStyle(el);
+        return computed.visibility === "visible" && [...probe.style].every(name =>
+          computed.getPropertyValue(name) === probe.style.getPropertyValue(name));
+      };
+      if (shown.length !== nodes.length || nodes.some((item, i) => {
+        const el = shown[i];
+        return el.dataset.part !== item.id || el.dataset.mlaiQa !== item.role || el.dataset.mlaiVariant !== body.variant || !matches(el, item.style) ||
+          el.tagName !== (item.tag?.toUpperCase() ?? ({heading:"H2",question:"H3",answer:"P"})[item.role]) ||
+          el.dataset.mlaiOccurrence !== String(item.occurrence ?? 0) || !el.getClientRects().length;
+      })) return;
+      about.review = body.review;
+      tell();
+    }));
+  }
   /* What the server says goes on the page. `mine` is the answer to what this page sent, and `now` shows it although more is in line. */
   function takeIn(body, { flash = false, go = true, mine = false, now = false, all = false } = {}) {
     if (typeof body.number !== "number") return;
@@ -298,6 +354,7 @@
     if (!ahead) drawAround(body.around, all);
     for (const element of document.querySelectorAll("[data-working]")) if (!working[element.dataset.part]) delete element.dataset.working;
     ready();
+    present(body);
     stay();
     learn(body, rows, mine);
     if (flash) show(body.changed || Object.keys(body.parts || {}), go);
@@ -1726,6 +1783,12 @@
   writeDays();
   ready();
   states.set(here, stateNow());
+  present(start);
+  if (start.layout) {
+    const refresh = () => { if (calm() && !document.hidden) renew(); };
+    setInterval(refresh, 600000);
+    document.addEventListener("visibilitychange", refresh);
+  }
   const hello = () => { send({ type: "ready", number }); tell(); };
   hello();
   addEventListener("flutterInAppWebViewPlatformReady", hello);

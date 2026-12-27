@@ -19,7 +19,7 @@ from pathlib import Path
 import re
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Tuple
 
-from . import inline
+from . import inline, quick_answers
 from .document import (BUTTON, CODE, FILE, HEADING, LIST, PICTURE, QUESTION, QUOTE, SOURCE, TABLE, TEXT, current_notes, position,
                        web_name, words_in)
 from .look import Look, filled, plain
@@ -122,15 +122,32 @@ def part_html(part: Mapping, document: Mapping, look: Look) -> str:
 def body_html(document: Mapping, look: Look) -> str:
     drawn: List[str] = []
     sources: List[str] = []
+    treatment = quick_answers.editor_state(document, look)
+    members = {}
+    for node in treatment.get("treatment", []):
+        members.setdefault(node["id"], []).append(node)
+
+    def rendered(part):
+        html = part_html(part, document, look)
+        nodes = members.get(part["id"])
+        if not nodes:
+            return html
+        marker = _handle("part", part["id"])
+        pieces = html.split(marker)
+        if len(pieces) != len(nodes) + 1:
+            return html
+        return pieces[0] + "".join(marker + _handle("mlai-qa", node["role"]) + _handle("mlai-variant", treatment["variant"]) + after
+                                   for node, after in zip(nodes, pieces[1:]))
+
     for part in [*document["parts"], None]:
         if part is not None and part["kind"] == SOURCE:
-            sources.append(part_html(part, document, look))
+            sources.append(rendered(part))
             continue
         if sources:
             drawn.append(filled(look.blocks["ul"], {"INNER": "".join(sources)}))
             sources = []
         if part is not None:
-            drawn.append(part_html(part, document, look))
+            drawn.append(rendered(part))
     return "\n".join(drawn)
 
 

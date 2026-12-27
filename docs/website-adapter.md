@@ -349,3 +349,71 @@ The alert "Work on a founder's website stopped and needs us" names the job. Its 
 says what happened in `problem words`. "Try again now" there gives it another go. When what we found out about a website is
 wrong, choose "Work out this website again, from the start" on its row in Website setups. Never change a `WebsiteChange` by
 hand: it says what is in a founder's code.
+
+## Quick Answers pilot
+
+Install claim filtering on every backend before enabling `CONTENT_FACTORY_QUICK_ANSWERS_ENABLED=1` on both
+Content Factory website worker pools. Confirm editor support before adding any organisation UUID to
+`ARTICLES_QUICK_ANSWERS_ORGANIZATIONS`. Both controls default off. See [draft collection and review](founder-articles.md#quick-answers-pilot).
+An existing site needs a fresh, successful full setup trial before it can supply a design. A look refresh alone
+cannot enrol it. Do not reset existing connections to run a pilot.
+
+- A capable worker advertises `quick-answers-1`. The backend offers `quick_answers` only on an eligible
+  full connect. The worker tries a disposable sample through the saved article program and the four existing
+  checks. If the sample fails, the ordinary website setup can still succeed.
+- Only a successful negotiated connect can save `WebsiteSetup.method.capabilities` and `method.quick_answers`.
+  The latter holds a recipe name and a six-digit accent. The answer must include the method digest, evidence
+  from both screen widths, a look and matching prepared source. An intermediate update cannot enrol a site.
+- The publish request adds an optional `review` to each article version. The backend verifies it on bound
+  articles and never forwards it to the website. The optional `mlai-article-2.presentation` covers content,
+  method, destination, revision and styled ranges. The worker independently checks these ranges against
+  the Markdown. Only the resulting HTML attributes reach the site program.
+- Route checks, writes, retries, replay and removal that need enhanced evidence to a capable worker.
+  Reject changed scope before a write. Reuse a checked change only with its matching version and rendered
+  answer fingerprint. The two visitor views must retain the approved elements and styling. Ordinary articles
+  keep their original package, proof and version rules.
+
+For rollback, clear the organisation list first. Keep compatible clients, backend readers and enough capable
+workers for saved drafts, jobs, previous live versions and removal. If checks report a changed layout, compare
+the connection generation, configuration, destination, method and saved look before retrying. Never strip the
+pin or edit the change ledger. Exercise `website_adapter.tests.test_presentation` and
+`website_adapter.tests.test_presentation_queue` alongside the existing database-backed job tests before rollout.
+
+## Full article catalogue
+
+This extension is off by default. Install the updated claim filter on every backend first. Enable
+`CONTENT_FACTORY_ARTICLE_COMPONENTS_ENABLED=1` on both worker pools and check that each advertises
+both `quick-answers-1` and `article-components-1`. Only after confirming editor and worker support, add
+the pilot organisation UUIDs to `ARTICLES_COMPONENTS_ORGANIZATIONS`. The separate Quick Answers
+allowlist still controls the original pilot.
+
+Both lists use the same release variable names as their backend settings. Supply comma-separated
+lowercase organisation UUIDs. An empty GitHub variable leaves the host setting in place. To stop
+enrolling sites, set the relevant variable to `disabled` and verify the next release. This keeps
+existing bindings readable.
+
+1. On each full connect lease the backend negotiates `quick_answers: true` and `article_components: true`
+   together for a capable worker and eligible organisation. A partial setup or look refresh cannot enrol
+   a site. An older worker can still perform a normal connection.
+2. A successful full trial returns `method.capabilities` in the order
+   `["quick-answers-1", "article-components-1"]`. The backend reconstructs the 46 role decisions from
+   the exact variant and accent in `method.quick_answers`. The returned `method.article_components` must
+   match every decision in [the catalogue](../founder_articles/component_spec.py). Both
+   `quick_answers_proof` and `article_components_proof` must identify that entire method and confirm
+   phone and computer checks against the prepared site. If the full trial fails the worker can separately
+   prove the original Quick Answers method. An incomplete proof leaves the ordinary program available.
+3. The optional `presentation` has the same fields as Quick Answers. Schema `article-components-1`
+   permits 1–256 nodes and at most 65,536 bytes of JSON. The backend checks the saved method,
+   destination and exact reviewed version again at delivery. A full method also accepts a Quick Answers
+   presentation. Both cases require a worker with both capabilities. Ordinary articles retain the
+   original package and can still use an older worker when no enhanced version needs replay.
+4. A batch uses the union of the capabilities needed for its articles, previous versions and pending changes.
+   The worker still returns the exact version and visitor fingerprint in `check.presentation` and
+   `check.answers`. For full catalogue versions the backend records `checked.presentation_schema` privately
+   on the existing change. It keeps the requirement on a removal job through retries, including after
+   the live change has been removed. A retired method or an edit that drops every component cannot
+   send the earlier version to an incompatible worker.
+
+To stop new enrolments clear the catalogue allowlist. Keep both capabilities available for existing
+reviews, retries, live checks and removals. If an enhanced job stays queued, confirm that both worker
+capabilities are present before investigating the lease. Do not clear evidence or change saved versions.
