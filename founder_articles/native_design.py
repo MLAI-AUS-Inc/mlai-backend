@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 
 NATIVE = "article-native-1"
+DESIGN_VERSION = 2
 CODE_FAMILY = "code"
 FAMILIES = {
     "card": ("key_facts", "statistic", "case_study", "worked_example", "audience_paths", "pros_cons", "decision_guide"),
@@ -30,7 +31,7 @@ _LIMITS = {"x": 32, "y": 32, "radius": 36, "line": 6, "gap": 40}
 def validate(native):
     """Require fully normalised tokens. No path, selector, URL, unit or text crosses this boundary."""
     if (not isinstance(native, dict) or set(native) != {"version", "source", "paper", "ink", "pieces"}
-            or type(native["version"]) is not int or native["version"] != 1
+            or type(native["version"]) is not int or native["version"] not in (1, DESIGN_VERSION)
             or not isinstance(native["source"], str) or not re.fullmatch("[0-9a-f]{64}", native["source"])
             or any(not isinstance(native[k], str) or not COLOUR.fullmatch(native[k]) for k in ("paper", "ink"))
             or not isinstance(native["pieces"], dict) or not native["pieces"].keys() - {"cta", "text"} or native["pieces"].keys() - FAMILIES.keys()):
@@ -145,7 +146,11 @@ def style(binding, role, tag, *, first=True, last=True):
     elif tag == "li":
         css.update({"padding-left": f"{x//3}px", "padding-bottom": f"{y}px"})
     elif tag == "table":
-        css.update({"margin-bottom": f"{gap}px", "overflow-wrap": "anywhere", "border-collapse": "collapse"})
+        # Decision 2026-12-28-native-tables. V1 proofs include the exact CSS on the table and its cells.
+        css.update({"margin-bottom": f"{gap}px", "overflow-wrap": _wrap(binding), "border-collapse": "collapse"})
+        if binding["native"]["version"] == 2:
+            # Let the browser fit whole words first. Only the table can scroll when they cannot fit.
+            css.update({"display": "block", "max-width": "100%", "overflow-x": "auto"})
         border("bottom")
     elif tag == "pre":
         panel()
@@ -165,6 +170,10 @@ def style(binding, role, tag, *, first=True, last=True):
     else:
         panel()
     return ";".join(f"{k}:{v}" for k, v in css.items())
+
+
+def _wrap(binding):
+    return "anywhere" if binding["native"]["version"] == 1 else "normal"
 
 
 def children(binding, role, tag):
@@ -207,5 +216,7 @@ def children(binding, role, tag):
         return {"li": item, **links}
     x, y = min(14, max(7, part.get("x", 16)//2)), min(14, max(6, part.get("y", 12)//2))
     cell = (f"padding-left:{x}px;padding-right:{x}px;padding-top:{y}px;padding-bottom:{y}px;"
-            f"border-bottom-width:1px;border-bottom-style:solid;border-bottom-color:{edge};overflow-wrap:anywhere")
+            f"border-bottom-width:1px;border-bottom-style:solid;border-bottom-color:{edge};overflow-wrap:{_wrap(binding)}")
+    if binding["native"]["version"] == 2:
+        cell += ";word-break:normal;white-space:normal"
     return {"td": cell, "th": f"{cell};background-color:{bg};color:{fg};font-weight:{max(600,part.get('weight', 600))}"}
