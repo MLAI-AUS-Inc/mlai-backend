@@ -7,6 +7,12 @@ their states are media-intel's ``specs/036-wrapped-show-job/spec.md``:
 photo, then ``start_wrapped_show``, ``get_wrapped_show``,
 ``confirm_wrapped_show`` and ``withdraw_wrapped_show``.
 
+Two parts of the contract need media-intel's matching change before the
+rollout flag is turned on: ``start_wrapped_show`` takes ``photo_expires_at``
+(the member's own deadline for their photo, RFC 3339), and
+``withdraw_wrapped_show`` takes ``external_ref`` in place of ``show_id`` to
+withdraw every show started for one request.
+
 media-intel's links (the photo upload, sample faces, planned photos, the
 finished video and poster) are fetched here and never handed to a client. The
 token, the photo and every link stay out of logs and errors.
@@ -16,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import tempfile
+from datetime import timezone
 from urllib.parse import urlsplit
 
 import requests
@@ -143,19 +150,31 @@ def send_photo(data, content_type):
     return query_id
 
 
-def start_show(query_id, *, display_name, external_ref, photo_consent, year, stats, badges, level_up):
+def _deadline(photo_expires_at):
+    """RFC 3339 in UTC, to the second."""
+    return photo_expires_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def start_show(query_id, *, display_name, external_ref, photo_consent, year, stats, badges, level_up,
+               photo_expires_at=None):
+    """Start a show. ``photo_expires_at`` is when media-intel must delete the photo: the member's own deadline."""
     arguments = {
         "query_id": query_id, "display_name": display_name, "external_ref": external_ref,
         "photo_consent": bool(photo_consent), "year": year, "stats": stats, "badges": badges,
     }
     if level_up:
         arguments["level_up"] = level_up
+    if photo_expires_at is not None:
+        arguments["photo_expires_at"] = _deadline(photo_expires_at)
     return call("start_wrapped_show", arguments)
 
 
-def another_photo(show_id, query_id):
+def another_photo(show_id, query_id, *, photo_expires_at=None):
     """Give a show that waits for one another photo. Everything else stays as the show had it."""
-    return call("start_wrapped_show", {"show_id": str(show_id), "query_id": query_id})
+    arguments = {"show_id": str(show_id), "query_id": query_id}
+    if photo_expires_at is not None:
+        arguments["photo_expires_at"] = _deadline(photo_expires_at)
+    return call("start_wrapped_show", arguments)
 
 
 def get_show(show_id):
@@ -170,6 +189,18 @@ def withdraw_show(show_id):
     """Delete the show and everything it made in media-intel. A show already gone counts as withdrawn."""
     try:
         call("withdraw_wrapped_show", {"show_id": str(show_id)})
+    except ShowError as error:
+        if not error.gone:
+            raise
+
+
+def withdraw_shows_for(external_ref):
+    """Withdraw every show started with ``external_ref``, also one whose start answer never reached us.
+
+    None left counts as withdrawn.
+    """
+    try:
+        call("withdraw_wrapped_show", {"external_ref": str(external_ref)})
     except ShowError as error:
         if not error.gone:
             raise

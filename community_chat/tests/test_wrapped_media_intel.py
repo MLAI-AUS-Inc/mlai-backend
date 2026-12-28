@@ -6,7 +6,7 @@ test reaches a real media-intel. Storage is the in-memory ``FakeBucket``.
 
 import io
 import json
-from datetime import timedelta
+from datetime import timedelta, timezone as tz
 from unittest.mock import patch
 
 from django.core.cache import cache
@@ -30,6 +30,10 @@ STATS = {"year": 2026, "as_of": "2026-12-23T01:00:00+00:00",
 BADGES = [{"id": "events.first-checkin", "name": "First Check-in", "awarded_on": "2026-11-20"}]
 CONSENT = {"consent_version": wrapped.CONSENT_VERSION, "consent_photo_match": "true"}
 State = WrappedRequest.State
+
+
+def rfc3339(moment):
+    return moment.astimezone(tz.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 @override_settings(
@@ -224,11 +228,15 @@ class WrappedMediaIntelTests(TestCase):
         self.assertIn("face", first["failure"]["message"])
         show_id = self.row().show_id
         self.mi.outcome = "confirm"
-        second = self.start().data
+        later = timezone.now() + timedelta(hours=3)
+        with patch("django.utils.timezone.now", return_value=later):
+            second = self.start().data
         self.assertEqual(second["state"], "confirm")
         self.assertEqual((self.row().show_id, self.row().attempts), (show_id, 2))
         again = [args for name, args in self.mi.calls if name == "start_wrapped_show"][-1]
-        self.assertEqual(set(again), {"show_id", "query_id"})
+        self.assertEqual(set(again), {"show_id", "query_id", "photo_expires_at"})
+        # The new photo's own deadline: a day from when the member sent it.
+        self.assertEqual(again["photo_expires_at"], rfc3339(later + timedelta(hours=24)))
 
     def test_a_changed_character_tick_starts_a_new_show(self):
         self.mi.outcome = "needs_photo"
@@ -275,6 +283,53 @@ class WrappedMediaIntelTests(TestCase):
         self.due()
         self.assertEqual(wrapped.tick()["photos_sent"], 1)
         self.assertEqual((self.status()["state"], self.bucket.names()), ("confirm", []))
+
+    def test_a_photo_handed_over_late_keeps_the_members_own_deadline(self):
+        self.mi.down = True
+        sent_at = timezone.now()
+        with patch("django.utils.timezone.now", return_value=sent_at):
+            self.start()
+        # media-intel comes back 23 hours later: it is told to delete the photo an hour from then, not a day.
+        with patch("django.utils.timezone.now", return_value=sent_at + timedelta(hours=23)):
+            self.mi.down = False
+            self.due()
+            self.assertEqual(wrapped.tick()["photos_sent"], 1)
+        start = [args for name, args in self.mi.calls if name == "start_wrapped_show"][-1]
+        self.assertEqual(start["photo_expires_at"], rfc3339(sent_at + timedelta(hours=24)))
+        self.assertEqual(self.show()["photo_expires_at"], rfc3339(sent_at + timedelta(hours=24)))
+
+    def test_a_replacement_photo_media_intel_took_is_followed_after_our_copy_expires(self):
+        self.mi.outcome = "needs_photo"
+        self.start()
+        show_id = str(self.row().show_id)
+        # media-intel takes the clearer photo, but its answer never arrives.
+        self.mi.outcome = "confirm"
+        self.mi.lose_answer = {"start_wrapped_show"}
+        self.assertEqual(self.start().data["state"], "matching")
+        self.assertEqual(self.mi.shows[show_id]["state"], "confirm")
+        self.mi.down = True
+        self.due()
+        wrapped.tick()
+        WrappedRequest.objects.update(selfie_expires_at=timezone.now() - timedelta(seconds=1))
+        self.assertEqual(wrapped.tick()["photos_expired"], 1)
+        self.assertEqual((self.status()["state"], self.bucket.names()), ("needs_photo", []))
+        self.mi.down = False
+        self.due()
+        self.assertEqual(wrapped.tick()["shows_read"], 1)
+        status = self.status()
+        self.assertEqual((status["state"], status["confirm_step"]), ("confirm", "people"))
+
+    def test_a_replacement_photo_media_intel_never_got_is_asked_for_again(self):
+        self.mi.outcome = "needs_photo"
+        self.start()
+        self.mi.down = True
+        self.start()
+        self.mi.down = False
+        WrappedRequest.objects.update(selfie_expires_at=timezone.now() - timedelta(seconds=1))
+        self.assertEqual(wrapped.tick()["shows_read"], 1)
+        status = self.status()
+        self.assertEqual((status["state"], status["failure"]["code"]), ("needs_photo", "photo_expired"))
+        self.assertEqual(wrapped.worker_status()["shows_due"], 0, "then it waits for the member, unread")
 
     def test_a_photo_media_intel_never_took_is_still_deleted_at_its_deadline(self):
         self.mi.down = True
@@ -415,6 +470,76 @@ class WrappedMediaIntelTests(TestCase):
             self.ada.delete()
         self.assertNotIn(show_id, self.mi.shows)
         self.assertEqual(WrappedCleanup.objects.count(), 0)
+
+    # ------------------------------------------------------------ a start whose answer was lost
+
+    def lost_start(self):
+        self.mi.lose_answer = {"start_wrapped_show"}
+        status = self.start().data
+        self.assertEqual((status["state"], self.row().show_id), ("matching", None))
+        ref = str(self.row().pk)
+        self.assertEqual(len(self.mi.shows_for(ref)), 1, "media-intel made the show; only its answer was lost")
+        return ref
+
+    def test_withdrawing_after_a_lost_start_withdraws_the_show_by_its_reference(self):
+        ref = self.lost_start()
+        self.call(views.WrappedView, "delete", self.ada)
+        self.assertEqual(self.mi.shows_for(ref), [])
+        withdrawals = [args for name, args in self.mi.calls if name == "withdraw_wrapped_show"]
+        self.assertEqual(withdrawals, [{"external_ref": ref}])
+        self.assertEqual(WrappedCleanup.objects.count(), 0)
+
+    def test_deleting_the_account_after_a_lost_start_withdraws_the_show_by_its_reference(self):
+        ref = self.lost_start()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.ada.delete()
+        self.assertEqual(self.mi.shows_for(ref), [])
+        self.assertEqual(WrappedCleanup.objects.count(), 0)
+
+    def test_a_retried_start_after_a_lost_one_still_ends_every_show_for_the_request(self):
+        ref = self.lost_start()
+        self.due()
+        self.assertEqual(wrapped.tick()["photos_sent"], 1)
+        self.assertEqual(self.status()["state"], "confirm")
+        self.assertEqual(len(self.mi.shows_for(ref)), 2)
+        self.mi.down = True
+        self.call(views.WrappedView, "delete", self.ada)
+        self.mi.down = False
+        WrappedCleanup.objects.update(due=timezone.now())
+        wrapped.tick()
+        self.assertEqual((self.mi.shows_for(ref), WrappedCleanup.objects.count()), ([], 0))
+
+    def test_no_new_show_starts_while_a_lost_one_is_still_being_withdrawn(self):
+        ref = self.lost_start()
+        old = self.mi.shows_for(ref)
+        self.mi.down = True
+        stopped = self.call(views.AdminWrappedStateView, "post", self.operator, {"state": "failed"},
+                            request_id=self.row().pk)
+        self.assertEqual(stopped.status_code, 200, stopped.data)
+        self.mi.down = False
+        self.assertEqual(self.start().data["state"], "matching")
+        self.assertEqual(self.mi.shows_for(ref), old, "the withdrawal would take a new show with it")
+        WrappedCleanup.objects.update(due=timezone.now())
+        self.due()
+        wrapped.tick()
+        self.assertEqual(self.mi.shows_for(ref), [])
+        self.due()
+        self.assertEqual(wrapped.tick()["photos_sent"], 1)
+        self.assertEqual(self.mi.shows_for(ref), [str(self.row().show_id)])
+
+    def test_a_video_slower_to_download_than_its_links_live_still_gets_its_poster(self):
+        self.to_review()
+        self.assertEqual(self.confirm(make=True).status_code, 200)
+        show_id = str(self.row().show_id)
+        self.mi.advance(show_id, "ready")
+        first = self.mi.view(show_id)
+        self.mi.video_seconds = self.mi.LINK_SECONDS + 10
+        self.due()
+        wrapped.tick()
+        self.assertEqual(self.status()["state"], "ready")
+        # The poster link that came with the video link had expired by the time the video was in.
+        with self.assertRaises(mi.ShowError):
+            mi.download(first["poster_url"], max_bytes=wrapped.MAX_POSTER_BYTES)
 
     def test_a_withdrawal_while_the_video_is_copied_keeps_nothing(self):
         self.to_review()

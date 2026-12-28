@@ -28,7 +28,9 @@ from django.utils import timezone
 from . import wrapped_media_intel as maker
 from . import wrapped_storage as store
 from .onboarding_models import CommunityMemberConsent
-from .wrapped_models import MEDIA_INTEL, SHOW_CLEANUP, WrappedCleanup, WrappedEvent, WrappedRequest
+from .wrapped_models import (
+    MEDIA_INTEL, SHOW_CLEANUP, UNCONFIRMED_START, WrappedCleanup, WrappedEvent, WrappedRequest,
+)
 from .wrapped_snapshot import display_name, member_snapshot, stat_cards
 
 logger = logging.getLogger(__name__)
@@ -436,12 +438,15 @@ def start(user, *, photo, consent_version, photo_match, pixel_character, client_
             if ended:
                 purge_after.append(ended)
             row.maker = MEDIA_INTEL if maker.enabled() else ""
-        elif row.show_id and row.character != bool(pixel_character):
-            # A show keeps the character consent it started with, so a changed tick needs a new show.
+        elif ((row.show_id or (row.show or {}).get(UNCONFIRMED_START))
+              and row.character != bool(pixel_character)):
+            # A show keeps the character consent it started with, so a changed tick needs a new show; also when
+            # a start's answer was lost, as media-intel may hold that show.
             purge_after.append(maker._end_show(row, "consent_changed"))
         if not row.show_id:
-            # Nothing to carry over, such as earlier refusals to start, once a new photo comes.
-            row.show = None
+            # Nothing to carry over, such as earlier refusals to start, once a new photo comes; except that a
+            # start whose answer was lost must still be withdrawn when this request ends.
+            row.show = {UNCONFIRMED_START: True} if (row.show or {}).get(UNCONFIRMED_START) else None
         by_media_intel = row.maker == MEDIA_INTEL
         row.state = State.MATCHING if by_media_intel else State.QUEUED
         row.sync_after = now if by_media_intel else None
@@ -962,7 +967,9 @@ def expire_photos(limit=50):
             if row.state in NEEDS_THE_PHOTO:
                 row.state = State.NEEDS_PHOTO
                 row.failure_code, row.failure_message = "photo_expired", ""
-                row.sync_after = None
+                # media-intel may have taken the photo for its show without our hearing back: read the show
+                # again, whatever happened to our copy.
+                row.sync_after = timezone.now() if maker.is_media_intel(row) and row.show_id else None
             row.save()
             _event(row, "photo_deleted", reason="deadline")
         purge(folder)

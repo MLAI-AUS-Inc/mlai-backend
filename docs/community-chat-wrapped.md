@@ -473,7 +473,7 @@ photo again.
 | `COMMUNITY_CHAT_WRAPPED_INVITE_URL` | `https://mlai.au/community` | Where "Make your own" goes |
 | `COMMUNITY_CHAT_WRAPPED_SELFIE_RETENTION_HOURS` | `24` | Longest a photo is kept. Changing it changes what the consent wording promises |
 | `COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED` | `false` | Send X's player card tags instead of the large image card |
-| `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | `false` | New requests, and failed ones started again, are made by media-intel instead of the operator. Needs `MEDIA_INTEL_BASE_URL`, `MEDIA_INTEL_WORKSPACE_ID` and `MEDIA_INTEL_ACCESS_TOKEN`, and the worker. A request keeps its maker when this changes, and the worker keeps following media-intel requests after it is turned off |
+| `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | `false` | New requests, and failed ones started again, are made by media-intel instead of the operator. Needs `MEDIA_INTEL_BASE_URL`, `MEDIA_INTEL_WORKSPACE_ID` and `MEDIA_INTEL_ACCESS_TOKEN`, the worker, and the media-intel contract in [Before turning it on](#before-turning-it-on) deployed first. A request keeps its maker when this changes, and the worker keeps following media-intel requests after it is turned off |
 
 Set `COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL` before turning
 `COMMUNITY_CHAT_WRAPPED_ENABLED` on. Without a channel no admin hears about a
@@ -537,9 +537,13 @@ are media-intel's `specs/036-wrapped-show-job/spec.md`.
    (`find_person_by_photo`), sends the photo to its one-time upload address
    and calls `start_wrapped_show` with the member's display name, year, stats
    (the stat sheet's headings, with `Level` and `Rank` as the level-up),
-   shareable badges, the pixel-character consent as `photo_consent`, and the
-   request id as `external_ref`. Another photo goes to the same show. Once
-   media-intel has the photo the backend's copy is deleted.
+   shareable badges, the pixel-character consent as `photo_consent`, the
+   request id as `external_ref`, and `photo_expires_at`: the member's own
+   deadline for the photo (when they sent it plus
+   `COMMUNITY_CHAT_WRAPPED_SELFIE_RETENTION_HOURS`), never a fresh one, so a
+   photo that waited here while media-intel was unreachable does not get
+   another day there. Another photo goes to the same show, with its own
+   deadline. Once media-intel has the photo the backend's copy is deleted.
 2. **Confirm.** The show's candidates and planned photos come back to the
    member through `confirm/` and `photos/<n>/`. Their answers go to
    `confirm_wrapped_show`. A drawn character is paid for only up to
@@ -549,11 +553,22 @@ are media-intel's `specs/036-wrapped-show-job/spec.md`.
    while queued, every 30 seconds while being made, every 2 minutes while an
    owner is needed, every 10 minutes while the member is confirming. When it
    is made, the worker copies the video and poster into private storage and
-   the request becomes `ready`.
+   the request becomes `ready`. Their links live 60 seconds, so the show is
+   read again for a fresh poster link once a long video download finishes.
+   If the photo we were still sending passes its deadline while the request
+   already has a show (a clearer photo whose answer never came back), the
+   worker keeps reading that show: media-intel may have taken the photo, and
+   the request follows the show from there rather than asking again.
 4. **Ending.** Withdrawing, deleting the account, an operator marking it
    `failed`, or media-intel failing it withdraws the show in media-intel
    (`withdraw_wrapped_show`), retried by the worker until media-intel
-   confirms. A show an owner withdrew in media-intel fails the request.
+   confirms. A show an owner withdrew in media-intel fails the request. When
+   a start may have reached media-intel without its answer reaching the
+   backend (a timeout, an error page, an answer it could not read), the
+   request remembers that, and its withdrawal names the request
+   (`external_ref`) instead of one show, so a show the backend never heard
+   of is withdrawn too. While such a withdrawal is still to be done, no new
+   show is started for the request.
 
 An admin is pulled in (`needs_attention` and a Slack alert) only when the
 match is weak, when someone the member says they are is already in another
@@ -562,10 +577,25 @@ row. The first two are decided in media-intel's Wrapped → Automatic shows;
 for the third, fix media-intel, then mark the request `needs_photo` so the
 member can send their photo again.
 
-Turning the flag on: set `MEDIA_INTEL_*`, keep the worker running, and check
-that media-intel's workspace has a show pack and approved folders (a start
-without them is refused). Turning it off: new requests go to the operator
-again; media-intel requests already under way are still followed to the end.
+### Before turning it on
+
+The backend already uses two parts of the show contract that media-intel adds
+in its own change, which must be deployed before
+`COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` is turned on:
+
+- `start_wrapped_show` takes `photo_expires_at` (RFC 3339) and deletes the
+  photo by then, also while a show is queued or being made, while a
+  stock-character show carries on.
+- `withdraw_wrapped_show` takes `external_ref` in place of `show_id` and
+  withdraws every show in the workspace with that reference. No show left
+  counts as withdrawn.
+- `start_wrapped_show` returns the existing show when it is called again with
+  the same `external_ref`, so a retried start does not make a second show.
+
+Then set `MEDIA_INTEL_*`, keep the worker running, and check that
+media-intel's workspace has a show pack and approved folders (a start without
+them is refused). Turning it off: new requests go to the operator again;
+media-intel requests already under way are still followed to the end.
 
 ### Privacy rules the code keeps
 
@@ -573,8 +603,8 @@ again; media-intel requests already under way are still followed to the end.
   public address, and is only reachable through a 5-minute signed link issued
   to an operator. Each issue is recorded.
 - For media-intel requests the photo is sent once, to the one-time upload
-  address media-intel gives, and the backend's copy is deleted as soon as
-  media-intel has it. media-intel is told the display name, year, stats,
+  address media-intel gives, with the member's own deletion deadline, and the
+  backend's copy is deleted as soon as media-intel has it. media-intel is told the display name, year, stats,
   shareable badges and the request id, never the account, email or profile.
   Its links (sample faces, photos, the video) are fetched by the backend and
   never given to a client; only `https` links, or links on media-intel's own

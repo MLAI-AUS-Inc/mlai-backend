@@ -108,8 +108,25 @@ MEDIA_INTEL = "media_intel"
 SHOW_CLEANUP = "media-intel:wrapped-show/"
 
 
+# Withdraws every show started for one request (media-intel's ``external_ref``), for a start whose answer was lost.
+SHOW_REF = "ref:"
+# Set in ``WrappedRequest.show`` once a start may have reached media-intel without its answer reaching us.
+UNCONFIRMED_START = "unconfirmed_start"
+
+
 def show_cleanup(show_id):
     return f"{SHOW_CLEANUP}{show_id}"
+
+
+def shows_cleanup(request_id):
+    return f"{SHOW_CLEANUP}{SHOW_REF}{request_id}"
+
+
+def show_withdrawal(row):
+    """The cleanup that withdraws the request's show(s) in media-intel, or None when there is none to withdraw."""
+    if (row.show or {}).get(UNCONFIRMED_START):
+        return shows_cleanup(row.pk)
+    return show_cleanup(row.show_id) if row.show_id else None
 
 
 class WrappedEvent(models.Model):
@@ -141,8 +158,8 @@ class WrappedCleanup(models.Model):
 def _schedule_media_removal(sender, instance, **kwargs):
     # Runs inside the caller's transaction, before the cascade loses the id.
     prefixes = [f"wrapped/{instance.pk}/"]
-    if instance.show_id:
-        prefixes.append(show_cleanup(instance.show_id))
+    if show_withdrawal(instance):
+        prefixes.append(show_withdrawal(instance))
     for prefix in prefixes:
         WrappedCleanup.objects.update_or_create(prefix=prefix, defaults={"due": timezone.now()})
         transaction.on_commit(lambda prefix=prefix: _purge(prefix), robust=True)

@@ -17,10 +17,12 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from community_chat import media_intel_shows as mi
 from community_chat import wrapped, wrapped_media_intel as maker, wrapped_views as views
-from community_chat.wrapped_models import MEDIA_INTEL, SHOW_CLEANUP, WrappedRequest, show_cleanup
+from community_chat.wrapped_models import (
+    MEDIA_INTEL, SHOW_CLEANUP, UNCONFIRMED_START, WrappedRequest, show_cleanup, show_withdrawal, shows_cleanup,
+)
 
 from .wrapped_fixtures import (
-    ASSETS, MI_BASE, MI_SETTINGS, PERSON_A, PERSON_B, FakeMediaIntel, FakeResponse, photo,
+    ASSETS, MI_BASE, MI_SETTINGS, PERSON_A, PERSON_B, FakeMediaIntel, FakeResponse, Refused, photo,
 )
 
 NOW = datetime(2026, 12, 27, 1, tzinfo=tz.utc)
@@ -121,6 +123,30 @@ class ShowClientTests(FakeServiceMixin, SimpleTestCase):
         with self.assertRaises(mi.ShowError):
             mi.withdraw_show(show_id)
 
+    def test_every_photo_carries_the_members_own_deadline_in_utc(self):
+        # 01:02:03.9 at UTC+11 on 24 December is 14:02:03 UTC on 23 December (RFC 3339, whole seconds).
+        deadline = datetime(2026, 12, 24, 1, 2, 3, 900000, tzinfo=tz(timedelta(hours=11)))
+        query = mi.send_photo(photo(), "image/jpeg")
+        show_id = mi.start_show(query, **maker.show_request(request_row()), photo_expires_at=deadline)["show_id"]
+        self.assertEqual(self.mi.calls[-1][1]["photo_expires_at"], "2026-12-23T14:02:03Z")
+        query = mi.send_photo(photo(), "image/jpeg")
+        mi.another_photo(show_id, query, photo_expires_at=deadline)
+        self.assertEqual(self.mi.calls[-1], ("start_wrapped_show", {
+            "show_id": show_id, "query_id": query, "photo_expires_at": "2026-12-23T14:02:03Z"}))
+
+    def test_every_show_for_a_request_can_be_withdrawn_by_its_reference(self):
+        ref = "dddddddd-0000-4000-8000-000000000001"
+        self.started()
+        self.started()
+        mi.withdraw_shows_for(ref)
+        self.assertEqual((self.mi.shows, self.mi.calls[-1]), ({}, ("withdraw_wrapped_show", {"external_ref": ref})))
+        mi.withdraw_shows_for(ref)
+        with patch.object(self.mi, "tool_withdraw_wrapped_show", side_effect=Refused("No such show in this workspace.")):
+            mi.withdraw_shows_for(ref)
+        self.mi.down = True
+        with self.assertRaises(mi.ShowError):
+            mi.withdraw_shows_for(ref)
+
     def test_downloads_stop_at_their_limit(self):
         url = self.mi._link("big", b"x" * 2048)
         body, size, content_type = mi.download(url, max_bytes=4096)
@@ -160,7 +186,7 @@ class ViewSliceTests(FakeServiceMixin, SimpleTestCase):
         self.assertEqual([(c["id"], c["band"], c["faces"]) for c in shown["candidates"]],
                          [(PERSON_A, "strong", [1, 2]), (PERSON_B, "possible", [3])])
         stored = json.dumps(shown)
-        for leaked in ("Sam", "Unknown person", "https://", "sig="):
+        for leaked in ("Sam", "Unknown person", "https://", "issued="):
             self.assertNotIn(leaked, stored)
 
     def test_numbers_never_change_and_are_never_reused(self):
@@ -401,6 +427,23 @@ class WiringTests(SimpleTestCase):
         prefix = show_cleanup("cccccccc-0000-4000-8000-000000000001")
         self.assertTrue(prefix.startswith(SHOW_CLEANUP))
         self.assertFalse(prefix.startswith("wrapped/"))
+        self.assertTrue(shows_cleanup(uuid.uuid4()).startswith(SHOW_CLEANUP))
+
+    def test_a_lost_start_is_withdrawn_by_the_requests_reference(self):
+        show_id = uuid.UUID("cccccccc-0000-4000-8000-000000000001")
+        self.assertIsNone(show_withdrawal(request_row()))
+        self.assertEqual(show_withdrawal(request_row(show_id=show_id)), show_cleanup(show_id))
+        lost = request_row(show_id=show_id, show={UNCONFIRMED_START: True})
+        self.assertEqual(show_withdrawal(lost), shows_cleanup(lost.pk))
+        self.assertEqual(show_withdrawal(request_row(show={UNCONFIRMED_START: True})), shows_cleanup(lost.pk))
+
+    def test_a_reference_cleanup_withdraws_by_reference(self):
+        with patch.object(mi, "withdraw_shows_for") as by_reference, patch.object(mi, "withdraw_show") as by_id, \
+                patch.object(wrapped, "WrappedCleanup"):
+            wrapped.purge(shows_cleanup("dddddddd-0000-4000-8000-000000000001"))
+            wrapped.purge(show_cleanup("cccccccc-0000-4000-8000-000000000001"))
+        by_reference.assert_called_once_with("dddddddd-0000-4000-8000-000000000001")
+        by_id.assert_called_once_with("cccccccc-0000-4000-8000-000000000001")
 
     def test_the_owner_alert_says_where_to_look(self):
         row = request_row(state=State.NEEDS_ATTENTION, failure_code="weak_match")

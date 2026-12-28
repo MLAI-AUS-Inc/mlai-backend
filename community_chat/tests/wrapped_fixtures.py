@@ -132,12 +132,20 @@ class FakeMediaIntel:
     one possible candidate), "needs_photo" (no face), "no_match", "weak"
     (``needs_admin`` with ``weak_match``) or "refuse". Tests move a show on
     with ``advance``. Every tool call is kept in ``calls``.
+
+    A tool named in ``lose_answer`` does its work and then times out, as when
+    media-intel acts on a call but its answer never arrives. Links live
+    ``LINK_SECONDS`` on the fake's own clock, ``now``; downloading a video
+    moves the clock on by ``video_seconds``.
     """
+
+    LINK_SECONDS = 60
 
     def __init__(self):
         self.calls, self.queries, self.shows, self.files = [], {}, {}, {}
         self.outcome, self.down, self.counter = "confirm", False, 0
         self.queue_position = 2
+        self.lose_answer, self.now, self.video_seconds = set(), 0.0, 0.0
 
     # --- what the client sees
     def post(self, url, json=None, headers=None, timeout=None, allow_redirects=True):
@@ -154,6 +162,9 @@ class FakeMediaIntel:
         except Refused as refusal:
             return FakeResponse(body={"jsonrpc": "2.0", "id": 1, "result": {
                 "content": [{"type": "text", "text": str(refusal)}], "isError": True}})
+        if params["name"] in self.lose_answer:
+            self.lose_answer.discard(params["name"])
+            raise Timeout_()
         return FakeResponse(body={"jsonrpc": "2.0", "id": 1, "result": {
             "content": [{"type": "text", "text": "{}"}], "structuredContent": content, "isError": False}})
 
@@ -167,10 +178,14 @@ class FakeMediaIntel:
 
     def get(self, url, stream=False, timeout=None, allow_redirects=True):
         assert allow_redirects is False
-        key = url.split("?")[0].removeprefix(MI_FILES + "/")
-        if key not in self.files:
-            return FakeResponse(404, {"error": "expired"})
+        key, _, query = url.partition("?")
+        key = key.removeprefix(MI_FILES + "/")
+        issued = float(query.removeprefix("issued="))
+        if key not in self.files or self.now - issued > self.LINK_SECONDS:
+            return FakeResponse(403, {"error": "expired"})
         data, content_type = self.files[key]
+        if content_type == "video/mp4":
+            self.now += self.video_seconds
         return FakeResponse(200, content=data, content_type=content_type)
 
     # --- the tools
@@ -180,7 +195,7 @@ class FakeMediaIntel:
 
     def _link(self, key, data, content_type="image/jpeg"):
         self.files[key] = (data, content_type)
-        return f"{MI_FILES}/{key}?sig=60s"
+        return f"{MI_FILES}/{key}?issued={self.now}"
 
     def tool_find_person_by_photo(self, query_id=None):
         assert query_id is None, "the backend never asks the lookup about a show's photo"
@@ -195,13 +210,17 @@ class FakeMediaIntel:
         self.queries.pop(query_id)
         if self.outcome == "refuse":
             raise Refused("Shows can't start yet: no show pack.")
+        photo_expires_at = fields.pop("photo_expires_at", None)
         if show_id is None:
             assert "photo_consent" in fields
             show_id = self._id()
             self.shows[show_id] = {"fields": fields, "photos_tried": 0, "removed": [], "people": [], "plan": None}
+        else:
+            assert not fields, "another photo changes nothing else about the show"
         show = self.shows.get(show_id)
         if show is None:
             raise Refused("No such show in this workspace.")
+        show["photo_expires_at"] = photo_expires_at
         show["photos_tried"] += 1
         show["state"], show["reason"] = {
             "confirm": ("confirm", None), "needs_photo": ("needs_photo", "no_face"),
@@ -240,11 +259,21 @@ class FakeMediaIntel:
             show["character"] = "pending" if show["fields"]["photo_consent"] and not stock_character else "stock"
         return self.view(show_id)
 
-    def tool_withdraw_wrapped_show(self, show_id):
+    def tool_withdraw_wrapped_show(self, show_id=None, external_ref=None):
+        assert (show_id is None) != (external_ref is None), "one show, or every show for one reference"
+        if external_ref is not None:
+            # The contract media-intel adds before the rollout flag is turned on.
+            gone = [key for key, show in self.shows.items() if show["fields"].get("external_ref") == external_ref]
+            for key in gone:
+                del self.shows[key]
+            return {"withdrawn": len(gone), "external_ref": external_ref}
         if show_id not in self.shows:
             raise Refused("No such show in this workspace.")
         del self.shows[show_id]
         return {"withdrawn": True, "show_id": show_id}
+
+    def shows_for(self, external_ref):
+        return [key for key, show in self.shows.items() if show["fields"].get("external_ref") == external_ref]
 
     # --- moving a show on, as the media-intel worker would
     def advance(self, show_id, state, **extra):
@@ -303,3 +332,9 @@ def ConnectionError_():
     import requests
 
     return requests.ConnectionError("down")
+
+
+def Timeout_():
+    import requests
+
+    return requests.ReadTimeout("no answer in time")

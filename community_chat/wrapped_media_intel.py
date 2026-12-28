@@ -22,7 +22,14 @@ The life of a media-intel request:
    video and poster into the backend's private storage (``deliver``).
 4. Withdrawing, an account deletion or a show that failed schedules
    ``withdraw_wrapped_show`` as a ``WrappedCleanup`` entry, retried until
-   media-intel confirms it.
+   media-intel confirms it. When a start may have reached media-intel without
+   its answer reaching us (``UNCONFIRMED_START``), the withdrawal names the
+   request (``external_ref``) instead, so a show we never heard of goes too,
+   and no new show is started for the request until that withdrawal is done.
+
+Every photo carries the member's own deadline for it (``photo_expires_at``,
+the time of their last upload plus the retention period), never a later one,
+so a photo that waited here does not get a fresh day in media-intel.
 
 The show is told the member's display name, their stats and shareable badges,
 the year and the request id (as ``external_ref``), never their account or
@@ -51,7 +58,10 @@ from django.utils import timezone
 from . import media_intel_shows as mi
 from . import wrapped as core
 from . import wrapped_storage as store
-from .wrapped_models import MEDIA_INTEL, SHOW_CLEANUP, WrappedCleanup, WrappedRequest, show_cleanup
+from .wrapped_models import (
+    MEDIA_INTEL, SHOW_CLEANUP, SHOW_REF, UNCONFIRMED_START, WrappedCleanup, WrappedRequest, show_withdrawal,
+    shows_cleanup,
+)
 from .wrapped_stats import COLUMNS, FALLBACK_NAME
 
 logger = logging.getLogger(__name__)
@@ -202,6 +212,8 @@ def view_slice(view, previous=None):
     if state == "making" and view.get("stage") in STAGES:
         out["stage"] = view["stage"]
     out["offered"] = sorted(offered)
+    if (previous or {}).get(UNCONFIRMED_START):
+        out[UNCONFIRMED_START] = True
     return out
 
 
@@ -239,9 +251,13 @@ def _apply(row, view, now):
     row.state = MI_STATE[mi_state]
     reason = row.show["reason"]
     row.failure_code = row.failure_message = ""
-    if mi_state == "needs_photo":
+    if mi_state == "needs_photo" and (previous_state, previous_code) == (State.NEEDS_PHOTO, "photo_expired"):
+        # Read again after the photo we were sending was deleted at its deadline: still that photo's story.
+        row.failure_code = "photo_expired"
+    elif mi_state == "needs_photo":
         row.failure_code = "not_found_in_photos" if reason == "no_match" else "photo_unusable"
         row.failure_message = PHOTO_PROBLEMS.get(reason, "")
+    if mi_state == "needs_photo":
         if row.show.get("photos_left") == 0:
             row.attempts = max(row.attempts, core.MAX_ATTEMPTS)
     elif mi_state == "needs_admin":
@@ -262,14 +278,29 @@ def _apply(row, view, now):
 
 
 def _end_show(row, reason):
-    """Schedule the show's withdrawal in media-intel and forget it here. Returns the cleanup to run after commit."""
-    if not row.show_id:
+    """Schedule the show's withdrawal in media-intel and forget it here. Returns the cleanup to run after commit.
+
+    A start whose answer was lost is withdrawn by the request's reference, which also takes the show we know of.
+    """
+    prefix = show_withdrawal(row)
+    if prefix is None:
         return None
-    prefix = show_cleanup(row.show_id)
     core._schedule(prefix)
-    core._event(row, "show_withdrawn", reason=reason)
+    core._event(row, "show_withdrawn", reason=reason, by_reference=prefix.startswith(SHOW_CLEANUP + SHOW_REF))
     row.show_id, row.show, row.sync_after = None, None, None
     return prefix
+
+
+def _unconfirmed(row):
+    """A start may have reached media-intel though its answer did not reach us. Remember it until the show ends."""
+    if not (row.show or {}).get(UNCONFIRMED_START):
+        row.show = {**(row.show or {}), UNCONFIRMED_START: True}
+        core._event(row, "start_unconfirmed")
+
+
+def _withdrawing(row):
+    """Whether a withdrawal of every show for this request is still to be done in media-intel."""
+    return WrappedCleanup.objects.filter(prefix=shows_cleanup(row.pk)).exists()
 
 
 def _drop_photo(row, reason):
@@ -332,18 +363,28 @@ def forward(request_id):
         if (row is None or not row.selfie or (row.selfie_expires_at and row.selfie_expires_at <= now)
                 or (row.show_id is None and row.snapshot_at is None)):
             return False
+        if row.show_id is None and _withdrawing(row):
+            # An earlier show for this request is still being withdrawn by its reference, which would take a
+            # new one with it: start once that is done.
+            row.sync_after = now + RETRY
+            row.save()
+            return False
+        starting = False
         try:
             data = store.read(row.selfie, core.MAX_PHOTO_BYTES)
             query = mi.send_photo(data, row.selfie.get("content_type") or "image/jpeg")
             if row.show_id:
-                view = mi.another_photo(row.show_id, query)
+                view = mi.another_photo(row.show_id, query, photo_expires_at=row.selfie_expires_at)
             else:
-                view = mi.start_show(query, **show_request(row))
+                starting = True
+                view = mi.start_show(query, **show_request(row), photo_expires_at=row.selfie_expires_at)
                 show_id = _id(view.get("show_id"))
                 if show_id is None:
                     raise mi.ShowError("unreadable", transient=True)
                 row.show_id = show_id
         except mi.ShowError as error:
+            if starting and error.transient:
+                _unconfirmed(row)
             if not error.transient and row.show_id:
                 # The show no longer takes a photo (an owner let it go on, or it is gone): follow it instead.
                 purges.append(_drop_photo(row, "not_taken"))
@@ -355,6 +396,8 @@ def forward(request_id):
             row.save()
         except Exception:
             logger.exception("Wrapped %s: sending the photo to media-intel failed", row.pk)
+            if starting:
+                _unconfirmed(row)
             row.sync_after = now + RETRY
             row.save()
         else:
@@ -408,6 +451,9 @@ def _follow(row, now, purges):
 def _lost(row):
     """The show was withdrawn in media-intel (by an owner) or is otherwise gone."""
     core._event(row, "show_gone", state=row.state)
+    if (row.show or {}).get(UNCONFIRMED_START):
+        # Another show may have been started for this request without our hearing of it.
+        core._schedule(shows_cleanup(row.pk))
     row.show_id, row.show, row.sync_after = None, None, None
     row.state, row.failure_code, row.failure_message = State.FAILED, "could_not_make", ""
 
@@ -584,8 +630,10 @@ def member_view(row):
 
 def _readable(rows, now):
     """Shows due a read: waiting on media-intel, or sent a photo and not yet in a state we know."""
-    return rows.filter(show_id__isnull=False, state__in=(*READ_EVERY, State.MATCHING), sync_after__lte=now).exclude(
-        state=State.MATCHING, selfie__isnull=False)
+    # A show waiting for a photo is read only when it was scheduled, such as after the photo we were still
+    # sending was deleted at its deadline: media-intel may have taken it without our hearing back.
+    return rows.filter(show_id__isnull=False, state__in=(*READ_EVERY, State.MATCHING, State.NEEDS_PHOTO),
+                       sync_after__lte=now).exclude(state=State.MATCHING, selfie__isnull=False)
 
 
 def sync(request_id):
@@ -668,12 +716,19 @@ def deliver(request_id):
 
 
 def _copy(row, view):
-    """Download both files and store them under a new show folder. Returns their storage references."""
+    """Download both files and store them under a new show folder. Returns their storage references.
+
+    The links live 60 seconds and a large video can take longer than that to download, so the show is read
+    again for a fresh poster link once the video is in.
+    """
     video_file, video_size, _ = mi.download(view.get("video_url"), max_bytes=core.MAX_VIDEO_BYTES)
     with video_file:
         if video_file.read(8)[4:8] != b"ftyp":
             raise mi.ShowError("not_a_video", transient=False)
-        poster_file, poster_size, _ = mi.download(view.get("poster_url"), max_bytes=core.MAX_POSTER_BYTES)
+        fresh = mi.get_show(row.show_id)
+        if fresh.get("state") != "ready":
+            raise mi.ShowError("not_ready", transient=True)
+        poster_file, poster_size, _ = mi.download(fresh.get("poster_url"), max_bytes=core.MAX_POSTER_BYTES)
         with poster_file:
             poster_data = poster_file.read()
         if not poster_data.startswith(b"\xff\xd8\xff"):
@@ -748,6 +803,9 @@ def worker_status():
     }
 
 
-def withdraw_show(show_id):
-    """For ``wrapped.purge``: withdraw one show in media-intel."""
-    mi.withdraw_show(show_id)
+def withdraw_show(target):
+    """For ``wrapped.purge``: withdraw one show in media-intel, or every show for a request (``SHOW_REF``)."""
+    if target.startswith(SHOW_REF):
+        mi.withdraw_shows_for(target[len(SHOW_REF):])
+    else:
+        mi.withdraw_show(target)
