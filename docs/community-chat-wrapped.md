@@ -567,8 +567,9 @@ are media-intel's `specs/036-wrapped-show-job/spec.md`.
    backend (a timeout, an error page, an answer it could not read), the
    request remembers that, and its withdrawal names the request
    (`external_ref`) instead of one show, so a show the backend never heard
-   of is withdrawn too. While such a withdrawal is still to be done, no new
-   show is started for the request.
+   of is withdrawn too. While any withdrawal of an earlier show for the
+   request (by its id or by the request) is still to be done, no new show is
+   started for it, as the new show would share its `external_ref`.
 
 An admin is pulled in (`needs_attention` and a Slack alert) only when the
 match is weak, when someone the member says they are is already in another

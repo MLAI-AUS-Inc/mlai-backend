@@ -24,8 +24,10 @@ The life of a media-intel request:
    ``withdraw_wrapped_show`` as a ``WrappedCleanup`` entry, retried until
    media-intel confirms it. When a start may have reached media-intel without
    its answer reaching us (``UNCONFIRMED_START``), the withdrawal names the
-   request (``external_ref``) instead, so a show we never heard of goes too,
-   and no new show is started for the request until that withdrawal is done.
+   request (``external_ref``) instead, so a show we never heard of goes too.
+   No new show is started for the request while any withdrawal of an earlier
+   show of it is still to be done, as media-intel knows both by the same
+   ``external_ref``.
 
 Every photo carries the member's own deadline for it (``photo_expires_at``,
 the time of their last upload plus the retention period), never a later one,
@@ -286,7 +288,8 @@ def _end_show(row, reason):
     if prefix is None:
         return None
     core._schedule(prefix)
-    core._event(row, "show_withdrawn", reason=reason, by_reference=prefix.startswith(SHOW_CLEANUP + SHOW_REF))
+    core._event(row, "show_withdrawn", reason=reason, by_reference=prefix.startswith(SHOW_CLEANUP + SHOW_REF),
+                cleanup=prefix)
     row.show_id, row.show, row.sync_after = None, None, None
     return prefix
 
@@ -299,8 +302,10 @@ def _unconfirmed(row):
 
 
 def _withdrawing(row):
-    """Whether a withdrawal of every show for this request is still to be done in media-intel."""
-    return WrappedCleanup.objects.filter(prefix=shows_cleanup(row.pk)).exists()
+    """Whether a withdrawal of an earlier show for this request, by its id or by the request, is still to be done."""
+    ended = row.events.filter(kind="show_withdrawn").values_list("detail__cleanup", flat=True)
+    prefixes = {shows_cleanup(row.pk), *(prefix for prefix in ended if isinstance(prefix, str))}
+    return WrappedCleanup.objects.filter(prefix__in=prefixes).exists()
 
 
 def _drop_photo(row, reason):
@@ -364,8 +369,8 @@ def forward(request_id):
                 or (row.show_id is None and row.snapshot_at is None)):
             return False
         if row.show_id is None and _withdrawing(row):
-            # An earlier show for this request is still being withdrawn by its reference, which would take a
-            # new one with it: start once that is done.
+            # An earlier show for this request is still being withdrawn. A new start shares its reference, so
+            # media-intel could hand that show back or withdraw the new one with it: start once that is done.
             row.sync_after = now + RETRY
             row.save()
             return False

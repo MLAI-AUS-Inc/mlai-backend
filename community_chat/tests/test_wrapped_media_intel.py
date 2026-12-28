@@ -527,6 +527,48 @@ class WrappedMediaIntelTests(TestCase):
         self.assertEqual(wrapped.tick()["photos_sent"], 1)
         self.assertEqual(self.mi.shows_for(ref), [str(self.row().show_id)])
 
+    def starts(self):
+        return [args for name, args in self.mi.calls if name == "start_wrapped_show"]
+
+    def test_a_changed_tick_waits_for_the_old_show_to_be_withdrawn(self):
+        self.mi.outcome = "needs_photo"
+        self.start(consent_pixel_character="true")
+        old = str(self.row().show_id)
+        self.mi.outcome = "confirm"
+        self.mi.down = True
+        self.assertEqual(self.start(consent_pixel_character="false").data["state"], "matching")
+        self.mi.down = False
+        self.due()
+        wrapped.tick()
+        self.assertEqual(len(self.starts()), 1, "a new start would share the old show's external_ref")
+        self.assertIn(old, self.mi.shows)
+        WrappedCleanup.objects.update(due=timezone.now())
+        wrapped.tick()
+        self.assertNotIn(old, self.mi.shows)
+        self.due()
+        self.assertEqual(wrapped.tick()["photos_sent"], 1)
+        self.assertEqual([args["photo_consent"] for args in self.starts()], [True, False])
+        self.assertEqual(self.status()["state"], "confirm")
+
+    def test_a_restart_from_failed_waits_for_the_failed_show_to_be_withdrawn(self):
+        self.to_review()
+        old = str(self.row().show_id)
+        self.mi.down = True
+        stopped = self.call(views.AdminWrappedStateView, "post", self.operator, {"state": "failed"},
+                            request_id=self.row().pk)
+        self.assertEqual(stopped.status_code, 200, stopped.data)
+        self.mi.down = False
+        self.assertEqual(self.start().data["state"], "matching")
+        self.assertEqual(len(self.starts()), 1)
+        WrappedCleanup.objects.update(due=timezone.now())
+        self.due()
+        wrapped.tick()
+        self.assertNotIn(old, self.mi.shows)
+        self.due()
+        self.assertEqual(wrapped.tick()["photos_sent"], 1)
+        self.assertEqual(len(self.starts()), 2)
+        self.assertNotEqual(str(self.row().show_id), old)
+
     def test_a_video_slower_to_download_than_its_links_live_still_gets_its_poster(self):
         self.to_review()
         self.assertEqual(self.confirm(make=True).status_code, 200)

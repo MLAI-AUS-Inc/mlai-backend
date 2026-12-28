@@ -37,7 +37,9 @@ Four nullable or defaulted columns and one index on `WrappedRequest`
 
 No other table changes. `WrappedCleanup` is reused unchanged: a media-intel
 show still to be withdrawn is recorded as the prefix
-`media-intel:wrapped-show/<show id>`.
+`media-intel:wrapped-show/<show id>`, and every show for a request whose start
+may have reached media-intel unanswered as
+`media-intel:wrapped-show/ref:<request id>` (withdrawn by `external_ref`).
 
 ## SQL (PostgreSQL)
 
