@@ -12,6 +12,7 @@ from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import resolve
 from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from community_chat import socials, socials_personal
@@ -21,7 +22,7 @@ from community_chat.tests_socials_zernio import page, response
 from community_chat.throttles import CommunityChatScopedThrottle
 from core.models import User
 from roo.models import PointsAdmin
-from startup_updates.mcp import socials as mcp
+from startup_updates.mcp import config, socials as mcp
 
 LOGIN = "https://zernio.com/connect/welcome?ticket=synthetic-private-ticket"
 CONNECT = "personal/connect/"
@@ -221,6 +222,48 @@ class PersonalSocialsTests(TestCase):
         self.start(self.member, "twitter")
         self.assertEqual(len(self.profiles), 1)
         self.assertFalse(self.call(self.member)["posts"])
+
+    @override_settings(VALLEY_MCP_PUBLIC_BASE_URL="https://api.example.test")
+    def test_directory_shared_and_personal_publishing_follow_owner_and_active_appointment(self):
+        self.start(self.member)
+        personal = self.approve()
+        self.assertEqual(self.finish(self.member), {"status": "connected"})
+
+        def principal(user):
+            session = SimpleNamespace(pk=uuid4(), user_id=user.pk, installation_id=uuid4(), public_key="test")
+            grant = {"resource": config.mlai_url(), "scopes": [config.SOCIALS_SCOPE],
+                     "privateDraftsOnly": True, "directorySocials": True, "session_id": str(session.pk)}
+            return SimpleNamespace(user=user, session=session, grant=grant)
+
+        member, admin, other = map(principal, (self.member, self.sam, self.new))
+        for actor in (member, admin):
+            choices = mcp.consent_accounts(actor.user, actor.session, directory=True)
+            self.assertEqual([c["owner"] for c in choices], ["mlai", "mlai", "personal"])
+            self.assertIs(choices[-1]["isOwn"], True)
+            actor.grant["social_accounts"] = mcp.validate_selection(
+                actor.user, actor.session, [c["id"] for c in choices])
+        self.assertEqual(set(mcp.authorised_accounts(member)), {"li", "ig", personal})
+        self.assertEqual(set(mcp.authorised_accounts(admin)), {"li", "ig", "private"})
+        with self.assertRaises(ValidationError):
+            mcp.validate_selection(admin.user, admin.session, member.grant["social_accounts"][-1:])
+        self.assertEqual(mcp.consent_accounts(other.user, other.session, directory=True), [])
+        body = {"accountId": personal, "imageUrl": JPEG, "confirmed": True, "scheduledFor": instant(),
+                "content": "Member video club", "requestId": str(uuid4())}
+        self.http.reset_mock()
+        with self.assertRaises(PermissionDenied):
+            mcp.call_tool(admin, "schedule_social_post", body)
+        self.http.assert_not_called()
+        self.assertTrue(mcp.call_tool(member, "schedule_social_post", body)["confirmed"])
+        shared = dict(body, accountId="li", requestId=str(uuid4()))
+        self.assertTrue(mcp.call_tool(admin, "schedule_social_post", shared)["confirmed"])
+        self.http.reset_mock()
+        PointsAdmin.objects.filter(user=self.member).update(is_active=False)
+        self.assertEqual(mcp.authorised_accounts(member), {})
+        for attempt in (body, shared):
+            with self.assertRaises(PermissionDenied):
+                mcp.call_tool(member, "schedule_social_post", dict(attempt, requestId=str(uuid4())))
+        self.http.assert_not_called()
+        self.assertEqual(len(self.queue.writes), 2)
 
     def test_ownership_and_permission_fields_cannot_be_injected(self):
         for data in ({"platform": "linkedin"}, {"platform": "facebook", "confirm_cost": True},

@@ -254,7 +254,7 @@ def create_intent(query):
     scopes = set(str(query.get("scope") or " ".join(sorted(supported))).split()) & supported
     private = resource == mlai_url() and _private_client(client.get("client_name"), callback_origin(callback))
     if private:
-        scopes &= private_drafts.SCOPES
+        scopes &= private_drafts.DIRECTORY_SCOPES
         for write, read in private_drafts.WRITE_REQUIRES.items():
             if read not in scopes:
                 scopes.discard(write)
@@ -269,6 +269,10 @@ def create_intent(query):
     value = {"requestId": request_id, "client_id": client_id, "clientName": str(client.get("client_name") or "Your AI agent"),
         "privateDraftsOnly": private, "redirect_uri": callback, "redirectOrigin": callback_origin(callback), "state": state, "code_challenge": challenge,
         "scopes": sorted(scopes), "resource": resource, "expiresAt": int(time.time()) + INTENT_TTL}
+    # Older requests and grants must never acquire publishing access through
+    # a refresh or a change in how a registered client is classified.
+    if private and SOCIALS_SCOPE in scopes:
+        value["directorySocials"] = True
     cache.set(key("intent", request_id), value, timeout=INTENT_TTL)
     return value
 
@@ -284,7 +288,7 @@ def intent_for(request_id):
         raise ValidationError("This agent connection is no longer available.")
     if value["resource"] == mlai_url() and (value.get("privateDraftsOnly") or
             _private_client(client.get("client_name"), callback_origin(value["redirect_uri"]))):
-        if not private_drafts.valid_selection(value["scopes"]):
+        if not private_drafts.valid_selection(value["scopes"], directory_socials=value.get("directorySocials")):
             raise ValidationError("The available permissions changed. Start a new connection.")
         value["privateDraftsOnly"] = True
     return value
@@ -392,7 +396,8 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
         selected = set(intent["scopes"] if scopes is None else scopes)
         if not selected or selected - set(intent["scopes"]):
             raise ValidationError("Choose only permissions requested by this agent.")
-        if intent.get("privateDraftsOnly") and not private_drafts.valid_selection(selected):
+        directory = bool(intent.get("privateDraftsOnly"))
+        if directory and not private_drafts.valid_selection(selected, directory_socials=intent.get("directorySocials")):
             raise ValidationError("Select the matching read permission before enabling draft edits.")
         legacy = intent["resource"] == mcp_url()
         if legacy and selected != set(intent["scopes"]):
@@ -404,7 +409,7 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
             raise ValidationError("Select personal agent permissions before choosing an agent.")
         if DOT_MESSAGES_SCOPE in selected and not native:
             raise ValidationError("Select personal agent permissions before letting the agent message people.")
-        if intent["resource"] == socials_url() and company_id:
+        if company_id and (intent["resource"] == socials_url() or (directory and selected == {SOCIALS_SCOPE})):
             raise ValidationError("The Socials connection cannot be linked to a startup.")
         needs_company = legacy or any(scope.startswith(("startup:", "article:")) for scope in selected)
         company = company_for(user, company_id) if needs_company or (company_id and not native) else None
@@ -433,6 +438,7 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
             "clientName": intent["clientName"], "redirectOrigin": intent["redirectOrigin"], "scopes": sorted(selected), "resource": intent["resource"], "community_channels": channels,
             "createdAt": timezone.now().isoformat(), "expiresAt": int(time.time()) + (GRANT_TTL if native else grant_idle_ttl()), "revoked": False,
             **({"social_accounts": accounts} if accounts else {}),
+            **({"directorySocials": True} if directory and accounts else {}),
             **({} if session_bound(selected) else account_binding(session)),
             "revocation_epoch": cache.get(key("epoch", f"{user.pk}:{grant_subject(company.pk if company else None)}")) or ""}
         # A disconnect marker must outlive every grant issued after it.
@@ -482,8 +488,8 @@ def valid_grant(grant_id, *, scope=None):
     if is_mlai_resource(grant["resource"]) and not availability(grant["resource"])[0]:
         raise AuthenticationFailed("MLAI agent connections are not enabled yet.")
     if client_is_directory_app(grant):
-        if not private_drafts.valid_selection(grant["scopes"]):
-            raise AuthenticationFailed("Reconnect MLAI to choose private draft permissions.")
+        if not private_drafts.valid_selection(grant["scopes"], directory_socials=grant.get("directorySocials")):
+            raise AuthenticationFailed("Reconnect MLAI to choose your permissions.")
         grant["privateDraftsOnly"] = True
     current_epoch = cache.get(key("epoch", f"{grant['user_id']}:{grant_subject(grant.get('company_id'))}")) or ""
     if grant.get("revocation_epoch", "") != current_epoch:

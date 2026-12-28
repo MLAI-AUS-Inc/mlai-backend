@@ -98,7 +98,7 @@ class AgentAuthorizationView(ChatStartupAccess, APIView):
             raise NotFound(reason)
         intent = oauth.intent_for(request_id)
         companies, unavailable = [], []
-        if intent["resource"] != socials_url():
+        if intent["resource"] != socials_url() and set(intent["scopes"]) != {SOCIALS_SCOPE}:
             companies = [{"id": str(company.pk), "name": company.name} for company in
                 companies_for_user(request.user).filter(organization__isnull=False).order_by("name")]
             unavailable = unavailable_companies(request.user, {company["id"] for company in companies})
@@ -130,8 +130,8 @@ class AgentAuthorizationView(ChatStartupAccess, APIView):
         accounts = []
         if SOCIALS_SCOPE in intent["scopes"]:
             from startup_updates.mcp.socials import consent_accounts
-            if member and not private and is_mlai_resource(intent["resource"]):
-                accounts = consent_accounts(request.user, request.auth)
+            if member and is_mlai_resource(intent["resource"]):
+                accounts = consent_accounts(request.user, request.auth, directory=private)
             if not accounts:
                 intent = {**intent, "scopes": [s for s in intent["scopes"] if s != SOCIALS_SCOPE]}
         capabilities = private_drafts.capabilities(intent["scopes"]) if private else capability_catalog(intent["scopes"])

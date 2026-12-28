@@ -15,6 +15,8 @@ SCOPES = {
     "get_article_draft": "article:read",
     "revise_article_draft": "article:draft:write",
 }
+SOCIALS = {"get_social_calendar": "socials:schedule", "schedule_social_post": "socials:schedule"}
+PROFILES = {"drafts": SCOPES, "socials": SOCIALS, "combined": SCOPES | SOCIALS}
 PAIRED_READ = {
     "startup:draft:write": "startup:brief:read",
     "article:draft:write": "article:read",
@@ -26,7 +28,7 @@ def expected_scopes(scope):
     return [PAIRED_READ[scope], scope] if scope in PAIRED_READ else [scope]
 
 
-USAGE = "Usage: python3 verify_openai_discovery.py FILE | --self-test"
+USAGE = "Usage: python3 verify_openai_discovery.py [--socials | --combined] FILE | --self-test"
 
 
 class Invalid(Exception):
@@ -46,7 +48,8 @@ def reject_constant(_):
     raise Invalid("Non-standard JSON number")
 
 
-def verify(raw: bytes) -> None:
+def verify(raw: bytes, profile="drafts") -> None:
+    scopes = PROFILES[profile]
     try:
         doc = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object,
                          parse_constant=reject_constant)
@@ -74,7 +77,7 @@ def verify(raw: bytes) -> None:
         if not isinstance(tool, dict):
             raise Invalid(f"{at}: expected an object")
         name = tool.get("name")
-        if not isinstance(name, str) or name not in SCOPES:
+        if not isinstance(name, str) or name not in scopes:
             raise Invalid(f"{at}: missing or unexpected tool name")
         if name in seen:
             raise Invalid(f"{at}: duplicate tool")
@@ -87,7 +90,7 @@ def verify(raw: bytes) -> None:
         if not isinstance(schema, dict) or schema.get("type") != "object":
             raise Invalid(f"{at}.inputSchema: expected an object schema")
 
-        scope = SCOPES[name]
+        scope = scopes[name]
         expected = [{"type": "oauth2", "scopes": expected_scopes(scope)}]
         for prefix, obj in (("", tool), ("_meta.", tool.get("_meta"))):
             if not isinstance(obj, dict) or obj.get("securitySchemes") != expected:
@@ -96,39 +99,43 @@ def verify(raw: bytes) -> None:
         annotations = tool.get("annotations")
         if not isinstance(annotations, dict):
             raise Invalid(f"{at}.annotations: expected an object")
-        write = scope.endswith(":write")
-        hints = {"readOnlyHint": not write, "destructiveHint": write, "openWorldHint": False}
+        write = scope.endswith(":write") or name == "schedule_social_post"
+        hints = {"readOnlyHint": not write, "destructiveHint": write, "openWorldHint": name in SOCIALS}
+        if name in SOCIALS:
+            hints["idempotentHint"] = True
         for key, flag in hints.items():
             if annotations.get(key) is not flag:
                 raise Invalid(f"{at}.annotations.{key}: expected {str(flag).lower()}")
 
-    if seen != SCOPES.keys():
-        raise Invalid(f"Missing {len(SCOPES) - len(seen)} required tool(s)")
+    if seen != scopes.keys():
+        raise Invalid(f"Missing {len(scopes) - len(seen)} required tool(s)")
 
 
-def self_test():
+def self_test(profile):
+    scopes = PROFILES[profile]
     tools = []
-    for name, scope in SCOPES.items():
-        write = name in ("save_narrative_draft", "revise_article_draft")
+    for name, scope in scopes.items():
+        write = name in ("save_narrative_draft", "revise_article_draft", "schedule_social_post")
         schemes = [{"type": "oauth2", "scopes": expected_scopes(scope)}]
         tools.append({
             "name": name, "title": "Example", "description": "Synthetic fixture",
             "inputSchema": {"type": "object"},
             "securitySchemes": schemes, "_meta": {"securitySchemes": schemes},
             "annotations": {"readOnlyHint": not write, "destructiveHint": write,
-                            "openWorldHint": False},
+                            "openWorldHint": name in SOCIALS,
+                            **({"idempotentHint": True} if name in SOCIALS else {})},
         })
 
     def encode(obj):
         return json.dumps(obj).encode()
 
     valid = {"tools": tools}
-    verify(encode(valid))
-    verify(encode({"jsonrpc": "2.0", "id": 1, "result": valid}))
+    verify(encode(valid), profile)
+    verify(encode({"jsonrpc": "2.0", "id": 1, "result": valid}), profile)
 
     def reject(raw):
         try:
-            verify(raw)
+            verify(raw, profile)
         except Invalid:
             return
         raise Invalid("Self-test accepted an invalid fixture")
@@ -165,16 +172,20 @@ def main(args):
     if args in (["--help"], ["-h"]):
         print(USAGE)
         return 0
-    if len(args) != 1 or (args[0].startswith("-") and args[0] != "--self-test"):
+    if args == ["--self-test"]:
+        for profile in PROFILES:
+            self_test(profile)
+        print("PASS: synthetic self-tests for all profiles")
+        return 0
+    profile = "drafts"
+    if args and args[0] in ("--socials", "--combined"):
+        profile, args = args[0][2:], args[1:]
+    if len(args) != 1 or args[0].startswith("-"):
         print(USAGE, file=sys.stderr)
         return 2
     try:
-        if args == ["--self-test"]:
-            self_test()
-            print("PASS: synthetic self-tests")
-        else:
-            verify(Path(args[0]).read_bytes())
-            print("PASS: eight-tool full-consent discovery")
+        verify(Path(args[0]).read_bytes(), profile)
+        print(f"PASS: {profile} discovery ({len(PROFILES[profile])} tools)")
     except Invalid as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1

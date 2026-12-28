@@ -533,7 +533,7 @@ def _verify(grant, client, post_id, target, marker, content, media, expected_opt
     raise CalendarError("unverified")
 
 
-def _create(user, grant, data):
+def _create(user, grant, data, *, before_create=None):
     target = _when(data.get("scheduled_for"))
     allowed = {"account_id", "scheduled_for", "request_id", "content", "image_url", "video_url"}
     if grant.platform == "youtube":
@@ -585,6 +585,8 @@ def _create(user, grant, data):
     existing = client.find_posts(grant.id, marker)
     # Provider preflight can span multiple pages. Check again before writing.
     require_mlai_admin(user)
+    if before_create is not None:
+        before_create()
     if len(existing) > 1:
         raise CalendarError("conflict")
     if existing:
@@ -659,7 +661,7 @@ def _change(user, grant, post_id, data, cancel):
                    raw["platforms"][0].get("platformOptions") or {})
 
 
-def write(user, data, *, post_id=None, cancel=False, selection=None):
+def write(user, data, *, post_id=None, cancel=False, selection=None, before_create=None):
     """Authenticate the destination again on every write and verify provider state."""
     if not isinstance(data, dict):
         raise CalendarError()
@@ -670,7 +672,7 @@ def write(user, data, *, post_id=None, cancel=False, selection=None):
     outcome = "unverified"
     try:
         if post_id is None:
-            result = _create(user, grant, data)
+            result = _create(user, grant, data, before_create=before_create)
         else:
             result = _change(user, grant, _identifier(post_id), data, cancel)
         outcome = "confirmed"

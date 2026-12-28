@@ -45,7 +45,7 @@ class UnifiedOAuthTests(SimpleTestCase):
                 for extra in ({}, {"scope": " ".join(config.ALL_SCOPES)}):
                     intent = oauth.create_intent({**query, **extra})
                     self.assertTrue(intent["privateDraftsOnly"])
-                    self.assertEqual(set(intent["scopes"]), private_drafts.SCOPES)
+                    self.assertEqual(set(intent["scopes"]), private_drafts.DIRECTORY_SCOPES)
                 for forbidden in ("article:publish community:read article:generate", "article:draft:write",
                                   "startup:draft:write", " ".join(config.DOT_SCOPES)):
                     with self.assertRaises(oauth.OAuthError):
@@ -215,6 +215,7 @@ class UnifiedOAuthTests(SimpleTestCase):
             self.assertEqual(rows[client]["installUrl"], config.OPENAI_DIRECTORY_URL)
             self.assertEqual(rows[client]["method"], "directory")
             self.assertIn("allow monthly updates", " ".join(rows[client]["instructions"]))
+            self.assertIn("Socials calendar on a verified device", " ".join(rows[client]["instructions"]))
         self.assertEqual(rows["cursor"]["method"], "deeplink")
         override = "https://chatgpt.com/plugins/other-listing"
         with override_settings(MLAI_MCP_CLIENT_INSTALL_URLS={"chatgpt": override}):

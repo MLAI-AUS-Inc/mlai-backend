@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -11,17 +12,18 @@ import requests
 from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
 from django.urls import resolve
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import AuthenticationFailed, PermissionDenied, ValidationError
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from community_chat import admin_access, socials
 from community_chat.startups import agent_connections
 from community_chat.throttles import CommunityChatScopedThrottle
 from roo import permissions
+from scripts.verify_openai_discovery import verify
 from startup_updates.mcp import config, oauth, private_drafts, registry, views
 from .test_pulse_own_ai import ACCEPT, UNIFIED, account
 from .test_socials_unit import ACCOUNTS, EDITOR, JPEG, RESHARE, SAM, VIDEO, VIEWER, MockProvider, instant
-from .test_startup_mcp import grant
+from .test_startup_mcp import COMPANY_ID, grant
 
 ROWS = ACCOUNTS + [
     dict(ACCOUNTS[1], id="fb", platform="facebook", platform_user_id="123:page:13"),
@@ -110,9 +112,10 @@ class SocialsMcpTests(SimpleTestCase):
         self.assertFalse(result["isError"], result)
         return result["structuredContent"]
 
-    def open_socials(self, client_name="ChatGPT", callback="https://chatgpt.com/connector/oauth/test", scope=SCOPE):
+    def open_socials(self, client_name="ChatGPT", callback="https://chatgpt.com/connector/oauth/test", scope=SCOPE, *, directory=False):
         client = oauth.register_client({"client_name": client_name, "redirect_uris": [callback]})
-        self.query.update(client_id=client["client_id"], redirect_uri=callback, resource=config.socials_url())
+        self.query.update(client_id=client["client_id"], redirect_uri=callback,
+                          resource=config.mlai_url() if directory else config.socials_url())
         if scope is None:
             self.query.pop("scope", None)
         else:
@@ -123,6 +126,271 @@ class SocialsMcpTests(SimpleTestCase):
         self.assertEqual(redirect.path, "/connections/mcp")
         self.request_id = parse_qs(redirect.query)["mcpAuthorization"][0]
         return self.consent().data
+
+    def test_directory_socials_only_selected_accounts_and_approved_posts(self):
+        for name, callback in (("MLAI", "https://chatgpt.com/connector/oauth/test"),
+                               ("Codex CLI", "http://127.0.0.1:1455/callback")):
+            with self.subTest(name=name):
+                with patch.object(agent_connections, "companies_for_user") as companies:
+                    screen = self.open_socials(name, callback, directory=True)
+                    companies.assert_not_called()
+                self.assertTrue(screen["privateDraftsOnly"])
+                self.assertEqual(screen["resource"], config.mlai_url())
+                self.assertEqual([c["id"] for c in screen["capabilities"]], ["socials"])
+                self.assertEqual(len(screen["socialAccounts"]), len(ROWS))
+                self.assertEqual({a["owner"] for a in screen["socialAccounts"]}, {"mlai", "personal"})
+                for account in screen["socialAccounts"]:
+                    self.assertIs(account.get("isOwn"), True if account["owner"] == "personal" else None)
+                self.assertNotIn(SAM, json.dumps(screen))
+                choice = screen["socialAccounts"][0]["id"]
+                for ids in ([], ["private"], [choice, "forged"], ["li"], [choice, choice]):
+                    self.assertEqual(self.consent(ids).status_code, 400)
+                with self.assertRaises(ValidationError):
+                    oauth.approve_intent(self.request_id, user=self.user, session=self.session, approve=True,
+                                         company_id=str(uuid4()), scopes=[SCOPE], social_account_ids=[choice])
+                tokens = self.connect(0)
+                verify(json.dumps(self.rpc()).encode(), "socials")
+                self.rpc(status=401, path="/mcp/socials")
+                for args in ({"confirmed": False}, {"accountId": "ig"}, {"accountId": "private"}):
+                    self.assertTrue(self.rpc(WRITE, {**self.body, **args})["isError"])
+                for blocked in ("list_startups", "generate_article", "list_channels", "get_agent_account"):
+                    self.assertTrue(self.rpc(blocked, {})["isError"])
+                self.http.assert_not_called()
+                payload = dict(self.body, videoUrl=VIDEO, requestId=str(uuid4()))
+                first = self.call(WRITE, payload)
+                self.assertTrue(first["confirmed"])
+                self.assertEqual(first["account"]["owner"], "mlai")
+                self.assertEqual(first["post"]["media_type"], "video")
+                self.assertEqual(self.call(WRITE, payload), first)
+                queue = self.call(READ, self.window)
+                self.assertEqual([a["id"] for a in queue["accounts"]], ["li"])
+                self.assertIn(first["post"], queue["posts"])
+                self.assertEqual(len(queue["posts"]), len(self.provider.writes))
+                refreshed = oauth.token_exchange(dict(self.query, grant_type="refresh_token",
+                    refresh_token=tokens["refresh_token"], scope=SCOPE + " article:publish"))
+                self.assertEqual(refreshed["scope"], SCOPE)
+                self.access = refreshed["access_token"]
+                self.assertEqual([t["name"] for t in self.rpc()["tools"]], [READ, WRITE])
+                self.http.reset_mock()
+
+    def test_directory_personal_only_owner_can_read_schedule_or_reuse_media(self):
+        first = self.open_socials(directory=True)
+        own = first["socialAccounts"][2]
+        self.assertEqual(own["owner"], "personal")
+        self.assertIs(own["isOwn"], True)
+        self.connect(2)
+        private = dict(self.body, accountId="private", imageUrl=JPEG, content="Owner post")
+        booking = self.call(WRITE, private)
+        self.assertEqual(booking["account"]["owner"], "personal")
+        calendar = self.call(READ, self.window)
+        self.assertEqual([a["id"] for a in calendar["accounts"]], ["private"])
+        self.assertEqual(calendar["posts"], [booking["post"]])
+        self.assertTrue(self.rpc(WRITE, self.body)["isError"])
+        self.http.reset_mock()
+
+        # A second authorised committee member has shared access but no right
+        # to the first publisher's personal consent, identity, posts or media.
+        self.user.community_chat_profile_id = EDITOR
+        self.assertEqual(self.rpc()["tools"], [])
+        self.assertTrue(self.rpc(READ, self.window)["isError"])
+        second = self.open_socials(directory=True)
+        self.assertNotIn("@sam", json.dumps(second))
+        self.assertEqual({c["owner"] for c in second["socialAccounts"]}, {"mlai"})
+        self.assertEqual(self.consent([own["id"]]).status_code, 400)
+        self.connect(0)
+        self.assertTrue(self.rpc(WRITE, private)["isError"])
+        self.assertTrue(self.rpc(WRITE, dict(self.body, mediaRef=booking["post"]["mediaRef"]))["isError"])
+        self.http.assert_not_called()
+        self.assertEqual(self.call(READ, self.window)["posts"], [])
+        self.assertEqual(len(self.provider.writes), 1)
+
+    def test_directory_rechecks_appointment_after_provider_preflight(self):
+        self.user.is_superuser = True
+        self.admin.side_effect = permissions.is_mlai_admin_user
+        with patch.object(permissions.PointsAdmin.objects, "filter") as appointments:
+            roster = appointments.return_value.exists
+            roster.return_value = True
+            self.open_socials(directory=True)
+            self.connect(0)
+
+            def withdraw(request, **kwargs):
+                roster.return_value = False
+                return self.provider.send(request, **kwargs)
+
+            self.http.side_effect = withdraw
+            self.assertTrue(self.rpc(WRITE, self.body)["isError"])
+            self.assertTrue(self.http.called)
+            self.assertEqual(self.provider.writes, [])
+            roster.return_value = True
+            self.assertTrue(self.rpc(READ, self.window)["isError"])
+
+    def test_directory_mixed_grant_keeps_drafts_when_committee_access_ends(self):
+        company = SimpleNamespace(pk=COMPANY_ID,
+            profile=SimpleNamespace(user_id=self.user.pk, role="founder", ROLE_FOUNDER="founder"))
+        with patch.object(oauth, "company_for", return_value=company):
+            screen = self.open_socials(scope=None, directory=True)
+            self.assertEqual(set(screen["scopes"]), private_drafts.DIRECTORY_SCOPES)
+            choice = screen["socialAccounts"][0]["id"]
+            self.assertEqual([c["id"] for c in screen["capabilities"]],
+                             ["pulse", "pulse-edit", "articles-read", "articles-edit", "socials"])
+
+            def approve(scopes, ids):
+                return oauth.approve_intent(self.request_id, user=self.user, session=self.session,
+                    approve=True, company_id=COMPANY_ID, scopes=scopes, social_account_ids=ids)
+
+            for scopes, ids in (([SCOPE, "article:draft:write"], [choice]),
+                                ([SCOPE, "article:read"], []), (["startup:brief:read"], [choice])):
+                with self.assertRaises(ValidationError):
+                    approve(scopes, ids)
+            url = approve(screen["scopes"], [choice])
+            code = parse_qs(urlsplit(url).query)["code"][0]
+            tokens = oauth.token_exchange(dict(self.query, grant_type="authorization_code", code=code,
+                                               code_verifier=self.verifier))
+            self.access = tokens["access_token"]
+            # The general test helper disallows even the word "revision", which
+            # is required in the private draft tool definitions.
+            principal = oauth.authenticate_token(self.access)
+            verify(json.dumps({"tools": registry.catalogue(principal)}).encode(), "combined")
+            self.assertTrue(self.rpc("prepare_article_publication", {})["isError"])
+            self.admin.return_value = False
+            verify(json.dumps({"tools": registry.catalogue(principal)}).encode())
+            self.assertTrue(self.rpc(WRITE, self.body)["isError"])
+            self.assertTrue(self.rpc(READ, self.window)["isError"])
+        self.http.assert_not_called()
+
+    def test_directory_publisher_can_decline_socials_and_refresh_cannot_add_it(self):
+        read = "startup:brief:read"
+        device = self.enterContext(patch.object(oauth.CommunityChatDevice, "objects"))
+        device.filter.return_value.exists.return_value = False
+        with patch.object(oauth, "company_for", return_value=SimpleNamespace(pk=COMPANY_ID)):
+            for scope in (read, f"{read} {SCOPE}"):
+                with self.subTest(scope=scope):
+                    screen = self.open_socials(scope=scope, directory=True)
+                    self.assertEqual("socialAccounts" in screen, SCOPE in scope.split())
+                    url = oauth.approve_intent(self.request_id, user=self.user, session=self.session,
+                        approve=True, company_id=COMPANY_ID, scopes=[read])
+                    code = parse_qs(urlsplit(url).query)["code"][0]
+                    tokens = oauth.token_exchange(dict(self.query, grant_type="authorization_code",
+                        code=code, code_verifier=self.verifier))
+                    refreshed = oauth.token_exchange(dict(self.query, grant_type="refresh_token",
+                        refresh_token=tokens["refresh_token"], scope=f"{read} {SCOPE}"))
+                    for result in (tokens, refreshed):
+                        self.assertEqual(result["scope"], read)
+                        self.access = result["access_token"]
+                        principal = oauth.authenticate_token(self.access)
+                        self.assertNotIn("directorySocials", principal.grant)
+                        self.assertNotIn("social_accounts", principal.grant)
+                        names = {t["name"] for t in registry.catalogue(principal)}
+                        self.assertIn("get_startup_account", names)
+                        self.assertFalse(names & {READ, WRITE})
+                        for name, args in ((READ, self.window), (WRITE, self.body)):
+                            denied = self.rpc(name, args)
+                            self.assertTrue(denied["isError"])
+                            self.assertNotIn("mcp/www_authenticate", denied.get("_meta", {}))
+        self.http.assert_not_called()
+
+    def test_directory_requires_live_appointment_and_verified_installation(self):
+        self.admin.side_effect = permissions.is_mlai_admin_user
+        with patch.object(permissions.PointsAdmin.objects, "filter") as appointments:
+            role = appointments.return_value.order_by.return_value.values_list.return_value.first
+            role.return_value = "committee"
+            screen = self.open_socials(directory=True)
+            choice = screen["socialAccounts"][0]["id"]
+            role.return_value = None
+            self.user.is_staff = True
+            for superuser in (False, True):
+                self.user.is_superuser = superuser
+                appointments.return_value.exists.return_value = False
+                self.assertNotIn("socialAccounts", self.consent().data)
+                self.assertEqual(self.consent([choice]).status_code, 400)
+            appointments.return_value.exists.return_value = True
+            self.assertIn("socialAccounts", self.consent().data)
+            self.user.is_superuser = False
+            role.return_value = "admin"
+            self.verified.return_value = False
+            self.assertEqual(self.consent([choice]).status_code, 400)
+            self.verified.return_value = True
+            self.connect(0)
+            appointments.assert_called_with(user=self.user, is_active=True, role__in=("admin", "committee"))
+            for current_role, verified in ((None, True), ("admin", False)):
+                role.return_value = current_role
+                self.verified.return_value = verified
+                self.assertEqual(self.rpc()["tools"], [])
+                self.assertTrue(self.rpc(READ, self.window)["isError"])
+                self.assertTrue(self.rpc(WRITE, self.body)["isError"])
+            self.session.revoked_at = datetime.now(socials.MELBOURNE)
+            self.rpc(WRITE, self.body, status=401)
+        self.http.assert_not_called()
+
+    def test_superuser_needs_an_appointment_on_general_and_dedicated_mcp_too(self):
+        self.user.is_superuser = True
+        self.admin.side_effect = permissions.is_mlai_admin_user
+        with patch.object(permissions.PointsAdmin.objects, "filter") as appointments:
+            for dedicated in (False, True):
+                with self.subTest(dedicated=dedicated):
+                    if dedicated:
+                        self.open_socials()
+                    roster = appointments.return_value.exists
+                    roster.return_value = True
+                    accounts = self.consent().data["socialAccounts"]
+                    personal = next(i for i, account in enumerate(accounts) if account["name"].startswith("Personal"))
+                    ids = [accounts[i]["id"] for i in (0, personal)]
+                    roster.return_value = False
+                    self.assertNotIn("socialAccounts", self.consent().data)
+                    self.assertEqual(self.consent(ids).status_code, 400)
+                    roster.return_value = True
+                    self.connect(0, personal)
+                    self.assertEqual(len(self.rpc()["tools"]), 2)
+                    roster.return_value = False
+                    self.assertEqual(self.rpc()["tools"], [])
+                    self.assertTrue(self.rpc(READ, self.window)["isError"])
+                    self.assertTrue(self.rpc(WRITE, self.body)["isError"])
+                    self.assertTrue(self.rpc(WRITE, dict(self.body, accountId="private"))["isError"])
+        self.http.assert_not_called()
+
+    def test_directory_youtube_booking_requires_confirmation_and_checks_the_calendar(self):
+        rows = [dict(ACCOUNTS[1], id="yt", platform="youtube")]
+        with patch("community_chat.tests.test_socials_unit.ACCOUNTS", rows), self.settings(SOCIALS_ACCOUNTS=json.dumps(rows)):
+            self.open_socials(directory=True)
+            self.connect(0)
+            payload = dict(self.body, accountId="yt", videoUrl=VIDEO, youtubeTitle="From cans to cat food")
+            for missing in ("confirmed", "youtubeTitle", "videoUrl"):
+                self.assertTrue(self.rpc(WRITE, {k: v for k, v in payload.items() if k != missing})["isError"])
+            self.assertEqual(len(self.provider.writes), 0)
+            receipt = self.call(WRITE, payload)
+            self.assertTrue(receipt["confirmed"])
+            self.assertEqual(receipt["post"]["youtube_title"], payload["youtubeTitle"])
+            self.assertEqual(receipt["post"]["media_type"], "video")
+            self.assertEqual(self.call(READ, self.window)["posts"], [receipt["post"]])
+            self.assertEqual(len(self.provider.writes), 1)
+
+    def test_directory_old_grants_cannot_gain_socials_and_stale_selections_stay_private(self):
+        self.open_socials(directory=True)
+        intent_key = oauth.key("intent", self.request_id)
+        intent = cache.get(intent_key)
+        intent.pop("directorySocials")
+        cache.set(intent_key, intent)
+        with self.assertRaises(ValidationError):
+            oauth.intent_for(self.request_id)
+        self.open_socials(directory=True)
+        self.connect(0)
+        principal = oauth.authenticate_token(self.access)
+        key = oauth.key("grant", principal.grant["id"])
+        data = cache.get(key)
+        # A selection made by another publisher cannot be copied into a grant.
+        other = SimpleNamespace(community_chat_profile_id=EDITOR)
+        data["social_accounts"].append(socials.destinations_for(self.user)["private"].selection_id(other))
+        cache.set(key, data)
+        queue = self.call(READ, self.window)
+        self.assertEqual([a["id"] for a in queue["accounts"]], ["li"])
+        self.http.reset_mock()
+        self.assertTrue(self.rpc(WRITE, dict(self.body, accountId="private"))["isError"])
+        data.pop("directorySocials")
+        cache.set(key, data)
+        with self.assertRaises(AuthenticationFailed):
+            oauth.valid_grant(data["id"])
+        self.rpc(WRITE, self.body, status=401)
+        self.http.assert_not_called()
 
     def test_socials_challenge_and_metadata_are_bound_to_own_resource(self):
         url = "/mcp/socials"
@@ -158,11 +426,11 @@ class SocialsMcpTests(SimpleTestCase):
                 self.assertEqual(screen["companies"], [])
                 self.assertEqual([row["id"] for row in screen["capabilities"]], ["socials"])
                 self.assertEqual(len(screen["socialAccounts"]), 5)
-                # The submitted directory app and clients omitting the resource stay private.
+                # The directory profile offers Socials separately from the four private draft scopes.
                 for resource in (config.mlai_url(), None):
                     original = oauth.create_intent(dict(self.query, resource=resource, scope=""))
                     self.assertTrue(original["privateDraftsOnly"])
-                    self.assertEqual(set(original["scopes"]), private_drafts.SCOPES)
+                    self.assertEqual(set(original["scopes"]), private_drafts.DIRECTORY_SCOPES)
                 self.connect(0)
                 tools = self.rpc()["tools"]
                 self.assertEqual([t["name"] for t in tools], [READ, WRITE])
@@ -187,7 +455,7 @@ class SocialsMcpTests(SimpleTestCase):
 
     def test_socials_code_cannot_be_redeemed_for_the_directory_or_valley(self):
         screen = self.open_socials()
-        for target, scope in ((config.mlai_url(), SCOPE), (config.socials_url(), "article:publish")):
+        for target, scope in ((config.mcp_url(), SCOPE), (config.socials_url(), "article:publish")):
             with self.assertRaises(oauth.OAuthError) as err:
                 oauth.create_intent(dict(self.query, resource=target, scope=scope))
             self.assertEqual(err.exception.error, "invalid_scope")
