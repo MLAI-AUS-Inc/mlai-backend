@@ -131,11 +131,19 @@ class AgentAuthorizationView(ChatStartupAccess, APIView):
         if SOCIALS_SCOPE in intent["scopes"]:
             from startup_updates.mcp.socials import consent_accounts
             if member and is_mlai_resource(intent["resource"]):
-                accounts = consent_accounts(request.user, request.auth, directory=private)
+                accounts = consent_accounts(request.user, request.auth, directory=private, intent=intent)
             if not accounts:
                 intent = {**intent, "scopes": [s for s in intent["scopes"] if s != SOCIALS_SCOPE]}
         capabilities = private_drafts.capabilities(intent["scopes"]) if private else capability_catalog(intent["scopes"])
+        review = len(accounts) == 1 and accounts[0].get("simulation") is True
+        if review:
+            capabilities = [
+                {**item, "title": "Try the Socials test calendar",
+                 "description": "Simulate text posts on one fictional Page. No real accounts or publishing."}
+                if item["id"] == "socials" else item for item in capabilities
+            ]
         return Response({"resource": intent["resource"], "capabilities": capabilities, "privateDraftsOnly": private,
+            **({"reviewCalendar": True} if review else {}),
             **({"socialAccounts": accounts} if accounts else {}),
             "nativeInstallations": native_installations, "nativeInstallationReason": native_reason,
             "communityChannels": channels, "communityReason": community_reason, "requestId": intent["requestId"], "clientName": intent["clientName"],

@@ -30,6 +30,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db.backends.signals import connection_created
 from mlai.database_topology import validate_external
 from scripts.validate_articles_deploy_config import article_organization_ids, component_organizations
+from scripts.validate_valley_mcp_deploy_config import review_profile_sha256
 load_dotenv()
 
 # Roll out the private Progress dashboard independently of existing updates.
@@ -2767,6 +2768,10 @@ COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED = os.environ.get("COMMUNITY_CHAT_STARTUP_
 # Valley private-draft remote MCP. Requires the existing shared Redis cache.
 # Unified server is independently opt-in; legacy Valley grants remain unchanged.
 MLAI_MCP_ENABLED = _env_is_true("MLAI_MCP_ENABLED", False)
+try:
+    MLAI_MCP_REVIEW_PROFILE_SHA256 = review_profile_sha256(os.getenv("MLAI_MCP_REVIEW_PROFILE_SHA256", ""))
+except ValueError as exc:
+    raise ImproperlyConfigured(str(exc)) from None
 MLAI_MCP_COMMUNITY_ENABLED = _env_is_true("MLAI_MCP_COMMUNITY_ENABLED", False)
 MLAI_MCP_COMMUNITY_RELAY_URL = os.getenv("MLAI_MCP_COMMUNITY_RELAY_URL", "")
 MLAI_MCP_COMMUNITY_SECRET = os.getenv("MLAI_MCP_COMMUNITY_SECRET", "")

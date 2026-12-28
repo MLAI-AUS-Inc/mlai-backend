@@ -127,6 +127,34 @@ target grant. Verify both its access and refresh tokens stop working while a
 second grant remains usable. For account-only grants, use
 [account connections](https://chat.mlai.au/connections/mcp).
 
+### Isolated directory review calendar
+
+The repository variable `MLAI_MCP_REVIEW_PROFILE_SHA256` defaults to empty.
+Set it only for the dedicated synthetic reviewer, using the lowercase SHA-256
+digest of the UTF-8 canonical `str(user.community_chat_profile_id)`. Confirm
+the account has approved membership, a verified installation and no staff,
+superuser, admin or committee privileges. Never give it a provider account.
+Clear the variable and redeploy to disable the simulation. Existing review
+grants cannot turn into live grants.
+
+Sign in at [MLAI Chat](https://chat.mlai.au/) in the same browser profile
+and let the home screen load to complete device enrolment before connecting.
+On the unified resource with an exact HTTPS callback origin of `chatgpt.com`
+or `platform.openai.com`, select the synthetic startup and all four draft
+permissions. Enable the Socials test calendar and select only the fictional
+review Page. The server rechecks the pinned profile, device, unprivileged
+status, explicit account selection and server-issued grant at use time.
+The pinned profile cannot select live destinations on any Socials MCP route.
+Client names and user-supplied account IDs cannot opt into simulation.
+
+Expect ten tools. Check a Melbourne date window and confirm a text-only test
+entry for a future time in that window. Read it back with `get_social_calendar`.
+Check for `simulation: true`, `willPublish: false` and status `simulated`.
+Each grant has its own cache of up to 50 entries, expiring 24 hours after its
+last new entry. This path has no social credentials, media lookups, delivery
+worker or provider calls. A separate connection starts empty. Omitting
+Socials keeps the eight private draft tools alone.
+
 ## Other clients
 
 If native channel discovery is unavailable, consent keeps Pulse and Articles
