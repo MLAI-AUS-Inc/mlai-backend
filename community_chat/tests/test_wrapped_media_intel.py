@@ -332,6 +332,24 @@ class WrappedMediaIntelTests(TestCase):
             result = wrapped.tick()
         self.assertEqual((result["shows_read"], result["prefixes_cleaned"]), (0, 1))
         self.assertEqual(WrappedCleanup.objects.count(), 0)
+        self.assertGreater(self.row().sync_after, timezone.now(), "a show that breaks waits its turn")
+
+    def test_a_start_answer_that_cannot_be_read_keeps_the_show(self):
+        real = self.mi.tool_start_wrapped_show
+
+        def malformed(**arguments):
+            view = real(**arguments)
+            return {**view, "candidates": [{"person_id": PERSON_A, "faces": 7}]}
+
+        with patch.object(self.mi, "tool_start_wrapped_show", side_effect=malformed):
+            self.start()
+        row = self.row()
+        self.assertIn(str(row.show_id), self.mi.shows)
+        self.assertEqual((row.state, row.selfie), ("matching", None))
+        self.due()
+        self.assertEqual(wrapped.tick()["shows_read"], 1)
+        self.assertEqual(self.tools().count("start_wrapped_show"), 1, "no second show for the same photo")
+        self.assertEqual((self.status()["confirm_step"], self.row().show_id), ("people", row.show_id))
 
     def test_a_person_never_offered_cannot_be_chosen_at_the_photos_step(self):
         self.to_review()

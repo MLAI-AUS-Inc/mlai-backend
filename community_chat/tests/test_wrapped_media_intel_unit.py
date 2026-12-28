@@ -254,6 +254,13 @@ class ApplyTests(FakeServiceMixin, SimpleTestCase):
         self.assertIsNone(maker._apply(row, {"state": "brand_new"}, NOW))
         self.assertEqual((row.state, row.show, row.sync_after), (State.QUEUED, shown, NOW + maker.RETRY))
 
+    def test_an_answer_that_cannot_be_read_is_not_taken_and_the_show_is_read_again(self):
+        shown = {"state": "queued", "reason": "", "numbers": {}}
+        row = request_row(state=State.QUEUED, show=shown, sync_after=NOW + timedelta(hours=1))
+        broken = {"state": "confirm", "candidates": [{"person_id": PERSON_A, "faces": 7}]}
+        self.assertIsNone(maker._apply(row, broken, NOW))
+        self.assertEqual((row.state, row.show, row.sync_after), (State.QUEUED, shown, NOW + maker.RETRY))
+
 
 class AnswerTests(SimpleTestCase):
     PEOPLE = {"state": "confirm", "candidates": [{"id": PERSON_A, "band": "strong", "chosen": False, "faces": []}]}

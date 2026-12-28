@@ -221,15 +221,21 @@ def _links(view):
 
 
 def _apply(row, view, now):
-    """Set the request from the show's answer. Returns media-intel's state, or None for one it does not know
-    (the request is left as it was and read again later). The caller saves."""
+    """Set the request from the show's answer. Returns media-intel's state, or None for a state it does not
+    know or an answer it cannot read (the request is left as it was and read again later). The caller saves."""
     mi_state = view.get("state")
     if mi_state not in MI_STATE:
         logger.warning("Wrapped %s: media-intel's show is in a state we don't know (%.40r)", row.pk, mi_state)
         row.sync_after = now + RETRY
         return None
+    try:
+        shown = view_slice(view, row.show)
+    except Exception:
+        logger.exception("Wrapped %s: media-intel's show answer could not be read", row.pk)
+        row.sync_after = now + RETRY
+        return None
     previous_state, previous_code = row.state, row.failure_code
-    row.show = view_slice(view, row.show)
+    row.show = shown
     row.state = MI_STATE[mi_state]
     reason = row.show["reason"]
     row.failure_code = row.failure_message = ""
@@ -727,6 +733,7 @@ def _each(step, request_ids):
             done += step(pk)
         except Exception:
             logger.exception("Wrapped %s: the worker's %s failed", pk, step.__name__)
+            WrappedRequest.objects.filter(pk=pk).update(sync_after=timezone.now() + RETRY)
     return done
 
 
