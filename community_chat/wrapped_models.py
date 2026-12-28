@@ -5,6 +5,12 @@ finished video and the poster live in private storage under
 ``wrapped/<request id>/`` (``wrapped_storage``); this row only holds their
 object keys and generations. A withdrawn row stays as a tombstone with every
 key, name and stat cleared, and a new opt-in creates a new row.
+
+A request is made either by an operator (step 1) or, when
+``COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED`` was on as it started, by a
+media-intel Wrapped show (``wrapped_media_intel``). The show's own records
+live in media-intel; this row keeps only its id and the member-facing slice of
+its last answer.
 """
 
 import uuid
@@ -64,6 +70,15 @@ class WrappedRequest(models.Model):
     reports = models.PositiveIntegerField(default=0)
     report_alerted_at = models.DateTimeField(null=True, blank=True)
 
+    # "" for an operator, MEDIA_INTEL for a media-intel show. Fixed when the request (re)starts.
+    maker = models.CharField(max_length=16, blank=True, default="")
+    # The media-intel show while one exists for this request; cleared once it is withdrawn there.
+    show_id = models.UUIDField(null=True, blank=True)
+    # The member-facing slice of the show's last answer (``wrapped_media_intel.view_slice``). No links.
+    show = models.JSONField(null=True, blank=True)
+    # When the worker next sends the photo or reads the show; null while nothing is to be done.
+    sync_after = models.DateTimeField(null=True, blank=True)
+
     failure_code = models.CharField(max_length=64, blank=True)
     failure_message = models.CharField(max_length=300, blank=True)
     # "" when no admin alert is owed, else the kind still to deliver.
@@ -84,7 +99,34 @@ class WrappedRequest(models.Model):
         indexes = [
             models.Index(fields=("state", "created_at"), name="chat_wrapped_queue"),
             models.Index(fields=("selfie_expires_at",), name="chat_wrapped_selfie_expiry"),
+            models.Index(fields=("sync_after",), name="chat_wrapped_sync"),
         ]
+
+
+MEDIA_INTEL = "media_intel"
+# A ``WrappedCleanup`` prefix for a media-intel show still to be withdrawn there, not a storage prefix.
+SHOW_CLEANUP = "media-intel:wrapped-show/"
+
+
+# Withdraws every show started for one request (media-intel's ``external_ref``), for a start whose answer was lost.
+SHOW_REF = "ref:"
+# Set in ``WrappedRequest.show`` once a start may have reached media-intel without its answer reaching us.
+UNCONFIRMED_START = "unconfirmed_start"
+
+
+def show_cleanup(show_id):
+    return f"{SHOW_CLEANUP}{show_id}"
+
+
+def shows_cleanup(request_id):
+    return f"{SHOW_CLEANUP}{SHOW_REF}{request_id}"
+
+
+def show_withdrawal(row):
+    """The cleanup that withdraws the request's show(s) in media-intel, or None when there is none to withdraw."""
+    if (row.show or {}).get(UNCONFIRMED_START):
+        return shows_cleanup(row.pk)
+    return show_cleanup(row.show_id) if row.show_id else None
 
 
 class WrappedEvent(models.Model):
@@ -103,7 +145,10 @@ class WrappedEvent(models.Model):
 
 
 class WrappedCleanup(models.Model):
-    """A storage prefix still to be emptied. Survives the request and the account."""
+    """A storage prefix still to be emptied, or a media-intel show still to be withdrawn (``SHOW_CLEANUP``).
+
+    Survives the request and the account.
+    """
 
     prefix = models.CharField(max_length=255, unique=True)
     due = models.DateTimeField(default=timezone.now, db_index=True)
@@ -112,9 +157,12 @@ class WrappedCleanup(models.Model):
 @receiver(pre_delete, sender=WrappedRequest, dispatch_uid="community_chat.wrapped_request_cleanup")
 def _schedule_media_removal(sender, instance, **kwargs):
     # Runs inside the caller's transaction, before the cascade loses the id.
-    prefix = f"wrapped/{instance.pk}/"
-    WrappedCleanup.objects.update_or_create(prefix=prefix, defaults={"due": timezone.now()})
-    transaction.on_commit(lambda: _purge(prefix), robust=True)
+    prefixes = [f"wrapped/{instance.pk}/"]
+    if show_withdrawal(instance):
+        prefixes.append(show_withdrawal(instance))
+    for prefix in prefixes:
+        WrappedCleanup.objects.update_or_create(prefix=prefix, defaults={"due": timezone.now()})
+        transaction.on_commit(lambda prefix=prefix: _purge(prefix), robust=True)
 
 
 def _purge(prefix):

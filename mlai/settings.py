@@ -815,6 +815,9 @@ COMMUNITY_CHAT_WRAPPED_INVITE_URL = os.getenv('COMMUNITY_CHAT_WRAPPED_INVITE_URL
 COMMUNITY_CHAT_WRAPPED_SELFIE_RETENTION_HOURS = int(os.getenv('COMMUNITY_CHAT_WRAPPED_SELFIE_RETENTION_HOURS', '24'))
 # X shows a player card only for sites it has approved; leave off until it has.
 COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED = _env_is_true('COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED', False)
+# New requests are made by media-intel's Wrapped show tools instead of the operator's queue.
+# A request keeps the maker it started with when this changes. Needs MEDIA_INTEL_* above.
+COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED = _env_is_true('COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED', False)
 COMMUNITY_CHAT_CHALLENGE_TTL_SECONDS = int(
     os.getenv('COMMUNITY_CHAT_CHALLENGE_TTL_SECONDS', '300')
 )
