@@ -1,6 +1,10 @@
 # Socials calendar
 
 **Admin → Socials calendar** shows new LinkedIn, Instagram, Facebook Page, TikTok, X and YouTube jobs created in MLAI Chat or through the [committee MCP tools](mlai-mcp.md#committee-scheduling).
+The updated MLAI connector for ChatGPT and Codex offers optional Socials access
+to eligible publishers. It can read the queue and schedule posts for selected
+shared MLAI accounts and the publisher’s own personal profiles. Membership never
+grants access to someone else’s profiles, posts or media.
 Publishers can expand **Connect your AI to this calendar** for the dedicated
 MLAI Socials OAuth URL. The calendar response includes `socials_mcp_url` only
 when MCP is available and at least one returned account allows scheduling.
@@ -24,8 +28,9 @@ Use **Admin → Users and teams** to grant or withdraw an MLAI admin or committe
 role. The calendar appears on the next admin access refresh when Socials is
 enabled, including before the first connection. The server rechecks the active
 appointment on each request and on each MCP tool call. A verified Chat
-installation is required. As elsewhere in MLAI Admin, an active superuser has
-independent access. Partner, portfolio lead, Slack-only and relay moderator roles
+installation is required. An active superuser has independent access in Chat.
+MCP access always requires an active, linked admin or committee appointment.
+Partner, portfolio lead, Slack-only and relay moderator roles
 do not qualify. Remove every qualifying appointment when someone leaves.
 
 | Person | MLAI accounts | Own personal accounts | Another member's personal accounts |

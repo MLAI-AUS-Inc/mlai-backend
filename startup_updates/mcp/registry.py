@@ -56,10 +56,10 @@ def catalogue(principal):
     hidden = hidden_names(principal)
     from . import socials
     for module in modules(principal.grant["resource"]):
-        if module is socials and (private or not socials.authorised_accounts(principal)):
+        if module is socials and not socials.authorised_accounts(principal):
             continue
         for item in module.TOOLS:
-            if private and item["name"] not in private_drafts.TOOLS:
+            if private and item["name"] not in private_drafts.DIRECTORY_TOOLS:
                 continue
             scope = effective_scope(module, item["name"], principal)
             required = _required(scope, private)
@@ -87,8 +87,8 @@ def call(principal, name, arguments):
     if not isinstance(name, str):
         raise ValidationError("Use a supported tool name.")
     private = oauth.client_is_directory_app(principal.grant)
-    if private and name not in private_drafts.TOOLS:
-        raise ValidationError("This connection supports private Pulse and article drafts only.")
+    if private and name not in private_drafts.DIRECTORY_TOOLS:
+        raise ValidationError("This tool is unavailable on this MLAI connection.")
     if name in hidden_names(principal):
         raise ValidationError("This MLAI tool is not switched on yet.")
     if principal.grant["resource"] == mlai_url():
@@ -107,6 +107,8 @@ def call(principal, name, arguments):
 
 def required_scopes(resource, name, *, private=False):
     """Expose a tool's requested scopes for standards-based step-up challenges."""
+    # Never prompt ordinary directory members to request a privileged scope.
+    # Publishers opt in through a fresh, role-checked account selection.
     if not isinstance(name, str) or (private and name not in private_drafts.TOOLS):
         return []
     if resource == mlai_url():

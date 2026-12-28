@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 
+from .config import SOCIALS_SCOPE, capability_catalog
 from .private_article_text import article_text, shareable
 
 # An allowlist also keeps future tools sharing an existing read scope private.
@@ -14,6 +15,10 @@ WRITE_REQUIRES = {
     "article:draft:write": "article:read",
 }
 SCOPES = frozenset(WRITE_REQUIRES) | frozenset(WRITE_REQUIRES.values())
+# Keep the founder profile intact. A fresh, separately selected Socials
+# permission can add only these two operations to the directory connector.
+DIRECTORY_SCOPES = SCOPES | {SOCIALS_SCOPE}
+DIRECTORY_TOOLS = TOOLS | {"get_social_calendar", "schedule_social_post"}
 CAPABILITIES = (
     ("pulse", "Read Pulse", "Check this startup’s setup, reporting periods and private draft status.", "startup:brief:read"),
     ("pulse-edit", "Save Pulse drafts", "Create or revise private narrative drafts. Verified figures stay unchanged.", "startup:draft:write"),
@@ -26,7 +31,7 @@ INSTRUCTIONS = (
     "draft, use its updateId and current revisionId as expectedRevision. For an article edit, use "
     "the current revision and original text. If the target is ambiguous, ask before saving. "
     "Return the private review link. If a preview is pending, say so. Read back saved text before quoting it. "
-    "Publishing, new article generation and changing verified "
+    "Publishing startup updates or articles, new article generation and changing verified "
     "financial figures are unavailable."
 )
 _DESCRIPTIONS = {
@@ -50,14 +55,16 @@ _DESCRIPTIONS = {
 
 def capabilities(scopes):
     """Split read access from optional draft edits on the approval screen."""
-    return [{"id": key, "title": title, "description": description, "scopes": [scope]}
-            for key, title, description, scope in CAPABILITIES if scope in scopes]
+    drafts = [{"id": key, "title": title, "description": description, "scopes": [scope]}
+              for key, title, description, scope in CAPABILITIES if scope in scopes]
+    return drafts + capability_catalog(set(scopes) & {SOCIALS_SCOPE})
 
 
-def valid_selection(scopes):
+def valid_selection(scopes, *, directory_socials=False):
     """A private write needs its corresponding read for safe revision checks."""
     selected = set(scopes)
-    return bool(selected) and selected <= SCOPES and all(
+    allowed = DIRECTORY_SCOPES if directory_socials is True else SCOPES
+    return bool(selected) and selected <= allowed and all(
         write not in selected or read in selected for write, read in WRITE_REQUIRES.items())
 
 

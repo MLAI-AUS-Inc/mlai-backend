@@ -169,10 +169,10 @@ def client_catalog():
         }[key]
         if key == "chatgpt" and install:
             instructions = ["Open MLAI’s listing in ChatGPT and choose Connect.",
-                "Sign in to MLAI, choose one startup and allow monthly updates, so it can read the brief and save private drafts."]
+                "Sign in to MLAI. For Pulse, choose one startup and allow monthly updates to read the brief and save private drafts."]
         if key == "codex" and install:
             instructions = (["Open MLAI's listing and choose Connect. ChatGPT and Codex share it, so it then shows in Codex too.",
-                "Sign in to MLAI, choose one startup and allow monthly updates, so it can read the brief and save private drafts."] if unified else
+                "Sign in to MLAI. For Pulse, choose one startup and allow monthly updates to read the brief and save private drafts."] if unified else
                 ["Open Valley's listing in Codex and choose Install.", "Sign in to MLAI and choose your startup."])
         if key == "claude" and method == "directory":
             instructions = [
@@ -180,6 +180,8 @@ def client_catalog():
                 "Sign in to MLAI, choose your startup, then choose what Claude can do.",
                 "Added MLAI to Claude by hand before? Choose Connect on that one instead of adding it again.",
             ]
+        if unified and key in {"chatgpt", "codex"}:
+            instructions.append("MLAI admins and committee members can also choose Socials calendar on a verified device. Select each shared or personal account you want to use.")
         instructions = [item.replace("Valley", brand) for item in instructions]
         rows.append({"id": key, "name": name, "installUrl": install, "setupUrl": setup,
             "method": method,

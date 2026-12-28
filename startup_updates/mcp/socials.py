@@ -7,6 +7,8 @@ from rest_framework.exceptions import APIException, PermissionDenied, Throttled,
 
 from community_chat import admin_access, socials as calendar
 from community_chat.throttles import CommunityChatScopedThrottle
+from roo.models import PointsAdmin
+from roo.permissions import MLAI_ADMIN_ROLES
 
 from . import oauth
 from .config import SOCIALS_SCOPE, is_mlai_resource
@@ -88,17 +90,34 @@ def _publishers(user, session):
     if not public_key or not installation_id or not admin_access.is_mlai_admin_installation(
             user, public_key, installation_id):
         return {}
+    # Chat itself admits superusers without an appointment. Delegating to
+    # an AI always requires a current, account-linked MLAI roster entry.
+    if getattr(user, "is_superuser", False) and not PointsAdmin.objects.filter(
+            user=user, is_active=True, role__in=MLAI_ADMIN_ROLES).exists():
+        return {}
     try:
         destinations = calendar.destinations_for(user)
     except admin_access.AdminError:
         return {}
-    return {g.selection_id(user): g for g in destinations.values() if g.can_publish}
+    # A personal destination is bound to its owner's Chat profile, even
+    # when two users share the same committee role or provider workspace.
+    actor = str(user.community_chat_profile_id)
+    return {g.selection_id(user): g for g in destinations.values()
+            if g.can_publish and g.owner in ("mlai", actor)}
 
 
-def consent_accounts(user, session):
+def consent_accounts(user, session, *, directory=False):
     """Offer exact identities, distinguishing the user's personal accounts from MLAI."""
-    return [{"id": key, "name": f"{'MLAI' if g.owner == 'mlai' else 'Personal'} · {_NETWORKS[g.platform]} · {g.label}"}
-            for key, g in _publishers(user, session).items()]
+    choices = []
+    for key, account in _publishers(user, session).items():
+        shared = account.owner == "mlai"
+        label = "MLAI" if shared else "Personal"
+        choice = {"id": key, "name": f"{label} · {_NETWORKS[account.platform]} · {account.label}"}
+        if directory:
+            # Never expose the owner's internal UUID or trust client ownership claims.
+            choice.update({"owner": "mlai"} if shared else {"owner": "personal", "isOwn": True})
+        choices.append(choice)
+    return choices
 
 
 def validate_selection(user, session, ids):
@@ -114,12 +133,23 @@ def authorised_accounts(principal):
     """Intersect explicit consent with live publisher, role and installation checks."""
     grant = principal.grant
     choices = grant.get("social_accounts")
-    if (not is_mlai_resource(grant.get("resource")) or grant.get("privateDraftsOnly")
+    directory = oauth.client_is_directory_app(grant)
+    if (not is_mlai_resource(grant.get("resource"))
+            or (directory and grant.get("directorySocials") is not True)
+            or (not directory and (grant.get("privateDraftsOnly") or grant.get("directorySocials")))
             or SOCIALS_SCOPE not in grant["scopes"] or not isinstance(choices, list)
-            or not choices or oauth.client_is_directory_app(grant) or not principal.session
+            or not choices or not principal.session
             or str(principal.session.pk) != grant.get("session_id")):
         return {}
-    return {g.id: g for key, g in _publishers(principal.user, principal.session).items() if key in choices}
+    return {g.id: g for key, g in _publishers(principal.user, principal.session).items()
+            if key in choices}
+
+
+def _recheck_selection(principal, selection):
+    """Recheck consent after slow provider lookups, before disclosure or posting."""
+    live = {g.selection_id(principal.user) for g in authorised_accounts(principal).values()}
+    if not set(selection) <= live:
+        raise PermissionDenied("Socials access changed. Check the selected accounts again.")
 
 
 def _post(row):
@@ -141,6 +171,7 @@ def _read(principal, args, selection):
         raise ValidationError("Use a nonnegative calendar offset.")
     result = calendar.calendar(principal.user, args["start"], args["end"], include_x=True,
                                include_youtube=True, selection=selection)
+    _recheck_selection(principal, selection)
     posts = sorted(result["posts"], key=lambda row: (row["scheduled_for"], row["account_id"], row["id"]))
     end = offset + 50
     return {"accounts": result["accounts"], "checked_at": result["checked_at"],
@@ -164,7 +195,8 @@ def _schedule(principal, args, accounts, selection):
             raise ValidationError("Use a public media address without query parameters.")
     if accounts[account].platform == "tiktok" and args.get("tiktokConsent") is not True:
         raise ValidationError("Get the creator's approval of this preview, caption, audience, disclosure and music rights first.")
-    result = calendar.write(principal.user, data, selection=selection)
+    result = calendar.write(principal.user, data, selection=selection,
+                            before_create=lambda: _recheck_selection(principal, selection))
     destination = accounts[account]
     return {"confirmed": result["confirmed"], "post": _post(result["post"]),
             "account": {"id": account, "label": destination.label, "platform": destination.platform,
@@ -182,7 +214,9 @@ def call_tool(principal, name, arguments):
     if not throttle.allow_request(SimpleNamespace(user=principal.user),
                                   SimpleNamespace(community_chat_throttle_scope="community_chat_admin")):
         raise Throttled(wait=throttle.wait())
-    selection = principal.grant["social_accounts"]
+    # The live intersection also governs reads. Never pass stale or excluded
+    # account IDs from the original grant back into the provider layer.
+    selection = [account.selection_id(principal.user) for account in accounts.values()]
     try:
         if name == "get_social_calendar":
             return _read(principal, arguments, selection)

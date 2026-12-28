@@ -1,9 +1,10 @@
 # MLAI remote MCP
 
 The unified `https://api.mlai.au/mcp/mlai` resource offers private Pulse and article
-drafts to ChatGPT and Codex. Other clients can request more capabilities.
-[MLAI Socials](#committee-scheduling) is a separate, calendar-only connection for
-committee publishers, including those who use ChatGPT or Codex. Each platform reviews and publishes its own package/listing. A built
+drafts to ChatGPT and Codex. Current MLAI admins and committee members can also
+opt into the [Socials calendar](#committee-scheduling) on the same connection.
+The dedicated calendar endpoint remains available. Other clients can request
+more capabilities. Each platform reviews and publishes its own listing. A built
 package or merged implementation does not establish store approval or a live
 release. Store packages and reviewer instructions live in `mlai-chat/tools/mlai-plugin`.
 
@@ -33,7 +34,7 @@ the server intersects the client's request with the applicable policy. Explicit
 consent can only narrow it further. OAuth resumes at `/connections/mcp`.
 Article and Pulse grants bind one startup. Socials and Community can each be granted without a startup.
 
-## OpenAI private drafts
+## OpenAI directory permissions
 
 The registered redirect must match exactly. For the unified resource, callbacks
 on `chatgpt.com`, `chat.openai.com` and `platform.openai.com` select the restricted
@@ -42,9 +43,10 @@ in the registered client name also selects it for native callbacks. Names can
 only narrow the offer. Persist `privateDraftsOnly` from intent to grant and
 honour it across refresh. Never use an HTTP User-Agent to give a client access.
 
-An approved member chooses one eligible startup and opts into individual
-permissions. Article access also requires the owning founder. The only available
-operations at full consent are these eight.
+For private drafts, an approved member chooses one eligible startup and opts
+into individual permissions. Article access also requires the owning founder.
+These four permissions still give a maximum of eight draft tools. The fifth
+permission is optional and works independently of startup access.
 
 | Required permissions | Tools |
 | --- | --- |
@@ -53,10 +55,19 @@ operations at full consent are these eight.
 | `startup:brief:read` and `startup:draft:write` | `save_narrative_draft` |
 | `article:read` | `list_articles`, `get_article_draft` |
 | `article:read` and `article:draft:write` | `revise_article_draft` |
+| `socials:schedule` with selected accounts and a current MLAI appointment | `get_social_calendar`, `schedule_social_post` |
 
-The private profile uses the same checks for discovery, calls and permission
-challenges. It has no Community, Dot, events, publishing, generation or purchase
-operations. Check the current revision before changing private text. New article
+The server sets `directorySocials` on a new directory intent when the request
+includes Socials and on the grant only after explicit account consent. The
+`privateDraftsOnly` marker continues to restrict all startup permissions.
+Refresh cannot add Socials. Losing a qualifying role hides both calendar tools
+and blocks direct calls. A mixed grant retains its independently authorised
+draft tools while the underlying device session remains valid. A guessed tool
+name cannot prompt a non-publisher to escalate their permissions.
+
+Community, Dot, events, startup publication, article publication, generation
+and purchases remain unavailable. Check the current revision before changing
+private text. New article
 edits require a successful worker review read. Refuse uneditable fields and
 stale, deleted, approved or published drafts. A changed article can have a
 pending preview. Read the saved text back before claiming it is visible.
@@ -99,13 +110,15 @@ registrations, including any loopback client, resolve to this restricted
 profile before submitting. An unknown client name on an unrecognised origin
 will otherwise receive the general offer. Inspect the signed-in scope set,
 the issuer, resource and callback, and confirm both writes require their
-matching read. Run the following against a JSON export of full-consent
-`tools/list` containing definitions only. Keep credentials and real draft
-content out of evidence.
+matching read. Export `tools/list` definitions for full drafts (eight tools),
+Socials alone (two) and both together (ten). Keep tokens, drafts and real
+calendar data out of evidence. Use an isolated test publisher for review.
 
 ```sh
 python3 scripts/verify_openai_discovery.py --self-test
 python3 scripts/verify_openai_discovery.py tools-list.json
+python3 scripts/verify_openai_discovery.py --socials socials-tools.json
+python3 scripts/verify_openai_discovery.py --combined combined-tools.json
 ```
 
 In [startup connections](https://chat.mlai.au/my-startup/connections), choose
@@ -130,16 +143,31 @@ bulk disconnect. Malformed grant identifiers fail without a bulk disconnect. Acc
 
 ## Committee scheduling
 
-Every active MLAI admin or committee member can publish through the shared
-MLAI destinations on a verified Chat installation. Personal accounts are visible
-only to their owner. Use [Add a personal account](socials-calendar.md#connect-personal-accounts)
-in Chat to connect one. Once a destination is available, visit the
-[Socials calendar](https://chat.mlai.au/admin/socials). Open **Connect your AI
-to this calendar** and copy the server URL. No startup is required.
+All MCP calendar access requires an approved member, a verified Chat
+installation and an active account-linked MLAI admin or committee appointment.
+Django superuser status alone is insufficient. Socials must be enabled.
 
-Add **MLAI Socials** as a separate remote MCP server using OAuth at
-`https://api.mlai.au/mcp/socials`. Keep the private draft connection if you
-also use Pulse or Articles.
+### Existing MLAI connector
+
+Once the updated listing is available, reconnect **MLAI** in ChatGPT or Codex.
+On the verified installation, choose **Socials calendar** and tick each shared
+MLAI account or personal profile you want the AI to use. Only you can see and
+authorise your personal profiles. Another committee member cannot read those
+posts, schedule to your profile or reuse your media. Personal choices carry
+`owner: "personal"` and `isOwn: true` in the directory consent screen. The server
+uses its own verified ownership records at approval and again on every call.
+Leave startup permissions off to connect just the calendar. You can also
+select one eligible startup for drafts. Check the resulting calendar access
+with a read before scheduling. Earlier grants keep their original permissions.
+
+### Dedicated calendar connection
+
+For a separate calendar connection, visit the
+[Socials calendar](https://chat.mlai.au/admin/socials). Only owners can select
+their [personal accounts](socials-calendar.md#connect-personal-accounts).
+Open **Connect your AI to this calendar** and copy the server URL. Add
+**MLAI Socials** as a separate remote MCP server using OAuth at
+`https://api.mlai.au/mcp/socials`. No startup is required.
 
 - In [ChatGPT on the web](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt),
   open **Plugins → Add custom MCP server**. Choose OAuth with dynamic client
@@ -164,8 +192,8 @@ The Socials endpoint advertises its own protected-resource metadata at
 audience with `socials:schedule`. No startup, channel, Dot or event operations
 are available. A client must request this resource explicitly at authorisation.
 The shared issuer binds the code and refresh family to that choice. An omitted
-resource at authorisation retains the existing default. The OpenAI directory
-app at `/mcp/mlai` stays limited to its eight private draft tools and
+resource at authorisation retains the existing default. Tokens for
+`/mcp/mlai` and `/mcp/socials` cannot be exchanged across endpoints.
 `/mcp/valley` keeps its original grants. Existing connections gain no access.
 Revoke the individual grant on the [Connections page](https://chat.mlai.au/connections/mcp).
 

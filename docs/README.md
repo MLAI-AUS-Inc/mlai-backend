@@ -70,7 +70,7 @@ subsystem-specific contracts and runbooks.
 
 - [Dependency signals and polling callers](community-chat-dependency-signals.md) — source-level G3 tracing for preview, Slack storage and cursor callback waits
 
-- [MLAI remote MCP](mlai-mcp.md) — Pulse, Articles, Community and a separate committee Socials connection
+- [MLAI remote MCP](mlai-mcp.md) — Pulse, Articles, Community and committee Socials scheduling
 
 - [Personal Dot on MLAI MCP](mlai-mcp-native-dot.md) — fresh installation-bound consent, mention events and native replies on the existing connection
 
