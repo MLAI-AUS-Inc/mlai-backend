@@ -29,7 +29,7 @@ import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 from django.db.backends.signals import connection_created
 from mlai.database_topology import validate_external
-from scripts.validate_articles_deploy_config import article_organization_ids
+from scripts.validate_articles_deploy_config import article_organization_ids, component_organizations
 load_dotenv()
 
 # Roll out the private Progress dashboard independently of existing updates.
@@ -2943,7 +2943,7 @@ ARTICLES_QUICK_ANSWERS_ORGANIZATIONS = article_organization_ids(
     os.getenv("ARTICLES_QUICK_ANSWERS_ORGANIZATIONS", "")
 )
 # A separate allowlist so a Quick Answers trial cannot silently switch to all components.
-ARTICLES_COMPONENTS_ORGANIZATIONS = article_organization_ids(
+ARTICLES_COMPONENTS_ORGANIZATIONS = component_organizations(
     os.getenv("ARTICLES_COMPONENTS_ORGANIZATIONS", "")
 )
 # The same for every article, also one that is paid with points. Off until the newest apps no longer offer the button.

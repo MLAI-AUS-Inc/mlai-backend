@@ -236,6 +236,26 @@ class Claims(Example):
         keep.about = [queue.KEEP]
         self.assertTrue(self.claim(keep))
 
+    @override_settings(ARTICLES_COMPONENTS_ORGANIZATIONS=frozenset({"automatic"}),
+                       ARTICLES_QUICK_ANSWERS_ORGANIZATIONS=())
+    def test_automatic_enrolment_requires_a_full_connect_with_a_positive_org_and_native_worker(self):
+        from founder_articles.quick_answers import components_eligible
+
+        for invalid in (None, True, 0, -1, "automatic", "1,2", "01", "9999999999999999999", uuid4()):
+            self.assertFalse(components_eligible(invalid))
+        for organization_id in (43, 123456):
+            self.connection.organization_id = organization_id
+            job = self.job(kind="connect")
+            self.assertTrue(self.claim(job, capabilities=_NATIVE)[1]["article_components"])
+            for capabilities in (_FULL, (), (qa.QUICK_ANSWERS,)):
+                job = self.job(kind="connect")
+                request = self.claim(job, capabilities=capabilities)[1]
+                self.assertNotIn("article_components", request)
+                self.assertNotIn("quick_answers", request)
+            job = self.job(kind="connect")
+            job.request = {"only": "look"}
+            self.assertNotIn("article_components", self.claim(job, capabilities=_NATIVE)[1])
+
     def test_numeric_rollout_keys_select_the_connection_organization(self):
         from organizations.models import Organization
         from scripts.validate_articles_deploy_config import article_organization_ids

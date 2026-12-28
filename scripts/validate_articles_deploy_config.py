@@ -161,6 +161,11 @@ def article_organization_ids(value: str) -> frozenset[str]:
     return ids
 
 
+def component_organizations(value: str) -> frozenset[str]:
+    """Reserve one explicit mode for the full catalogue. Never widen an invalid list."""
+    return frozenset({"automatic"}) if value == "automatic" else article_organization_ids(value)
+
+
 def validate_single(key: str, value: str, *, optional: bool = False) -> None:
     """Reject malformed single-line configuration without echoing its value."""
     if optional and not value:
@@ -171,8 +176,11 @@ def validate_single(key: str, value: str, *, optional: bool = False) -> None:
         if not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,2})?", value):
             raise ValueError(f"{key} must be an amount of dollars, 0 or more")
     elif key in ARTICLE_ORGANIZATIONS:
-        if value != "disabled" and not article_organization_ids(value):
-            raise ValueError(f"{key} must contain comma-separated positive decimal organization IDs or disabled")
+        components = key == "ARTICLES_COMPONENTS_ORGANIZATIONS"
+        parse = component_organizations if components else article_organization_ids
+        if value != "disabled" and not parse(value):
+            modes = "automatic or disabled" if components else "disabled"
+            raise ValueError(f"{key} must contain comma-separated positive decimal organization IDs or {modes}")
     elif key in FLAG_KEYS:
         if value not in {"true", "false"}:
             raise ValueError(f"{key} must be true or false")

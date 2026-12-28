@@ -263,6 +263,7 @@ jobs:
           founder_articles.tests.test_page \
           founder_articles.tests.test_quick_answers \
           founder_articles.tests.test_components \
+          founder_articles.tests.test_native_tables \
           founder_articles.tests.test_plain_words
 
     - name: Check startup connections and reporting months without database access
