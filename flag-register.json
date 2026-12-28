@@ -175,7 +175,7 @@
       "default": "",
       "owner": "platform",
       "expiry": "2027-03-31",
-      "reason": "Limit new component bindings to organisations with verified editor, worker and website support."
+      "reason": "Offer full catalogue trials automatically or to selected organisations. Require a matching website proof for new bindings."
     },
     {
       "name": "ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE",

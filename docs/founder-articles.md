@@ -355,7 +355,7 @@ See `founder_articles.tests.test_quick_answers` for the first-save, editor, vers
 
 ## Full article catalogue
 
-`ARTICLES_COMPONENTS_ORGANIZATIONS` is a separate, empty-by-default [list of numeric organisation IDs](website-adapter.md#full-article-catalogue). A current proved method
+`ARTICLES_COMPONENTS_ORGANIZATIONS` defaults to off. Set it to `automatic` for new full connections or use a [list of numeric organisation IDs](website-adapter.md#full-article-catalogue) to limit enrolment. A current proved method
 is required before collection can request `article-roles-2`. A site with only the Quick Answers proof gets
 the v1 contract. Missing proof or a failed lookup uses ordinary collection. Existing articles keep their
 first saved document. The full method stores a 46-entry `article_components` catalogue in `WebsiteSetup.method`.

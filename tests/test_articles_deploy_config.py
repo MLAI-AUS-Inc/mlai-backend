@@ -9,7 +9,8 @@ import tempfile
 import unittest
 
 from scripts.validate_articles_deploy_config import (
-    ARTICLE_ORGANIZATIONS, COUNT_KEYS, FLAG_KEYS, KEYS, POSITIVE_KEYS, article_organization_ids, validate, validate_single,
+    ARTICLE_ORGANIZATIONS, COUNT_KEYS, FLAG_KEYS, KEYS, POSITIVE_KEYS, article_organization_ids, component_organizations,
+    validate, validate_single,
 )
 
 
@@ -36,6 +37,19 @@ class ArticlesDeployConfigTests(unittest.TestCase):
             with self.assertRaises(ValueError) as caught:
                 validate({"CONTENT_FACTORY_READ_ONLY": value})
             self.assertNotIn(value, str(caught.exception))
+
+    def test_only_full_catalogue_accepts_exact_automatic_mode(self):
+        key = "ARTICLES_COMPONENTS_ORGANIZATIONS"
+        validate_single(key, "automatic")
+        self.assertEqual(component_organizations("automatic"), {"automatic"})
+        self.assertEqual(component_organizations("1, 43"), {"1", "43"})
+        self.assertFalse(component_organizations("disabled"))
+        with self.assertRaises(ValueError):
+            validate_single("ARTICLES_QUICK_ANSWERS_ORGANIZATIONS", "automatic")
+        for bad in ("automatic,1", "Automatic", " automatic", "automatic ", "automatic,disabled", "*", "all"):
+            self.assertFalse(component_organizations(bad))
+            with self.assertRaises(ValueError):
+                validate_single(key, bad)
 
     def test_component_rollout_requires_explicit_organization_ids_or_disabled(self):
         self.assertEqual(article_organization_ids(""), frozenset())

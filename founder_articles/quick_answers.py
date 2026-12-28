@@ -225,6 +225,13 @@ def components_eligible(organization_id=None):
     from django.conf import settings
 
     allowed = getattr(settings, "ARTICLES_COMPONENTS_ORGANIZATIONS", ())
+    if allowed == frozenset({"automatic"}):
+        # Only real Organization.pk values can receive a trial. A missing or
+        # malformed connection must not be treated as an organisation.
+        from scripts.validate_articles_deploy_config import article_organization_ids
+
+        key = str(organization_id)
+        return key in article_organization_ids(key)
     return str(organization_id) in allowed if organization_id is not None else bool(allowed)
 
 

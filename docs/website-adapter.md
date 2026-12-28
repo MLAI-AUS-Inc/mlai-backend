@@ -384,8 +384,15 @@ pin or edit the change ledger. Exercise `website_adapter.tests.test_presentation
 This extension is off by default. Install the updated claim filter on every backend first. Enable
 `CONTENT_FACTORY_ARTICLE_COMPONENTS_ENABLED=1` on both worker pools and check that each advertises
 `quick-answers-1`, `article-components-1` and `article-native-1`. Once editor and worker support is
-confirmed, add the pilot organisation IDs to `ARTICLES_COMPONENTS_ORGANIZATIONS`. The separate Quick Answers
-allowlist still controls the original pilot.
+confirmed, set `ARTICLES_COMPONENTS_ORGANIZATIONS` to `automatic` for all full connections or to the
+pilot organisation IDs for a limited rollout. Only this setting accepts the exact word `automatic`.
+The separate Quick Answers allowlist still controls the original pilot.
+
+The next full connect negotiates a trial. Enabling this setting never starts a connection, replaces
+a saved method, grants writing rights or changes an existing draft. Collection still requires a
+matching proof. Install readers for both native design versions before enabling new trials. Version 1
+keeps the original table styling. Once version 2 can be issued, keep compatible readers in both pools
+and the backend even if enrolment is later disabled.
 
 Both lists use the same release variable names as their backend settings. Use `WebsiteConnection.organization_id`
 (`Organization.pk`). Supply comma-separated ASCII decimal IDs from 1 through 9223372036854775807,
@@ -422,6 +429,6 @@ existing bindings readable.
    a previous native version to an incompatible worker. Keeping articles when disconnecting still
    requires no rendering.
 
-To stop new enrolments clear the catalogue allowlist. Keep all three capabilities available for existing
+To stop new enrolments set the catalogue release variable to `disabled` and deploy. Keep all three capabilities available for existing
 reviews, retries, live checks and removals. If an enhanced job stays queued, check the worker capabilities
 before investigating the lease. Do not clear evidence or change saved versions.
