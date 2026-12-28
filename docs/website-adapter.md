@@ -353,7 +353,7 @@ hand: it says what is in a founder's code.
 ## Quick Answers pilot
 
 Install claim filtering on every backend before enabling `CONTENT_FACTORY_QUICK_ANSWERS_ENABLED=1` on both
-Content Factory website worker pools. Confirm editor support before adding any organisation UUID to
+Content Factory website worker pools. Confirm editor support before adding any numeric organisation ID to
 `ARTICLES_QUICK_ANSWERS_ORGANIZATIONS`. Both controls default off. See [draft collection and review](founder-articles.md#quick-answers-pilot).
 An existing site needs a fresh, successful full setup trial before it can supply a design. A look refresh alone
 cannot enrol it. Do not reset existing connections to run a pilot.
@@ -384,11 +384,14 @@ pin or edit the change ledger. Exercise `website_adapter.tests.test_presentation
 This extension is off by default. Install the updated claim filter on every backend first. Enable
 `CONTENT_FACTORY_ARTICLE_COMPONENTS_ENABLED=1` on both worker pools and check that each advertises
 `quick-answers-1`, `article-components-1` and `article-native-1`. Once editor and worker support is
-confirmed, add the pilot organisation UUIDs to `ARTICLES_COMPONENTS_ORGANIZATIONS`. The separate Quick Answers
+confirmed, add the pilot organisation IDs to `ARTICLES_COMPONENTS_ORGANIZATIONS`. The separate Quick Answers
 allowlist still controls the original pilot.
 
-Both lists use the same release variable names as their backend settings. Supply comma-separated
-lowercase organisation UUIDs. An empty GitHub variable leaves the host setting in place. To stop
+Both lists use the same release variable names as their backend settings. Use `WebsiteConnection.organization_id`
+(`Organization.pk`). Supply comma-separated ASCII decimal IDs from 1 through 9223372036854775807,
+without signs or leading zeros. Company UUIDs cannot identify an organisation here. A malformed list
+fails release validation and, if already set directly on a host, enrols nobody.
+An empty GitHub variable leaves the host setting in place. To stop
 enrolling sites, set the relevant variable to `disabled` and verify the next release. This keeps
 existing bindings readable.
 

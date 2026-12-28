@@ -329,7 +329,7 @@ A connection for private drafts only never reaches an article that has been publ
 
 ## Quick Answers pilot
 
-`ARTICLES_QUICK_ANSWERS_ORGANIZATIONS` is a comma-separated list of organisation UUIDs. The default is empty.
+`ARTICLES_QUICK_ANSWERS_ORGANIZATIONS` is a comma-separated list of numeric organisation IDs. The default is empty.
 Only enrolled collectors ask the writer for `?composition=article-roles-1`. The optional `composition` points
 at the opening H2, two to four distinct H3 questions and one to six paragraphs per answer by final part ID.
 The heading text and the FAQ do not trigger a match. The writer still owns all the words.
@@ -355,7 +355,7 @@ See `founder_articles.tests.test_quick_answers` for the first-save, editor, vers
 
 ## Full article catalogue
 
-`ARTICLES_COMPONENTS_ORGANIZATIONS` is a separate, empty-by-default UUID allowlist. A current proved method
+`ARTICLES_COMPONENTS_ORGANIZATIONS` is a separate, empty-by-default [list of numeric organisation IDs](website-adapter.md#full-article-catalogue). A current proved method
 is required before collection can request `article-roles-2`. A site with only the Quick Answers proof gets
 the v1 contract. Missing proof or a failed lookup uses ordinary collection. Existing articles keep their
 first saved document. The full method stores a 46-entry `article_components` catalogue in `WebsiteSetup.method`.

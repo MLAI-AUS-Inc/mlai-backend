@@ -108,7 +108,7 @@ NIGHTLY_RECONCILIATION_SINCE = "CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_S
 # What connecting websites and checking articles may cost in one day (website_adapter). With 0 both wait until it is raised.
 ADAPTER_DAILY_USD = "WEBSITE_ADAPTER_DAILY_USD"
 ARTICLE_ORGANIZATIONS = ("ARTICLES_QUICK_ANSWERS_ORGANIZATIONS", "ARTICLES_COMPONENTS_ORGANIZATIONS")
-ORGANIZATION_ID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+ORGANIZATION_ID = re.compile(r"[1-9][0-9]{0,18}")
 KEYS = (ADAPTER_DAILY_USD, *FLAG_KEYS, *COUNT_KEYS, *POSITIVE_KEYS, ALERTS_SINCE, WORKSHOP_WINDOWS,
         ONBOARDING_LAUNCHED_AT, INVITE_RESOLVE_RATE, DISCOVERY_RECONCILIATION_SINCE, NIGHTLY_RECONCILIATION_SINCE,
         *ARTICLE_ORGANIZATIONS)
@@ -151,6 +151,16 @@ def _validate_workshop_windows(key: str, value: str) -> None:
             raise ValueError(f"{key} window {index} must end after it starts")
 
 
+def article_organization_ids(value: str) -> frozenset[str]:
+    """Return canonical Organization BigAutoField keys. One bad item disables the entire list."""
+    if not value or value == "disabled":
+        return frozenset()
+    ids = frozenset(item.strip(" ") for item in value.split(","))
+    if any(not ORGANIZATION_ID.fullmatch(item) or int(item) > 2**63 - 1 for item in ids):
+        return frozenset()
+    return ids
+
+
 def validate_single(key: str, value: str, *, optional: bool = False) -> None:
     """Reject malformed single-line configuration without echoing its value."""
     if optional and not value:
@@ -161,8 +171,8 @@ def validate_single(key: str, value: str, *, optional: bool = False) -> None:
         if not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,2})?", value):
             raise ValueError(f"{key} must be an amount of dollars, 0 or more")
     elif key in ARTICLE_ORGANIZATIONS:
-        if value != "disabled" and not all(ORGANIZATION_ID.fullmatch(item.strip(" ")) for item in value.split(",")):
-            raise ValueError(f"{key} must be comma-separated lowercase organization UUIDs or disabled")
+        if value != "disabled" and not article_organization_ids(value):
+            raise ValueError(f"{key} must contain comma-separated positive decimal organization IDs or disabled")
     elif key in FLAG_KEYS:
         if value not in {"true", "false"}:
             raise ValueError(f"{key} must be true or false")

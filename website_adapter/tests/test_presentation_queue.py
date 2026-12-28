@@ -236,6 +236,22 @@ class Claims(Example):
         keep.about = [queue.KEEP]
         self.assertTrue(self.claim(keep))
 
+    def test_numeric_rollout_keys_select_the_connection_organization(self):
+        from organizations.models import Organization
+        from scripts.validate_articles_deploy_config import article_organization_ids
+
+        organization = Organization(pk=43)
+        self.connection.organization_id = organization.pk
+        for value, enabled in (("17, 43", True), ("17, 143", False), ("43,disabled", False), ("43,0", False)):
+            with self.subTest(value=value), override_settings(
+                ARTICLES_COMPONENTS_ORGANIZATIONS=article_organization_ids(value),
+                ARTICLES_QUICK_ANSWERS_ORGANIZATIONS=article_organization_ids("17"),
+            ):
+                job = self.job(kind="connect")
+                request = self.claim(job, capabilities=_NATIVE)[1]
+                self.assertEqual(request.get("article_components", False), enabled)
+                self.assertEqual(request.get("quick_answers", False), enabled)
+
     @override_settings(ARTICLES_COMPONENTS_ORGANIZATIONS=["ours"], ARTICLES_QUICK_ANSWERS_ORGANIZATIONS=[])
     def test_paused_native_trial_resumes_only_with_the_right_reader_even_after_opt_out(self):
         job = self.job(kind="connect")

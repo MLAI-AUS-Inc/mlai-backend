@@ -29,6 +29,7 @@ import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 from django.db.backends.signals import connection_created
 from mlai.database_topology import validate_external
+from scripts.validate_articles_deploy_config import article_organization_ids
 load_dotenv()
 
 # Roll out the private Progress dashboard independently of existing updates.
@@ -2936,13 +2937,14 @@ ARTICLES_FIRST_ARTICLE_CARD_ENABLED = _env_is_true("ARTICLES_FIRST_ARTICLE_CARD_
 # website is connected through GitHub.
 ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE = _env_is_true(
     "ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE", False)
-# Empty by default. Only new drafts on a proved website can opt in.
-ARTICLES_QUICK_ANSWERS_ORGANIZATIONS = frozenset(
-    item for item in _env_list("ARTICLES_QUICK_ANSWERS_ORGANIZATIONS", []) if item != "disabled"
+# Both lists use Organization.pk, the numeric foreign key on WebsiteConnection.
+# Empty or malformed host settings leave new drafts unenrolled.
+ARTICLES_QUICK_ANSWERS_ORGANIZATIONS = article_organization_ids(
+    os.getenv("ARTICLES_QUICK_ANSWERS_ORGANIZATIONS", "")
 )
 # A separate allowlist so a Quick Answers trial cannot silently switch to all components.
-ARTICLES_COMPONENTS_ORGANIZATIONS = frozenset(
-    item for item in _env_list("ARTICLES_COMPONENTS_ORGANIZATIONS", []) if item != "disabled"
+ARTICLES_COMPONENTS_ORGANIZATIONS = article_organization_ids(
+    os.getenv("ARTICLES_COMPONENTS_ORGANIZATIONS", "")
 )
 # The same for every article, also one that is paid with points. Off until the newest apps no longer offer the button.
 ARTICLES_REQUIRE_CONNECTED_WEBSITE = _env_is_true("ARTICLES_REQUIRE_CONNECTED_WEBSITE", False)
