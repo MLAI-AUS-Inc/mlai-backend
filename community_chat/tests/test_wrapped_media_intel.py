@@ -302,6 +302,43 @@ class WrappedMediaIntelTests(TestCase):
         self.mi.outcome = "confirm"
         self.assertEqual(self.start().data["state"], "confirm")
 
+    def test_a_show_in_a_state_we_do_not_know_is_kept_and_read_again(self):
+        real = self.mi.tool_start_wrapped_show
+
+        def searching(**arguments):
+            view = real(**arguments)
+            self.mi.advance(view["show_id"], "searching")
+            return {**view, "state": "searching"}
+
+        with patch.object(self.mi, "tool_start_wrapped_show", side_effect=searching):
+            status = self.start().data
+        row = self.row()
+        self.assertEqual((status["state"], status["working"]), ("matching", True))
+        self.assertIn(str(row.show_id), self.mi.shows)
+        self.assertEqual((row.selfie, self.bucket.names()), (None, []))
+        self.due()
+        self.assertEqual(wrapped.tick()["photos_sent"], 0)
+        self.assertEqual(self.tools().count("start_wrapped_show"), 1, "no second show for the same photo")
+        self.mi.advance(str(row.show_id), "confirm")
+        self.due()
+        self.assertEqual(wrapped.tick()["shows_read"], 1)
+        self.assertEqual((self.status()["confirm_step"], self.row().show_id), ("people", row.show_id))
+
+    def test_a_show_that_breaks_the_worker_does_not_stop_the_rest_of_the_pass(self):
+        self.to_review()
+        WrappedCleanup.objects.create(prefix="wrapped/elsewhere/", due=timezone.now())
+        self.due()
+        with patch.object(self.mi, "tool_get_wrapped_show", side_effect=RuntimeError("bad answer")):
+            result = wrapped.tick()
+        self.assertEqual((result["shows_read"], result["prefixes_cleaned"]), (0, 1))
+        self.assertEqual(WrappedCleanup.objects.count(), 0)
+
+    def test_a_person_never_offered_cannot_be_chosen_at_the_photos_step(self):
+        self.to_review()
+        response = self.confirm(people=["aaaaaaaa-0000-4000-8000-000000000099"])
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.confirm(people=[PERSON_A, PERSON_B]).status_code, 200)
+
     def test_a_show_withdrawn_in_media_intel_fails_the_request(self):
         self.to_review()
         self.confirm(make=True)

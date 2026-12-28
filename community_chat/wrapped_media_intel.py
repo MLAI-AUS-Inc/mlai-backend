@@ -138,6 +138,7 @@ def view_slice(view, previous=None):
     a number it already has.
     """
     numbers = dict((previous or {}).get("numbers") or {})
+    offered = set((previous or {}).get("offered") or [])
     following = max(numbers.values(), default=0) + 1
 
     def number(key):
@@ -169,6 +170,7 @@ def view_slice(view, previous=None):
                 "faces": [n for n in faces if n],
             })
         out["candidates"] = candidates
+        offered |= {candidate["id"] for candidate in candidates}
     if state == "review":
         photos = []
         for event in view.get("events") or []:
@@ -185,6 +187,7 @@ def view_slice(view, previous=None):
                     })
         out["photos"] = photos
         out["people"] = [p for p in (view.get("people") or []) if _id(p)]
+        offered |= set(out["people"])
         out["excluded"] = [a for a in (view.get("removed_asset_ids") or []) if _id(a)]
         if view.get("queued") is False:
             out["not_queued"] = True
@@ -198,6 +201,7 @@ def view_slice(view, previous=None):
         }
     if state == "making" and view.get("stage") in STAGES:
         out["stage"] = view["stage"]
+    out["offered"] = sorted(offered)
     return out
 
 
@@ -217,10 +221,13 @@ def _links(view):
 
 
 def _apply(row, view, now):
-    """Set the request from the show's answer. Returns media-intel's state. The caller saves."""
+    """Set the request from the show's answer. Returns media-intel's state, or None for one it does not know
+    (the request is left as it was and read again later). The caller saves."""
     mi_state = view.get("state")
     if mi_state not in MI_STATE:
-        raise mi.ShowError("unreadable", transient=True)
+        logger.warning("Wrapped %s: media-intel's show is in a state we don't know (%.40r)", row.pk, mi_state)
+        row.sync_after = now + RETRY
+        return None
     previous_state, previous_code = row.state, row.failure_code
     row.show = view_slice(view, row.show)
     row.state = MI_STATE[mi_state]
@@ -450,6 +457,8 @@ def _answers(shown, people, exclude_photos, make):
         if exclude_photos or make:
             raise core._invalid("Choose who you are first, then check your photos.")
         return {"person_ids": sorted(set(people))}
+    if not set(people) <= set(shown.get("offered") or []):
+        raise core._invalid("Choose which of these people are you.")
     answers = {}
     if people and sorted(set(people)) != sorted(shown.get("people") or []):
         answers["person_ids"] = sorted(set(people))
@@ -567,15 +576,19 @@ def member_view(row):
 
 # ------------------------------------------------------------------- worker
 
+def _readable(rows, now):
+    """Shows due a read: waiting on media-intel, or sent a photo and not yet in a state we know."""
+    return rows.filter(show_id__isnull=False, state__in=(*READ_EVERY, State.MATCHING), sync_after__lte=now).exclude(
+        state=State.MATCHING, selfie__isnull=False)
+
+
 def sync(request_id):
     """Read one show and follow it. Returns whether the request was read."""
     now = timezone.now()
     purges, deliver_now = [], False
     with transaction.atomic():
-        row = WrappedRequest.objects.select_for_update(skip_locked=True).filter(
-            pk=request_id, maker=MEDIA_INTEL, show_id__isnull=False, state__in=tuple(READ_EVERY),
-            sync_after__lte=now,
-        ).first()
+        row = _readable(WrappedRequest.objects.select_for_update(skip_locked=True).filter(
+            pk=request_id, maker=MEDIA_INTEL), now).first()
         if row is None:
             return False
         try:
@@ -702,9 +715,19 @@ def tick():
     rows = WrappedRequest.objects.filter(maker=MEDIA_INTEL)
     waiting = list(rows.filter(state=State.MATCHING, selfie__isnull=False).exclude(
         sync_after__gt=now).order_by("updated_at").values_list("pk", flat=True)[:PER_TICK])
-    due = list(rows.filter(show_id__isnull=False, state__in=tuple(READ_EVERY), sync_after__lte=now).order_by(
-        "sync_after").values_list("pk", flat=True)[:PER_TICK])
-    return {"photos_sent": sum(forward(pk) for pk in waiting), "shows_read": sum(sync(pk) for pk in due)}
+    due = list(_readable(rows, now).order_by("sync_after").values_list("pk", flat=True)[:PER_TICK])
+    return {"photos_sent": _each(forward, waiting), "shows_read": _each(sync, due)}
+
+
+def _each(step, request_ids):
+    """Run one worker step per request, so one that breaks never stops the rest of the pass."""
+    done = 0
+    for pk in request_ids:
+        try:
+            done += step(pk)
+        except Exception:
+            logger.exception("Wrapped %s: the worker's %s failed", pk, step.__name__)
+    return done
 
 
 def worker_status():
@@ -712,7 +735,7 @@ def worker_status():
     rows = WrappedRequest.objects.filter(maker=MEDIA_INTEL)
     return {
         "shows_live": rows.filter(show_id__isnull=False).count(),
-        "shows_due": rows.filter(show_id__isnull=False, state__in=tuple(READ_EVERY), sync_after__lte=now).count(),
+        "shows_due": _readable(rows, now).count(),
         "photos_to_send": rows.filter(state=State.MATCHING, selfie__isnull=False).count(),
         "shows_to_withdraw": WrappedCleanup.objects.filter(prefix__startswith=SHOW_CLEANUP).count(),
     }

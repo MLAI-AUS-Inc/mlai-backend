@@ -173,6 +173,13 @@ class ViewSliceTests(FakeServiceMixin, SimpleTestCase):
         self.assertEqual([p["number"] for p in again["photos"]], [4, 6, 7])
         self.assertEqual((again["excluded"], again["people"]), ([ASSETS[1]], [PERSON_A]))
 
+    def test_the_people_offered_are_kept_after_the_people_step(self):
+        first = maker.view_slice(self.started())
+        show_id = next(iter(self.mi.shows))
+        review = maker.view_slice(mi.confirm_show(show_id, person_ids=[PERSON_A]), first)
+        self.assertNotIn("candidates", review)
+        self.assertEqual(review["offered"], sorted([PERSON_A, PERSON_B]))
+
     def test_the_queue_and_stage_come_through_as_numbers(self):
         self.started()
         show_id = next(iter(self.mi.shows))
@@ -241,16 +248,16 @@ class ApplyTests(FakeServiceMixin, SimpleTestCase):
         row, _ = self.apply({"state": "needs_photo", "reason": "face_blurred", "photos_left": 0})
         self.assertEqual(row.attempts, wrapped.MAX_ATTEMPTS)
 
-    def test_an_unknown_state_is_not_taken(self):
-        row = request_row(state=State.QUEUED)
-        with self.assertRaises(mi.ShowError):
-            maker._apply(row, {"state": "brand_new"}, NOW)
-        self.assertEqual(row.state, State.QUEUED)
+    def test_an_unknown_state_is_not_taken_and_the_show_is_read_again(self):
+        shown = {"state": "queued", "reason": "", "numbers": {}}
+        row = request_row(state=State.QUEUED, show=shown, sync_after=NOW + timedelta(hours=1))
+        self.assertIsNone(maker._apply(row, {"state": "brand_new"}, NOW))
+        self.assertEqual((row.state, row.show, row.sync_after), (State.QUEUED, shown, NOW + maker.RETRY))
 
 
 class AnswerTests(SimpleTestCase):
     PEOPLE = {"state": "confirm", "candidates": [{"id": PERSON_A, "band": "strong", "chosen": False, "faces": []}]}
-    PHOTOS = {"state": "review", "people": [PERSON_A], "excluded": [ASSETS[3]],
+    PHOTOS = {"state": "review", "people": [PERSON_A], "excluded": [ASSETS[3]], "offered": [PERSON_A, PERSON_B],
               "photos": [{"id": a, "number": n} for n, a in enumerate(ASSETS[:3], 1)]}
 
     def test_the_people_step_takes_only_offered_candidates(self):
@@ -269,6 +276,12 @@ class AnswerTests(SimpleTestCase):
                          {"person_ids": sorted([PERSON_A, PERSON_B])})
         with self.assertRaises(wrapped.WrappedError):
             maker._answers(self.PHOTOS, [], [str(uuid.uuid4())], False)
+
+    def test_the_photos_step_takes_only_people_offered_earlier(self):
+        with self.assertRaises(wrapped.WrappedError):
+            maker._answers(self.PHOTOS, [PERSON_A, str(uuid.uuid4())], [ASSETS[3]], False)
+        with self.assertRaises(wrapped.WrappedError):
+            maker._answers({**self.PHOTOS, "offered": []}, [PERSON_B], [ASSETS[3]], False)
 
 
 class ConfirmCallTests(FakeServiceMixin, SimpleTestCase):
