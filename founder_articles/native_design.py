@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 
 NATIVE = "article-native-1"
+CODE_FAMILY = "code"
 FAMILIES = {
     "card": ("key_facts", "statistic", "case_study", "worked_example", "audience_paths", "pros_cons", "decision_guide"),
     "answer": ("quick_answers", "faq", "direct_answer", "definition"),
@@ -17,7 +18,7 @@ FAMILIES = {
     "table": ("comparison", "data_table"),
     "cta": ("cta", "download"),
     "image": ("caption", "image_pair", "figure", "annotated_visual"),
-    "code": ("code_sample",),
+    CODE_FAMILY: ("code_sample",),
     "text": ("prose_section", "subsection"),
 }
 FAMILY = {role: key for key, roles in FAMILIES.items() for role in roles}
@@ -77,7 +78,7 @@ def example(native, role):
                          "table": ("list",), "image": ("text",)}.get(family, ()), "card", "note", "text"):
         if key in pieces:
             return key
-    return next(k for k in ("quote", "answer", "list", "table", "image", "code") if k in pieces)
+    return next(k for k in ("quote", "answer", "list", "table", "image", CODE_FAMILY) if k in pieces)
 
 
 def _tokens(binding, role):
