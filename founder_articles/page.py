@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from base64 import b64encode
 from functools import lru_cache
+from html.parser import HTMLParser
 import json
 import math
 from pathlib import Path
@@ -119,6 +120,29 @@ def part_html(part: Mapping, document: Mapping, look: Look) -> str:
     raise ValueError(f"No page for {kind}")
 
 
+class _ReadingTags(HTMLParser):
+    """Insert marks at actual opening tags, never at a tag-like string in an attribute or text."""
+
+    def __init__(self, html):
+        super().__init__()
+        self.tags = []
+        self.feed(html)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("table", "figure", "figcaption"):
+            line, col = self.getpos()
+            self.tags.append((tag, line - 1, col + len(tag) + 1))
+
+    def marked(self, html, nodes, mark):
+        if [tag for tag, _, _ in self.tags] != [n["tag"] for n in nodes]:
+            return html
+        lines = html.split("\n")
+        for (_, row, at), node in reversed(list(zip(self.tags, nodes))):
+            lines[row] = lines[row][:at] + mark(node) + lines[row][at:]
+        return "\n".join(lines)
+
+
 def body_html(document: Mapping, look: Look) -> str:
     drawn: List[str] = []
     sources: List[str] = []
@@ -127,16 +151,21 @@ def body_html(document: Mapping, look: Look) -> str:
     for node in treatment.get("treatment", []):
         members.setdefault(node["id"], []).append(node)
 
+    def mark(node):
+        return _handle("mlai-qa", node["role"]) + _handle("mlai-variant", treatment["variant"])
+
     def rendered(part):
         html = part_html(part, document, look)
         nodes = members.get(part["id"])
         if not nodes:
             return html
+        if nodes[0].get("tag") in ("figure", "table"):
+            return _ReadingTags(html).marked(html, nodes, mark)
         marker = _handle("part", part["id"])
         pieces = html.split(marker)
         if len(pieces) != len(nodes) + 1:
             return html
-        return pieces[0] + "".join(marker + _handle("mlai-qa", node["role"]) + _handle("mlai-variant", treatment["variant"]) + after
+        return pieces[0] + "".join(marker + mark(node) + after
                                    for node, after in zip(nodes, pieces[1:]))
 
     for part in [*document["parts"], None]:

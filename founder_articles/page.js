@@ -273,6 +273,23 @@
   // Reassign only attributes, including on focused and unchanged neighbours. Never replace a
   // contenteditable root just because an answer was removed, moved, or restored by Undo.
   let painting = 0, answersSheet;
+  // A captured table can scroll inside its handle. A figure and its editable caption
+  // share one handle. Preserve both editing roots and check the actual reading tags.
+  function readingTarget(node) {
+    const roots = outer(node.id);
+    const target = roots[node.occurrence ?? 0];
+    if (node.tag === "table" && roots.length === 1 && target?.tagName === "DIV") {
+      return target.children.length === 1 && target.querySelector(":scope > table");
+    }
+    if (node.tag === "figcaption" && roots.length === 1 && roots[0].tagName === "FIGURE") {
+      const captions = all(':scope > figcaption[data-at="caption"]', roots[0]);
+      return captions.length === 1 && captions[0];
+    }
+    return target;
+  }
+  const componentMarks = "[data-part][data-mlai-qa], [data-part] [data-mlai-qa]";
+  const childSelectors = { th: " > thead > tr > th", td: " > tbody > tr > td", li: " > li",
+    strong: " strong", em: " em", p: " p", a: " a", code: " code", img: " img" };
   function present(body) {
     if (!body.layout) return;
     const current = ++painting;
@@ -282,23 +299,29 @@
       answersSheet = document.createElement("style");
       document.head.append(answersSheet);
     }
-    for (const el of all("[data-part][data-mlai-qa]")) {
+    for (const el of all(componentMarks)) {
+      delete el.dataset.mlaiOwner;
       delete el.dataset.mlaiQa;
       delete el.dataset.mlaiVariant;
       delete el.dataset.mlaiOccurrence;
     }
     const styles = [];
+    const rules = (css) => css.split(";").map(rule => rule + "!important").join(";");
     for (const node of nodes) {
       const occurrence = node.occurrence ?? 0;
-      const element = outer(node.id)[occurrence];
+      const element = readingTarget(node);
       if (!element) continue;
+      element.dataset.mlaiOwner = node.id;
       element.dataset.mlaiQa = node.role;
       element.dataset.mlaiVariant = body.variant;
       element.dataset.mlaiOccurrence = String(occurrence);
       // Saved website selectors can outrank the editor's stylesheet. Match the inline declarations
       // on the built page without modifying the inline styles that the website template owns.
-      const rules = node.style.split(";").map(rule => rule + "!important").join(";");
-      styles.push(`[data-part="${CSS.escape(node.id)}"][data-mlai-qa][data-mlai-occurrence="${occurrence}"]{${rules}}`);
+      const selector = `[data-mlai-owner="${CSS.escape(node.id)}"][data-mlai-qa][data-mlai-occurrence="${occurrence}"]`;
+      styles.push(`${selector}{${rules(node.style)}}`);
+      for (const [tag, css] of Object.entries(node.children || {})) {
+        if (Object.hasOwn(childSelectors, tag)) styles.push(`${selector}${childSelectors[tag]}{${rules(css)}}`);
+      }
     }
     answersSheet.textContent = styles.join("\n");
     if (!body.review || body.look !== look) {
@@ -308,19 +331,28 @@
     // Only acknowledge a completed redraw. An older frame can never approve a newer edit.
     requestAnimationFrame(() => requestAnimationFrame(() => {
       if (current !== painting || other || behind || about.version !== body.version) return;
-      const shown = all("[data-part][data-mlai-qa]");
+      const shown = all(componentMarks);
       const probe = document.createElement("i");
       const matches = (el, style) => {
         probe.style.cssText = style;
         const computed = getComputedStyle(el);
-        return computed.visibility === "visible" && [...probe.style].every(name =>
+        return computed.visibility === "visible" && el.getClientRects().length && [...probe.style].every(name =>
           computed.getPropertyValue(name) === probe.style.getPropertyValue(name));
       };
+      const childrenMatch = (el, children) => Object.entries(children || {}).every(([tag, css]) => {
+        if (!Object.hasOwn(childSelectors, tag)) return false;
+        const cells = all(":scope" + childSelectors[tag], el);
+        // A table may contain just its heading row.
+        if (!cells.length) return !["li", "th", "td", "img"].includes(tag) ||
+          (tag === "td" && !el.querySelector('td, [data-at^="rows."]'));
+        return cells.length === all(tag, el).length && cells.every(child => matches(child, css));
+      });
       if (shown.length !== nodes.length || nodes.some((item, i) => {
         const el = shown[i];
-        return el.dataset.part !== item.id || el.dataset.mlaiQa !== item.role || el.dataset.mlaiVariant !== body.variant || !matches(el, item.style) ||
+        return el !== readingTarget(item) || idOf(el) !== item.id || el.dataset.mlaiQa !== item.role || el.dataset.mlaiVariant !== body.variant ||
+          !matches(el, item.style) || !childrenMatch(el, item.children) ||
           el.tagName !== (item.tag?.toUpperCase() ?? ({heading:"H2",question:"H3",answer:"P"})[item.role]) ||
-          el.dataset.mlaiOccurrence !== String(item.occurrence ?? 0) || !el.getClientRects().length;
+          el.dataset.mlaiOccurrence !== String(item.occurrence ?? 0);
       })) return;
       about.review = body.review;
       tell();

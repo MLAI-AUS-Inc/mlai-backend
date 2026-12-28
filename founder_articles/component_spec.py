@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import re
 
+from . import native_design
+
 SCHEMA = "article-components-1"
 ROLES = (
     "site_header", "breadcrumbs", "topic_label", "article_header", "standfirst", "byline",
@@ -36,9 +38,11 @@ MAX_NODES, MAX_BYTES = 256, 65536
 
 
 def _design(binding):
-    if (set(binding) != {"variant", "accent"} or binding["variant"] not in ("rules", "rail", "band", "panels")
+    if (set(binding) not in ({"variant", "accent"}, {"variant", "accent", "native"}) or binding["variant"] not in ("rules", "rail", "band", "panels")
             or not isinstance(binding["accent"], str) or not re.fullmatch("#[a-f0-9]{6}", binding["accent"])):
         raise ValueError("Unsupported article design")
+    if "native" in binding:
+        native_design.validate(binding["native"])
     return binding["variant"], binding["accent"]
 
 
@@ -53,7 +57,21 @@ def kit(binding):
         owner = "host" if name in SHELL else "inline" if name == "citation" else "parts"
         entries[name] = {"owner": owner, "zone": zone, "recipe": "inherit" if owner != "parts" else variant,
                          "fallback": "existing_slot" if owner == "host" else "original"}
-    return {"schema": SCHEMA, "accent": accent, "roles": entries}
+        if owner == "parts" and "native" in binding:
+            entries[name]["recipe"] = native_design.example(binding["native"], name)
+    result = {"schema": SCHEMA, "accent": accent, "roles": entries}
+    if "native" in binding:
+        result["source"] = binding["native"]["source"]
+    return result
+
+
+def opening(binding, role, first, last):
+    """Join a question to its answer paragraphs, preserving legacy packages byte for byte."""
+    from .quick_answers import style as legacy
+    if "native" in binding:
+        _design(binding)
+        return native_design.style(binding, role, QA_TAGS[role], first=first, last=last)
+    return legacy(binding["variant"], binding["accent"], role, first, last)
 
 
 def style(binding, role, tag):
@@ -61,6 +79,9 @@ def style(binding, role, tag):
     variant, accent = _design(binding)
     if tag not in TAGS.get(role, "").split():
         raise ValueError("Unexpected component element")
+
+    if "native" in binding:
+        return native_design.style(binding, role, tag)
 
     def rule(side, px=1):
         return f"border-{side}-width:{px}px;border-{side}-style:solid;border-{side}-color:{accent}"
@@ -172,9 +193,7 @@ def _ordered(nodes, blocks):
 
 def render(markdown, nodes, binding):
     """Rebuild both HTML bodies independently. No HTML, text or declarations are copied from the plan."""
-    from .quick_answers import style as answers_style
-
-    variant, accent = _design(binding)
+    variant, _ = _design(binding)
     reader, tokens, blocks = _parse(markdown)
     plain = reader.renderer.render(tokens, reader.options, {})
     ordered = list(_ordered(nodes, blocks))
@@ -192,12 +211,22 @@ def render(markdown, nodes, binding):
                 raise ValueError("Invalid opening shape")
             first = i > 0 and roles[i-1] == "question"
             last = i + 1 == len(roles) or roles[i+1] != "answer"
-            css = answers_style(variant, accent, role, first, last)
+            css = opening(binding, role, first, last)
         else:
             css = style(binding, role, tag)
         if css != node["style"]:
             raise ValueError("Unexpected component style")
-        attrs = {"data-mlai-qa": role, "data-mlai-variant": variant, "style": css}
+        attrs = {"data-mlai-qa": role, "data-mlai-variant": "native" if "native" in binding else variant, "style": css}
+        children = native_design.children(binding, role, tag)
+        if children:
+            for child in tokens[index + 1:]:
+                if child.level <= token.level:
+                    break
+                for inline in child.children or ():
+                    if inline.nesting >= 0 and inline.tag in children:
+                        inline.attrSet("style", children[inline.tag])
+                if child.nesting == 1 and child.tag in children and (child.tag != "li" or child.level == token.level+1):
+                    child.attrSet("style", children[child.tag])
         if tag == "pre":
             fences[index] = attrs
         else:

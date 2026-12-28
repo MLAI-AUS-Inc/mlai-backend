@@ -1,10 +1,11 @@
 """A small, pinned binding between the writer's part IDs and one proved website method.
 
 Only the first save can opt in. The hint never contains CSS or content, and the website's
-only design inputs are a tested recipe and a colour. All text still belongs to document.py.
+design inputs are measured, proved tokens. All text still belongs to document.py.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 import hashlib
 from html.parser import HTMLParser
 import json
@@ -140,10 +141,12 @@ def pin(document, hint, connection, setup, organization_id):
     if not design.of_website or (not full and not _can_review(design)):
         return document
     recipe = setup.method["quick_answers"]
-    binding = {"hint": hint, "variant": recipe["variant"], "accent": recipe["accent"].lower(),
+    binding = {"hint": deepcopy(hint), "variant": recipe["variant"], "accent": recipe["accent"].lower(),
                "method_digest": method_digest(setup.method), "scope_digest": scope_digest(connection, setup),
                "look": design.name, "schema": CAPABILITY}
     if full:
+        if "native" in recipe:
+            binding["native"] = deepcopy(recipe["native"])
         return components.bind(document, binding, design)
     candidate = {**document, KEY: binding}
     return candidate if resolve(candidate) else document
@@ -267,9 +270,9 @@ def editor_state(document, look):
     if KEY not in document:
         return {}
     nodes = resolve(document)
-    fields = ("id", "role", "style", "tag", "occurrence") if document[KEY]["schema"] == component_spec.SCHEMA else ("id", "role", "style")
-    return {"layout": layout(document, nodes), "variant": document[KEY]["variant"],
-            "treatment": [{k: n[k] for k in fields} for n in nodes] if compatible(document, look) else []}
+    fields = ("id", "role", "style", "tag", "occurrence", "children") if document[KEY]["schema"] == component_spec.SCHEMA else ("id", "role", "style")
+    return {"layout": layout(document, nodes), "variant": "native" if "native" in document[KEY] else document[KEY]["variant"],
+            "treatment": [{k: n[k] for k in fields if k in n} for n in nodes] if compatible(document, look) else []}
 
 
 def collection(organization):
