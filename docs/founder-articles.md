@@ -329,7 +329,7 @@ A connection for private drafts only never reaches an article that has been publ
 
 ## Quick Answers pilot
 
-`ARTICLES_QUICK_ANSWERS_ORGANIZATIONS` is a comma-separated list of organisation UUIDs. The default is empty.
+`ARTICLES_QUICK_ANSWERS_ORGANIZATIONS` is a comma-separated list of numeric organisation IDs. The default is empty.
 Only enrolled collectors ask the writer for `?composition=article-roles-1`. The optional `composition` points
 at the opening H2, two to four distinct H3 questions and one to six paragraphs per answer by final part ID.
 The heading text and the FAQ do not trigger a match. The writer still owns all the words.
@@ -355,10 +355,22 @@ See `founder_articles.tests.test_quick_answers` for the first-save, editor, vers
 
 ## Full article catalogue
 
-`ARTICLES_COMPONENTS_ORGANIZATIONS` is a separate, empty-by-default UUID allowlist. A current proved method
+`ARTICLES_COMPONENTS_ORGANIZATIONS` is a separate, empty-by-default [list of numeric organisation IDs](website-adapter.md#full-article-catalogue). A current proved method
 is required before collection can request `article-roles-2`. A site with only the Quick Answers proof gets
 the v1 contract. Missing proof or a failed lookup uses ordinary collection. Existing articles keep their
 first saved document. The full method stores a 46-entry `article_components` catalogue in `WebsiteSetup.method`.
+
+With the additional `article-native-1` capability the proved method also stores a source fingerprint,
+paper and ink colours, and bounded measurements from the application's styles and built page. A role
+uses its closest site example (for instance, an existing FAQ or callout). Only normalised data crosses
+the boundary. Both services derive the same longhand styles, including list items, cells and nested
+links. The proof binds these choices to the saved program. A changed design requires a new proof.
+Source files, class names, arbitrary declarations and scripts never enter the article binding.
+
+The catalogue has 34 styled body roles, 11 site-owned slots and one inline citation role. Older saved
+methods and drafts still use their original renderer. The native capability is required for jobs that
+carry the new design, including removal. Existing enrolment and publication rules still apply. There
+is no migration, automatic rewrite of old articles or automatic enrolment of connected sites.
 
 The new hint partitions the writer's final part IDs in order. The backend checks the partition and uses
 the existing private binding field with schema `article-components-1`. It contains no copied article text.
@@ -366,6 +378,12 @@ Header, byline, metadata, navigation, hero and footer stay in established site s
 with their words. Captions retain their picture handle. No extra markup is generated for unavailable slots.
 Each styled block is tied to an exact Markdown range. Multiple elements of the same part, such as the
 question and paragraphs of an FAQ, have independent occurrence indices in the editor.
+
+A captured scrolling container keeps its editing handle while the table within it receives the table style.
+A combined figure and caption keep one editing handle. Their styles apply to the figure and its editable
+figcaption independently. Ambiguous or incomplete examples keep their original rendering. These mappings
+affect the editor only. The Markdown and matching delivery ranges stay unchanged. Before returning a review,
+the editor checks the actual visible reading elements, including any styled list items or table cells.
 
 Moved, incomplete or incompatible groups revert to their original parts. A changed claim, quotation or
 source loses the corresponding evidence-dependent treatment. A missing answer or missing visual alternative

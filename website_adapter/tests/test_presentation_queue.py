@@ -15,6 +15,22 @@ from ..models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .test_presentation import Example, catalogue
 
 _FULL = (qa.QUICK_ANSWERS, qa.ARTICLE_COMPONENTS)
+_NATIVE = (*_FULL, qa.ARTICLE_NATIVE)
+
+
+def native_catalogue():
+    """A distinct program proof with the same presentation schema as the existing catalogue."""
+    from founder_articles.component_spec import kit
+
+    record = catalogue()
+    method = record["method"]
+    method["capabilities"] = list(_NATIVE)
+    method["quick_answers"]["native"] = {"version": 1, "source": "a" * 64, "paper": "#ffffff", "ink": "#141414",
+                                         "pieces": {"card": {"bg": "#def0ff", "radius": 12, "x": 18}}}
+    method["article_components"] = kit(method["quick_answers"])
+    for proof in ("quick_answers_proof", "article_components_proof"):
+        record[proof]["method_digest"] = qa.method_digest(method)
+    return record
 
 
 class Claims(Example):
@@ -121,24 +137,28 @@ class Claims(Example):
     @override_settings(ARTICLES_COMPONENTS_ORGANIZATIONS=["ours"], ARTICLES_QUICK_ANSWERS_ORGANIZATIONS=["ours"])
     def test_catalogue_is_offered_only_on_a_full_opted_in_connect_and_renegotiated_at_each_claim(self):
         job = self.job(kind="connect")
-        self.assertEqual(self.claim(job, capabilities=_FULL)[1], {"articles": [], "quick_answers": True, "article_components": True})
-        job.state = "queued"
-        self.assertEqual(self.claim(job, capable=True)[1], {"articles": [], "quick_answers": True})
+        self.assertEqual(self.claim(job, capabilities=_NATIVE)[1], {"articles": [], "quick_answers": True, "article_components": True})
+        for partial in (_FULL, [qa.QUICK_ANSWERS, qa.ARTICLE_NATIVE], [qa.QUICK_ANSWERS]):
+            job.state = "queued"
+            self.assertEqual(self.claim(job, capabilities=partial)[1], {"articles": [], "quick_answers": True})
+            self.assertNotIn("offered_article_native", job.request)
         job.state = "queued"
         self.assertEqual(self.claim(job, capabilities=[qa.ARTICLE_COMPONENTS])[1], {"articles": []})
         job.state = "queued"
         job.request["only"] = "look"
-        self.assertNotIn("article_components", self.claim(job, capabilities=_FULL)[1])
+        self.assertNotIn("article_components", self.claim(job, capabilities=_NATIVE)[1])
         self.connection.organization_id = "elsewhere"
-        self.assertEqual(self.claim(self.job(kind="connect"), capabilities=_FULL)[1], {"articles": []})
+        self.assertEqual(self.claim(self.job(kind="connect"), capabilities=_NATIVE)[1], {"articles": []})
 
     @override_settings(ARTICLES_COMPONENTS_ORGANIZATIONS=["ours"], ARTICLES_QUICK_ANSWERS_ORGANIZATIONS=[])
     def test_catalogue_enrolment_is_independent_and_disabling_it_revokes_the_next_offer(self):
         job = self.job(kind="connect")
-        self.assertEqual(self.claim(job, capabilities=_FULL)[1], {"articles": [], "quick_answers": True, "article_components": True})
+        self.assertEqual(self.claim(job, capabilities=_NATIVE)[1], {"articles": [], "quick_answers": True, "article_components": True})
+        job.state = "queued"
+        self.assertEqual(self.claim(job, capabilities=_FULL)[1], {"articles": []})
         job.state = "queued"
         with override_settings(ARTICLES_COMPONENTS_ORGANIZATIONS=[]):
-            self.assertEqual(self.claim(job, capabilities=_FULL)[1], {"articles": []})
+            self.assertEqual(self.claim(job, capabilities=_NATIVE)[1], {"articles": []})
             self.full()
             self.assertTrue(self.claim(self.job(self.first), capabilities=_FULL))
 
@@ -152,18 +172,146 @@ class Claims(Example):
         self.enterContext(patch.object(queue.older, "follow"))
         jobs = self.enterContext(patch.object(WebsiteJob, "objects"))
         jobs.filter.return_value.values_list.return_value.first.return_value = (existing.pk, "connect")
-        for capabilities, result in ((_FULL, "later"), ([qa.QUICK_ANSWERS], "done"), (_FULL, "done")):
+        for capabilities, result in ((_NATIVE, "later"), (_FULL, "done"), ([qa.QUICK_ANSWERS], "done"), (_NATIVE, "done")):
             job = self.job(kind="connect")
             job.connection_id = existing.pk
             jobs.select_for_update.return_value.defer.return_value.filter.return_value.first.return_value = job
             self.claim(job, capabilities=capabilities)
             # Exercise the entire completion body with fake rows, skipping the DB transaction decorator.
-            queue.finish.__wrapped__(job.pk, "worker", {"state": result, "setup": catalogue()})
-            self.assertEqual(qa.supported(existing.method), result == "done" and capabilities == _FULL)
+            queue.finish.__wrapped__(job.pk, "worker", {"state": result, "setup": native_catalogue()})
+            self.assertEqual(qa.supports_native(existing.method), result == "done" and capabilities == _NATIVE)
         self.assertTrue(qa.supports_components(existing.method))
         queue._save_setup(existing.pk, {"facts": {"look_of": {"commit": "after", "their_code": "new-code"}}})
         self.assertFalse(qa.supported(existing.method))
         self.assertNotIn("article_components", existing.method)
+
+    def test_native_methods_wait_for_all_three_capabilities_even_when_the_body_is_plain(self):
+        self.setup.method = native_catalogue()["method"]
+        native = self.package()
+        quick = self.package(schema=qa.QUICK_ANSWERS)
+        for kind in ("check", "publish"):
+            for batch in ([native], [quick], [self.plain], [{**self.plain, "article_id": "b"}, native]):
+                job = self.job(*batch, kind=kind)
+                for missing in _NATIVE:
+                    self.assertIsNone(self.claim(job, capabilities=[value for value in _NATIVE if value != missing]))
+                    job.save.assert_not_called()
+                self.assertEqual(self.claim(job, capabilities=_NATIVE), (job.pk, {"articles": batch}))
+                self.assertIs(job.request["requires_article_native"], True)
+                job.state = "queued"
+                self.assertIsNone(self.claim(job, capabilities=_FULL))
+                self.assertEqual(job.attempts, 1)
+        self.setup.method = catalogue()["method"]
+        self.assertTrue(self.claim(self.job(self.plain)))
+
+    def test_native_live_replay_and_removal_remain_pinned_after_the_program_and_rows_change(self):
+        self.setup.method = native_catalogue()["method"]
+        article = self.package()
+        self.row.article_version = article["version"]
+        self.row.checked.update(presentation=article["version"], presentation_schema=qa.ARTICLE_COMPONENTS, presentation_native=True)
+        self.changes.return_value = [self.row]
+        self.live.return_value = {"live": {"a": article}}
+        replay = self.job(self.plain, state="working", attempts=2)
+        self.assertIsNone(self.claim(replay, capabilities=_FULL))
+        self.assertEqual(replay.attempts, 2)
+        self.assertEqual(self.claim(replay, capabilities=_NATIVE)[1], {"articles": [self.plain], **self.live.return_value})
+        self.setup.method = {}
+        self.live.return_value = {}
+        for kind in ("disconnect", "remove"):
+            for state in ("live", "waiting", "publishing"):
+                self.row.state = state
+                self.changes.return_value = [self.row]
+                job = self.job(kind=kind)
+                job.request["all"] = True
+                job.request["requires_article_components"] = True  # An older receipt must never weaken a later one.
+                self.assertIsNone(self.claim(job, capabilities=_FULL))
+                job.save.assert_not_called()
+                self.assertEqual(self.claim(job, capabilities=_NATIVE)[1], {"articles": [], "all": True})
+                self.changes.return_value = []
+                job.state = "queued"
+                self.assertIsNone(self.claim(job, capabilities=_FULL))
+                self.assertEqual(self.claim(job, capabilities=_NATIVE)[1], {"articles": [], "all": True})
+        self.changes.return_value = [self.row]
+        self.assertTrue(self.claim(self.job({"article_id": "other"}, kind="remove")))
+        keep = self.job(kind="disconnect")
+        keep.about = [queue.KEEP]
+        self.assertTrue(self.claim(keep))
+
+    def test_numeric_rollout_keys_select_the_connection_organization(self):
+        from organizations.models import Organization
+        from scripts.validate_articles_deploy_config import article_organization_ids
+
+        organization = Organization(pk=43)
+        self.connection.organization_id = organization.pk
+        for value, enabled in (("17, 43", True), ("17, 143", False), ("43,disabled", False), ("43,0", False)):
+            with self.subTest(value=value), override_settings(
+                ARTICLES_COMPONENTS_ORGANIZATIONS=article_organization_ids(value),
+                ARTICLES_QUICK_ANSWERS_ORGANIZATIONS=article_organization_ids("17"),
+            ):
+                job = self.job(kind="connect")
+                request = self.claim(job, capabilities=_NATIVE)[1]
+                self.assertEqual(request.get("article_components", False), enabled)
+                self.assertEqual(request.get("quick_answers", False), enabled)
+
+    @override_settings(ARTICLES_COMPONENTS_ORGANIZATIONS=["ours"], ARTICLES_QUICK_ANSWERS_ORGANIZATIONS=[])
+    def test_paused_native_trial_resumes_only_with_the_right_reader_even_after_opt_out(self):
+        job = self.job(kind="connect")
+        self.assertTrue(self.claim(job, capabilities=_NATIVE)[1]["article_components"])
+        job.saved = {"agent": {"practice": "partial"}}
+        job.state = "queued"
+        with override_settings(ARTICLES_COMPONENTS_ORGANIZATIONS=[]):
+            self.assertIsNone(self.claim(job, capabilities=_FULL))
+            self.assertEqual(self.claim(job, capabilities=_NATIVE)[1], {"articles": []})
+            self.assertNotIn("offered_article_native", job.request)
+            self.assertTrue(queue._native_reader(job))
+
+    def test_losing_the_proof_does_not_downgrade_the_program_that_still_reads_article_elements(self):
+        existing = WebsiteSetup(connection_id=uuid4())
+        existing.save = Mock()
+        WebsiteSetup.objects.select_for_update.return_value.defer.return_value.filter.return_value.first.return_value = existing
+        # A catalogue worker leased before rollout can complete an older trial only.
+        queue._save_setup(existing.pk, native_catalogue(), connected=True, components=True)
+        self.assertFalse(qa.supported(existing.method))
+        queue._save_setup(existing.pk, catalogue(), connected=True, components=True)
+        self.assertTrue(qa.supports_components(existing.method))
+        self.assertFalse(qa.native_program(existing))
+        queue._save_setup(existing.pk, native_catalogue(), connected=True, components=True, native=True)
+        self.assertTrue(qa.native_program(existing))
+        queue._save_setup(existing.pk, {"facts": {"look_of": {"their_code": "new"}, "requires_article_native": False}})
+        self.assertFalse(qa.supported(existing.method))
+        self.assertNotIn("requires_article_native", queue._setup(existing)["facts"])
+        self.assertEqual(qa.required({"articles": [self.plain]}, [], setup=existing, uses_method=True), _NATIVE)
+        queue._save_setup(existing.pk, {"method": {}})
+        self.assertFalse(qa.native_program(existing))
+        self.assertNotIn("requires_article_native", existing.facts)
+
+    def test_native_lease_marks_the_exact_change_on_heartbeat_and_on_completion(self):
+        self.setup.method = native_catalogue()["method"]
+        article = self.package()
+        job = self.job(article)
+        self.claim(job, capabilities=_NATIVE)
+        row = WebsiteChange(connection_id=uuid4(), article_id="a", article_version=article["version"], kind="article")
+        job.connection_id = row.connection_id
+        row.save = Mock()
+        check = {"passed": True, "presentation": article["version"], "answers": "a" * 64}
+        updates = [{"id": str(row.pk), "check": check}]
+        WebsiteChange.objects.select_for_update.return_value.filter.return_value = [row]
+        WebsiteChange.objects.filter.return_value.aggregate.return_value = {"last": 1}
+        with patch.object(queue, "_held", return_value=job):
+            queue.beat.__wrapped__(job.pk, "worker", changes=updates)
+        self.assertTrue(row.checked["presentation_native"])
+        self.assertEqual(changes.sent(row, contents=False)["check"], check)
+        row.checked = {}
+        with (patch.object(queue, "lock"), patch.object(queue.transaction, "on_commit"), patch.object(queue.older, "follow"),
+              patch.object(WebsiteJob, "objects") as jobs):
+            jobs.filter.return_value.values_list.return_value.first.return_value = (job.connection_id, job.kind)
+            jobs.select_for_update.return_value.defer.return_value.filter.return_value.first.return_value = job
+            queue.finish.__wrapped__(job.pk, "worker", {"state": "done", "changes": updates})
+        self.assertTrue(row.checked["presentation_native"])
+        changes.save(row.connection_id, [{"id": str(row.pk), "check": {**check, "presentation_native": False}}])
+        self.assertTrue(row.checked["presentation_native"])
+        row.checked = {}
+        changes.save(row.connection_id, [{"id": str(row.pk), "check": {**check, "presentation_native": True}}], packages=[article])
+        self.assertNotIn("presentation_native", row.checked)
 
     def test_old_worker_skips_a_batch_before_leasing_and_continues_beyond_twenty(self):
         waiting = [self.job(self.first, self.plain) for _ in range(23)]

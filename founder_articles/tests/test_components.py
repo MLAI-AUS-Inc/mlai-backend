@@ -11,7 +11,7 @@ from django.test import override_settings
 from website_adapter import presentation
 from website_adapter.tests.test_presentation import catalogue, proved
 from .. import component_spec as spec, components, document, edits, look, package, page, publishing, quick_answers as qa, runs, store, writer
-from .sample import article, without_pictures
+from .sample import article, part, without_pictures
 from .test_page import site
 from .test_quick_answers import opening
 
@@ -67,6 +67,42 @@ class ComponentTests(TestCase):
                 stripped = re.sub(' data-mlai-qa="[^"]+" data-mlai-variant="[^"]+" style="[^"]+"', "", rendered["body_html"])
                 self.assertEqual(stripped, old["body_html"])
 
+    def test_native_measurements_are_pinned_and_changing_the_method_invalidates_delivery(self):
+        from website_adapter.tests.test_presentation_queue import native_catalogue
+
+        self.setup = Row(connection_id="connection", **native_catalogue())
+        self.setup.look = site()
+        plain = article()
+        pinned = self.bind(plain, mixed())
+        rendered = package.package(pinned, article_id="article")
+        self.assertIn('data-mlai-variant="native"', rendered["body_html"])
+        self.assertIn('border-top-left-radius:12px', rendered["body_html"])
+        self.assertEqual(rendered["body_markdown"], package.package(plain, article_id="article")["body_markdown"])
+        self.assertTrue(presentation.matches(rendered, self.connection, self.setup))
+        self.setup.method["quick_answers"]["native"]["pieces"]["card"]["radius"] = 31
+        self.assertFalse(presentation.matches(rendered, self.connection, self.setup))
+        self.assertEqual(rendered, package.package(pinned, article_id="article"))
+
+    def test_only_the_action_gets_the_site_button_style(self):
+        from website_adapter.tests.test_presentation_queue import native_catalogue
+
+        self.setup = Row(connection_id="connection", **native_catalogue())
+        self.setup.look = site()
+        for role, key in (("cta", "book"), ("download", "sheet")):
+            with self.subTest(role=role):
+                plain = article()
+                pos = next(i for i, part in enumerate(plain["parts"]) if part["id"] == key)
+                plain["parts"].insert(pos, {"id": "description", "kind": "text", "text": "This is free."})
+                hint = mixed()
+                next(group for group in hint["groups"] if group["role"] == role)["parts"].insert(0, "description")
+                pinned = self.bind(plain, hint)
+                nodes = {node["id"]: node for node in qa.resolve(pinned)}
+                self.assertEqual(nodes["description"]["role"], "prose_section")
+                self.assertNotIn("background-color", nodes["description"]["style"])
+                self.assertIn("background-color", nodes[key]["style"])
+                self.assertEqual(nodes[key]["role"], role)
+                self.assertTrue(presentation.matches(package.package(pinned, article_id="article"), self.connection, self.setup))
+
     def test_malformed_proposals_and_host_slots_do_not_bind(self):
         plain = article()
         for role in (*spec.SHELL, "citation", "caption", "unknown", "direct_answer"):
@@ -110,6 +146,61 @@ class ComponentTests(TestCase):
         self.assertFalse({"data_table", "figure", "caption"} & styled)
         self.assertIn("<table>", package.package(bound, article_id="draft")["body_html"])
         self.assertTrue(document.current_notes(bound))
+
+    def test_table_and_combined_figure_keep_one_owner_and_independent_display_targets(self):
+        table = '<div tabindex="0"%%MLAI:PART%%>\n<table class="native"><thead>%%MLAI:HEAD%%</thead><tbody>%%MLAI:ROWS%%</tbody></table></div>'
+        image = '<figure%%MLAI:PART%%><img src="%%MLAI:SRC%%" alt="%%MLAI:ALT%%">'
+        caption = '<figcaption class="note"%%MLAI:AT%%>%%MLAI:WORDS%%</figcaption>'
+        self.setup.look = site(table=table, picture=image + "</figure>", **{"picture-captioned": image + caption + "</figure>"})
+        design = look.read(self.setup.look)
+        full = article()
+        plain = article(parts=[part(full, "sizes"), part(full, "map")], notes=[])
+
+        def tags(doc):
+            return [(n["tag"], n["occurrence"]) for n in qa.editor_state(doc, design)["treatment"]]
+
+        for table_role in ("comparison", "data_table"):
+            for visual_role in ("figure", "annotated_visual"):
+                with self.subTest(table=table_role, image=visual_role):
+                    saved = self.bind(plain, proposal((table_role, "sizes"), (visual_role, "map")))
+                    self.assertEqual(tags(saved), [("table", 0), ("figure", 0), ("figcaption", 1)])
+                    html = page.body_html(saved, design)
+                    self.assertEqual(html.count('data-part="map"'), 1)
+                    self.assertEqual(html.count('data-part="sizes"'), 1)
+                    self.assertIn(f'<table data-mlai-qa="{table_role}"', html)
+                    self.assertIn(f'<figure data-mlai-qa="{visual_role}"', html)
+                    self.assertIn('<figcaption data-mlai-qa="caption"', html)
+                    self.assertIn('data-at="caption"', html)
+                    self.assertIn('data-at="rows.1.0"', html)
+                    self.assertEqual(html.count('data-mlai-qa='), 3)
+                    original = package.package(saved, article_id="draft")
+                    self.assertTrue(presentation.matches(original, self.connection, self.setup))
+                    self.assertEqual(original["body_markdown"], package.body_markdown(plain))
+                    self.assertIn('<p data-mlai-qa="caption"', original["body_html"])
+                    changed = edits.changed(saved, [{"do": "words", "part": "map", "at": "caption", "html": ""}])
+                    self.assertEqual(tags(changed.document), [("table", 0), ("figure", 0)])
+                    self.assertNotIn("<figcaption", page.body_html(changed.document, design))
+                    restored = edits.put_back(changed.document, changed.change).document
+                    self.assertEqual(page.body_html(restored, design), html)
+                    self.assertEqual(package.package(restored, article_id="draft"), original)
+
+        pair = article(parts=[part(full, "map"), {"kind": "picture", "id": "other", "picture": "face"}], notes=[])
+        paired = self.bind(pair, proposal(("image_pair", "map other")))
+        self.assertEqual([(n["tag"], n["role"]) for n in qa.resolve(paired)],
+                         [("figure", "image_pair"), ("figcaption", "caption"), ("figure", "image_pair")])
+        self.assertEqual(page.body_html(paired, design).count('data-mlai-qa='), 3)
+
+    def test_ambiguous_nested_targets_fall_back_only_for_the_affected_parts(self):
+        table = '<div%%MLAI:PART%%><table></table><table><thead>%%MLAI:HEAD%%</thead><tbody>%%MLAI:ROWS%%</tbody></table></div>'
+        combined = ('<figure%%MLAI:PART%%><img src="%%MLAI:SRC%%" alt="%%MLAI:ALT%%">'
+                    '<figcaption></figcaption><figcaption%%MLAI:AT%%>%%MLAI:WORDS%%</figcaption></figure>')
+        self.setup.look = site(table=table, **{"picture-captioned": combined})
+        saved = self.bind(article(), mixed())
+        html = page.body_html(saved, look.read(self.setup.look))
+        self.assertIn('data-mlai-qa="faq"', html)
+        self.assertFalse({"map", "sizes"} & {n["id"] for n in qa.resolve(saved)})
+        self.assertIn('data-at="caption"', html)
+        self.assertIn('data-at="rows.1.0"', html)
 
     def test_mixed_review_is_bound_to_current_user_scope_and_editor(self):
         saved = self.bind(article(), mixed())

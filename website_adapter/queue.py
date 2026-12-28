@@ -239,11 +239,13 @@ def claim(worker: str, kinds: Sequence[str], *, capabilities: Sequence[str] = ()
                 rows = list(WebsiteChange.objects.filter(connection=connection).order_by("number"))
                 live = list_of_changes.what_is_on(rows)
                 request = {**job.request, **_as_live(job, live)}
-                request.pop("approved_layout", None)  # Backend-only. Never trust a marker from a previous lease.
                 taking_out = (job.kind == WebsiteJob.REMOVE and job.request.get("all")) or (job.kind == WebsiteJob.DISCONNECT and KEEP not in job.about)
                 pending = [row for row in rows if row.state in (WebsiteChange.WAITING, WebsiteChange.PUBLISHING)]
-                required = presentation.required(request, live + pending, taking_out=taking_out, setup=setup)
-                request.pop("requires_article_components", None)
+                uses_method = job.kind in (WebsiteJob.CONNECT, WebsiteJob.CHECK, WebsiteJob.PUBLISH)
+                if job.kind == WebsiteJob.CONNECT and job.saved and job.request.get("offered_article_native"):
+                    # A paused agent can already have written a program using the new reader.
+                    request["requires_article_native"] = True
+                required = presentation.required(request, live + pending, taking_out=taking_out, setup=setup, uses_method=uses_method)
                 if required:
                     if not set(required).issubset(capabilities):
                         skipped.append(job.pk)
@@ -256,9 +258,13 @@ def claim(worker: str, kinds: Sequence[str], *, capabilities: Sequence[str] = ()
                 job.state, job.worker, job.stop = WebsiteJob.WORKING, worker, ""
                 job.attempts, job.lease_until = job.attempts + 1, timezone.now() + LEASE
                 fields = ["state", "worker", "stop", "attempts", "lease_until", "updated_at"]
-                if (job.kind in (WebsiteJob.REMOVE, WebsiteJob.DISCONNECT) and presentation.ARTICLE_COMPONENTS in required
-                        and not job.request.get("requires_article_components")):
-                    # Subsequent turns may already see a landed removal and no remaining live proof.
+                # Resumed work may already see a new method or a landed removal with no remaining live proof.
+                if presentation.ARTICLE_NATIVE in required:
+                    if not job.request.get("requires_article_native"):
+                        job.request["requires_article_native"] = True
+                        fields.append("request")
+                elif (job.kind in (WebsiteJob.REMOVE, WebsiteJob.DISCONNECT) and presentation.ARTICLE_COMPONENTS in required
+                      and not job.request.get("requires_article_components")):
                     job.request["requires_article_components"] = True
                     fields.append("request")
                 if job.kind == WebsiteJob.PUBLISH:
@@ -269,8 +275,11 @@ def claim(worker: str, kinds: Sequence[str], *, capabilities: Sequence[str] = ()
                             job.request["approved_layout"] = stamp
                         fields.append("request")
                 if job.kind == WebsiteJob.CONNECT and _offer_binding(job, connection, capabilities):
-                    request = job.request
+                    request = dict(job.request)
                     fields.append("request")
+                # The lease and replay evidence belongs only to this backend.
+                for field in ("approved_layout", "requires_article_components", "requires_article_native", "offered_article_native"):
+                    request.pop(field, None)
                 job.save(update_fields=fields)
                 return _with_its_website(job, connection, setup, rows, request)
         except IntegrityError:
@@ -284,11 +293,13 @@ def _offer_binding(job: WebsiteJob, connection, capabilities: Sequence[str]) -> 
     request = dict(job.request)
     request.pop("quick_answers", None)
     request.pop("article_components", None)
+    request.pop("offered_article_native", None)
     if presentation.QUICK_ANSWERS in capabilities and not request.get("only"):
         from founder_articles import quick_answers
 
-        if presentation.ARTICLE_COMPONENTS in capabilities and quick_answers.components_eligible(connection.organization_id):
-            request.update(quick_answers=True, article_components=True)
+        if (presentation.ARTICLE_COMPONENTS in capabilities and presentation.ARTICLE_NATIVE in capabilities
+                and quick_answers.components_eligible(connection.organization_id)):
+            request.update(quick_answers=True, article_components=True, offered_article_native=True)
         elif quick_answers.eligible(connection.organization_id):
             request["quick_answers"] = True
     if request == job.request:
@@ -456,8 +467,10 @@ def beat(job_id, worker: str, *, step: str = "", saved: Optional[Mapping[str, An
     job.save(update_fields=fields)
     if not _is_unwanted(job):
         if changes:
-            list_of_changes.save(job.connection_id, changes, packages=job.request.get("articles") or ())
-        _save_setup(job.connection_id, setup)
+            list_of_changes.save(job.connection_id, changes, packages=job.request.get("articles") or (),
+                                 native=job.request.get("requires_article_native") is True)
+        if setup:
+            _save_setup(job.connection_id, setup, native=_native_reader(job))
         if any((change.get("landed") or {}).get("seen_live_at") == "" for change in changes):
             _what_came_back(job.connection_id)
     return not job.stop
@@ -480,9 +493,11 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
         return
     if _is_unwanted(job):
         answer = {"state": WebsiteJob.CANCELLED, "usd": answer.get("usd")}
-    list_of_changes.save(job.connection_id, answer.get("changes") or (), packages=job.request.get("articles") or ())
+    list_of_changes.save(job.connection_id, answer.get("changes") or (), packages=job.request.get("articles") or (),
+                         native=job.request.get("requires_article_native") is True)
     connected = kind == WebsiteJob.CONNECT and answer.get("state") == WebsiteJob.DONE and job.request.get("quick_answers") is True
-    _save_setup(job.connection_id, answer.get("setup"), connected=connected, components=connected and job.request.get("article_components") is True)
+    _save_setup(job.connection_id, answer.get("setup"), connected=connected, components=connected and job.request.get("article_components") is True,
+                native=_native_reader(job))
     job.saved, job.usd = dict(answer.get("saved") or {}), answer.get("usd") or 0
     state, words, again_in = answer.get("state"), str(answer.get("words") or ""), answer.get("again_in")
     if state == "again":
@@ -571,7 +586,12 @@ def _save(job: WebsiteJob) -> None:
                             "ended_at", "updated_at"])
 
 
-def _save_setup(connection_id, setup: Optional[Mapping[str, Any]], *, connected: bool = False, components: bool = False) -> None:
+def _native_reader(job: WebsiteJob) -> bool:
+    """Only a negotiated native trial or a native lease can depend on the new program interface."""
+    return job.request.get("requires_article_native") is True or (job.kind == WebsiteJob.CONNECT and job.request.get("offered_article_native") is True)
+
+
+def _save_setup(connection_id, setup: Optional[Mapping[str, Any]], *, connected: bool = False, components: bool = False, native: bool = False) -> None:
     """What a worker learnt about a website. Only what it sends is changed. ``branch`` is the one their host puts online."""
     if not setup:
         return
@@ -581,6 +601,9 @@ def _save_setup(connection_id, setup: Optional[Mapping[str, Any]], *, connected:
     if row is None:
         raise NotAllowed("This website is not looked after here any more")
     fields = ["updated_at"]
+    # Remember a program's runtime independently of its design proof. A look refresh
+    # can retire a proof without removing the calls to article.styled or article.elements.
+    reader = native if "method" in setup else presentation.native_program(row)
     look = list_of_changes.read_bytes(setup["look"], most=_MOST_LOOK) if setup.get("look") else None
     if "method" not in setup and presentation.supported(row.method):
         # A new commit containing only our own articles isn't a design change.
@@ -599,9 +622,12 @@ def _save_setup(connection_id, setup: Optional[Mapping[str, Any]], *, connected:
             continue
         value = setup[name]
         if name == "facts":
-            value = {**row.facts, **(value or {})}
+            value = {**row.facts, **{k: v for k, v in (value or {}).items() if k != "requires_article_native"}}
         elif name == "method":
-            value = presentation.proved_method(setup, connected=connected, components=components)
+            # An in-flight two-capability lease may finish its ordinary catalogue trial,
+            # but cannot retrospectively acquire the right to register a native design.
+            allowed = components and (native or not presentation.supports_native(value))
+            value = presentation.proved_method(setup, connected=connected, components=allowed)
             row.method_version += 1
             fields.append("method_version")
         elif name == "look":
@@ -612,6 +638,13 @@ def _save_setup(connection_id, setup: Optional[Mapping[str, Any]], *, connected:
             value = str(value or "")
         setattr(row, name, value)
         fields.append(name)
+    if "method" in setup:
+        if row.method and (reader or presentation.supports_native(row.method)):
+            row.facts["requires_article_native"] = True
+        else:
+            row.facts.pop("requires_article_native", None)
+        if "facts" not in fields:
+            fields.append("facts")
     row.save(update_fields=fields)
 
 
@@ -660,7 +693,8 @@ def address_of(connection, setup: Optional[WebsiteSetup]) -> str:
 def _setup(setup: Optional[WebsiteSetup]) -> Optional[Dict[str, Any]]:
     if setup is None:
         return None
-    return {"facts": setup.facts, "method": setup.method, "method_version": setup.method_version, "notes": setup.notes,
+    facts = {key: value for key, value in setup.facts.items() if key != "requires_article_native"}
+    return {"facts": facts, "method": setup.method, "method_version": setup.method_version, "notes": setup.notes,
             "prepared_commit": setup.prepared_commit, "prepared_at": setup.prepared_at.isoformat() if setup.prepared_at else None}
 
 

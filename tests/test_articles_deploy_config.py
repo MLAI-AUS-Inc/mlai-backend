@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from scripts.validate_articles_deploy_config import (
-    ARTICLE_ORGANIZATIONS, COUNT_KEYS, FLAG_KEYS, KEYS, POSITIVE_KEYS, validate, validate_single,
+    ARTICLE_ORGANIZATIONS, COUNT_KEYS, FLAG_KEYS, KEYS, POSITIVE_KEYS, article_organization_ids, validate, validate_single,
 )
 
 
@@ -18,8 +18,8 @@ WINDOWS = '[{"start": "2026-11-07T22:00:00Z", "end": "2026-11-08T03:00:00Z"}]'
 # The P1 founder journey keys that are neither switches nor counts.
 JOURNEY_VALUES = {
     "WEBSITE_ADAPTER_DAILY_USD": "0",
-    "ARTICLES_COMPONENTS_ORGANIZATIONS": "aabbccdd-1234-4a34-8123-123456789abc, ccbbaadd-3210-4123-8000-123456789abc",
-    "ARTICLES_QUICK_ANSWERS_ORGANIZATIONS": "aabbccdd-1234-4a34-8123-123456789abc",
+    "ARTICLES_COMPONENTS_ORGANIZATIONS": "17, 43",
+    "ARTICLES_QUICK_ANSWERS_ORGANIZATIONS": "17",
     "MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT": "2026-11-21T09:00:00+11:00",
     "COMMUNITY_CHAT_INVITE_RESOLVE_RATE": "30/minute",
     "CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE": "2026-11-07T09:00:00+11:00",
@@ -38,11 +38,18 @@ class ArticlesDeployConfigTests(unittest.TestCase):
             self.assertNotIn(value, str(caught.exception))
 
     def test_component_rollout_requires_explicit_organization_ids_or_disabled(self):
+        self.assertEqual(article_organization_ids(""), frozenset())
+        self.assertEqual(article_organization_ids("disabled"), frozenset())
+        self.assertEqual(article_organization_ids("17, 43,17"), {"17", "43"})
         for key in ARTICLE_ORGANIZATIONS:
             self.assertIn(key, KEYS)
             validate_single(key, "disabled")
+            validate_single(key, "1,9223372036854775807")
             for value in ("*", "true", "disabled," + JOURNEY_VALUES[key], JOURNEY_VALUES[key] + ",",
-                          JOURNEY_VALUES[key].upper(), JOURNEY_VALUES[key] + "\nINJECTED=1"):
+                          "0", "-1", "+9", "007", "1,,2", "7, 0", "1 2", "１２", "7,１２",
+                          "9223372036854775808", "9" * 5000, "aabbccdd-1234-4a34-8123-123456789abc",
+                          JOURNEY_VALUES[key] + "\nINJECTED=1"):
+                self.assertEqual(article_organization_ids(value), frozenset())
                 with self.subTest(key=key, value=value), self.assertRaises(ValueError) as caught:
                     validate_single(key, value)
                 self.assertNotIn(value, str(caught.exception))
@@ -142,6 +149,8 @@ class ArticlesDeployConfigTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, (key, result.stderr))
             before = env_file.read_bytes()
             for key, value in (("ARTICLES_FREE_FIRST_ARTICLE_ENABLED", "sensitive"),
+                               ("ARTICLES_COMPONENTS_ORGANIZATIONS", "17,0"),
+                               ("ARTICLES_QUICK_ANSWERS_ORGANIZATIONS", "17,sensitive"),
                                ("AUTH_THROTTLE_IP_VERIFY_PER_10M", "0"),
                                ("ARTICLES_WORKSHOP_WINDOWS", '[{"start": "sensitive"}]')):
                 result = upsert(key, value)

@@ -1,6 +1,7 @@
 """Bind explicit writer roles to existing editable parts on a proved site. No generated reader copy."""
 from __future__ import annotations
 
+from html.parser import HTMLParser
 import json
 from itertools import chain
 
@@ -116,8 +117,39 @@ def _tags(part, document):
     return [{"source": "li", "quote": "blockquote", "code": "pre", "text": "p", "file": "p", "button": "p"}.get(kind, kind)]
 
 
+class _Native(HTMLParser):
+    """Recognise unambiguous reading targets inside a single editable part."""
+
+    def __init__(self, template):
+        from .look import filled
+
+        super().__init__()
+        self.shape = []
+        self.feed(filled(template, {"PART": ' data-part="probe"', "AT": ' data-at="caption"',
+                                   "SRC": "image", "ALT": "alt", "WORDS": "words", "HEAD": "head", "ROWS": "rows"}))
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if "data-part" in fields:
+            tag += ":part" if fields["data-part"] == "probe" else ":other"
+        if "data-at" in fields:
+            tag += ":at" if fields["data-at"] == "caption" else ":other"
+        if tag == "img" and (fields.get("src"), fields.get("alt")) != ("image", "alt"):
+            tag = "other"
+        self.shape.append(tag)
+
+    def handle_endtag(self, tag):
+        if tag != "img":
+            self.shape.append("/" + tag)
+
+    def handle_data(self, data):
+        if data.strip():
+            self.shape.append("#" + data.strip())
+
+
 def _handles(design):
-    """Do not place a style on a captured wrapper or try to detach a combined picture and caption."""
+    """Keep the edit handle on its owner, and style just the verified reading elements."""
     from .look import filled
 
     usable = []
@@ -129,8 +161,16 @@ def _handles(design):
         probe.close()
         if probe.tags == [tag]:
             usable.append(block)
+    if _Native(design.blocks["table"]).shape == [
+            "div:part", "table", "thead", "#head", "/thead", "tbody", "#rows", "/tbody", "/table", "/div"]:
+        usable.append("table")
+    if _Native(design.blocks["picture"]).shape == ["figure:part", "img", "/figure"]:
+        usable.append("figure")
     if "picture-captioned" in design.blocks:
         usable = [key for key in usable if key != "caption"]
+        if _Native(design.blocks["picture-captioned"]).shape == [
+                "figure:part", "img", "figcaption:at", "#words", "/figcaption", "/figure"]:
+            usable.append("picture-captioned")
     return usable
 
 
@@ -162,14 +202,24 @@ def _nodes(document, parts, role, segments, handles, design):
             return []
     result = []
     for index, (part, name) in enumerate(zip(parts, roles)):
+        # Keep the offer together for review, but apply the site's button treatment
+        # only to its action. Descriptive paragraphs must not look clickable.
+        if "native" in design and name in ("cta", "download") and part["kind"] == "text":
+            name = "prose_section"
         key = part["id"]
         tags = _tags(part, document)
         if not tags or [row[2] for row in segments.get(key, ())] != tags:
             return []
         for occurrence, (start, end, tag) in enumerate(segments[key]):
             block = {"blockquote": "quote", "pre": "code"}.get(tag, tag)
+            editor_tag = tag
             if part["kind"] == "picture":
                 block = "caption" if occurrence else "picture"
+                if len(tags) == 2 and "picture-captioned" in handles:
+                    block = "picture-captioned"
+                    editor_tag = "figcaption" if occurrence else "figure"
+                elif not occurrence and "figure" in handles:
+                    block = editor_tag = "figure"
                 if occurrence:
                     name = "caption"
             if block not in handles:
@@ -177,13 +227,20 @@ def _nodes(document, parts, role, segments, handles, design):
             if name in spec.QA_TAGS:
                 first = index > 0 and roles[index-1] == "question"
                 last = index + 1 == len(roles) or roles[index+1] != "answer"
-                css = qa.style(design["variant"], design["accent"], name, first, last)
+                css = spec.opening(design, name, first, last)
             else:
                 if tag not in spec.TAGS[name].split():
                     return []
                 css = spec.style(design, name, tag)
-            result.append({"id": key, "role": name, "start": start, "end": end, "style": css, "tag": tag, "occurrence": occurrence})
+            result.append({"id": key, "role": name, "start": start, "end": end, "style": css, "tag": editor_tag, "occurrence": occurrence})
+            children = spec.native_design.children(design, name, tag)
+            if children:
+                result[-1]["children"] = children
     return result
+
+
+def _design(binding):
+    return {k: binding[k] for k in ("accent", "variant", "native") if k in binding}
 
 
 def resolve(document):
@@ -191,7 +248,7 @@ def resolve(document):
     from .package import written_parts
 
     binding = document[qa.KEY]
-    design = {k: binding[k] for k in ("accent", "variant")}
+    design = _design(binding)
     markdown, ranges = written_parts(document)
     parts = document["parts"]
     positions = {p["id"]: i for i, p in enumerate(parts)}
@@ -245,7 +302,7 @@ def present(document, content, version):
     plan = {k: binding[k] for k in ("schema", "method_digest", "scope_digest", "variant")}
     plan.update(revision=qa.digest([binding, [(p["id"], p["kind"]) for p in document["parts"]]]),
                 content_digest=version, nodes=[{k: n[k] for k in ("id", "role", "start", "end", "style")} for n in nodes])
-    plain, html = spec.render(content["body_markdown"], plan["nodes"], {k: binding[k] for k in ("variant", "accent")})
+    plain, html = spec.render(content["body_markdown"], plan["nodes"], _design(binding))
     if plain != content["body_html"]:
         raise ValueError("Component markup differs from the canonical article")
     return {"version": qa.digest(plan), "presentation": plan, "body_html": html}

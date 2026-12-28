@@ -353,7 +353,7 @@ hand: it says what is in a founder's code.
 ## Quick Answers pilot
 
 Install claim filtering on every backend before enabling `CONTENT_FACTORY_QUICK_ANSWERS_ENABLED=1` on both
-Content Factory website worker pools. Confirm editor support before adding any organisation UUID to
+Content Factory website worker pools. Confirm editor support before adding any numeric organisation ID to
 `ARTICLES_QUICK_ANSWERS_ORGANIZATIONS`. Both controls default off. See [draft collection and review](founder-articles.md#quick-answers-pilot).
 An existing site needs a fresh, successful full setup trial before it can supply a design. A look refresh alone
 cannot enrol it. Do not reset existing connections to run a pilot.
@@ -383,37 +383,45 @@ pin or edit the change ledger. Exercise `website_adapter.tests.test_presentation
 
 This extension is off by default. Install the updated claim filter on every backend first. Enable
 `CONTENT_FACTORY_ARTICLE_COMPONENTS_ENABLED=1` on both worker pools and check that each advertises
-both `quick-answers-1` and `article-components-1`. Only after confirming editor and worker support, add
-the pilot organisation UUIDs to `ARTICLES_COMPONENTS_ORGANIZATIONS`. The separate Quick Answers
+`quick-answers-1`, `article-components-1` and `article-native-1`. Once editor and worker support is
+confirmed, add the pilot organisation IDs to `ARTICLES_COMPONENTS_ORGANIZATIONS`. The separate Quick Answers
 allowlist still controls the original pilot.
 
-Both lists use the same release variable names as their backend settings. Supply comma-separated
-lowercase organisation UUIDs. An empty GitHub variable leaves the host setting in place. To stop
+Both lists use the same release variable names as their backend settings. Use `WebsiteConnection.organization_id`
+(`Organization.pk`). Supply comma-separated ASCII decimal IDs from 1 through 9223372036854775807,
+without signs or leading zeros. Company UUIDs cannot identify an organisation here. A malformed list
+fails release validation and, if already set directly on a host, enrols nobody.
+An empty GitHub variable leaves the host setting in place. To stop
 enrolling sites, set the relevant variable to `disabled` and verify the next release. This keeps
 existing bindings readable.
 
-1. On each full connect lease the backend negotiates `quick_answers: true` and `article_components: true`
-   together for a capable worker and eligible organisation. A partial setup or look refresh cannot enrol
-   a site. An older worker can still perform a normal connection.
-2. A successful full trial returns `method.capabilities` in the order
-   `["quick-answers-1", "article-components-1"]`. The backend reconstructs the 46 role decisions from
-   the exact variant and accent in `method.quick_answers`. The returned `method.article_components` must
-   match every decision in [the catalogue](../founder_articles/component_spec.py). Both
-   `quick_answers_proof` and `article_components_proof` must identify that entire method and confirm
+1. The backend offers `quick_answers: true` and `article_components: true` together only on a full
+   connect with all three capabilities and an eligible organisation. An older worker can still connect a
+   new website normally, with the Quick Answers trial when separately enabled. A paused session that
+   already used the native reader must resume on a compatible worker. A partial setup or look refresh
+   cannot enrol a site.
+2. A successful native trial returns `method.capabilities` in the order
+   `["quick-answers-1", "article-components-1", "article-native-1"]`. The method's
+   `quick_answers.native` holds the source fingerprint and bounded measurements of the site's design.
+   The backend checks these against [the design contract](../founder_articles/native_design.py) and
+   recomputes all 46 entries of [the catalogue](../founder_articles/component_spec.py). Both
+   `quick_answers_proof` and `article_components_proof` must identify the entire method and confirm
    phone and computer checks against the prepared site. If the full trial fails the worker can separately
    prove the original Quick Answers method. An incomplete proof leaves the ordinary program available.
-3. The optional `presentation` has the same fields as Quick Answers. Schema `article-components-1`
-   permits 1–256 nodes and at most 65,536 bytes of JSON. The backend checks the saved method,
-   destination and exact reviewed version again at delivery. A full method also accepts a Quick Answers
-   presentation. Both cases require a worker with both capabilities. Ordinary articles retain the
-   original package and can still use an older worker when no enhanced version needs replay.
-4. A batch uses the union of the capabilities needed for its articles, previous versions and pending changes.
-   The worker still returns the exact version and visitor fingerprint in `check.presentation` and
-   `check.answers`. For full catalogue versions the backend records `checked.presentation_schema` privately
-   on the existing change. It keeps the requirement on a removal job through retries, including after
-   the live change has been removed. A retired method or an edit that drops every component cannot
-   send the earlier version to an incompatible worker.
+3. The existing `article-components-1` presentation schema still permits 1–256 nodes and at most
+   65,536 bytes of JSON. The backend checks the saved method, destination and exact reviewed version
+   again at delivery. Previously saved one- and two-capability methods keep their existing routing.
+   A native program may call `article.styled` or `article.elements` even for a plain article. The backend
+   therefore keeps the program's reader requirement in the setup facts independently of its design
+   proof. Refreshing a changed look can invalidate a proof while retaining the same program.
+4. For a batch, the queue considers every article, previous version, pending change and active program.
+   The worker returns the exact version and visitor fingerprint in `check.presentation` and `check.answers`.
+   The backend alone records `checked.presentation_schema` and `checked.presentation_native` on the
+   existing change. The job remembers its strongest requirement through retries, including after
+   removing the last live change. A retired program or an edit that drops every component cannot send
+   a previous native version to an incompatible worker. Keeping articles when disconnecting still
+   requires no rendering.
 
-To stop new enrolments clear the catalogue allowlist. Keep both capabilities available for existing
-reviews, retries, live checks and removals. If an enhanced job stays queued, confirm that both worker
-capabilities are present before investigating the lease. Do not clear evidence or change saved versions.
+To stop new enrolments clear the catalogue allowlist. Keep all three capabilities available for existing
+reviews, retries, live checks and removals. If an enhanced job stays queued, check the worker capabilities
+before investigating the lease. Do not clear evidence or change saved versions.

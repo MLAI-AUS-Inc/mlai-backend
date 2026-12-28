@@ -14,6 +14,8 @@ import zlib
 QUICK_ANSWERS = "quick-answers-1"
 ARTICLE_COMPONENTS = "article-components-1"
 _BOTH = (QUICK_ANSWERS, ARTICLE_COMPONENTS)
+ARTICLE_NATIVE = "article-native-1"
+_NATIVE = (*_BOTH, ARTICLE_NATIVE)
 _VARIANTS = ("rail", "band", "panels", "rules")
 _FIELDS = {"schema", "method_digest", "scope_digest", "revision", "content_digest", "variant", "nodes"}
 
@@ -40,23 +42,32 @@ def _recipe(method: Any) -> bool:
         return False
     binding, files = method.get("quick_answers"), method.get("files")
     return (isinstance(files, Mapping) and isinstance(files.get("add_article.py"), str) and bool(files["add_article.py"])
-            and isinstance(binding, Mapping) and set(binding) == {"variant", "accent"} and binding["variant"] in _VARIANTS
+            and isinstance(binding, Mapping) and set(binding) in ({"variant", "accent"}, {"variant", "accent", "native"}) and binding["variant"] in _VARIANTS
             and isinstance(binding["accent"], str) and re.fullmatch("#[a-f0-9]{6}", binding["accent"]) is not None)
 
 
 def supports_components(method: Any) -> bool:
     """Only the closed catalogue for this exact, proved site recipe is allowed."""
-    if not _recipe(method) or method.get("capabilities") != list(_BOTH):
+    if not _recipe(method):
         return False
     from founder_articles.component_spec import kit
 
-    return method.get("article_components") == kit(method["quick_answers"])
+    expected = _NATIVE if "native" in method["quick_answers"] else _BOTH
+    try:
+        return method.get("capabilities") == list(expected) and method.get("article_components") == kit(method["quick_answers"])
+    except (ValueError, TypeError, KeyError):
+        return False
+
+
+def supports_native(method: Any) -> bool:
+    """An inherited or stale catalogue cannot opt a site into source-derived rendering."""
+    return supports_components(method) and method["capabilities"] == list(_NATIVE)
 
 
 def supported(method: Any) -> bool:
     """Both generations support Quick Answers. A partial catalogue is not a v1 method."""
     if isinstance(method, Mapping) and method.get("capabilities") == [QUICK_ANSWERS]:
-        return "article_components" not in method and _recipe(method)
+        return "article_components" not in method and _recipe(method) and "native" not in method["quick_answers"]
     return supports_components(method)
 
 
@@ -65,8 +76,8 @@ def plain(method: Mapping) -> dict:
     result = dict(method)
     result.pop("quick_answers", None)
     result.pop("article_components", None)
-    if isinstance(result.get("capabilities"), list) and any(value in _BOTH for value in result["capabilities"]):
-        others = [value for value in result.pop("capabilities") if value not in _BOTH]
+    if isinstance(result.get("capabilities"), list) and any(value in _NATIVE for value in result["capabilities"]):
+        others = [value for value in result.pop("capabilities") if value not in _NATIVE]
         if others:
             result["capabilities"] = others
     return result
@@ -156,28 +167,35 @@ def enhanced(request: Mapping) -> bool:
             or any("presentation" in package for package in (request.get("live") or {}).values()))
 
 
-def required(request: Mapping, rows, *, taking_out: bool = False, setup=None) -> tuple[str, ...]:
+def native_program(setup) -> bool:
+    """A saved program can use the native reader even after a look refresh retires its styling."""
+    return bool(setup and setup.method and (getattr(setup, "facts", {}).get("requires_article_native") is True or supports_native(setup.method)))
+
+
+def required(request: Mapping, rows, *, taking_out: bool = False, setup=None, uses_method: bool = False) -> tuple[str, ...]:
     """The strongest requirement wins across the batch, live replay and changes being removed."""
-    if request.get("requires_article_components") is True:
-        return _BOTH
+    if request.get("requires_article_native") is True or (uses_method and native_program(setup)):
+        return _NATIVE
+    components = request.get("requires_article_components") is True
     needs_answers = False
     for package in (*(request.get("articles") or ()), *(request.get("live") or {}).values()):
-        if "presentation" not in package:
-            continue
-        plan = package["presentation"]
-        if not isinstance(plan, Mapping) or plan.get("schema") != QUICK_ANSWERS:
-            return _BOTH
-        needs_answers = True
+        if "presentation" in package:
+            plan = package["presentation"]
+            components |= not isinstance(plan, Mapping) or plan.get("schema") != QUICK_ANSWERS
+            needs_answers = True
     wanted = {str(package.get("article_id")) for package in request.get("articles") or ()}
     for row in rows:
         if "presentation" in row.checked and (taking_out or row.article_id in wanted):
-            if row.checked.get("presentation_schema") == ARTICLE_COMPONENTS:
-                return _BOTH
+            if row.checked.get("presentation_native") is True:
+                return _NATIVE
+            components |= row.checked.get("presentation_schema") == ARTICLE_COMPONENTS
             needs_answers = True
-    if not needs_answers:
+    if not (needs_answers or components):
         return ()
+    if native_program(setup):
+        return _NATIVE
     # A v1 worker can't approve even Quick Answers against the two-capability method.
-    return _BOTH if setup and supports_components(setup.method) else (QUICK_ANSWERS,)
+    return _BOTH if components or setup and supports_components(setup.method) else (QUICK_ANSWERS,)
 
 
 def current(request: Mapping, connection, setup, live) -> bool:
