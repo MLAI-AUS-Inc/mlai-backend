@@ -418,9 +418,11 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
             if profile.user_id != user.pk or profile.role != profile.ROLE_FOUNDER:
                 raise ValidationError("Only the owning founder can access articles. Choose Pulse only or another startup.")
         accounts = []
+        review = False
         if SOCIALS_SCOPE in selected:
-            from .socials import validate_selection
-            accounts = validate_selection(user, session, social_account_ids)
+            from .socials import is_reviewer, validate_selection
+            accounts = validate_selection(user, session, social_account_ids, intent=intent)
+            review = is_reviewer(user)
         elif social_account_ids:
             raise ValidationError("Select Socials before choosing social accounts.")
         channels = []
@@ -439,6 +441,7 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
             "createdAt": timezone.now().isoformat(), "expiresAt": int(time.time()) + (GRANT_TTL if native else grant_idle_ttl()), "revoked": False,
             **({"social_accounts": accounts} if accounts else {}),
             **({"directorySocials": True} if directory and accounts else {}),
+            **({"reviewCalendar": True} if review else {}),
             **({} if session_bound(selected) else account_binding(session)),
             "revocation_epoch": cache.get(key("epoch", f"{user.pk}:{grant_subject(company.pk if company else None)}")) or ""}
         # A disconnect marker must outlive every grant issued after it.

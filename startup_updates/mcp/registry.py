@@ -56,7 +56,7 @@ def catalogue(principal):
     hidden = hidden_names(principal)
     from . import socials
     for module in modules(principal.grant["resource"]):
-        if module is socials and not socials.authorised_accounts(principal):
+        if module is socials and not socials.has_access(principal):
             continue
         for item in module.TOOLS:
             if private and item["name"] not in private_drafts.DIRECTORY_TOOLS:

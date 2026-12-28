@@ -20,7 +20,7 @@ from community_chat.startups import agent_connections
 from community_chat.throttles import CommunityChatScopedThrottle
 from roo import permissions
 from scripts.verify_openai_discovery import verify
-from startup_updates.mcp import config, oauth, private_drafts, registry, views
+from startup_updates.mcp import config, oauth, private_drafts, registry, review_calendar, views
 from .test_pulse_own_ai import ACCEPT, UNIFIED, account
 from .test_socials_unit import ACCOUNTS, EDITOR, JPEG, RESHARE, SAM, VIDEO, VIEWER, MockProvider, instant
 from .test_startup_mcp import COMPANY_ID, grant
@@ -126,6 +126,112 @@ class SocialsMcpTests(SimpleTestCase):
         self.assertEqual(redirect.path, "/connections/mcp")
         self.request_id = parse_qs(redirect.query)["mcpAuthorization"][0]
         return self.consent().data
+
+    def isolate_reviewer(self):
+        self.user.is_staff = self.user.is_superuser = False
+        self.admin.return_value = False
+        self.enterContext(override_settings(MLAI_MCP_REVIEW_PROFILE_SHA256=hashlib.sha256(SAM.encode()).hexdigest()))
+        for route in ("destinations_for", "calendar", "write", "reuse_media", "ZernioClient"):
+            self.enterContext(patch.object(socials, route, side_effect=AssertionError(f"Reached live {route}")))
+
+    def test_reviewer_full_directory_scan_and_simulated_round_trip(self):
+        self.isolate_reviewer()
+        company = SimpleNamespace(pk=COMPANY_ID,
+            profile=SimpleNamespace(user_id=self.user.pk, role="founder", ROLE_FOUNDER="founder"))
+        self.enterContext(patch.object(oauth, "company_for", return_value=company))
+        screen = self.open_socials(scope=None, directory=True)
+        self.assertIs(screen["reviewCalendar"], True)
+        self.assertEqual(set(screen["scopes"]), private_drafts.DIRECTORY_SCOPES)
+        self.assertIn("test calendar", screen["capabilities"][-1]["title"])
+        choice, = screen["socialAccounts"]
+        self.assertIs(choice["simulation"], True)
+        self.assertIn("never publishes", choice["name"])
+        self.assertNotIn(SAM, choice["id"])
+        self.assertEqual(self.consent(["li"]).status_code, 400)
+        self.assertEqual(self.consent([choice["id"], "li"]).status_code, 400)
+        url = oauth.approve_intent(self.request_id, user=self.user, session=self.session,
+            approve=True, company_id=COMPANY_ID, scopes=screen["scopes"], social_account_ids=[choice["id"]])
+        code = parse_qs(urlsplit(url).query)["code"][0]
+        tokens = oauth.token_exchange(dict(self.query, grant_type="authorization_code", code=code,
+                                          code_verifier=self.verifier))
+        self.access = tokens["access_token"]
+        principal = oauth.authenticate_token(self.access)
+        self.assertIs(principal.grant["reviewCalendar"], True)
+        verify(json.dumps({"tools": registry.catalogue(principal)}).encode(), "combined")
+        result = self.call(READ, self.window)
+        self.assertIs(result["simulation"], True)
+        self.assertIs(result["willPublish"], False)
+        account, = result["accounts"]
+        self.assertFalse(account["can_publish"])
+        self.assertEqual(account["id"], review_calendar.ACCOUNT_ID)
+        body = dict(self.body, accountId=account["id"])
+        for invalid in (self.body, dict(body, accountId="private"), dict(body, confirmed=False),
+                        dict(body, mediaRef="reference"), dict(body, videoUrl=VIDEO)):
+            self.assertTrue(self.rpc(WRITE, invalid)["isError"])
+        receipt = self.call(WRITE, body)
+        self.assertIs(receipt["willPublish"], False)
+        self.assertEqual(receipt["post"]["status"], "simulated")
+        self.assertEqual(self.call(WRITE, body), receipt)
+        self.access = oauth.token_exchange(dict(self.query, grant_type="refresh_token",
+                                                refresh_token=tokens["refresh_token"]))["access_token"]
+        self.assertEqual(self.call(READ, self.window)["posts"], [receipt["post"]])
+        self.open_socials(directory=True)
+        self.connect(0)
+        self.assertEqual(self.call(READ, self.window)["posts"], [])
+        self.http.assert_not_called()
+
+    def test_only_pinned_profile_on_verified_directory_connection_sees_simulation(self):
+        self.isolate_reviewer()
+        for screen in (self.consent().data, self.open_socials(), self.open_socials(
+                callback="https://example.test/finish", directory=True)):
+            self.assertNotIn("reviewCalendar", screen)
+            self.assertNotIn("socialAccounts", screen)
+        screen = self.open_socials(directory=True)
+        key = screen["socialAccounts"][0]["id"]
+        self.user.community_chat_profile_id = EDITOR
+        self.assertNotIn("socialAccounts", self.consent().data)
+        self.assertEqual(self.consent([key]).status_code, 400)
+        self.user.community_chat_profile_id = SAM
+        self.verified.return_value = False
+        self.assertEqual(self.consent([key]).status_code, 400)
+        self.verified.return_value = True
+        self.session.pk = "another session"
+        self.assertEqual(self.consent([key]).status_code, 400)
+        self.connect(0)
+        self.verified.return_value = False
+        self.assertEqual(self.rpc()["tools"], [])
+        self.assertTrue(self.rpc(READ, self.window)["isError"])
+        self.verified.return_value = True
+        self.admin.return_value = True
+        self.assertNotIn("socialAccounts", self.open_socials(directory=True))
+        self.assertTrue(self.rpc(WRITE, self.body)["isError"])
+        self.admin.return_value = False
+        for changed in ({"SOCIALS_ENABLED": False}, {"MLAI_MCP_REVIEW_PROFILE_SHA256": ""}):
+            with self.settings(**changed):
+                self.assertEqual(self.rpc()["tools"], [])
+                self.assertTrue(self.rpc(WRITE, self.body)["isError"])
+        self.http.assert_not_called()
+
+    def test_review_and_publisher_grants_never_interchange(self):
+        self.open_socials(directory=True)
+        self.connect(0)
+        live = oauth.authenticate_token(self.access)
+        choices = live.grant["social_accounts"]
+        self.isolate_reviewer()
+        self.admin.return_value = True
+        self.assertEqual(self.rpc()["tools"], [])
+        self.assertTrue(self.rpc(WRITE, self.body)["isError"])
+        self.admin.return_value = False
+        self.open_socials(directory=True)
+        self.connect(0)
+        review = oauth.authenticate_token(self.access)
+        for change in ({"reviewCalendar": False}, {"social_accounts": choices}, {"redirectOrigin": "https://example.test"},
+                       {"directorySocials": False}, {"resource": config.socials_url()}, {"id": ""}):
+            principal = oauth.Principal(self.user, {**review.grant, **change}, self.session)
+            self.assertEqual(registry.catalogue(principal), [])
+            with self.assertRaises(PermissionDenied):
+                registry.call(principal, WRITE, self.body)
+        self.http.assert_not_called()
 
     def test_directory_socials_only_selected_accounts_and_approved_posts(self):
         for name, callback in (("MLAI", "https://chatgpt.com/connector/oauth/test"),
