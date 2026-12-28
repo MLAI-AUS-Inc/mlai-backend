@@ -580,8 +580,8 @@ member can send their photo again.
 
 ### Before turning it on
 
-The backend already uses two parts of the show contract that media-intel adds
-in its own change, which must be deployed before
+The backend already relies on three parts of the show contract that
+media-intel adds in its own change, which must be deployed before
 `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` is turned on:
 
 - `start_wrapped_show` takes `photo_expires_at` (RFC 3339) and deletes the
@@ -605,8 +605,9 @@ media-intel requests already under way are still followed to the end.
   to an operator. Each issue is recorded.
 - For media-intel requests the photo is sent once, to the one-time upload
   address media-intel gives, with the member's own deletion deadline, and the
-  backend's copy is deleted as soon as media-intel has it. media-intel is told the display name, year, stats,
-  shareable badges and the request id, never the account, email or profile.
+  backend's copy is deleted as soon as media-intel has it. media-intel is told
+  the display name, year, stats, shareable badges and the request id, never
+  the account, email or profile.
   Its links (sample faces, photos, the video) are fetched by the backend and
   never given to a client; only `https` links, or links on media-intel's own
   address, are followed, and never through a redirect. Candidates carry no

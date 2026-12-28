@@ -7,11 +7,12 @@ their states are media-intel's ``specs/036-wrapped-show-job/spec.md``:
 photo, then ``start_wrapped_show``, ``get_wrapped_show``,
 ``confirm_wrapped_show`` and ``withdraw_wrapped_show``.
 
-Two parts of the contract need media-intel's matching change before the
-rollout flag is turned on: ``start_wrapped_show`` takes ``photo_expires_at``
-(the member's own deadline for their photo, RFC 3339), and
-``withdraw_wrapped_show`` takes ``external_ref`` in place of ``show_id`` to
-withdraw every show started for one request.
+Parts of the contract sent from here need media-intel's matching change
+before the rollout flag is turned on: ``start_wrapped_show`` takes
+``photo_expires_at`` (the member's own deadline for their photo, RFC 3339),
+and ``withdraw_wrapped_show`` takes ``external_ref`` in place of ``show_id`` to
+withdraw every show started for one request. The full list is in
+``docs/community-chat-wrapped.md``, "Before turning it on".
 
 media-intel's links (the photo upload, sample faces, planned photos, the
 finished video and poster) are fetched here and never handed to a client. The
