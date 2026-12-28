@@ -276,6 +276,7 @@ class LinearDeploymentWiringTests(unittest.TestCase):
             "LINEAR_CHANNEL_ISSUE_MAX_COMMENTS": "250",
             "LINEAR_CHANNEL_ISSUE_WRITES_ENABLED": "false",
             "MLAI_MCP_ENABLED": "false",
+            "MLAI_MCP_REVIEW_PROFILE_SHA256": "b" * 64,
             "MLAI_MCP_COMMUNITY_ENABLED": "false",
             "MLAI_MCP_CATCH_UP_ENABLED": "false",
             "VALLEY_MCP_ENABLED": "false",

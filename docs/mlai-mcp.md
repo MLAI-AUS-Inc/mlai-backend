@@ -137,6 +137,8 @@ superuser, admin or committee privileges. Never give it a provider account.
 Clear the variable and redeploy to disable the simulation. Existing review
 grants cannot turn into live grants.
 
+Sign in at [MLAI Chat](https://chat.mlai.au/) in the same browser profile
+and let the home screen load to complete device enrolment before connecting.
 On the unified resource with an exact HTTPS callback origin of `chatgpt.com`
 or `platform.openai.com`, select the synthetic startup and all four draft
 permissions. Enable the Socials test calendar and select only the fictional

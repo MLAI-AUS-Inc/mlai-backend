@@ -180,6 +180,29 @@ class SocialsMcpTests(SimpleTestCase):
         self.assertEqual(self.call(READ, self.window)["posts"], [])
         self.http.assert_not_called()
 
+    def test_review_revocation_stops_reads_writes_and_refresh_for_one_grant(self):
+        self.isolate_reviewer()
+        self.open_socials(directory=True)
+        first = self.connect(0)
+        query = dict(self.query)
+        args = dict(self.body, accountId=review_calendar.ACCOUNT_ID)
+        simulated = self.call(WRITE, args)
+        self.assertFalse(simulated["willPublish"])
+        self.assertEqual(self.call(READ, self.window)["posts"], [simulated["post"]])
+        original = oauth.authenticate_token(self.access).grant["id"]
+        self.open_socials(directory=True)
+        second = self.connect(0)
+        self.assertEqual(self.call(READ, self.window)["posts"], [])
+        oauth.revoke_grant(original)
+        self.access = first["access_token"]
+        self.rpc(READ, self.window, status=401)
+        self.rpc(WRITE, args, status=401)
+        with self.assertRaises(AuthenticationFailed):
+            oauth.token_exchange(dict(query, grant_type="refresh_token", refresh_token=first["refresh_token"]))
+        self.access = second["access_token"]
+        self.assertEqual(self.call(READ, self.window)["posts"], [])
+        self.http.assert_not_called()
+
     def test_only_pinned_profile_on_verified_directory_connection_sees_simulation(self):
         self.isolate_reviewer()
         for screen in (self.consent().data, self.open_socials(), self.open_socials(
