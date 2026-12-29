@@ -19,7 +19,8 @@ from rest_framework.exceptions import APIException, PermissionDenied, Validation
 from community_chat import mcp_relay as relay
 from .oauth import key, lock, valid_grant
 
-TOKEN_SALT = "mlai-mcp-catch-up-v1"
+# V1 could sign a read point for a message the digest never showed.
+TOKEN_SALT = "mlai-mcp-catch-up-v2"
 UNDO_SALT = "mlai-mcp-catch-up-undo-v1"
 TOKEN_SECONDS = 30 * 60
 UNDO_SECONDS = 120
@@ -124,8 +125,13 @@ def get_catch_up(principal, resources, owner, arguments):
         unread, mentions = _count(row.get("unreadCount")), _count(row.get("mentionCount"))
         messages = _messages(principal, resource, owner, row, min(limit, budget)) if budget > 0 else []
         budget -= len(messages)
-        if row.get("markable") and row.get("anchorId"):
-            captured[resource["id"]] = {"a": row["anchorId"], "r": _digits(row.get("baseRevision")),
+        # State and messages are separate reads. The head may have disappeared,
+        # been filtered out or fallen beyond the response budget.
+        anchor = row.get("anchorId")
+        head = row.get("head") if isinstance(row.get("head"), dict) else {}
+        if (row.get("markable") and anchor and anchor == head.get("eventId")
+                and any(event.get("id") == anchor for event in messages)):
+            captured[resource["id"]] = {"a": anchor, "r": _digits(row.get("baseRevision")),
                 "b": _digits(row.get("reviewBoundary")), "g": _digits(row.get("bindingGeneration")), "m": mentions}
         channels.append({"channelId": resource["id"], "name": resource["name"], "channelType": resource["channelType"],
             "unreadCount": unread, "mentionCount": mentions, "countCapped": bool(row.get("countCapped")),

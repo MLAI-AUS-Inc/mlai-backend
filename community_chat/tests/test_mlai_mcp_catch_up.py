@@ -3,6 +3,7 @@ import time
 from types import SimpleNamespace as Obj
 from unittest.mock import patch
 
+from django.core import signing
 from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -48,13 +49,15 @@ def message(event_id, at, author=OTHER, channel=PUBLIC):
 
 
 class FakeRelay:
-    def __init__(self, rows, events=(), fail=()):
-        self.rows, self.events, self.fail, self.calls = rows, list(events), set(fail), []
+    def __init__(self, rows, events=None, fail=()):
+        self.rows, self.events, self.fail, self.calls = rows, events, set(fail), []
 
     def __call__(self, path, **kwargs):
         self.calls.append((path, kwargs))
         payload = kwargs["payload"]
         if path == "/query":
+            if self.events is None:
+                return [message("e" * 64, NOW - 10, channel=kwargs["channel_ids"][0])]
             return self.events
         if payload["op"] == "state":
             return {"channels": self.rows, "ownerPubkey": OWNER}
@@ -78,12 +81,12 @@ class CatchUpTests(SimpleTestCase):
             message("01" * 32, NOW - 200),               # already read
             message("02" * 32, NOW - 50),                # unread
             message("03" * 32, NOW - 40, author=OWNER),  # the member's own post
-            message("04" * 32, NOW - 30),                # unread
+            message("e" * 64, NOW - 10),                 # unread, captured head
             message("05" * 32, NOW + 60),                # arrived after the snapshot
         ])
         result = self.catch_up(fake)
         self.assertEqual([row["channelId"] for row in result["channels"]], [PUBLIC])
-        self.assertEqual([item["id"] for item in result["channels"][0]["messages"]], ["02" * 32, "04" * 32])
+        self.assertEqual([item["id"] for item in result["channels"][0]["messages"]], ["02" * 32, "e" * 64])
         self.assertEqual(result["skipped"], [{"channelId": MIRRORED, "name": "slack-general", "reason": "slack_mirrored_not_included_yet"}])
         self.assertEqual(result["caughtUp"], 1)
         self.assertTrue(result["channels"][0]["canMarkRead"])
@@ -100,6 +103,51 @@ class CatchUpTests(SimpleTestCase):
         fake = FakeRelay([state_row("11111111-2222-4333-8444-555555555555")])
         with self.assertRaises(PermissionDenied):
             self.catch_up(fake)
+
+    def test_unseen_head_cannot_be_marked_or_sent_to_the_relay(self):
+        for reason, events in (
+            ("deleted before query", []),
+            ("only older messages", [message("a" * 64, NOW - 20)]),
+            ("another message in the same second", [message("b" * 64, NOW - 10)]),
+            ("filtered own post", [message("e" * 64, NOW - 10, author=OWNER)]),
+        ):
+            with self.subTest(reason=reason):
+                fake = FakeRelay([state_row(PUBLIC)], events=events)
+                digest = self.catch_up(fake)
+                self.assertFalse(digest["channels"][0]["canMarkRead"])
+                with patch.object(relay, "request") as request:
+                    result = catch_up.mark_channels_read(principal(), RESOURCES, OWNER, {
+                        "catchUpToken": digest["catchUpToken"], "channelIds": [PUBLIC]})
+                self.assertEqual(result["skipped"], [{"channelId": PUBLIC, "reason": "not_in_catch_up"}])
+                request.assert_not_called()
+
+    def test_exhausted_budget_does_not_capture_the_next_room(self):
+        fake = FakeRelay([state_row(PUBLIC), state_row(QUIET)])
+        with patch.object(catch_up, "MAX_TOTAL_MESSAGES", 1):
+            digest = self.catch_up(fake)
+        self.assertEqual([row["canMarkRead"] for row in digest["channels"]], [True, False])
+        self.assertEqual(digest["channels"][1]["messages"], [])
+        self.assertEqual([kwargs["channel_ids"] for path, kwargs in fake.calls if path == "/query"], [[PUBLIC]])
+
+    def test_mismatched_anchor_is_not_a_read_point(self):
+        for changes in ({"anchorId": "f" * 64}, {"head": "unknown"}):
+            with self.subTest(changes=changes):
+                fake = FakeRelay([state_row(PUBLIC, **changes)], events=[message("f" * 64, NOW - 10)])
+                self.assertFalse(self.catch_up(fake)["channels"][0]["canMarkRead"])
+
+    def test_previously_issued_unchecked_tokens_require_a_fresh_digest(self):
+        token = signing.dumps({"g": "grant", "o": OWNER, "c": {}}, salt="mlai-mcp-catch-up-v1")
+        with patch.object(relay, "request") as request, self.assertRaises(ValidationError):
+            catch_up.mark_channels_read(principal(), RESOURCES, OWNER, {"catchUpToken": token, "channelIds": [PUBLIC]})
+        request.assert_not_called()
+
+    def test_mixed_communities_are_refused_before_any_relay_request(self):
+        identity = principal()
+        identity.grant["community_channels"] = [RESOURCES[0], {**RESOURCES[2], "communityId": QUIET}]
+        with patch.object(relay, "session_for", return_value=(Obj(), OWNER)), patch.object(relay, "request") as request:
+            with self.assertRaises(PermissionDenied):
+                community._resources(identity)
+        request.assert_not_called()
 
     def test_mark_read_skips_mentions_sends_the_captured_point_and_retries_the_same_intent(self):
         fake = FakeRelay([state_row(PUBLIC), state_row(QUIET, mentionCount=1)])
