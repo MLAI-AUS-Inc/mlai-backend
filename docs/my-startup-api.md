@@ -6,6 +6,34 @@ The allowlist is `founder_tools/my_startup/registry.py`; its `urls.py` copies on
 
 Company identity is explicit in frontend queries. The existing business views still enforce ownership. Conflicting query scope is rejected. Responses and handoff material use private/no-store and no-referrer policies.
 
+## Dashboard reads
+
+Use `GET founder-tools/profile/?dashboard=1` to include a private `dashboard` object.
+Version 1 returns `termsReviewRequired`, `communityAvailable` and `companies` indexed
+by the same authorised company IDs as the profile. Each entry has
+`securityAvailable`, `canLeave` (a shared member with a remaining teammate),
+optional actionable `pendingRequests` and the saved `reportingTimezone` when
+available to a Community member. Unavailable facts are omitted. A company
+hint cannot enlarge this account-scoped projection. These are navigation hints.
+Recheck access at each destination. No scan workspace is created or reactivated.
+
+The profile, Chat Pulse bootstrap and companion `founder-tools/companies/` GETs with `dashboard=1`
+avoid first-use profile creation and Slack reconciliation. Member-only descriptors
+stay separate. The team GET identifies a legacy caller’s own member row with
+`isYou: true` for the existing explicit leave action. No member email is exposed by that marker. A claimed-domain conflict omits the request reference when access is closed or invitation-only.
+For the authorised Chat Pulse updates GET, `dashboard=1` on the first page also
+includes a saved reporting timezone if available. Neither read opens Settings
+or assigns a default connector. Omit the parameter for the old profile and
+updates shapes. Old clients keep the same routes and existing mutations.
+
+After receiving the v1 profile, an authorised founder can request
+`GET vibe-marketing/bootstrap/?view=dashboard&company_id=<uuid>`.
+This projection only returns the scoped company ID, one topic-selection
+run and its first candidate ID when available, and the domain, collection
+date and freshness of the most recent website baseline. The final two
+fields are nullable. It never creates a marketing configuration or opens
+a connector. With an older profile, use the existing journey alone.
+
 ## Shared startup teams
 
 A shared startup keeps its company UUID and organization. Every active teammate can edit the startup, publish work, approve join requests, manage invites, remove a teammate and leave. The creator receives the first membership. Provider consent, personal purchases and billing opt-in belong to the person who gives consent.

@@ -284,6 +284,25 @@ def pending_request_ids(organization):
                 if row.get('state') == 'pending' and (stamp(row.get('expires_at')) or now) > now]
 
 
+def claim_join_reference(*, user, organization):
+    """Do not suggest requesting access to a closed, frozen or invitation-only team."""
+    if not _verified(user) or organization is None:
+        return None
+    from .profile_fields import visible_companies
+
+    if not visible_companies(VibeRaisingCompany.objects.filter(organization=organization, closed_at=None)).exists():
+        return None
+    config = _config(organization)
+    roster = _roster(config)
+    if roster is None and KEY in mapping(getattr(config, 'pillar_strategy', {})):
+        return None
+    try:
+        _existing_join_result(user, organization, membership.shared_workspace(organization), roster or {}, timezone.now())
+    except TeamError:
+        return None
+    return issue_join_reference(user=user, organization=organization)
+
+
 def issue_join_reference(*, user, organization):
     """Issue an opaque, user-bound seven-day reference with no encoded identity."""
     if not _valid_user(user) or organization is None or not (enabled() or membership.shared_workspace(organization)):
@@ -676,6 +695,8 @@ def team_payload(*, organization, user, company=None):
             if person is None:
                 continue
             item = {'memberId': row['memberId'], 'firstName': person.first_name or '', 'role': 'member'}
+            if not manage and person.pk == user.pk:
+                item["isYou"] = True
             if manage:
                 item.update(email=person.email, state=row['state'], rights=row['rights'], joinedAt=row['joined_at'])
             members.append(item)

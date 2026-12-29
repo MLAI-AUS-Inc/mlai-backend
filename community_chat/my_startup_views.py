@@ -118,8 +118,8 @@ class MyStartupAccess(MyStartupViewMixin):
     def handle_exception(self, exc):
         from founder_tools.services import CompanyDomainClaimedError
         if isinstance(exc, CompanyDomainClaimedError):
-            from founder_tools.startup_team import issue_join_reference
-            nonce = issue_join_reference(user=self.request.user, organization=exc.organization)
+            from founder_tools.startup_team import claim_join_reference
+            nonce = claim_join_reference(user=self.request.user, organization=exc.organization)
             response = super().handle_exception(exc)
             if nonce:
                 response.data = {**response.data, 'joinReference': nonce}
@@ -163,9 +163,14 @@ class ProfileView(MyStartupAccess, founder.FounderToolsProfileView):
         from content_factory.founder_journey_cohort import account_payload
         from founder_tools.serializers import FounderProfileSerializer
 
-        profile = founder.get_or_create_founder_profile(request.user)
-        payload = {**FounderProfileSerializer(profile, context={"startup_owner_only": True}).data,
-                   "founderJourney": account_payload(request.user)}
+        from .startup_dashboard import dashboard_payload, read_profile
+
+        dashboard = request.query_params.get("dashboard") == "1"
+        profile = read_profile(request.user) if dashboard else founder.get_or_create_founder_profile(request.user)
+        serializer = FounderProfileSerializer(profile, context={"startup_owner_only": True})
+        payload = {**serializer.data, "founderJourney": account_payload(request.user)}
+        if dashboard:
+            payload["dashboard"] = dashboard_payload(request.user, serializer.startup_companies(profile))
         response = Response(payload, status=200)
         from founder_tools.startup_team import enabled
         if (enabled() or any(row.get("accessPolicy") == "shared" for row in payload["companies"])) and response.status_code == 200 and isinstance(response.data, dict):
@@ -180,7 +185,10 @@ class CompaniesView(MyStartupAccess, founder.FounderToolsCompanyView):
     def get(self, request):
         from founder_tools.serializers import FounderProfileSerializer
 
-        profile = founder.get_or_create_founder_profile(request.user)
+        from .startup_dashboard import read_profile
+
+        profile = (read_profile(request.user) if request.query_params.get("dashboard") == "1"
+                   else founder.get_or_create_founder_profile(request.user))
         payload = FounderProfileSerializer(profile, context={"startup_owner_only": True}).data
         response = Response(payload["companies"], status=200)
         from founder_tools.startup_team import member_companies
@@ -201,11 +209,11 @@ class CompaniesView(MyStartupAccess, founder.FounderToolsCompanyView):
         response = super().post(request)
         if response.status_code == 409 and isinstance(response.data, dict) and response.data.get('code') == 'company_domain_claimed':
             from founder_tools.services import claimed_organization
-            from founder_tools.startup_team import issue_join_reference
+            from founder_tools.startup_team import claim_join_reference
             from founder_tools.one_field_start import one_field_create_requested, prepare_body
             body = prepare_body(request.data)[0] if one_field_create_requested(request.data) else request.data
             organization = claimed_organization((body or {}).get('domain'))
-            nonce = issue_join_reference(user=request.user, organization=organization)
+            nonce = claim_join_reference(user=request.user, organization=organization)
             if nonce:
                 response.data = {**response.data, 'joinReference': nonce}
         return response
@@ -221,6 +229,12 @@ class ActiveCompanyView(MyStartupAccess, founder.FounderToolsActiveCompanyView):
 
 class BootstrapView(MyStartupAccess, marketing.VibeMarketingBootstrapView):
     startup_read_bucket = "bootstrap"
+
+    def get(self, request):
+        if request.query_params.get("view") == "dashboard":
+            from .startup_dashboard import task_summary
+            return Response(task_summary(self.company))
+        return super().get(request)
 
 
 class SettingsView(MyStartupAccess, marketing.VibeMarketingSettingsView):
