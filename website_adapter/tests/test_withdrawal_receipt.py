@@ -42,6 +42,11 @@ class Outcomes(TestCase):
         self.assertEqual(receipt["retained"], [])
         delayed = completed({}, review, {**result, "still_shown": "not_seen_live"}, disconnect=True, keep=False)
         self.assertIn("updating", delayed["title"])
+        for result in (receipt, delayed):
+            self.assertIn("website manager", result["words"])
+            self.assertIn("private drafts stay", result["words"])
+            self.assertIn("GitHub app permissions", result["words"])
+            self.assertNotIn("Removal verified", result["title"])
 
     def test_existing_listing_is_never_mistaken_for_the_last_article(self):
         review = snapshot({"list": [self.article], "retained": [self.listing]}, None)
