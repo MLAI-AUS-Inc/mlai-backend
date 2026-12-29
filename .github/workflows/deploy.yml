@@ -504,7 +504,7 @@ jobs:
           integrations.tests_slack_content
 
     - name: Run one-field start and first profile tests
-      run: python manage.py test content_factory.tests_founder_journey_bootstrap content_factory.tests_startup_first_profile content_factory.tests_startup_intake_lookup founder_tools.tests_startup_intake community_chat.tests.test_startup_dashboard_integration founder_tools.tests_company_create_idempotency founder_tools.tests_website_leads founder_tools.tests_website_preflight founder_tools.tests_website_lead_reminders content_factory.tests_research_minimum_balance content_factory.tests_seed_backfill --noinput --verbosity 2
+      run: python manage.py test content_factory.tests_founder_journey_bootstrap content_factory.tests_startup_first_profile content_factory.tests_startup_intake_lookup founder_tools.tests_startup_intake founder_tools.tests_company_create_idempotency founder_tools.tests_website_leads founder_tools.tests_website_preflight founder_tools.tests_website_lead_reminders content_factory.tests_research_minimum_balance content_factory.tests_seed_backfill --noinput --verbosity 2
 
     - name: Run one-screen join and desktop sign-in tests
       run: python manage.py test community_chat.tests.test_device_auth_v2 community_chat.tests.test_invite_tokens community_chat.tests.test_one_step_join community_chat.tests.test_pending_member_access community_chat.tests.test_review_cleared_email community_chat.tests.test_channel_sections community_chat.tests.test_slack_channel_mirror --noinput --verbosity 2
@@ -987,7 +987,7 @@ jobs:
       run: python manage.py test startup_grants --noinput --verbosity 2
 
     - name: Verify the queue for work on founders' websites on PostgreSQL
-      run: python manage.py test website_adapter integrations.tests_github_owner_requests.ConcurrentApprovals --noinput --verbosity 2
+      run: python manage.py test website_adapter integrations.tests_github_owner_requests.ConcurrentApprovals community_chat.tests.test_startup_dashboard_integration --noinput --verbosity 2
 
     - name: Verify Studio pooled payment locks and meeting persistence on PostgreSQL
       run: python manage.py test integrations.tests_studio_treasury --noinput --verbosity 2
