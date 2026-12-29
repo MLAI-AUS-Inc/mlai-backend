@@ -3,7 +3,7 @@ from copy import deepcopy
 
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from . import oauth, private_drafts, tools
+from . import muse_review, oauth, private_drafts, tools
 from .config import STARTUP_IDENTITY_SCOPES, mcp_url, mlai_url, socials_url
 
 
@@ -53,12 +53,15 @@ def catalogue(principal):
     """Return granted tools with portable OAuth security metadata."""
     result = []
     private = oauth.client_is_directory_app(principal.grant)
+    sandbox = isinstance(principal, muse_review.SandboxPrincipal)
     hidden = hidden_names(principal)
     from . import socials
     for module in modules(principal.grant["resource"]):
-        if module is socials and not socials.has_access(principal):
+        if module is socials and not sandbox and not socials.has_access(principal):
             continue
         for item in module.TOOLS:
+            if sandbox and item["name"] not in muse_review.TOOLS:
+                continue
             if private and item["name"] not in private_drafts.DIRECTORY_TOOLS:
                 continue
             scope = effective_scope(module, item["name"], principal)
@@ -91,6 +94,15 @@ def call(principal, name, arguments):
         raise ValidationError("This tool is unavailable on this MLAI connection.")
     if name in hidden_names(principal):
         raise ValidationError("This MLAI tool is not switched on yet.")
+    if isinstance(principal, muse_review.SandboxPrincipal):
+        # Consult the same scoped catalogue, but never dispatch to live adapters.
+        if name not in {item["name"] for item in catalogue(principal)}:
+            raise PermissionDenied("This test connection does not include that permission.")
+        if name in {"get_social_calendar", "schedule_social_post"}:
+            from . import review_calendar
+            return review_calendar.call(principal.grant["id"], name, arguments)
+        from . import muse_fixtures
+        return muse_fixtures.call(principal.grant["id"], name, arguments)
     if principal.grant["resource"] == mlai_url():
         from . import native_agents
         if name in native_agents.TOOL_SCOPES:
