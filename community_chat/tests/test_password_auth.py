@@ -76,6 +76,7 @@ class CommunityChatPasswordAuthTests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data['status'], 'authenticated')
+        self.assertIs(response.data['onboarding']['can_access_my_startup'], True)
         raw_token = response.data['bootstrap_token']
         self.assertTrue(raw_token.startswith('mlai_chat_'))
         self.assertNotIn('refresh', response.data)
@@ -130,6 +131,7 @@ class CommunityChatPasswordAuthTests(APITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['status'], 'onboarding_required')
         self.assertTrue(response.data['onboarding']['required'])
+        self.assertIs(response.data['onboarding']['can_access_my_startup'], False)
         self.assertEqual(response.data['bootstrap_token'], '')
         self.assertFalse(CommunityChatBootstrapToken.objects.exists())
         self.assertTrue(CommunityChatAccountSession.objects.filter(user=self.user).exists())

@@ -127,7 +127,59 @@ the current `policy_version`, canonical policy URLs, own email/name, optional
 preferences and the allowed city/interest choices. It contains no review notes
 or other applicants' details. Account GET includes the same private state.
 
-PUT accepts one of two steps:
+### My Startup while an application is under review
+
+Password login, email-code verification, account restore and onboarding
+reads and saves share the same private `onboarding` projection. The optional
+boolean `can_access_my_startup` reports the current account decision. A
+pending applicant needs `MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED` to enter.
+The switch runs independently of one-step signup. Existing approved and
+previously verified members keep their usual access. Correction requests
+return to `incomplete`. Inactive, incomplete, rejected, suspended and
+deletion-pending accounts cannot use the pending exception.
+
+With `required: true`, Chat enrolment, company billing and points purchases
+remain blocked. Each [startup operation](my-startup-api.md#joining-an-existing-team)
+checks current account, team policy and role again. Roll out the server
+projection before clients enable pending entry. On older servers, approved
+members follow the ordinary path. For a missing or inconsistent pending
+result, refresh once and then show review status with a retry.
+
+These synthetic excerpts show the fields used for navigation.
+
+| Response | JSON excerpt |
+| --- | --- |
+| Email code verified for an incomplete application | `{"status":"onboarding_required","bootstrap_token":"","onboarding":{"status":"incomplete","required":true,"can_access_my_startup":false}}` |
+| GET account after approval | `{"onboarding":{"status":"approved","required":false,"can_access_my_startup":true}}` |
+| GET onboarding during review, pending access disabled | `{"onboarding":{"status":"pending_review","required":true,"join_flow":"one_step","can_access_my_startup":false}}` |
+| GET onboarding from an older server | `{"onboarding":{"status":"pending_review","required":true,"join_flow":"one_step"}}` |
+| PUT join during review, pending access enabled | `{"onboarding":{"status":"pending_review","required":true,"join_flow":"one_step","can_access_my_startup":true},"next":"my_startup"}` |
+
+### One-step application
+
+When `COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED` is on, `join_flow` is
+`one_step` and `intent_options` lists `startup`, `learn` and `explore`.
+A single PUT can submit a first name, optional surname, the combined
+agreement and the current policy version. Each name component allows
+up to 80 characters. An optional workshop `invite` supplies cohort
+information only. The client must submit the person's chosen intent.
+
+```json
+{"step":"join","first_name":"Alex","adult_and_terms":true,"policy_version":"2026-09-21","intent":"startup"}
+```
+
+Only a successful `join` PUT returns top-level `next`. It is `my_startup`
+for startup intent and `home` otherwise. This preference can accompany a
+pending decision. After an uncertain save, read the private state before
+retrying. The existing `joined` event with source `membership.submitted`
+records submission. Committee approval and team admission are separate
+decisions. No startup is created or joined by this step.
+
+### Two-step application
+
+The existing `basics` and `complete` steps remain available. With one-step
+signup off, the server returns `join_flow: "two_step"`, omits
+`intent_options` and refuses one-step fields.
 
 ```json
 {"step":"basics","first_name":"Alex","last_name":"Member","adult_confirmed":true,"accept_rules":true,"policy_version":"2026-09-21"}
