@@ -96,7 +96,6 @@ def _review_choice(user, session, context):
     if (not settings.SOCIALS_ENABLED or not is_reviewer(user)
             or not context or context.get("resource") != mlai_url()
             or context.get("privateDraftsOnly") is not True or context.get("directorySocials") is not True
-            or context.get("redirectOrigin") not in ("https://chatgpt.com", "https://platform.openai.com")
             or SOCIALS_SCOPE not in context.get("scopes", [])
             or not user.is_active or not user.is_authenticated or user.is_staff or user.is_superuser
             or not session or getattr(session, "user_id", None) != user.pk or not session.pk
@@ -104,8 +103,17 @@ def _review_choice(user, session, context):
             or not admin_access.has_verified_installation(user, session.public_key, session.installation_id)
             or admin_access.is_mlai_admin_user(user)):
         return None
-    return salted_hmac("mlai.review-calendar.selection.v1",
-                       f"{user.community_chat_profile_id}:{session.pk}", algorithm="sha256").hexdigest()
+    identity = f"{user.community_chat_profile_id}:{session.pk}"
+    # Keep the existing OpenAI origin checks and selection format. Isolate
+    # the other marketplaces by exact callback and registered client.
+    origin = context.get("redirectOrigin")
+    if origin not in ("https://chatgpt.com", "https://platform.openai.com"):
+        callback = context.get("reviewCallback")
+        if (not isinstance(callback, str) or callback not in oauth.REVIEW_CALLBACKS
+                or oauth.callback_origin(callback) != origin or not context.get("client_id")):
+            return None
+        identity += f":{callback}:{context['client_id']}"
+    return salted_hmac("mlai.review-calendar.selection.v1", identity, algorithm="sha256").hexdigest()
 
 
 def _publishers(user, session):

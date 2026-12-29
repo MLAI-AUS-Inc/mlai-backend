@@ -180,6 +180,136 @@ class SocialsMcpTests(SimpleTestCase):
         self.assertEqual(self.call(READ, self.window)["posts"], [])
         self.http.assert_not_called()
 
+    def test_claude_review_scan_is_restricted_and_isolated_from_openai(self):
+        self.isolate_reviewer()
+        company = SimpleNamespace(pk=COMPANY_ID,
+            profile=SimpleNamespace(user_id=self.user.pk, role="founder", ROLE_FOUNDER="founder"))
+        self.enterContext(patch.object(oauth, "company_for", return_value=company))
+        openai = self.open_socials(directory=True)["socialAccounts"][0]["id"]
+        token = self.connect(0)["access_token"]
+        post = dict(self.body, accountId=review_calendar.ACCOUNT_ID)
+        first = self.call(WRITE, post)
+
+        screen = self.open_socials("MLAI", "https://claude.ai/api/mcp/auth_callback", scope=None, directory=True)
+        self.assertTrue(screen["privateDraftsOnly"])
+        self.assertTrue(screen["reviewCalendar"])
+        self.assertEqual(set(screen["scopes"]), private_drafts.DIRECTORY_SCOPES)
+        choice, = screen["socialAccounts"]
+        self.assertTrue(choice["simulation"])
+        self.assertNotEqual(choice["id"], openai)
+        self.assertEqual(self.consent([openai]).status_code, 400)
+        self.assertEqual(self.consent(["li"]).status_code, 400)
+        for extra in ("article:generate", "article:publish", "community:read", "agent:thread:read"):
+            with self.assertRaises(ValidationError):
+                oauth.approve_intent(self.request_id, user=self.user, session=self.session, approve=True,
+                    company_id=COMPANY_ID, scopes=screen["scopes"] + [extra], social_account_ids=[choice["id"]])
+        url = oauth.approve_intent(self.request_id, user=self.user, session=self.session, approve=True,
+            company_id=COMPANY_ID, scopes=screen["scopes"], social_account_ids=[choice["id"]])
+        code = parse_qs(urlsplit(url).query)["code"][0]
+        tokens = oauth.token_exchange(dict(self.query, grant_type="authorization_code", code=code,
+                                           code_verifier=self.verifier))
+        self.access = tokens["access_token"]
+        principal = oauth.authenticate_token(self.access)
+        verify(json.dumps({"tools": registry.catalogue(principal)}).encode(), "combined")
+        self.assertEqual(self.call(READ, self.window)["posts"], [])
+        for invalid in (self.body, dict(post, accountId="private"), dict(post, confirmed=False),
+                        dict(post, mediaRef="reference"), dict(post, videoUrl=VIDEO)):
+            self.assertTrue(self.rpc(WRITE, invalid)["isError"])
+        second = self.call(WRITE, post)
+        self.assertFalse(second["willPublish"])
+        self.assertNotEqual(first["post"]["id"], second["post"]["id"])
+        self.access = oauth.token_exchange(dict(self.query, grant_type="refresh_token",
+            refresh_token=tokens["refresh_token"]))["access_token"]
+        self.assertEqual(self.call(WRITE, post), second)
+        self.assertEqual(self.call(READ, self.window)["posts"], [second["post"]])
+        self.access = token
+        self.assertEqual(self.call(READ, self.window)["posts"], [first["post"]])
+        self.http.assert_not_called()
+
+    def test_claude_review_requires_exact_origin_and_fresh_verified_choice(self):
+        self.isolate_reviewer()
+        callback = "https://claude.ai/api/mcp/auth_callback"
+        for other in ("https://claude.ai.example.test/finish", "https://mcp.claude.ai/finish",
+                      "https://claude.ai:8443/finish", "http://localhost:9100/finish",
+                      "https://example.test/finish", "https://claude.ai/other", callback + "?next=1"):
+            screen = self.open_socials("Claude", other, directory=True)
+            self.assertNotIn("reviewCalendar", screen)
+            self.assertNotIn("socialAccounts", screen)
+        self.assertNotIn("socialAccounts", self.open_socials("Claude", callback))
+        narrow = self.open_socials("Claude", callback, scope="article:read", directory=True)
+        self.assertNotIn("socialAccounts", narrow)
+        self.assertEqual(narrow["scopes"], ["article:read"])
+        self.assertEqual(self.consent(["li"]).status_code, 400)
+        screen = self.open_socials("Claude", callback, directory=True)
+        choice = screen["socialAccounts"][0]["id"]
+        second = self.open_socials("Claude", callback, directory=True)
+        self.assertNotEqual(second["socialAccounts"][0]["id"], choice)
+        self.assertEqual(self.consent([choice]).status_code, 400)
+        self.verified.return_value = False
+        self.assertNotIn("socialAccounts", self.consent().data)
+        self.assertEqual(self.consent([second["socialAccounts"][0]["id"]]).status_code, 400)
+        self.verified.return_value = True
+        self.connect(0)
+        self.assertEqual({t["name"] for t in self.rpc()["tools"]}, {READ, WRITE})
+        self.admin.return_value = True
+        self.assertEqual(self.rpc()["tools"], [])
+        self.assertTrue(self.rpc(WRITE, self.body)["isError"])
+        self.admin.return_value = False
+        with self.settings(MLAI_MCP_REVIEW_PROFILE_SHA256=""):
+            self.assertEqual(self.rpc()["tools"], [])
+            self.assertTrue(self.rpc(READ, self.window)["isError"])
+        self.http.assert_not_called()
+
+    def test_grok_cursor_review_choices_require_exact_official_https_callbacks(self):
+        self.isolate_reviewer()
+        callbacks = ("https://www.cursor.com/agents/mcp/oauth/callback",
+                     "https://www.cursor.com/bot/mcp/oauth/callback",
+                     "https://grok.com/connectors-oauth-exchange-code/")
+        for other in ("https://www.cursor.com/login", "https://grok.com/other",
+                      "http://127.0.0.1:8787/callback", "cursor://anysphere.cursor-mcp/oauth/callback"):
+            self.assertNotIn("socialAccounts", self.open_socials("Cursor", other, directory=True))
+        selections = set()
+        for callback in callbacks:
+            with self.subTest(callback=callback):
+                screen = self.open_socials("Connector", callback, directory=True)
+                self.assertTrue(screen["reviewCalendar"])
+                self.assertEqual(screen["scopes"], [SCOPE])
+                selection = screen["socialAccounts"][0]["id"]
+                self.assertNotIn(selection, selections)
+                for previous in selections:
+                    self.assertEqual(self.consent([previous]).status_code, 400)
+                selections.add(selection)
+                self.connect(0)
+                self.assertEqual(self.call(READ, self.window)["posts"], [])
+                receipt = self.call(WRITE, dict(self.body, accountId=review_calendar.ACCOUNT_ID))
+                self.assertFalse(receipt["willPublish"])
+                principal = oauth.authenticate_token(self.access)
+                for changed in ({"client_id": "different"}, {"reviewCallback": None},
+                                {"redirectOrigin": "https://chatgpt.com"},
+                                {"reviewCallback": "https://www.cursor.com/not-approved"}):
+                    altered = oauth.Principal(self.user, {**principal.grant, **changed}, self.session)
+                    self.assertEqual(registry.catalogue(altered), [])
+                    with self.assertRaises(PermissionDenied):
+                        registry.call(altered, WRITE, self.body)
+        self.http.assert_not_called()
+
+    def test_claude_ordinary_publishers_keep_general_consent_and_owner_checks(self):
+        with self.settings(MLAI_MCP_REVIEW_PROFILE_SHA256=hashlib.sha256(VIEWER.encode()).hexdigest()):
+            callback = "https://claude.ai/api/mcp/auth_callback"
+            screen = self.open_socials("Claude", callback, scope=f"{SCOPE} article:generate", directory=True)
+            self.assertFalse(screen["privateDraftsOnly"])
+            self.assertNotIn("reviewCalendar", screen)
+            self.assertIn("article:generate", screen["scopes"])
+            self.assertTrue(any(a["name"].startswith("Personal") for a in screen["socialAccounts"]))
+            self.user.community_chat_profile_id = EDITOR
+            self.assertEqual(self.consent([screen["socialAccounts"][2]["id"]]).status_code, 400)
+            screen = self.open_socials("Claude", callback, directory=True)
+            self.assertTrue(all(a["name"].startswith("MLAI · ") for a in screen["socialAccounts"]))
+            self.connect(0)
+            self.assertTrue(self.rpc(WRITE, dict(self.body, accountId="private"))["isError"])
+            self.assertEqual(self.call(WRITE, self.body)["post"]["status"], "scheduled")
+            self.assertEqual(len(self.provider.writes), 1)
+
     def test_review_revocation_stops_reads_writes_and_refresh_for_one_grant(self):
         self.isolate_reviewer()
         self.open_socials(directory=True)

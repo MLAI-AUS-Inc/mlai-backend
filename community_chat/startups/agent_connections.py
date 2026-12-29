@@ -96,7 +96,7 @@ class AgentAuthorizationView(ChatStartupAccess, APIView):
         available, reason = availability(mlai_url() if getattr(settings, "MLAI_MCP_ENABLED", False) else mcp_url())
         if not available:
             raise NotFound(reason)
-        intent = oauth.intent_for(request_id)
+        intent = oauth.intent_for(request_id, user=request.user)
         companies, unavailable = [], []
         if intent["resource"] != socials_url() and set(intent["scopes"]) != {SOCIALS_SCOPE}:
             companies = [{"id": str(company.pk), "name": company.name} for company in
