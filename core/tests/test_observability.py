@@ -21,7 +21,9 @@ class BeforeSendScrubbingTests(SimpleTestCase):
             self.assertIsNone(_before_send_transaction(event, {}))
 
     def test_private_connector_and_dm_errors_and_traces_stay_local(self):
-        for path in ("/mcp/grok-routine", "/api/v1/agent-runtime/installations/id/conversation/channel/",
+        for path in ("/integrations/callback/github", "/api/v1/community-chat/startups/connect/browser/",
+                     "/api/v1/my-startup/website/github", "/api/v1/my-startup/website/repositories",
+                     "/api/v1/roo/cybertest/entry/github/", "/mcp/grok-routine", "/api/v1/agent-runtime/installations/id/conversation/channel/",
                      "/api/v1/agent-runtime/installations/id/link/step/"):
             with self.subTest(path=path):
                 event = {"request": {"url": "https://api.example" + path},

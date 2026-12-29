@@ -108,6 +108,7 @@ def create_installation_access_token(
     permission_mode: str = "write",
     use_cache: bool = True,
     repository_id: Optional[int] = None,
+    contents_only: bool = False,
 ) -> GitHubInstallationToken:
     """Mint a repository token, preferring immutable identity when supplied."""
     normalized_installation_id = str(installation_id or "").strip()
@@ -123,6 +124,10 @@ def create_installation_access_token(
         if isinstance(repository_id, bool) or not isinstance(repository_id, int) or repository_id < 1:
             raise GitHubAppTokenError("GitHub repository identity must be a positive integer.")
         key = f"{key}:repository-id:{repository_id}"
+    if contents_only:
+        if mode != "read" or repository_id is None:
+            raise GitHubAppTokenError("A contents grant needs one repository ID and read-only access.")
+        use_cache = False
     if use_cache:
         cached = cache.get(key)
         permissions = _normalize_permissions(cached.get("permissions")) if isinstance(cached, dict) else {}
@@ -137,7 +142,7 @@ def create_installation_access_token(
             )
 
     _owner, repo_name = normalized_repository.split("/", 1)
-    body = {"permissions": {"contents": mode, "pull_requests": mode}}
+    body = {"permissions": {"contents": "read"} if contents_only else {"contents": mode, "pull_requests": mode}}
     if repository_id is not None:
         body["repository_ids"] = [repository_id]
     else:
@@ -145,7 +150,7 @@ def create_installation_access_token(
     response = http_requests.post(
         f"https://api.github.com/app/installations/{normalized_installation_id}/access_tokens",
         headers=github_app_jwt_headers(),
-        json=body,
+        json=body, allow_redirects=False,
         timeout=(3, 20),
     )
     if response.status_code not in {200, 201}:
@@ -177,6 +182,15 @@ def create_installation_access_token(
         raise GitHubAppTokenError("GitHub App installation token response did not include a token.")
     expires_at = _parse_expires_at(payload.get("expires_at"))
     permissions = _normalize_permissions(payload.get("permissions"))
+    if contents_only:
+        if (permissions.get("contents") != "read"
+                or any(key not in ("contents", "metadata") or value != "read" for key, value in permissions.items())):
+            raise GitHubAppTokenError("GitHub could not confirm read-only access.")
+        repositories = payload.get("repositories")
+        if repositories is not None and (
+                not isinstance(repositories, list) or len(repositories) != 1 or not isinstance(repositories[0], dict)
+                or repositories[0].get("id") != repository_id):
+            raise GitHubAppTokenError("GitHub could not confirm the selected project.")
     if use_cache:
         cache.set(key, {"github_token": token, "permissions": permissions,
                         "expires_at": expires_at.isoformat() if expires_at else None},

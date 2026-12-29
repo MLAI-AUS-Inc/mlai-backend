@@ -99,6 +99,23 @@ class GitHubInstallationSweepTests(TestCase):
         self.assertIsNotNone(inst.liveness_checked_at)
 
     @mock.patch.object(gh, "github_app_credentials_configured", return_value=True)
+    def test_expired_user_grant_keeps_live_app_and_never_falls_back_to_app_inventory(self, _cfg):
+        inst = _make_install(self.founder, LIVE_ID)
+        GitHubInstallation.objects.filter(pk=inst.pk).update(
+            github_user_name="founder", github_user_token_encrypted="synthetic-expired",
+            github_token_expires_at=timezone.now() - timedelta(minutes=3))
+        with mock.patch.object(gh, "probe_installation_liveness", return_value=INSTALLATION_LIVE), \
+                mock.patch("integrations.http_client.request") as request, \
+                mock.patch("website_adapter.heard_from_github") as revoked:
+            self.assertEqual(gh.run_github_installation_reconciliation_sweep()["live"], 1)
+            self.assertEqual(gh.list_user_repos(self.founder), [])
+            request.assert_not_called()
+            revoked.assert_not_called()
+        inst.refresh_from_db()
+        self.assertEqual(inst.github_user_name, "founder")
+        self.assertIsNotNone(inst.liveness_checked_at)
+
+    @mock.patch.object(gh, "github_app_credentials_configured", return_value=True)
     def test_fresh_installation_is_not_probed(self, _cfg):
         # created today (< min age) — protects a just-authorized install from a
         # propagation-race false-dead.

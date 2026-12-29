@@ -36,9 +36,12 @@ def end(job: WebsiteJob) -> None:
     those stop as well, until they want them again. A startup that has another website by now keeps them."""
     connection = WebsiteConnection.objects.get(pk=job.connection_id)
     theirs, now = OrganizationContentConfig.objects.filter(website_connection=connection), timezone.now()
-    if connection.state != _DISCONNECTED and theirs.update(daily_discovery_enabled=False, updated_at=now):
-        ResearchAutomation.objects.filter(organization=connection.organization_id, status=ResearchAutomationStatus.ACTIVE).update(
+    if connection.state != _DISCONNECTED and theirs.exists():
+        daily = theirs.filter(daily_discovery_enabled=True).update(daily_discovery_enabled=False, updated_at=now)
+        research = ResearchAutomation.objects.filter(organization=connection.organization_id, status=ResearchAutomationStatus.ACTIVE).update(
             status=ResearchAutomationStatus.PAUSED, updated_at=now)
+        from .withdrawal import save_effects
+        save_effects(job, daily=bool(daily), research=bool(research))
     let_go(connection)
 
 

@@ -108,9 +108,9 @@ def consume_ticket(ticket):
 
 
 def _has_website(company):
-    """A startup without a website can't connect GitHub. One that isn't an organisation yet becomes it on the way there."""
+    """A startup needs an established organisation and public address before travel."""
     from content_factory.founder_journey_cohort import organization_has_website
-    return company.organization_id is None or organization_has_website(company.organization)
+    return bool(company.organization_id and organization_has_website(company.organization))
 
 
 def _peek_github_ticket(ticket):
@@ -149,6 +149,10 @@ def _github_return(payload, company):
 
 def _back_without_github(reason, payload, company):
     from integrations.services.github_callback_reasons import redirect_with_reason
+    from website_adapter import trips
+    if payload.get("attempt_id") and company.organization_id:
+        trips.ended(company.organization, reason, user=get_user_model().objects.get(pk=payload["uid"]),
+                    company_id=company.pk, attempt_id=payload["attempt_id"], launch_id=payload.get("launch_id"))
     return redirect_with_reason(reason, organization=company.organization, company_id=company.pk,
                                 return_url=_github_return(payload, company))
 
@@ -170,15 +174,33 @@ class ConnectView(ChatStartupAccess, APIView):
         if provider == "github" and not _has_website(self.company):
             log_return(self.company.organization, NO_WEBSITE)
             return Response({"detail": NO_WEBSITE_DETAIL, "reason": NO_WEBSITE}, status=409)
-        ticket = signing.dumps({"uid": request.user.pk, "company": str(self.company.pk),
+        attempt = {}
+        data = getattr(request, "data", {})
+        return_to = data.get("returnTo")
+        if provider == "github":
+            from website_adapter import authority, trips
+            from website_adapter.connecting import CantConnect
+            if return_to not in (None, "mobile", "desktop-dev"):
+                raise ValidationError({"detail": "Choose a supported app to return to."})
+            if any(key in data for key in ("requestId", "expectedTargetRevision", "returnIntent", "version")) and not authority.enabled():
+                return Response({"detail": "Refresh your website and try again."}, status=409)
+            try:
+                attempt = trips.start(self.company.organization, request.user, self.company.pk, request.auth.pk, data,
+                                      deliberate=getattr(self, "website_setup", False))
+            except CantConnect as why:
+                return Response({"detail": why.words}, status=why.status)
+        ticket = signing.dumps({"uid": request.user.pk, "company": str(self.company.pk), **attempt,
             "session": str(request.auth.pk), "provider": provider,
-            "return_to": getattr(request, "data", {}).get("returnTo") if getattr(request, "data", {}).get("returnTo") in {"mobile", "desktop-dev"} else None,
+            "return_to": return_to if return_to in ("mobile", "desktop-dev") else None,
             **({"existing_installation": True} if provider == "github"
                and getattr(request, "data", {}).get("existing_installation") is True else {}),
-            "return_context": pulse_return_context(getattr(request, "data", {})) or None,
+            "return_context": None if provider == "github" else pulse_return_context(data) or None,
             "nonce": secrets.token_urlsafe(24)}, salt=SALT)
         url = request.build_absolute_uri(reverse("chat_startups_connect_browser"))
-        return Response({"authorizationUrl": f"{url}?{urlencode({'ticket': ticket})}"})
+        result = {"authorizationUrl": f"{url}?{urlencode({'ticket': ticket})}"}
+        if attempt and data.get("requestId"):
+            result["attemptId"] = attempt["attempt_id"]
+        return Response(result, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
 class DisconnectView(ChatStartupAccess, APIView):
@@ -295,21 +317,27 @@ def connect_browser(request):
 
 def _to_github(request, payload, company):
     from content_factory.founder_journey_cohort import organization_has_website
-    from founder_tools.services import ensure_company_organization, founder_actor_id_for_user
+    from founder_tools.services import founder_actor_id_for_user
+    from website_adapter import trips
+    from website_adapter.connecting import CantConnect
     from integrations.services import github_callback_reasons as reasons
     from integrations.services.github_connections import (
         build_github_installation_url, build_github_oauth_state, existing_installation_authorization_url,
     )
-    organization = ensure_company_organization(company)
-    if not organization_has_website(organization):
-        # A startup without a website mints no GitHub state.
+    organization = company.organization
+    if not organization or not organization_has_website(organization):
         return _back_without_github(reasons.NO_WEBSITE, payload, company)
+    try:
+        trips.advance(organization, request.user, company.pk, payload["session"], payload)
+    except CantConnect:
+        return reasons.state_expired_redirect() or HttpResponseBadRequest("Start again in MLAI Chat.")
     if not (getattr(settings, "GITHUB_OAUTH_CLIENT_ID", "") and getattr(settings, "GITHUB_OAUTH_CLIENT_SECRET", "")):
         return _back_without_github(reasons.UNAVAILABLE, payload, company)
     existing_installation = payload.get("existing_installation") is True
     state = build_github_oauth_state(domain=organization.domain,
         slack_user_id=founder_actor_id_for_user(request.user), return_url=_github_return(payload, company),
         chat_context={**request.chat_oauth_context, "organization_id": organization.pk,
+            "attempt_id": payload["attempt_id"], "launch_id": payload["launch_id"],
             **({"existing_installation": True} if existing_installation else {})})
     # Who only signs in again comes back without installation_id: GitHub is asked for theirs then.
     return redirect(existing_installation_authorization_url(state.raw) if existing_installation

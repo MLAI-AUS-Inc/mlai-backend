@@ -16,8 +16,9 @@ from django.utils import timezone
 from content_factory.models import OrganizationContentConfig
 from content_factory.website_models import WebsiteConnection
 from integrations.models import GitHubInstallation
+from organizations.models import Organization
 
-from . import access, ending, queue
+from . import access, authority, ending, queue, trips
 from .models import WebsiteJob
 
 _CONNECTED, _REVOKED, _DISCONNECTED = (WebsiteConnection.State[name] for name in ("CONNECTED", "REVOKED", "DISCONNECTED"))
@@ -53,35 +54,76 @@ def _ids(repositories: Any) -> List[int]:
     return [each["id"] for each in repositories if isinstance(each, dict) and type(each.get("id")) is int] if isinstance(repositories, list) else []
 
 
+def _lock_startups(websites):
+    """Use the same outer lock as setup, member removal and disconnection.
+
+    A single installation can span startups. Lock them in a stable order before
+    either configuration or website rows, then re-evaluate the original filter.
+    """
+    owners = Organization.objects.filter(pk__in=websites.values("organization_id"))
+    locked = list(owners.order_by("pk").select_for_update(no_key=True).values_list("pk", flat=True))
+    return websites.filter(organization_id__in=locked)
+
+
 @transaction.atomic
 def taken_away(websites) -> None:
     """We can't open the code of these any more. ``websites`` is a query for them."""
-    there, now = list(websites.filter(state__in=_OPEN).values_list("pk", flat=True)), timezone.now()
-    WebsiteConnection.objects.filter(pk__in=there, state__in=_OPEN).update(state=_REVOKED, disconnected_at=now, updated_at=now)
+    there = []
+    websites = _lock_startups(websites.filter(state__in=_OPEN))
+    for site in websites.select_for_update().order_by("pk"):
+        authority.remember(site, paused=site.state == WebsiteConnection.State.PAUSED)
+        site.state, site.disconnected_at = _REVOKED, timezone.now()
+        site.generation += 1
+        site.save(update_fields=["capabilities", "state", "disconnected_at", "generation", "updated_at"])
+        if site.installation_id:
+            access.forget(site.installation_id)
+        there.append(site.pk)
     ending.forget_keys(there)
 
 
 @transaction.atomic
 def _given_back(websites) -> None:
     """Who installs our app anew has another installation, and says in MLAI Chat which website it is for."""
-    there, now = list(websites.filter(state=_REVOKED, website_setup__isnull=False).values_list("pk", flat=True)), timezone.now()
-    WebsiteConnection.objects.filter(pk__in=there, state=_REVOKED).update(state=_CONNECTED, disconnected_at=None, updated_at=now)
-    OrganizationContentConfig.objects.filter(website_connection__in=there).update(updated_at=now)
+    # An out-of-order webhook alone cannot restore a new grant. A manager
+    # reauthorises the original project in Website, preserving a manual pause.
+    there = []
+    websites = _lock_startups(websites.filter(state=_REVOKED, website_setup__isnull=False))
+    for site in websites.select_for_update(of=("self",)).order_by("pk"):
+        if authority.protected(site) or not site.installation_id:
+            continue
+        site.state = WebsiteConnection.State.PAUSED if site.capabilities.get("paused_before_loss") else _CONNECTED
+        authority.remember(site, paused=False)
+        site.disconnected_at = None
+        site.save(update_fields=["state", "capabilities", "disconnected_at", "updated_at"])
+        there.append(site.pk)
+    OrganizationContentConfig.objects.filter(website_connection__in=there).update(updated_at=timezone.now())
     queue.look_now(WebsiteJob.objects.filter(connection__in=there, problem="reconnect_github"))
 
 
+@transaction.atomic
 def owner_left(organization, user) -> None:
     """Somebody leaves a startup that goes on without them. What they had let us open stays closed, whatever happens at GitHub later.
     Whoever stays connects it again."""
-    theirs = WebsiteConnection.objects.filter(organization=organization, authorized_by=user).exclude(state=_DISCONNECTED)
+    trips.cancel_for(organization, user)
+    theirs = WebsiteConnection.objects.filter(organization=organization).exclude(state=_DISCONNECTED)
+    if user is not None:
+        theirs = theirs.filter(authorized_by=user)
     taken_away(theirs)
     theirs.update(installation_id="", updated_at=timezone.now())
 
 
 # --- the repository itself -----------------------------------------------------------------------------------------
 
+@transaction.atomic
 def _heard_of(repository: Mapping[str, Any], action: Any) -> None:
-    websites = WebsiteConnection.objects.filter(repository_id=repository["id"])
+    if action not in _THE_SAME and action != "deleted":
+        return
+    websites = _lock_startups(WebsiteConnection.objects.filter(repository_id=repository["id"]).exclude(state=_DISCONNECTED))
+    if action in ("archived", "transferred"):
+        affected = [site.pk for site in websites if authority.protected(site)]
+        taken_away(websites.filter(pk__in=affected))
+        if action == "archived":
+            websites = websites.exclude(pk__in=affected)
     if action == "deleted":
         taken_away(websites)
     elif action in _THE_SAME and _NAME.fullmatch(name := str(repository.get("full_name") or "")):

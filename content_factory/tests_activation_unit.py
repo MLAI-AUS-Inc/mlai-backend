@@ -236,10 +236,22 @@ class GitHubEntryTests(SimpleTestCase):
         self.assertEqual(self.entry(website=self.website("REVOKED")), ("needs_action", "founder", True, True))
 
     def test_github_without_a_website_points_to_the_website_page(self):
-        installed = SimpleNamespace(github_user_name="founder", account_login="their-company")
+        from datetime import timedelta
+
+        from django.utils import timezone
+        from integrations.models import GitHubInstallation
+
+        installed = GitHubInstallation(github_user_name="founder", account_login="their-company")
+        expired = GitHubInstallation(github_user_name="former", github_user_token_encrypted="test-only",
+                                     github_token_expires_at=timezone.now() - timedelta(minutes=1))
+        current = GitHubInstallation(github_user_name="founder", github_user_token_encrypted="test-only",
+                                     github_token_expires_at=timezone.now() + timedelta(minutes=5))
         for website in (None, self.website("DISCONNECTED")):
-            self.assertEqual(self.entry(website=website, installations=[installed]), ("connected", "founder", True, True))
             self.assertEqual(self.entry(website=website), ("not_connected", None, False, True))
+            for rows in ([installed], [expired], [installed, expired]):
+                self.assertEqual(self.entry(website=website, installations=rows), ("needs_action", None, True, True))
+            self.assertEqual(self.entry(website=website, installations=[expired, current]),
+                             ("needs_action", "founder", True, True))
 
     def test_what_can_not_be_connected_yet_says_why(self):
         self.assertEqual(self.entry(configured=False), ("unavailable", None, True, False))

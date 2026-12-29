@@ -342,6 +342,9 @@ class FounderToolsCompanyView(APIView):
 
         ensure_company_organization(company)
         apply_shared_startup_details(user=request.user, company=company, data=data)
+        if "domain" in plain_fields:
+            from .profile_fields import remember_public_address
+            remember_public_address(company.organization, request.data.get("publicUrl") or request.data.get("domain"))
         if first_save:
             seed_new_company_founder_and_author(user=request.user, company=company)
             membership.activate_new_company(company, request.user)

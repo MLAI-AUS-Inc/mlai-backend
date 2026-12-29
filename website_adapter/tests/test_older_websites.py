@@ -335,7 +335,11 @@ class AsLongAsItIsOlder(_Older):
         may, may_not = GitHub(), GitHub()
         may.may["workflows"] = "write"
         self.app.leaving()
-        self.assertFalse(key(may, write=True), "to look nobody needs it")
+        job = self.worker.claim()
+        with may:
+            refused = self.worker.post(f"{job['id']}/token/", write=True).json()
+            self.assertNotIn("token", refused, "historical checks never obtain write credentials")
+            self.assertFalse(self.worker.post(f"{job['id']}/token/", write=False).json()["workflows"])
         WebsiteJob.objects.all().delete()
         self.looked()
         self.app.leave("remove_all")

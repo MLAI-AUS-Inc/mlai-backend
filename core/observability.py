@@ -87,6 +87,13 @@ def _private_route(event):
     if path.startswith(("/api/v1/my-startup/team/invitations/", "/api/v1/my-startup/team/requests/",
                         "/api/v1/my-startup/team/join/", "/api/v1/my-startup/team/invite-link/")):
         return True
+    # GitHub launch links, callback fields, personal inventory and scoped
+    # read grants can also be present in local variables or span metadata.
+    if path.rstrip("/").endswith(("/integrations/callback/github", "/startups/connect/browser",
+                                 "/startups/connect/github", "/my-startup/website", "/my-startup/website/github",
+                                 "/my-startup/website/repositories",
+                                 "/cybertest/entry/github")):
+        return True
     return path.rstrip("/") == "/mcp/grok-routine" or (
         path.startswith("/api/v1/agent-runtime/installations/") and
         ("/conversation/" in path or "/link/" in path))

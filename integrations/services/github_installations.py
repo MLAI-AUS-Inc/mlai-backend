@@ -1,11 +1,10 @@
 """Founder-scoped GitHub access.
 
-GitHub is shared *per founder* — the inverse of Gmail / financial connectors,
-which are isolated per startup. A founder authorizes the GitHub App once (per
-account) and every one of their companies can list + publish to the repos in that
-installation. This module resolves GitHub *by user*:
+A founder can sign in to GitHub once for multiple startups. The personal
+registry identifies a grant for fresh permission checks. Website setup and
+publication require separate startup and project authority.
 
-- ``list_user_repos`` — union of repos across all the founder's installations.
+- ``list_user_repos`` — one verified identity’s current read intersection.
 - ``upsert_github_installation`` — record/refresh an installation (used by the
   OAuth callback).
 """
@@ -24,12 +23,10 @@ from django.utils import timezone
 from core.actor_ids import internal_actor_user_id
 from integrations.models import GitHubInstallation
 from integrations.services.github_app import (
-    GitHubAppTokenError,
     INSTALLATION_DEAD,
     INSTALLATION_LIVE,
     github_app_credentials_configured,
     list_app_installation_ids,
-    list_installation_repositories_via_app,
     probe_installation_liveness,
 )
 
@@ -75,19 +72,19 @@ def upsert_github_installation(
     if user is None or not getattr(user, "id", None) or not installation_id:
         return None
 
-    defaults = {
-        "account_login": (account_login or github_user_name or "").strip(),
-        "account_type": (account_type or "").strip(),
-        "github_user_name": (github_user_name or "").strip(),
-    }
+    details = {"account_login": account_login, "account_type": account_type, "github_user_name": github_user_name}
+    defaults = {name: value.strip() for name, value in details.items() if value and value.strip()}
     if scopes is not None:
         defaults["github_scopes"] = scopes
     if user_token:
-        defaults["github_user_token_encrypted"] = user_token
-    if refresh_token:
-        defaults["github_refresh_token_encrypted"] = refresh_token
-    if token_expires_at is not None:
-        defaults["github_token_expires_at"] = token_expires_at
+        # Never attach a previous identity's refresh credential to a new grant.
+        defaults.update(github_user_token_encrypted=user_token, github_refresh_token_encrypted=refresh_token or None,
+                        github_token_expires_at=token_expires_at, last_used_at=timezone.now())
+    else:
+        if refresh_token:
+            defaults["github_refresh_token_encrypted"] = refresh_token
+        if token_expires_at is not None:
+            defaults["github_token_expires_at"] = token_expires_at
 
     obj, _created = GitHubInstallation.objects.update_or_create(
         user=user,
@@ -125,32 +122,12 @@ def _normalize_repo(repo: dict, installation_id: str) -> dict:
     }
 
 
-def _list_repos_for_installation(inst: GitHubInstallation) -> list:
-    installation_id = str(inst.installation_id or "").strip()
-    # App key only, so an expired user token never matters.
-    if not installation_id or not github_app_credentials_configured():
-        return []
-    try:
-        raw = list_installation_repositories_via_app(installation_id)
-    except GitHubAppTokenError as exc:
-        logger.warning(
-            "github_app_repo_list_failed installation_id=%s error=%s",
-            installation_id,
-            exc,
-        )
-        return []
-    return [_normalize_repo(repo, installation_id) for repo in raw]
-
-
 def list_user_repos(user) -> list:
-    """Union of repos across every installation the founder has authorized."""
-    repos_by_name: dict = {}
-    for inst in user_github_installations(user):
-        for repo in _list_repos_for_installation(inst):
-            name = repo["fullName"].lower()
-            if name and name not in repos_by_name:
-                repos_by_name[name] = repo
-    return list(repos_by_name.values())
+    """The selected GitHub user's visible, readable projects. Never a union across identities."""
+    from website_adapter.inventory import saved
+
+    found = saved(user, read_only=True)
+    return [_normalize_repo(repo, repo["installationId"]) for repo in found.repositories] if found.complete else []
 
 
 # --- Reconciliation sweep: prune stale (uninstalled) installations -----------

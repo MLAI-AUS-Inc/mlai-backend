@@ -32,9 +32,9 @@ GETTING_READY = "We are getting your website ready"
 STATES = {
     "ready": (None, ""),
     "getting ready": ((GETTING_READY, "We find the right place for your articles and try it on a copy of your website. Most websites take up to half an hour, a large one "
-                       "up to an hour and a half. We'll tell you when it's ready.", None),
+                       "up to an hour and a half. Return to Website to check progress.", None),
                       f"{GETTING_READY}. Most take up to half an hour, a large one up to an hour and a half."),
-    "takes longer": ((GETTING_READY, "This takes longer than usual. We keep trying. We'll tell you when it's ready.", None),
+    "takes longer": ((GETTING_READY, "This takes longer than usual. We keep trying. Return to Website to check progress.", None),
                      "Getting your website ready takes longer than usual. We keep trying."),
     "our trouble": (("We are on it", f"About your website: {OURS}", None), f"About your website: {OURS}"),
     "needs them": (("Your website needs you", "Nothing answers at your website's address. Check the address and try again.", "See what it needs"), NEEDS_YOU),
@@ -149,10 +149,11 @@ class Home(TestCase):
     def test_who_has_no_article_reads_what_their_website_s_page_says(self):
         self.website("disconnected")
         self.assertEqual(card(self.home()), ("Your website isn't connected", self.app.website()["words"], "Connect your website"))
-        trips.ended(self.organization, github.NO_REPO)
+        attempt = trips.start(self.organization, self.user, self.company.pk, "session", {}, deliberate=True)
+        trips.ended(self.organization, github.NO_REPO, user=self.user, company_id=self.company.pk, attempt_id=attempt["attempt_id"])
         self.assertEqual(self.home()["body"], "We can't see your website's code on GitHub yet. Give MLAI access to it.")
         GitHubInstallation.objects.all().delete()           # They have never been there, and are on their way.
-        trips.begins(self.organization)
+        trips.start(self.organization, self.user, self.company.pk, "session", {}, deliberate=True)
         self.assertEqual(self.home()["body"], "Finish on GitHub, and we carry on here.")
 
     def test_who_is_new_is_led_to_their_website_as_before(self):
@@ -273,6 +274,7 @@ class Home(TestCase):
         return self.app.http.post(f"/api/v1/my-startup/vibe-marketing/article/?company_id={self.company.pk}", {"topic": "Street trees", "clientRequestId": "press-1", **more},
                                   format="json")
 
+    @override_settings(CONTENT_FACTORY_URL="https://factory.example", CONTENT_FACTORY_API_KEY="test-only")
     def test_no_article_is_ordered_before_a_website_is_connected_once_the_rule_is_on(self):
         """The owner's rule for every article, also one paid with points. What the apps say first and what a press hears are the same."""
         charged = self.enterContext(patch("content_factory.vibe_marketing_views._charge_roo_points_for_article", return_value=(self.user, None, {}, None)))

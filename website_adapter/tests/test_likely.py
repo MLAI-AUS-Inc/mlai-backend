@@ -98,3 +98,28 @@ class LikelyRepositories(SimpleTestCase):
                          ["https://api.github.com/repos/tiger/web/contents/", "https://api.github.com/repos/tiger/web/contents/CNAME"])
         back.assert_called_once()
         self.assertEqual(back.call_args.kwargs["headers"], {"Authorization": "Bearer to-look"})
+
+
+class DeploymentAndRanking(SimpleTestCase):
+    """C24. Ranking, project authority and actual hosting are different checks."""
+
+    def test_no_subpath_collision_queries_credentials_or_unsafe_address(self):
+        address = "https://example.test/Shop/"
+        for bad in ("https://example.test/services", "https://example.test/shop", "https://example.test",
+                    "https://example.test/Shop?token=hidden", "https://user@example.test/Shop/",
+                    "https://example.test/%2fShop", "https://example.test/../Shop", "https://www.example.test/Shop"):
+            self.assertFalse(likely.exact_address({"homepage": bad}, address))
+        self.assertTrue(likely.exact_address({"homepage": "https://example.test/Shop"}, address))
+
+    def test_a_matching_homepage_requires_built_deployment_at_the_same_host_path_and_branch(self):
+        address = "https://example.test/studio"
+        repo = repository("studio", homepage=address, has_pages=True, default_branch="main")
+        baseline = {"html_url": address, "status": "built", "source": {"branch": "main", "path": "/"}}
+        with patch("website_adapter.access.as_user") as query:
+            for changed in ({"status": "building"}, {"html_url": "https://example.test/shop"},
+                            {"source": {"branch": "next", "path": "/"}}, {"source": {"branch": "main", "path": "/docs"}}):
+                query.return_value.json.return_value = {**baseline, **changed}
+                self.assertFalse(likely.hosted_at(repo, address, "synthetic"))
+            query.return_value.json.return_value = baseline
+            self.assertTrue(likely.hosted_at(repo, address, "synthetic"))
+            self.assertFalse(likely.hosted_at({**repo, "fork": True}, address, "synthetic"))

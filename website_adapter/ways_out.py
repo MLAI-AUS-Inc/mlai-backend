@@ -16,7 +16,7 @@ from django.utils import timezone
 from content_factory.website_models import WebsiteConnection
 from integrations.models import GitHubInstallation
 
-from . import older, queue
+from . import authority, older, queue, withdrawal
 from .models import WebsiteChange, WebsiteJob
 from .shown import LATER, LONGER, ON_US, SOON, STAY, TAKE_OFF, WHILE, busy, button, is_out, leads, on_its_way
 from .state import NEEDS_YOU
@@ -115,7 +115,11 @@ def _way(website: "Website", does: str, title: str, words: str, text: str, what:
     rows = [{"title": titles.get(row.article_id) or _named_by(website.address(row)), "link": website.to_open(row)} for row in what.articles]
     if what.page:
         rows.append({"title": "Your articles page", "link": website.to_open(what.page)})
-    return {"does": does, "title": title, "words": words, "pages": what.pages, "list": rows, "button": text}
+    way = {"does": does, "title": title, "words": words, "pages": what.pages, "list": rows, "button": text}
+    if authority.protected(website.connection):
+        article_id = what.articles[0].article_id if does == REMOVE_ARTICLE else ""
+        return withdrawal.describe(website, way, what, titles, article=article_id)
+    return way
 
 
 def _named_by(address: str) -> str:
@@ -217,7 +221,7 @@ def last(website: "Website") -> Optional[Dict[str, Any]]:
         return None
     job = WebsiteJob.objects.filter(connection=website.connection, kind__in=(WebsiteJob.REMOVE, WebsiteJob.DISCONNECT), state__in=queue.ENDED).defer(
         "saved").order_by("-ended_at").first()
-    if job is None or job.state == WebsiteJob.CANCELLED and not job.result.keys() & {"closed_on_github", "undone_on_github"}:
+    if job is None or job.state == WebsiteJob.CANCELLED and not job.result.keys() & {"closed_on_github", "undone_on_github", "scope_changed"}:
         return None
     notes = [{"title": title, "items": [_line(each) for each in job.result[name]]} for name, title in _AFTERWARDS.items() if job.result.get(name)]
     gone = job.kind == WebsiteJob.DISCONNECT and website.connection.state == WebsiteConnection.State.DISCONNECTED
@@ -226,7 +230,7 @@ def last(website: "Website") -> Optional[Dict[str, Any]]:
     removed = job.result.get("removed") or []
     off = [each for each in removed if not website.newest(str(each.get("article_id")))]         # The others are published again, or put back on GitHub.
     back = removed and not off or not removed and job.result.get("articles_page") == "gone" and any(row.kind == WebsiteChange.SETUP for row in website.on)
-    if not gone and (back or job.ended_at < timezone.now() - (_LONG if notes else _SHORT)):
+    if not gone and (back or not job.request.get(withdrawal.CAPABILITY) and job.ended_at < timezone.now() - (_LONG if notes else _SHORT)):
         return None
     if not gone:
         job.result = {**job.result, "removed": off}
@@ -240,7 +244,10 @@ def last(website: "Website") -> Optional[Dict[str, Any]]:
     if gone and (access := _access(website.connection)):
         words += " MLAI no longer opens your code. Its app stays on your GitHub account, because Security uses it too. You can remove it there."
         buttons.append(button("Open GitHub", "link", link=access))
-    return {"does": does(job), "title": subject, "words": words, "notes": notes, "buttons": buttons}
+    answer = {"does": does(job), "title": subject, "words": words, "notes": notes, "buttons": buttons}
+    if job.request.get(withdrawal.CAPABILITY) and not (gone and len(off) < len(removed)):
+        return withdrawal.receipt(job, answer)
+    return answer
 
 
 def ended(job: WebsiteJob, facts: Mapping[str, Any]) -> Tuple[str, str]:

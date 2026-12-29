@@ -45,7 +45,7 @@ class _Founder(TestCase):
 
     def connected(self, name="ada/site"):
         """Through GitHub, with one repository there."""
-        self.github.repository(name)
+        self.github.site(name)
         self.assertEqual(self.app.connect(self.github), "connected")
         return self.connection
 
@@ -65,7 +65,7 @@ class FromGitHub(_Founder):
         now = self.app.website()
         self.assertEqual((now["newPath"], now["state"], now["button"]["does"], now["website"]), (True, "not_connected", "connect", None))
 
-        self.github.repository("ada/site", 77, default_branch="trunk")
+        self.github.site("ada/site", 77, default_branch="trunk")
         self.assertEqual(self.app.connect(self.github), "connected")
         connection = self.connection
         self.assertEqual((connection.repository_id, connection.github_repo, connection.branch, connection.installation_id, connection.state),
@@ -142,7 +142,7 @@ class FromGitHub(_Founder):
         self.assertIn("up to half an hour", reads()[1], "their workers are gone")
         self.assertIn("longer than usual", reads(after=30)[1])
 
-    def test_the_repository_that_belongs_to_their_address_is_theirs(self):
+    def test_one_sign_or_a_single_eligible_project_requires_confirmation(self):
         site = "https://www.{0}.example"
         for number, (why, theirs, *others) in enumerate((
                 ("its name", ("ada/{0}", {}), ("ada/api", {})),
@@ -155,19 +155,19 @@ class FromGitHub(_Founder):
                 self.company, github = startup(user, f"{word}.example"), GitHub()
                 for name, about in (*others, theirs):
                     github.repository(f"{name.format(word)}-{number}" if name != "ada/{0}" else name.format(word), 100 * number + len(github.repositories), **_filled(about, word))
-                self.assertEqual(App(user, self.company).connect(github), "connected")
-                self.assertEqual(self.connection.repository_id, github.repositories[-1]["id"])
-                self.assertEqual(WebsiteJob.objects.filter(connection=self.connection, kind="connect").count(), 1)
+                self.assertEqual(App(user, self.company).connect(github), "multiple_repos")
+                self.assertIsNone(self.connection)
+                self.assertFalse(WebsiteJob.objects.filter(connection__organization=self.company.organization).exists())
 
-    def test_the_repository_named_like_the_first_word_of_their_address_is_theirs(self):
+    def test_the_first_word_in_the_address_never_auto_connects(self):
         for number, address in enumerate(("wattle{0}.vercel.app", "wattle{0}.com.au", "wattle-{0}.pages.dev")):
             with self.subTest(address):
                 user = founder()
                 self.company, github = startup(user, address.format(number), "Something else"), GitHub()
                 for name in ("api", f"wattle{number}-app", f"Wattle{number}"):
                     github.repository(f"ada/{name}", 100 * number + len(github.repositories) + 1)
-                self.assertEqual(App(user, self.company).connect(github), "connected")
-                self.assertEqual(self.connection.github_repo, f"ada/Wattle{number}")
+                self.assertEqual(App(user, self.company).connect(github), "multiple_repos")
+                self.assertIsNone(self.connection)
         self.company = startup(self.user, "getwattle.example", "Wattle")
         for name in ("wattle", "wattle-site"):
             self.github.repository(f"ada/{name}")
@@ -186,15 +186,15 @@ class FromGitHub(_Founder):
 
     def test_without_a_website_among_them_nothing_starts(self):
         self.github.repository("ada/lib", permissions={"push": False})
-        self.assertEqual(self.app.connect(self.github), "no_repo")
+        self.assertEqual(self.app.connect(self.github), "repository_access")
         taken = GitHub()
-        taken.repository("ada/site")
+        taken.site("ada/site")
         website(founder(), github_repo="ada/site", repository_id=1000)
         self.assertEqual(self.app.connect(taken), "owned_elsewhere")
         self.assertEqual((WebsiteJob.objects.count(), self.app.website()["state"]), (0, "not_connected"))
 
     def test_who_let_us_in_before_only_signs_in(self):
-        self.github.repository("ada/site")
+        self.github.site("ada/site")
         self.assertEqual(self.app.connect(self.github, existing_installation=True), "connected")
         self.assertEqual(self.jobs(), [("connect", "queued")])
 
@@ -265,27 +265,24 @@ class LaterOn(_Founder):
                              ("müller.example", "https://xn--mller-kva.example")):
             self.assertEqual(self.app.say(address=typed).status_code, 202, typed)
             self.assertEqual(self.connection.site_url, saved)
-        self.assertEqual(self.jobs(), [("connect", "queued")])
-        for typed in ("not an address", "localhost", "https://10.0.0.1", "banksia.example:8080", "https://ada:secret@banksia.example", "ftp://banksia.example", "http://["):
+        self.assertEqual(self.jobs().count(("connect", "queued")), 1)
+        for typed in ("not an address", "localhost", "https://10.0.0.1", "banksia.example:8080", "https://ada:secret@banksia.example",
+                      "ftp://banksia.example", "http://[", "example.org/shop?secret=1"):
             self.assertEqual(self.refused(address=typed)[0], 400, typed)
         self.made_ready()
-        self.assertEqual(self.app.say(address="new.banksia.example").json()["state"], "ready", "only the address is looked at")
-        self.assertEqual(self.app.website()["other"]["text"], "Opening your website…")
+        self.assertEqual(self.app.say(address="new.banksia.example").json()["state"], "getting_ready")
         job = self.worker.claim()
-        self.assertEqual((job["request"]["only"], job["website"]["address"], job["setup"]["facts"]["address"]), ("address", "https://new.banksia.example", ""))
-        self.worker.finish(job, "done", setup={"facts": {"address": "https://new.banksia.example"}}, result={"address": "https://new.banksia.example"})
-        now = self.app.website()
-        self.assertEqual((now["state"], now["other"], now["website"]["address"]), ("ready", None, "new.banksia.example"))
-        self.assertEqual(self.setup.method_version, 1)
+        self.assertEqual((job["website"]["address"], job["setup"]["facts"]), ("https://new.banksia.example", {}))
+        self.assertEqual(self.setup.method_version, 0, "the old method cannot approve a new address")
 
     def test_a_worker_reads_what_they_typed_beside_where_it_leads(self):
         self.connected()
         self.made_ready()
-        self.app.say(address="banksia.example")
+        self.app.say(address="banksia.example/shop")
         job = self.worker.claim()
         self.worker.finish(job, "done", setup={"facts": {"address": "https://shop.banksia.example"}}, result={"address": "https://shop.banksia.example"})
         website = queue.about(self.connection, self.setup)
-        self.assertEqual((website["typed"], website["address"]), ("https://banksia.example", "https://shop.banksia.example"))
+        self.assertEqual((website["typed"], website["address"]), ("https://banksia.example/shop", "https://shop.banksia.example"))
 
     def test_an_address_that_comes_while_we_work_is_taken_in(self):
         self.connected()
@@ -294,7 +291,8 @@ class LaterOn(_Founder):
         self.assertFalse(self.worker.beat(job).json()["go_on"])
         self.worker.finish(job, "cancelled", saved={"agent": "so far"})
         again = self.worker.claim()
-        self.assertEqual((again["id"], again["saved"], again["website"]["address"]), (job["id"], {"agent": "so far"}, "https://new.banksia.example"))
+        self.assertNotEqual(again["id"], job["id"])
+        self.assertEqual((again["saved"], again["website"]["address"]), ({}, "https://new.banksia.example"))
 
     def test_another_branch(self):
         self.connected()
@@ -343,9 +341,9 @@ class LaterOn(_Founder):
         for said in ({"folder": "site"}, {"note": "Another place, please"}):
             status, words = self.refused(**said)
             self.assertEqual(status, 409)
-            self.assertIn("Disconnect it first", words)
-        self.assertEqual(self.app.say(branch="trunk").status_code, 202, "a branch may get another name")
-        self.assertEqual((self.connection.branch, self.app.website()["state"], self.jobs()), ("trunk", "ready", [("connect", "done")]))
+            self.assertIn("published changes", words)
+        self.assertEqual(self.app.say(branch="trunk").status_code, 409, "a typed name cannot move live changes")
+        self.assertEqual((self.connection.branch, self.app.website()["state"], self.jobs()), ("main", "ready", [("connect", "done")]))
         self.github.repository("ada/second")
         chosen = self.app.choose(self.github, "ada/second")
         self.assertEqual(chosen.status_code, 409)
@@ -448,8 +446,11 @@ class AccessThatComesAndGoes(_Founder):
         self.made_ready()
         self.github.repositories[0]["full_name"] = "ada/banksia-website"
         self.github.repository("ada/banksia")
-        self.assertEqual(self.app.connect(self.github), "connected")
-        self.assertEqual((self.connection.github_repo, self.connection.repository_id, self.app.website()["state"]), ("ada/banksia-website", 1000, "ready"))
+        self.assertEqual(self.app.connect(self.github), "multiple_repos")
+        self.assertEqual(self.connection.github_repo, "ada/site")
+        self.assertEqual(self.app.choose(self.github, "ada/banksia-website").status_code, 202)
+        self.assertEqual((self.connection.github_repo, self.connection.repository_id, self.app.website()["state"]),
+                         ("ada/banksia-website", 1000, "getting_ready"))
 
     def test_a_website_we_may_not_see_any_more_is_asked_for(self):
         self.connected()

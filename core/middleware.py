@@ -16,6 +16,8 @@ SENSITIVE_QUERY_PARAMETERS = {
     "access_token",
     "client_secret",
     "code",
+    "error_description",
+    "error_uri",
     "id_token",
     "refresh_token",
     "state",
@@ -129,6 +131,10 @@ def safe_request_path(request) -> str:
     full_path = request.get_full_path()
     try:
         parsed = urlsplit(full_path)
+        # Handoff URLs can contain arbitrary provider error text, personal
+        # installation IDs and credentials. Log only the route and typed outcome.
+        if parsed.path.rstrip("/").endswith(("/integrations/callback/github", "/startups/connect/browser")):
+            return parsed.path
         query = [
             (key, "[REDACTED]" if key.lower() in SENSITIVE_QUERY_PARAMETERS else value)
             for key, value in parse_qsl(parsed.query, keep_blank_values=True)

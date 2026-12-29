@@ -8,9 +8,10 @@ from rest_framework.response import Response
 from rest_framework.utils import json
 from rest_framework.views import APIView
 
+from content_factory.website_models import WebsiteConnection
 from core.permissions import HasRooApiKey
 
-from . import access, changes, files, older, queue
+from . import access, authority, changes, destination, files, inventory, older, queue
 from .models import WebsiteChange, WebsiteJob
 
 _MOST_BYTES = 48 * 1024 * 1024
@@ -114,13 +115,35 @@ class TokenView(_Worker):
     def post(self, request, job_id):
         write = self.said.get("write") is True
         job = queue.held(job_id, self.worker, write=write)
-        if write and not queue.may_write(job):
-            return Response({"problem": "needs_a_person", "words": "The approved layout or publishing access changed."})
+        if job.stop:
+            raise queue.Lost
+        revisions = {"target_revision": self.said.get("target_revision"), "directory_revision": self.said.get("directory_revision")}
+        withdrawing = job.kind in (WebsiteJob.REMOVE, WebsiteJob.DISCONNECT) and "withdrawal_v1" in job.request
+        if withdrawing:
+            revisions = {"withdrawal_revision": self.said.get("withdrawal_revision")}
+        protected = authority.protected(job.connection) and job.kind in (WebsiteJob.CONNECT, WebsiteJob.CHECK, WebsiteJob.PUBLISH)
+        if (not job.connection.installation_id or
+                job.connection.state in (WebsiteConnection.State.REVOKED, WebsiteConnection.State.DISCONNECTED)):
+            return Response({"problem": "reconnect_github", "words": "Reconnect GitHub to restore access.", "link": ""})
+        if write and not queue.may_write(job, **revisions):
+            if withdrawing:
+                return Response({"problem": "scope_changed", "words": "Review the affected pages again."})
+            return Response({"problem": "needs_a_person", "words": "The website, layout or publishing access changed."})
         try:
+            if protected and write and not inventory.revalidate(job.connection):
+                return Response({"problem": "reconnect_github", "words": "Check GitHub access before publishing."})
+            if protected and not write and queue.THERE_AGAIN not in job.about:
+                from .models import WebsiteSetup
+                setup = WebsiteSetup.objects.filter(pk=job.connection_id).defer("look").first()
+                if job.stop or not destination.eligible(job, job.connection, setup):
+                    raise queue.Lost
             key = access.key_for(job.connection, write=write, workflows=older.may_have_checks(job))
+            if write and not queue.may_write(queue.held(job_id, self.worker, write=True), **revisions):
+                raise queue.Lost
         except access.NoAccess as why:
             return Response({"problem": "reconnect_github", "words": str(why), "link": ""})
-        return Response({"token": key.token, "seconds": key.seconds, "workflows": key.workflows})
+        return Response({"token": key.token, "seconds": key.seconds, "workflows": key.workflows,
+                         **(revisions if write and (protected or withdrawing) else {})})
 
 
 class FilesView(_Worker):
