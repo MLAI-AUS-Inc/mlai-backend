@@ -269,14 +269,12 @@ def drain(now=None, *, clock=time.monotonic) -> dict:
             Q(claimed_at__isnull=True) | Q(claimed_at__lt=now - CLAIM_LEASE)).update(claimed_at=now)
         if not claimed:
             continue
-        run = _subject_of(row)
-        user, company = recipient(run) if run is not None else (None, None)
-        if user is None:
-            ContentFactoryCallbackEvent.objects.filter(pk=row.pk).update(processed_at=now)
-            counts["skipped"] += 1
-            continue
         try:
-            result = _send(row, run, user, company)
+            # A lookup error belongs to this notice. A missing run or founder
+            # is a terminal skip, never a reason to choose another recipient.
+            run = _subject_of(row)
+            user, company = recipient(run) if run is not None else (None, None)
+            result = _send(row, run, user, company) if user is not None else "skipped"
         except Exception as exc:  # noqa: BLE001 - one row must never stop the sweep
             retryable = getattr(exc, "retryable", True)
             if retryable and row.created_at is not None and now - row.created_at < RETRY_WINDOW:

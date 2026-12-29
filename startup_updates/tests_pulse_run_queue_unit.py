@@ -196,6 +196,113 @@ class NoticeTests(SimpleTestCase):
             self.assertEqual(pulse_notifications.drain(), {"status": "disabled"})
 
 
+class NoticeDeliveryTests(SimpleTestCase):
+    """Synthetic outbox and transport, with no database or provider access."""
+
+    def setUp(self):
+        self.enterContext(self.settings(PULSE_RUN_NOTIFICATIONS_ENABLED=True))
+        self.events = self.enterContext(patch("content_factory.models.ContentFactoryCallbackEvent.objects"))
+        self.subject = self.enterContext(patch.object(pulse_notifications, "_subject_of", return_value=run("completed")))
+        self.recipient = self.enterContext(patch.object(pulse_notifications, "recipient", return_value=(
+            Obj(email="founder@example.test"), Obj(pk="7c9e6679-7425-40de-944b-e07fc1f90ae7"))))
+        self.enterContext(patch("startup_updates.services.get_startup_update_run_target_month", return_value=NOW.date()))
+        self.post = self.enterContext(patch("content_factory.website_notification_transport.post_email"))
+
+    def rows(self, *ids):
+        rows = [Obj(pk=pk, event_id=f"pulse-run:7:run-{pk}:ready:email", job_id=f"run-{pk}", created_at=NOW)
+                for pk in ids]
+        self.events.filter.return_value.filter.return_value.order_by.return_value = rows
+        self.events.filter.return_value.filter.return_value.update.return_value = 1
+        return rows
+
+    def test_bad_lookup_does_not_stop_the_next_notice(self):
+        self.rows(1, 2)
+        self.subject.side_effect = [ValueError("invalid reference"), run("completed")]
+        with self.assertLogs(pulse_notifications.logger, "WARNING") as logs:
+            result = pulse_notifications.drain(NOW)
+        self.assertEqual(result["retry"], 1)
+        self.assertEqual(result["sent"], 1)
+        self.assertNotIn("invalid reference", str(logs.output))
+        self.post.assert_called_once()
+        self.assertTrue(self.post.call_args.args[1].endswith("/run-2"))
+
+    def test_a_recipient_lookup_failure_retries_without_guessing_a_recipient(self):
+        self.rows(1)
+        self.recipient.side_effect = ValueError("invalid binding")
+        with self.assertLogs(pulse_notifications.logger, "WARNING"):
+            self.assertEqual(pulse_notifications.drain(NOW)["retry"], 1)
+        self.post.assert_not_called()
+
+    def test_missing_recipient_changed_outcome_and_lost_claim_skip_delivery(self):
+        self.rows(1, 2, 3, 4)
+        self.events.filter.return_value.filter.return_value.update.side_effect = [0, 1, 1, 1]
+        self.subject.side_effect = [None, run("completed"), run("running")]
+        self.recipient.side_effect = [(None, None), self.recipient.return_value]
+        self.assertEqual(pulse_notifications.drain(NOW)["skipped"], 3)
+        self.assertEqual(self.subject.call_count, 3)
+        self.post.assert_not_called()
+
+    def test_dm_uses_one_event_for_the_founders_devices(self):
+        row = self.rows(1)[0]
+        row.event_id = "pulse-run:7:run-1:ready:dm"
+        devices = ["b" * 64, "a" * 64]
+        with (
+            patch.object(pulse_notifications, "_devices", return_value=devices),
+            patch("content_factory.website_notification_transport.open_dm",
+                  return_value="7c9e6679-7425-40de-944b-e07fc1f90ae7") as open_dm,
+            patch("content_factory.website_notification_transport.notifier_key"),
+            patch("agent_runtime.native_crypto.sign_event", return_value={"id": "signed"}) as sign,
+            patch("content_factory.website_notification_transport.post_event") as post,
+        ):
+            self.assertEqual(pulse_notifications.drain(NOW)["sent"], 1)
+        self.assertEqual(open_dm.call_args.args[0], devices)
+        self.assertEqual(sign.call_args.kwargs["tags"][-2:], [["p", device] for device in sorted(devices)])
+        post.assert_called_once_with({"id": "signed"})
+        self.post.assert_not_called()
+
+    def test_transient_failure_defers_then_uses_the_same_email_key(self):
+        from content_factory.website_notification_transport import NotificationTransportError
+
+        self.rows(1)
+        self.post.side_effect = [NotificationTransportError("timeout"), "accepted"]
+        with self.assertLogs(pulse_notifications.logger, "WARNING"):
+            self.assertEqual(pulse_notifications.drain(NOW)["retry"], 1)
+        self.events.filter.return_value.update.assert_called_once_with(
+            claimed_at=NOW + timedelta(minutes=2) - pulse_notifications.CLAIM_LEASE)
+        self.assertEqual(pulse_notifications.drain(NOW + timedelta(minutes=3))["sent"], 1)
+        self.assertEqual(self.post.call_args_list[0], self.post.call_args_list[1])
+        self.assertEqual(self.post.call_args.args[0]["to"], ["founder@example.test"])
+
+    def test_permanent_failure_and_expired_retry_window_finish_the_row(self):
+        from content_factory.website_notification_transport import NotificationTransportError
+
+        self.rows(1, 2)[1].created_at = NOW - pulse_notifications.RETRY_WINDOW
+        self.post.side_effect = [NotificationTransportError("denied", retryable=False), NotificationTransportError("timeout")]
+        with self.assertLogs(pulse_notifications.logger, "WARNING"):
+            result = pulse_notifications.drain(NOW)
+        self.assertEqual(result["failed"], 2)
+        self.assertEqual(result["retry"], 0)
+        self.assertEqual(self.events.filter.return_value.update.call_count, 2)
+        for update in self.events.filter.return_value.update.call_args_list:
+            self.assertEqual(update.kwargs, {"processed_at": NOW})
+
+    def test_repeated_sweeps_queue_one_dm_and_one_email_for_the_outcome(self):
+        query = self.events.filter.return_value
+        query.values_list.side_effect = [[], ["pulse-run:7:run-1:ready:dm", "pulse-run:7:run-1:ready:email"]]
+        self.events.get_or_create.return_value = (None, True)
+        with (
+            patch.object(pulse_notifications.ContentFactoryRun, "objects") as runs,
+            patch.object(pulse_notifications.PulseAgentRequest, "objects") as requests,
+        ):
+            runs.select_related.return_value.filter.return_value.order_by.return_value = [run("completed")]
+            requests.filter.return_value.order_by.return_value = []
+            self.assertEqual(pulse_notifications.enqueue(NOW)["created"], 2)
+            self.assertEqual(pulse_notifications.enqueue(NOW)["created"], 0)
+        self.assertEqual([call.kwargs["event_id"] for call in self.events.get_or_create.call_args_list],
+                         ["pulse-run:7:run-1:ready:dm", "pulse-run:7:run-1:ready:email"])
+        self.post.assert_not_called()
+
+
 class RunsEndpointTests(SimpleTestCase):
     def test_new_routes_resolve(self):
         from django.urls import resolve
