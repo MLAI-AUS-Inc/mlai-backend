@@ -298,6 +298,12 @@ def status(user, row=None, *, load=True):
                      and (row.state == State.FAILED or row.attempts < MAX_ATTEMPTS))
     ) and wrapped_capture.eligible(user)
     shown, label = maker.member_view(row if live else None)
+    # Old clients understand needs_attention and keep the delete action. Leave
+    # the operator queue and alert untouched so recovery stays possible.
+    if (state == State.QUEUED and not row.maker and row.alert_due == "new"
+            and not str(getattr(settings, "COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL", "") or "").strip()):
+        state = State.NEEDS_ATTENTION
+        label = "Your earlier upload is waiting for manual review. Your video hasn’t started. You can delete it below."
     return {
         "available": can_start,
         "seasonal": bool(can_start and (

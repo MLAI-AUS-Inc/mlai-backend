@@ -45,6 +45,11 @@ as described under Rollout.
 | `failed` | It could not be made. The member can start again. | Set by an operator | media-intel could not make it |
 | `withdrawn` | The member deleted their Wrapped. They can start again. | Used | Used |
 
+A legacy manual request waiting on an unsent new-request alert with no
+notification channel appears as `needs_attention` to members. Its progress
+label explains that rendering has not started. It remains queued for the
+operator and can still be withdrawn.
+
 Clients must treat any state they do not know as a working state: show the
 progress label and keep polling. `working` and `poll_after_seconds` in the
 status object say the same thing without a list of states in the client.

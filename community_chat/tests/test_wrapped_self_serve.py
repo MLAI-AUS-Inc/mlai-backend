@@ -769,11 +769,16 @@ class WrappedSelfServeTests(TestCase):
             self.assertEqual(wrapped.tick()["alerts"], 0)
             self.slack.assert_not_called()
             self.assertEqual((self.row().alert_due, wrapped.worker_status()["alerts_owed"]), ("new", 1))
+            status = self.status()
+            self.assertEqual(status["state"], "needs_attention")
+            self.assertIn("waiting for manual review", status["progress_label"])
+            self.assertEqual(self.row().state, "queued")
         self.assertEqual(wrapped.tick()["alerts"], 1)
         channel, text = self.slack.call_args.args
         self.assertEqual(channel, "CWRAPPED")
         self.assertIn("New MLAI Wrapped 2026 request from Ada Lovelace", text)
         self.assertEqual((self.row().alert_due, self.slack.call_count), ("", 1))
+        self.assertEqual(self.status()["state"], "queued")
 
     def test_storage_cleanup_is_retried_until_it_is_verified(self):
         self.ready()
