@@ -94,7 +94,7 @@ python3 scripts/validate_articles_deploy_config.py
 # MLAI Wrapped automatic shows and the media-intel connection they use. Empty
 # values keep the host's own, so a release never switches shows off or clears a
 # working connection by omission.
-WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS="COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED MEDIA_INTEL_BASE_URL MEDIA_INTEL_WORKSPACE_ID COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE"
+WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS="COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED MEDIA_INTEL_BASE_URL MEDIA_INTEL_WORKSPACE_ID COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE COMMUNITY_CHAT_WRAPPED_AU_ORIGINS COMMUNITY_CHAT_WRAPPED_AU_BUCKET"
 for wrapped_setting in $WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS; do
     printf -v "$wrapped_setting" '%s' "${!wrapped_setting:-}"
     export "$wrapped_setting"

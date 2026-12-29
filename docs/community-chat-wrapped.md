@@ -508,9 +508,9 @@ To remove a reported shared video an operator can mark it failed.
 | `COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED` | `false` | Send X's player card tags instead of the large image card |
 | `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | `false` | Enable automatic shows with the configured media-intel connection. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 | `COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED` | `false` | Enable guided capture and automatic matching. Requires both switches above, eligible attendance, a working verifier and the Australian processing configuration |
-| `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` | empty | Comma-separated HTTPS origins in order. Camera API, media-intel, optional download origin. Uploads must use the media-intel origin. No redirects |
+| `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` | empty | Comma-separated HTTPS origins in order. Camera API, media-intel, optional download origin. Uploads must use the media-intel origin. No redirects. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 | `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` | empty | Approved Australian workspace. Must match the selected connection. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
-| `COMMUNITY_CHAT_WRAPPED_AU_BUCKET` | empty | Dedicated private bucket, distinct from the Firebase default. Requires metadata read permission, enforced public access prevention, uniform bucket-level access, Australian region, no default hold, soft deletion, retention period or versioning |
+| `COMMUNITY_CHAT_WRAPPED_AU_BUCKET` | empty | Dedicated private bucket, distinct from the Firebase default. Requires metadata read permission, enforced public access prevention, uniform bucket-level access, Australian region, no default hold, soft deletion, retention period or versioning. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 
 Do not move `COMMUNITY_CHAT_WRAPPED_YEAR` from `2026` until year rollover has
 been designed. After it moves, a member who kept an earlier year's Wrapped
@@ -595,10 +595,12 @@ service and the Wrapped worker both read:
 
 | Setting | GitHub source | Release rule |
 | --- | --- | --- |
-| `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | Repository variable | `true` or `false`. `true` must come in the same release as the three connection settings below |
-| `MEDIA_INTEL_BASE_URL` | Repository variable | Lowercase HTTPS origin, with no path or trailing slash |
+| `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | Repository variable | `true` or `false`. `true` must come in the same release as every other setting below |
+| `MEDIA_INTEL_BASE_URL` | Repository variable | Lowercase HTTPS origin, with no path or trailing slash. Must be set together with `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` |
 | `MEDIA_INTEL_WORKSPACE_ID` | Repository variable | Must be set together with `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` |
 | `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` | Repository variable | Must equal `MEDIA_INTEL_WORKSPACE_ID` |
+| `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` | Repository variable | 2 or 3 comma-separated lowercase HTTPS origins, with no paths or spaces. The second must equal `MEDIA_INTEL_BASE_URL`. The first must equal the host's `DEFAULT_BACKEND_URL`, which the deploy cannot check |
+| `COMMUNITY_CHAT_WRAPPED_AU_BUCKET` | Repository variable | A GCS bucket name of 3 to 63 lowercase letters, digits, dots and hyphens |
 | `MEDIA_INTEL_ACCESS_TOKEN` | Repository secret | A media-intel personal access token (`mi_pat_…`) |
 
 `deploy.sh` checks these rules with `scripts/validate_wrapped_deploy_config.py`
@@ -610,12 +612,20 @@ connection. To turn shows off, set the variable to `false`. Turning shows off
 leaves the connection in place for cleanup. Deleting the variable keeps
 whatever value the host already has.
 
+Moving to a new media-intel origin means changing `MEDIA_INTEL_BASE_URL` and
+`COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` in the same release. A release that
+changes one without the other stops before it writes anything. A changed
+origin or workspace also changes the show destination. Withdraw pending
+shows before the move, because cleanup only reaches the pinned
+destination.
+
 The shared `MEDIA_INTEL_*` connection also connects the admin stat sheet
 exporter ([volunteer API](volunteer-api.md)). The deploy does not carry the
 dedicated `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_*` settings. If they are set
 on the host, Wrapped uses them instead of the shared connection. The
-Australian workspace must then match their workspace, so keep it the same as
-`MEDIA_INTEL_WORKSPACE_ID`.
+Australian workspace and the second Australian origin must then match their
+workspace and origin, so keep those the same as `MEDIA_INTEL_WORKSPACE_ID`
+and `MEDIA_INTEL_BASE_URL`.
 
 ### Australian processing and disposal requirements
 

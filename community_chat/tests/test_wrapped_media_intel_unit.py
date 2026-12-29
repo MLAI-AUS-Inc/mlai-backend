@@ -6,6 +6,10 @@ and the face-query upload; nothing here reaches a real media-intel.
 
 import io
 import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 import uuid
 from datetime import datetime, timedelta, timezone as tz
 from unittest.mock import patch
@@ -493,3 +497,38 @@ class WiringTests(SimpleTestCase):
 
     def test_requests_is_the_only_transport(self):
         self.assertIs(mi.requests, requests)
+
+
+class DeployedSettingsTests(SimpleTestCase):
+    """A release the production deploy accepts must be one the backend approves."""
+
+    def test_a_validated_release_turns_shows_on_and_approves_the_deployment(self):
+        release = {
+            "COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED": "true",
+            "MEDIA_INTEL_BASE_URL": MI_BASE,
+            "MEDIA_INTEL_WORKSPACE_ID": MI_SETTINGS["MEDIA_INTEL_WORKSPACE_ID"],
+            "MEDIA_INTEL_ACCESS_TOKEN": "mi_pat_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v",
+            "COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE": MI_SETTINGS["MEDIA_INTEL_WORKSPACE_ID"],
+            "COMMUNITY_CHAT_WRAPPED_AU_ORIGINS": MI_SETTINGS["COMMUNITY_CHAT_WRAPPED_AU_ORIGINS"],
+            "COMMUNITY_CHAT_WRAPPED_AU_BUCKET": MI_SETTINGS["COMMUNITY_CHAT_WRAPPED_AU_BUCKET"],
+        }
+        script = """
+import json, sys
+from unittest.mock import patch
+with patch('dotenv.load_dotenv', return_value=False), patch('socket.socket.connect', side_effect=AssertionError('No network')):
+    from scripts.validate_wrapped_deploy_config import validate
+    validate(json.loads(sys.argv[1]))
+    from django.conf import settings
+    from community_chat import media_intel_shows as mi
+    assert settings.COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED is True
+    assert mi.approved_deployment()
+"""
+        root = Path(__file__).resolve().parents[2]
+        result = subprocess.run(
+            [sys.executable, "-c", script, json.dumps(release)], cwd=root, check=False,
+            env={"PATH": os.defpath, "APP_ENV": "test", "APP_RELEASE": "synthetic-settings-test", "DEBUG": "true",
+                 "SECRET_KEY": "synthetic-settings-test", "DATABASE_URL": "sqlite:///:memory:",
+                 "DJANGO_SETTINGS_MODULE": "mlai.settings", "DEFAULT_BACKEND_URL": MI_SETTINGS["DEFAULT_BACKEND_URL"],
+                 **release},
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)

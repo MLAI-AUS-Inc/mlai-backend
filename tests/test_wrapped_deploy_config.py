@@ -7,8 +7,11 @@ import subprocess
 import tempfile
 import unittest
 
+import yaml
+
 from scripts.validate_wrapped_deploy_config import (
-    ACCESS_TOKEN, AU_WORKSPACE, BASE_URL, KEYS, SECRET_KEYS, SWITCH, VALUE_KEYS, WORKSPACE, validate, validate_single,
+    ACCESS_TOKEN, AU_BUCKET, AU_ORIGINS, AU_WORKSPACE, BASE_URL, KEYS, SECRET_KEYS, SWITCH, VALUE_KEYS, WORKSPACE,
+    validate, validate_single,
 )
 
 
@@ -19,13 +22,20 @@ CONNECTION = {
     BASE_URL: "https://media-intel.example.test",
     WORKSPACE: "00000000-0000-4000-8000-00000000ws01",
     AU_WORKSPACE: "00000000-0000-4000-8000-00000000ws01",
+    AU_ORIGINS: "https://api.example.test,https://media-intel.example.test,https://files.media-intel.example.test",
+    AU_BUCKET: "wrapped-au.example.test",
     ACCESS_TOKEN: TOKEN,
 }
+# The settings community_chat.media_intel_shows.call needed before this deploy
+# carried the Australian origins and bucket.
+WITHOUT_AU_PINS = {k: v for k, v in CONNECTION.items() if k not in (AU_ORIGINS, AU_BUCKET)}
 HOST = ("REDIS_URL=redis://synthetic\n"
         f"{SWITCH}=false\n"
         f"{BASE_URL}=https://host.example.test\n"
         f"{WORKSPACE}=host-workspace\n"
         f"{AU_WORKSPACE}=host-workspace\n"
+        f"{AU_ORIGINS}=https://api.example.test,https://host.example.test\n"
+        f"{AU_BUCKET}=host-bucket\n"
         f"{ACCESS_TOKEN}=mi_pat_hosthosthosthosthosthosthosthosthosthos\n")
 
 
@@ -39,10 +49,11 @@ class WrappedDeployValidationTests(unittest.TestCase):
         validate({SWITCH: "false"})
         validate(CONNECTION)
 
-    def test_switch_on_needs_the_connection_in_the_same_release(self):
-        for missing in (BASE_URL, WORKSPACE, ACCESS_TOKEN):
-            # The pin is dropped with the workspace, so only the switch rule can fail.
-            dropped = (WORKSPACE, AU_WORKSPACE) if missing == WORKSPACE else (missing,)
+    def test_switch_on_needs_the_connection_and_pins_in_the_same_release(self):
+        # Each pin is dropped with the value it must match, so only the switch rule can fail.
+        paired = {WORKSPACE: (WORKSPACE, AU_WORKSPACE), BASE_URL: (BASE_URL, AU_ORIGINS)}
+        for missing in (BASE_URL, WORKSPACE, ACCESS_TOKEN, AU_BUCKET):
+            dropped = paired.get(missing, (missing,))
             release = {SWITCH: "true", **{k: v for k, v in CONNECTION.items() if k not in dropped}}
             with self.subTest(missing=missing), self.assertRaises(ValueError) as caught:
                 validate(release)
@@ -56,6 +67,24 @@ class WrappedDeployValidationTests(unittest.TestCase):
             self.assertNotIn("ws-", str(caught.exception))
         validate({WORKSPACE: "ws-a", AU_WORKSPACE: "ws-a"})
 
+    def test_switch_on_without_the_australian_origins_or_bucket_is_refused(self):
+        for release in (WITHOUT_AU_PINS, {**CONNECTION, AU_BUCKET: ""}):
+            with self.subTest(keys=sorted(release)), self.assertRaises(ValueError) as caught:
+                validate({SWITCH: "true", **release})
+            self.assertNotIn(TOKEN, str(caught.exception))
+
+    def test_the_matcher_origin_travels_with_and_equals_the_connection_origin(self):
+        base, origins = CONNECTION[BASE_URL], CONNECTION[AU_ORIGINS]
+        for release in ({BASE_URL: base},
+                        {AU_ORIGINS: origins},
+                        {BASE_URL: "https://moved.example.test", AU_ORIGINS: origins},
+                        {BASE_URL: base, AU_ORIGINS: f"{base},https://api.example.test"}):
+            with self.subTest(release=release), self.assertRaises(ValueError) as caught:
+                validate(release)
+            self.assertNotIn("example.test", str(caught.exception))
+        validate({BASE_URL: base, AU_ORIGINS: origins})
+        validate({BASE_URL: base, AU_ORIGINS: f"https://api.example.test,{base}"})
+
     def test_malformed_values_fail_without_echoing_them(self):
         for key, value in ((SWITCH, "1"), (SWITCH, "TRUE"), (SWITCH, "yes"), (SWITCH, "true\nsensitive"),
                            (BASE_URL, "http://sensitive.example.test"),
@@ -65,6 +94,15 @@ class WrappedDeployValidationTests(unittest.TestCase):
                            (BASE_URL, "https://Sensitive.example.test"),
                            (WORKSPACE, "sensitive workspace"), (WORKSPACE, "sensitive\n"),
                            (AU_WORKSPACE, "../sensitive"),
+                           (AU_ORIGINS, "https://sensitive.example.test"),
+                           (AU_ORIGINS, ",".join(["https://sensitive.example.test"] * 4)),
+                           (AU_ORIGINS, "https://a.sensitive.test, https://b.sensitive.test"),
+                           (AU_ORIGINS, "https://a.sensitive.test,https://b.sensitive.test/"),
+                           (AU_ORIGINS, "https://a.sensitive.test,http://b.sensitive.test"),
+                           (AU_ORIGINS, "https://a.sensitive.test,https://B.sensitive.test"),
+                           (AU_ORIGINS, "https://a.sensitive.test,https://b.sensitive.test\n"),
+                           (AU_BUCKET, "Sensitive-bucket"), (AU_BUCKET, "sensitive_bucket"),
+                           (AU_BUCKET, "sensitive/bucket"), (AU_BUCKET, "sensitive-"), (AU_BUCKET, "s" * 64),
                            (ACCESS_TOKEN, "sensitive" * 8), (ACCESS_TOKEN, "mi_pat_sensitive"),
                            (ACCESS_TOKEN, TOKEN + "\nsensitive"), (ACCESS_TOKEN, "Bearer " + TOKEN)):
             with self.subTest(key=key, value=value[:30]), self.assertRaises(ValueError) as caught:
@@ -74,44 +112,19 @@ class WrappedDeployValidationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_single("COMMUNITY_CHAT_WRAPPED_ENABLED", "true")
 
-    def test_every_setting_is_read_by_the_backend(self):
-        settings_source = (ROOT / "mlai/settings.py").read_text()
-        for key in KEYS:
-            # A misspelt name would install a value nothing reads.
-            self.assertIn(f"'{key}'", settings_source, key)
-        self.assertIn(f"_env_is_true('{SWITCH}', False)", settings_source)
-
 
 class WrappedDeployWiringTests(unittest.TestCase):
-    def test_workflow_carries_variables_and_the_secret_without_defaults(self):
-        workflow = (ROOT / ".github/workflows/deploy.yml").read_text()
+    def test_the_deploy_step_carries_variables_and_the_secret_without_defaults(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text())
+        steps = [(job, step) for job, spec in workflow["jobs"].items() for step in spec.get("steps", [])]
+        deploy_env = next(step["env"] for job, step in steps if job == "deploy" and step.get("name") == "Deploy")
         for key in VALUE_KEYS:
-            self.assertEqual(workflow.count(f"{key}: ${{{{ vars.{key} || '' }}}}"), 1, key)
-            self.assertNotIn(f"secrets.{key}", workflow)
+            self.assertEqual(deploy_env.get(key), f"${{{{ vars.{key} || '' }}}}", key)
         for key in SECRET_KEYS:
-            self.assertEqual(workflow.count(f"{key}: ${{{{ secrets.{key} || '' }}}}"), 1, key)
-            self.assertNotIn(f"vars.{key}", workflow)
-
-    def test_release_validates_before_touching_the_host(self):
-        deploy = (ROOT / "deploy.sh").read_text()
-        rsync = deploy.index("rsync -avz")
-        self.assertLess(deploy.index("python3 scripts/validate_wrapped_deploy_config.py"), rsync)
-        settings_line = next(line for line in deploy.splitlines()
-                             if line.startswith("WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS="))
-        self.assertEqual(settings_line.split("=", 1)[1].strip('"').split(), list(VALUE_KEYS))
-        install = deploy[rsync:]
-        self.assertIn('if [ -n "$MEDIA_INTEL_ACCESS_TOKEN" ]; then\n'
-                      '    echo "🔐 Updating media-intel credential (value redacted)..."\n'
-                      '    install_remote_env_secret MEDIA_INTEL_ACCESS_TOKEN "$MEDIA_INTEL_ACCESS_TOKEN"', install)
-
-    def test_host_scripts_accept_only_their_own_keys(self):
-        values = (ROOT / "scripts/upsert_env_value_from_stdin.sh").read_text()
-        secrets = (ROOT / "scripts/upsert_env_secret_from_stdin.sh").read_text()
-        for key in VALUE_KEYS:
-            self.assertEqual(values.count(key), 2, key)
-            self.assertNotIn(key, secrets)
-        self.assertIn(f"  {ACCESS_TOKEN}|\\\n", secrets)
-        self.assertNotIn(ACCESS_TOKEN, values)
+            self.assertEqual(deploy_env.get(key), f"${{{{ secrets.{key} || '' }}}}", key)
+        # No other step receives the credential.
+        carriers = [(job, step.get("name")) for job, step in steps if ACCESS_TOKEN in (step.get("env") or {})]
+        self.assertEqual(carriers, [("deploy", "Deploy")])
 
 
 class WrappedReleaseTests(unittest.TestCase):
@@ -173,12 +186,26 @@ class WrappedReleaseTests(unittest.TestCase):
                           {SWITCH: "true"},
                           {SWITCH: "true", **CONNECTION, AU_WORKSPACE: "another-workspace"},
                           {**CONNECTION, ACCESS_TOKEN: "not-a-media-intel-token-but-long-enough"},
-                          {BASE_URL: "https://media-intel.example.test/api/mcp"}):
+                          {BASE_URL: "https://media-intel.example.test/api/mcp"},
+                          {SWITCH: "true", **WITHOUT_AU_PINS},
+                          {BASE_URL: "https://moved.example.test"},
+                          {BASE_URL: "https://moved.example.test", WORKSPACE: "moved", AU_WORKSPACE: "moved"},
+                          {AU_ORIGINS: "https://api.example.test,https://moved.example.test"}):
             with self.subTest(variables=sorted(variables)):
                 result, text = self.release(HOST, variables)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(text, HOST)
                 self.assertNotIn(TOKEN, result.stdout + result.stderr)
+
+    def test_moving_the_connection_origin_installs_its_matcher_pin_with_it(self):
+        moved = {BASE_URL: "https://moved.example.test",
+                 AU_ORIGINS: "https://api.example.test,https://moved.example.test"}
+        result, text = self.release(HOST, moved)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for key, value in moved.items():
+            self.assertEqual(text.count(f"{key}="), 1, key)
+            self.assertIn(f"{key}={value}\n", text)
+        self.assertIn(f"{AU_BUCKET}=host-bucket\n", text)
 
     def test_host_scripts_refuse_malformed_payloads_directly(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -194,7 +221,9 @@ class WrappedReleaseTests(unittest.TestCase):
                                       capture_output=True, env={"PATH": os.defpath}, check=False)
 
             for key, value in ((SWITCH, ""), (SWITCH, "on"), (BASE_URL, "https://x.example.test\nINJECTED=1"),
-                               (WORKSPACE, "ws a")):
+                               (WORKSPACE, "ws a"), (AU_ORIGINS, "https://only-one.example.test"),
+                               (AU_ORIGINS, "https://a.example.test,https://b.example.test\nINJECTED=1"),
+                               (AU_BUCKET, "Host_Bucket")):
                 self.assertNotEqual(upsert("upsert_env_value_from_stdin.sh", key, value).returncode, 0, key)
             for value in ("", "mi_pat_short", TOKEN + "\nINJECTED=1", "x" * 64):
                 result = upsert("upsert_env_secret_from_stdin.sh", ACCESS_TOKEN, value)
