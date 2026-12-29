@@ -1,4 +1,4 @@
-"""MLAI Wrapped automatic shows reach the host only when a release sets them."""
+"""MLAI Wrapped switches, connection and pins reach the host only when a release sets them."""
 
 import os
 from pathlib import Path
@@ -10,7 +10,8 @@ import unittest
 import yaml
 
 from scripts.validate_wrapped_deploy_config import (
-    ACCESS_TOKEN, AU_BUCKET, AU_ORIGINS, AU_WORKSPACE, BACKEND_URL, BASE_URL, KEYS, SECRET_KEYS, SWITCH, VALUE_KEYS,
+    ACCESS_TOKEN, AU_BUCKET, AU_ORIGINS, AU_WORKSPACE, BACKEND_URL, BASE_URL, HOST_DEDICATED_BASE_URL,
+    HOST_DEDICATED_TOKEN_SET, HOST_DEDICATED_WORKSPACE, KEYS, LIVE_CAPTURE, MASTER, SECRET_KEYS, SWITCH, VALUE_KEYS,
     WORKSPACE, validate as validate_deploy, validate_single,
 )
 
@@ -41,8 +42,27 @@ HOST = ("REDIS_URL=redis://synthetic\n"
         f"{ACCESS_TOKEN}=mi_pat_hosthosthosthosthosthosthosthosthosthos\n")
 
 
-def validate(release):
-    validate_deploy({BACKEND_URL: BACKEND, **release})
+# A host whose Wrapped shows use a complete dedicated connection (workspace A)
+# while the admin stat sheet exporter uses a distinct shared one (workspace B).
+DEDICATED_BASE = "https://wrapped-a.example.test"
+DEDICATED_WORKSPACE = "workspace-a"
+DEDICATED_TOKEN = "mi_pat_" + "dedicatedDEDICATEDdedicatedDEDICATEDded"
+DEDICATED_PINS = {AU_WORKSPACE: DEDICATED_WORKSPACE, AU_ORIGINS: f"{BACKEND},{DEDICATED_BASE}",
+                  AU_BUCKET: "wrapped-au.example.test"}
+DEDICATED_HOST = ("REDIS_URL=redis://synthetic\n"
+                  f"COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_BASE_URL={DEDICATED_BASE}\n"
+                  f"COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_WORKSPACE_ID={DEDICATED_WORKSPACE}\n"
+                  f"COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ACCESS_TOKEN={DEDICATED_TOKEN}\n"
+                  f"{BASE_URL}=https://exporter-b.example.test\n"
+                  f"{WORKSPACE}=workspace-b\n"
+                  f"{ACCESS_TOKEN}=mi_pat_exporterEXPORTERexporterEXPORTERexp\n"
+                  + "".join(f"{key}={value}\n" for key, value in DEDICATED_PINS.items()))
+DEDICATED = {HOST_DEDICATED_BASE_URL: DEDICATED_BASE, HOST_DEDICATED_WORKSPACE: DEDICATED_WORKSPACE,
+             HOST_DEDICATED_TOKEN_SET: "1"}
+
+
+def validate(release, host=None):
+    validate_deploy({BACKEND_URL: BACKEND, **(host or {}), **release})
 
 
 class WrappedDeployValidationTests(unittest.TestCase):
@@ -124,8 +144,65 @@ class WrappedDeployValidationTests(unittest.TestCase):
                 validate_single(key, value)
             self.assertNotIn("sensitive", str(caught.exception))
             self.assertNotIn("mi_pat_A1", str(caught.exception))
+        for key in (MASTER, LIVE_CAPTURE):
+            for value in ("1", "on", "True", "true\nsensitive"):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError) as caught:
+                    validate_single(key, value)
+                self.assertNotIn("sensitive", str(caught.exception))
+        # Draining the worker after a switch-off stays a host decision.
         with self.assertRaises(ValueError):
-            validate_single("COMMUNITY_CHAT_WRAPPED_ENABLED", "true")
+            validate_single("COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED", "true")
+
+    def test_the_three_switches_are_set_independently(self):
+        # Turning shows on implies neither the master switch nor live capture.
+        for release in ({MASTER: "true"}, {LIVE_CAPTURE: "true"}, {MASTER: "false", LIVE_CAPTURE: "true"},
+                        {MASTER: "true", LIVE_CAPTURE: "false", SWITCH: "true", **CONNECTION}):
+            with self.subTest(release=sorted(release)):
+                validate(release)
+
+
+class DedicatedConnectionValidationTests(unittest.TestCase):
+    """With a dedicated connection on the host, the pins must describe it."""
+
+    def test_pins_for_the_shared_connection_conflict_with_the_dedicated_one(self):
+        for release in ({SWITCH: "true", **CONNECTION},
+                        {AU_ORIGINS: CONNECTION[AU_ORIGINS]},
+                        {AU_WORKSPACE: CONNECTION[AU_WORKSPACE]},
+                        {**DEDICATED_PINS, AU_WORKSPACE: "workspace-b"}):
+            with self.subTest(release=sorted(release)), self.assertRaises(ValueError) as caught:
+                validate(release, DEDICATED)
+            message = str(caught.exception)
+            self.assertIn("dedicated", message)
+            for value in ("example.test", "workspace-", TOKEN):
+                self.assertNotIn(value, message)
+
+    def test_pins_for_the_dedicated_connection_pass_and_the_exporter_may_move(self):
+        validate({SWITCH: "true", **DEDICATED_PINS}, DEDICATED)
+        validate({SWITCH: "true", **DEDICATED_PINS, BASE_URL: "https://exporter-c.example.test",
+                  WORKSPACE: "workspace-c", ACCESS_TOKEN: TOKEN}, DEDICATED)
+        # The shared connection alone no longer needs pins: it serves only the exporter.
+        validate({BASE_URL: "https://exporter-c.example.test", WORKSPACE: "workspace-c"}, DEDICATED)
+        # The host value is read as the backend reads it.
+        validate(DEDICATED_PINS, {**DEDICATED, HOST_DEDICATED_BASE_URL: f' "{DEDICATED_BASE}/" '})
+
+    def test_switch_on_needs_every_dedicated_pin_in_the_same_release(self):
+        for missing in DEDICATED_PINS:
+            release = {SWITCH: "true", **{k: v for k, v in DEDICATED_PINS.items() if k != missing}}
+            with self.subTest(missing=missing), self.assertRaises(ValueError) as caught:
+                validate(release, DEDICATED)
+            self.assertIn(missing, str(caught.exception))
+
+    def test_an_incomplete_dedicated_connection_refuses_pins_and_switch_on(self):
+        for host in ({HOST_DEDICATED_BASE_URL: DEDICATED_BASE},
+                     {**DEDICATED, HOST_DEDICATED_TOKEN_SET: "0"},
+                     {HOST_DEDICATED_TOKEN_SET: "1"}):
+            for release in ({SWITCH: "true", **DEDICATED_PINS}, DEDICATED_PINS):
+                with self.subTest(host=sorted(host), release=sorted(release)), \
+                        self.assertRaises(ValueError) as caught:
+                    validate(release, host)
+                self.assertIn("incomplete", str(caught.exception))
+            # Unrelated settings still deploy.
+            validate({MASTER: "true", BASE_URL: "https://exporter-c.example.test", WORKSPACE: "workspace-c"}, host)
 
 
 class WrappedDeployWiringTests(unittest.TestCase):
@@ -149,8 +226,13 @@ class WrappedReleaseTests(unittest.TestCase):
         deploy = (ROOT / "deploy.sh").read_text()
         rsync = deploy.index("rsync -avz")
         early_start = deploy.index("WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS=")
-        early = deploy[early_start:deploy.index("python3 scripts/validate_wrapped_deploy_config.py\n", early_start)
-                       + len("python3 scripts/validate_wrapped_deploy_config.py\n")]
+        early_end = "python3 scripts/validate_wrapped_deploy_config.py --values-only\n"
+        early = deploy[early_start:deploy.index(early_end, early_start) + len(early_end)]
+        # The read-only host probe and the full check, which run before rsync.
+        probe_start = deploy.index("wrapped_host_connection=$(ssh", early_start)
+        probe_end = "python3 scripts/validate_wrapped_deploy_config.py\n"
+        probe = deploy[probe_start:deploy.index(probe_end, probe_start) + len(probe_end)]
+        self.assertLess(probe_start, rsync)
         secret_start = deploy.index('if [ -n "$MEDIA_INTEL_ACCESS_TOKEN" ]; then', rsync)
         secret = deploy[secret_start:deploy.index("fi\n", secret_start) + len("fi\n")]
         loop_start = deploy.index("for wrapped_setting in $WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS; do", rsync)
@@ -166,6 +248,11 @@ class WrappedReleaseTests(unittest.TestCase):
             script = "\n".join([
                 "set -euo pipefail",
                 early,
+                # The host is this sandbox; ssh runs its remote command locally.
+                f"PROJECT_DIR={root}",
+                "DEPLOY_SSH_TARGET=sandbox",
+                'ssh() { shift; eval "$1"; }',
+                probe,
                 'install_remote_env_secret() { printf "%s" "$2" | bash scripts/upsert_env_secret_from_stdin.sh "$1"; }',
                 'install_remote_env_value() { printf "%s" "$2" | bash scripts/upsert_env_value_from_stdin.sh "$1"; }',
                 secret,
@@ -223,6 +310,44 @@ class WrappedReleaseTests(unittest.TestCase):
             self.assertEqual(text.count(f"{key}="), 1, key)
             self.assertIn(f"{key}={value}\n", text)
         self.assertIn(f"{AU_BUCKET}=host-bucket\n", text)
+
+    def test_the_master_and_live_capture_switches_install_only_when_set(self):
+        result, text = self.release(HOST, {MASTER: "true", LIVE_CAPTURE: "true"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"{MASTER}=true\n", text)
+        self.assertIn(f"{LIVE_CAPTURE}=true\n", text)
+        self.assertIn(f"{SWITCH}=false\n", text, "live capture never turns shows on")
+        result, text = self.release(text, {LIVE_CAPTURE: "false"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((text.count(f"{LIVE_CAPTURE}="), text.count(f"{MASTER}=")), (1, 1))
+        self.assertIn(f"{LIVE_CAPTURE}=false\n", text)
+        self.assertIn(f"{MASTER}=true\n", text, "an unset master switch keeps the host value")
+        for variables in ({MASTER: "on"}, {LIVE_CAPTURE: "1"}):
+            result, unchanged = self.release(text, variables)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(unchanged, text)
+
+    def test_shared_pins_never_overwrite_a_working_dedicated_connection(self):
+        # The documented switch-on release for the shared exporter connection.
+        shared = {SWITCH: "true", **CONNECTION}
+        result, text = self.release(DEDICATED_HOST, shared)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("dedicated", result.stderr)
+        self.assertEqual(text, DEDICATED_HOST, "nothing is written, so shows and withdrawals keep working")
+        self.assertNotIn(TOKEN, result.stdout + result.stderr)
+        self.assertNotIn(DEDICATED_TOKEN, result.stdout + result.stderr)
+
+    def test_dedicated_pins_install_and_leave_the_dedicated_connection_alone(self):
+        release = {SWITCH: "true", **DEDICATED_PINS, BASE_URL: "https://exporter-c.example.test",
+                   WORKSPACE: "workspace-c", ACCESS_TOKEN: TOKEN}
+        result, text = self.release(DEDICATED_HOST, release)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(DEDICATED_TOKEN, result.stdout + result.stderr)
+        lines = text.splitlines()
+        for key, value in release.items():
+            self.assertEqual([line for line in lines if line.startswith(f"{key}=")], [f"{key}={value}"], key)
+        for line in DEDICATED_HOST.splitlines()[1:4]:
+            self.assertIn(line + "\n", text, "dedicated credentials are never cleared or replaced")
 
     def test_host_scripts_refuse_malformed_payloads_directly(self):
         with tempfile.TemporaryDirectory() as directory:

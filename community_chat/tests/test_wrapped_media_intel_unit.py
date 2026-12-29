@@ -500,28 +500,44 @@ class WiringTests(SimpleTestCase):
 
 
 class DeployedSettingsTests(SimpleTestCase):
-    """A release the production deploy accepts must be one the backend approves."""
+    """A release the production deploy accepts must be one the backend approves.
 
-    def test_a_validated_release_turns_shows_on_and_approves_the_deployment(self):
-        release = {
-            "COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED": "true",
-            "MEDIA_INTEL_BASE_URL": MI_BASE,
-            "MEDIA_INTEL_WORKSPACE_ID": MI_SETTINGS["MEDIA_INTEL_WORKSPACE_ID"],
-            "MEDIA_INTEL_ACCESS_TOKEN": "mi_pat_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v",
-            "COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE": MI_SETTINGS["MEDIA_INTEL_WORKSPACE_ID"],
-            "COMMUNITY_CHAT_WRAPPED_AU_ORIGINS": MI_SETTINGS["COMMUNITY_CHAT_WRAPPED_AU_ORIGINS"],
-            "COMMUNITY_CHAT_WRAPPED_AU_BUCKET": MI_SETTINGS["COMMUNITY_CHAT_WRAPPED_AU_BUCKET"],
-        }
+    Each case validates the release exactly as deploy.sh does, then starts the
+    real settings module from those values and reads the backend's own gates:
+    automatic shows, the approved deployment, and the camera-capture gate that
+    every grant and ``wrapped.start`` require (``wrapped_capture.enabled``).
+    """
+
+    TOKEN = "mi_pat_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v"
+    SHOWS = {
+        "COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED": "true",
+        "MEDIA_INTEL_BASE_URL": MI_BASE,
+        "MEDIA_INTEL_WORKSPACE_ID": MI_SETTINGS["MEDIA_INTEL_WORKSPACE_ID"],
+        "MEDIA_INTEL_ACCESS_TOKEN": TOKEN,
+        "COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE": MI_SETTINGS["MEDIA_INTEL_WORKSPACE_ID"],
+        "COMMUNITY_CHAT_WRAPPED_AU_ORIGINS": MI_SETTINGS["COMMUNITY_CHAT_WRAPPED_AU_ORIGINS"],
+        "COMMUNITY_CHAT_WRAPPED_AU_BUCKET": MI_SETTINGS["COMMUNITY_CHAT_WRAPPED_AU_BUCKET"],
+    }
+    # Every switch a member-facing launch needs, each set explicitly.
+    LAUNCH = {**SHOWS, "COMMUNITY_CHAT_WRAPPED_ENABLED": "true", "COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED": "true"}
+
+    def gates(self, release, host=None):
+        """Validate ``release`` as deploy.sh does; return the backend's gates under it."""
         script = """
-import os
+import json, os
 from unittest.mock import patch
 with patch('dotenv.load_dotenv', return_value=False), patch('socket.socket.connect', side_effect=AssertionError('No network')):
     from scripts.validate_wrapped_deploy_config import validate
     validate(dict(os.environ))
-    from django.conf import settings
-    from community_chat import media_intel_shows as mi
-    assert settings.COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED is True
-    assert mi.approved_deployment()
+    import django
+    django.setup()
+    from community_chat import media_intel_shows as mi, wrapped_capture
+    real_access = os.access
+    # The verifier executable is installed only in the production image.
+    with patch.object(wrapped_capture.os, 'access',
+                      side_effect=lambda path, mode: path == wrapped_capture.VERIFIER or real_access(path, mode)):
+        print(json.dumps({'shows': wrapped_capture.wrapped.maker.enabled(), 'deployment': mi.approved_deployment(),
+                          'matcher': mi.approved_matcher(), 'capture': wrapped_capture.enabled()}))
 """
         root = Path(__file__).resolve().parents[2]
         result = subprocess.run(
@@ -529,6 +545,40 @@ with patch('dotenv.load_dotenv', return_value=False), patch('socket.socket.conne
             env={"PATH": os.defpath, "APP_ENV": "test", "APP_RELEASE": "synthetic-settings-test", "DEBUG": "true",
                  "SECRET_KEY": "synthetic-settings-test", "DATABASE_URL": "sqlite:///:memory:",
                  "DJANGO_SETTINGS_MODULE": "mlai.settings", "DEFAULT_BACKEND_URL": MI_SETTINGS["DEFAULT_BACKEND_URL"],
-                 **release},
-            capture_output=True, text=True, timeout=30)
+                 **(host or {}), **release},
+            capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout.strip().splitlines()[-1])
+
+    def test_a_validated_release_turns_shows_on_and_approves_the_deployment(self):
+        gates = self.gates(self.SHOWS)
+        self.assertTrue(gates["shows"])
+        self.assertTrue(gates["deployment"])
+
+    def test_the_full_launch_release_opens_the_camera_capture_gate(self):
+        self.assertEqual(self.gates(self.LAUNCH),
+                         {"shows": True, "deployment": True, "matcher": True, "capture": True})
+
+    def test_capture_stays_closed_until_its_own_switches_are_released(self):
+        # Shows alone, the reported gap: an approved deployment, but no camera grants or starts.
+        for missing in ("COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED", "COMMUNITY_CHAT_WRAPPED_ENABLED"):
+            with self.subTest(missing=missing):
+                gates = self.gates({k: v for k, v in self.LAUNCH.items() if k != missing})
+                self.assertTrue(gates["deployment"])
+                self.assertFalse(gates["capture"])
+
+    def test_a_dedicated_host_connection_is_the_one_the_pins_must_approve(self):
+        dedicated_base, workspace = "https://wrapped-a.example.test", "workspace-a"
+        host = {
+            # What the backend reads from the host .env, and what deploy.sh reports about it.
+            "COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_BASE_URL": dedicated_base,
+            "COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_WORKSPACE_ID": workspace,
+            "COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ACCESS_TOKEN": "mi_pat_" + "d" * 43,
+            "WRAPPED_HOST_DEDICATED_BASE_URL": dedicated_base,
+            "WRAPPED_HOST_DEDICATED_WORKSPACE_ID": workspace,
+            "WRAPPED_HOST_DEDICATED_TOKEN_SET": "1",
+        }
+        release = {**self.LAUNCH, "COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE": workspace,
+                   "COMMUNITY_CHAT_WRAPPED_AU_ORIGINS": f"{MI_SETTINGS['DEFAULT_BACKEND_URL']},{dedicated_base}"}
+        self.assertEqual(self.gates(release, host),
+                         {"shows": True, "deployment": True, "matcher": True, "capture": True})

@@ -1788,7 +1788,9 @@ jobs:
         LISTMONK_API_USER: ${{ vars.LISTMONK_API_USER || '' }}
         LISTMONK_API_TOKEN: ${{ secrets.LISTMONK_API_TOKEN || '' }}
         KINDNESS_CREDITS_ENCODED: ${{ secrets.KINDNESS_CREDITS_ENCODED || '' }}
-        # MLAI Wrapped automatic shows. Unset keeps the host's own value.
+        # MLAI Wrapped switches, media-intel connection and Australian pins. Unset keeps the host's own value.
+        COMMUNITY_CHAT_WRAPPED_ENABLED: ${{ vars.COMMUNITY_CHAT_WRAPPED_ENABLED || '' }}
+        COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED: ${{ vars.COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED || '' }}
         COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED: ${{ vars.COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED || '' }}
         MEDIA_INTEL_BASE_URL: ${{ vars.MEDIA_INTEL_BASE_URL || '' }}
         MEDIA_INTEL_WORKSPACE_ID: ${{ vars.MEDIA_INTEL_WORKSPACE_ID || '' }}
