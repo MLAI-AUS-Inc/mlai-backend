@@ -40,6 +40,7 @@ from .admin_views import (
     AdminTeamSearchView,
     AdminTeamView,
 )
+from .message_deletion import ModerateMessageDeleteView
 from .permission_views import ChatPermissionsView, RelayChatRoleView, ChatModeratorView, ChatMemberRolesView, ChatAdminView
 
 from .views import (
@@ -138,6 +139,7 @@ from .meeting_room_views import (
     MyMeetingRoomBookingsView,
 )
 from .slack_action_views import SlackMessageActionView
+from .slack_delivery import SlackDeliveryView
 from .slack_views import SlackAgentBotsView, SlackDmMirrorView, SlackDmStartView, SlackOwnerConversationOpenView, SlackOwnerConversationView, SlackUserDirectoryView, SlackMentionDirectoryView, SlackMentionMembershipView
 from .usage_views import (
     TokenUsageHistoryView,
@@ -284,6 +286,7 @@ urlpatterns = [
     path("meeting-rooms/my-bookings/", MyMeetingRoomBookingsView.as_view(), name="community_chat_meeting_room_my_bookings"),
     path("meeting-rooms/cancel/", MeetingRoomCancelView.as_view(), name="community_chat_meeting_room_cancel"),
     path("slack/emoji/", SlackEmojiDirectoryView.as_view(), name="community_chat_slack_emoji"),
+    path("slack/delivery/", SlackDeliveryView.as_view(), name="community_chat_slack_delivery"),
     path("slack/message/", SlackMessageActionView.as_view(), name="community_chat_slack_message"),
     path("slack/", SlackDmMirrorView.as_view(), name="community_chat_slack"),
     path("slack/conversations/", SlackOwnerConversationView.as_view(), name="community_chat_slack_conversations"),
@@ -397,6 +400,11 @@ urlpatterns = [
     path("session/", SessionView.as_view(), name="community_chat_session"),
     path("client-events/", ClientEventsView.as_view(), name="community_chat_client_events"),
     path("desktop/heartbeat/", DesktopHeartbeatView.as_view(), name="community_chat_desktop_heartbeat"),
+    path(
+        "messages/moderate-delete/",
+        ModerateMessageDeleteView.as_view(),
+        name="community_chat_moderate_delete",
+    ),
     path(
         "messages/delete-slack-origin/",
         SlackOriginMessageDeleteView.as_view(),

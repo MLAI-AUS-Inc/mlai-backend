@@ -361,6 +361,7 @@ if [ "${#ROO_SIM_PATIENT_KEY}" -lt 32 ]; then
 fi
 python3 scripts/validate_linear_channel_issue_deploy_config.py
 python3 scripts/validate_message_sync_deploy_config.py
+python3 -I scripts/install_chat_moderation.py --validate
 if [ "$ORG_MEMORY_PRODUCTION_DEPLOY_ENABLED" = "true" ]; then
     if [[ ! "${ORG_MEMORY_PILOT_ALLOWLIST_KEY_VERSION:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
         echo "❌ ORG_MEMORY_PILOT_ALLOWLIST_KEY_VERSION must be supplied in the required format."
@@ -463,6 +464,10 @@ if [ -n "${COMMUNITY_CHAT_TURNSTILE_MODE:-}" ]; then
     printf '%s\n%s\n%s\n' "$COMMUNITY_CHAT_TURNSTILE_MODE" "${COMMUNITY_CHAT_TURNSTILE_SITE_KEY:-}" "${COMMUNITY_CHAT_TURNSTILE_SECRET:-}" \
         | ssh "$DEPLOY_SSH_TARGET" "python3 -I $PROJECT_DIR/scripts/install_chat_turnstile.py"
 fi
+# Keep the optional admin credential out of the worker environment. Always
+# replace this file, including on a release that removes all delegation.
+python3 -I scripts/install_chat_moderation.py --pipe \
+    | ssh "$DEPLOY_SSH_TARGET" "python3 -I $PROJECT_DIR/scripts/install_chat_moderation.py --install"
 install_remote_env_secret COMMUNITY_CHAT_EMAIL_CODE_PEPPER "$COMMUNITY_CHAT_EMAIL_CODE_PEPPER"
 install_remote_env_secret COMMUNITY_CHAT_EMAIL_CODE_DELIVERY_SECRET "$COMMUNITY_CHAT_EMAIL_CODE_DELIVERY_SECRET"
 install_remote_env_secret COMMUNITY_CHAT_ADAPTER_TOKEN "$COMMUNITY_CHAT_ADAPTER_TOKEN"

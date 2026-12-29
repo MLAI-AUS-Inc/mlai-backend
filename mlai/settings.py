@@ -593,6 +593,7 @@ REST_FRAMEWORK = {
         'auth_magic_link': None if _RUNNING_TESTS else os.getenv('AUTH_MAGIC_LINK_RATE', '5/minute'),
         'community_chat_session': os.getenv('COMMUNITY_CHAT_SESSION_RATE', '120/minute'),
         'community_chat_link_preview': os.getenv('COMMUNITY_CHAT_LINK_PREVIEW_RATE', '300/minute'),
+        'community_chat_slack_delivery': os.getenv('COMMUNITY_CHAT_SLACK_DELIVERY_RATE', '240/minute'),
         'community_chat_slack_snapshot_device': os.getenv('COMMUNITY_CHAT_SLACK_SNAPSHOT_DEVICE_RATE', '120/minute'),
         'community_chat_slack_snapshot_account': os.getenv('COMMUNITY_CHAT_SLACK_SNAPSHOT_ACCOUNT_RATE', '600/minute'),
         'community_chat_slack_open': os.getenv('COMMUNITY_CHAT_SLACK_OPEN_RATE', '60/minute'),
@@ -1122,12 +1123,18 @@ DJANGO_LOG_LEVEL = os.getenv('DJANGO_LOG_LEVEL', 'INFO')
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
+    'filters': {
+        'startup_team_request': {'()': 'core.middleware.StartupTeamRequestFilter'},
+    },
     'handlers': {
         'console': {
             'class': 'logging.StreamHandler',
         },
     },
     'loggers': {
+        'django.request': {
+            'filters': ['startup_team_request'],
+        },
         'mentoring.booking_timing': {
             'handlers': ['console'],
             'level': DJANGO_LOG_LEVEL,
@@ -1648,6 +1655,11 @@ MESSAGE_SYNC_SLACK_USER_APP_ID = os.getenv('MESSAGE_SYNC_SLACK_USER_APP_ID', '')
 MESSAGE_SYNC_SLACK_USER_APP_TOKEN = os.getenv('MESSAGE_SYNC_SLACK_USER_APP_TOKEN', '')
 MESSAGE_SYNC_SLACK_USER_SIGNING_SECRET = os.getenv('MESSAGE_SYNC_SLACK_USER_SIGNING_SECRET', '')
 MESSAGE_SYNC_SLACK_BOT_WORKSPACE_ID = os.getenv('MESSAGE_SYNC_SLACK_BOT_WORKSPACE_ID', '')
+# Optional, channel-scoped Slack Workspace Admin delegation for Chat moderation.
+SLACK_CHAT_MODERATION_USER_TOKEN = os.getenv("SLACK_CHAT_MODERATION_USER_TOKEN", "")
+SLACK_CHAT_MODERATION_USER_ID = os.getenv("SLACK_CHAT_MODERATION_USER_ID", "")
+SLACK_CHAT_MODERATION_APP_ID = os.getenv("SLACK_CHAT_MODERATION_APP_ID", "")
+SLACK_CHAT_MODERATION_CHANNEL_IDS = _env_list("SLACK_CHAT_MODERATION_CHANNEL_IDS", [])
 MESSAGE_SYNC_SLACK_DISTRIBUTION = os.getenv('MESSAGE_SYNC_SLACK_DISTRIBUTION', 'restricted')
 SLACK_BRIDGE_BOT_TOKEN = os.getenv('SLACK_BRIDGE_BOT_TOKEN', '')
 SLACK_VOICE_UPLOAD_CHANNELS = os.getenv('SLACK_VOICE_UPLOAD_CHANNELS', '')
@@ -2768,6 +2780,8 @@ COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED = os.environ.get("COMMUNITY_CHAT_STARTUP_
 # Valley private-draft remote MCP. Requires the existing shared Redis cache.
 # Unified server is independently opt-in; legacy Valley grants remain unchanged.
 MLAI_MCP_ENABLED = _env_is_true("MLAI_MCP_ENABLED", False)
+# Optional web-only password hashes. Empty or invalid disables Muse credential testing.
+MLAI_MCP_MUSE_REVIEW_PASSWORDS = os.getenv("MLAI_MCP_MUSE_REVIEW_PASSWORDS", "")
 try:
     MLAI_MCP_REVIEW_PROFILE_SHA256 = review_profile_sha256(os.getenv("MLAI_MCP_REVIEW_PROFILE_SHA256", ""))
 except ValueError as exc:

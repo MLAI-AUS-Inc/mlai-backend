@@ -66,6 +66,8 @@ class MyStartupAccess(MyStartupViewMixin):
         # every company operation retain the scope and ownership checks below.
         if self.account_scoped_reads and request.method in {"GET", "HEAD"}:
             return
+        if not isinstance(request.data, dict):
+            raise ValidationError("Provide a request object.")
         values = [source.get(key) for source in (request.query_params, request.data)
                   for key in ("company_id", "companyId") if source.get(key)]
         if kwargs.get("company_id"):

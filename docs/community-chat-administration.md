@@ -49,7 +49,8 @@ All paths below are relative to `/api/v1/community-chat/`:
   `null` when unknown) and `badges` (sorted awarded badge ids), sent only to
   the relay and only when it asks, and only while
   `COMMUNITY_CHAT_VOLUNTEER_RELAY_PROGRESS_ENABLED` is on (otherwise `null` and
-  `[]`). Any other `include` value is a 400 `invalid_include`. Without
+  `[]`). The `message_delete` option is described below.
+  Any other `include` value is a 400 `invalid_include`. Without
   `include` the response is unchanged. Unknown, revoked and inactive bindings
   get `level: null, badges: []`.
 
@@ -101,6 +102,24 @@ Apply this reviewed migration in production before enabling the role service.
 Its scope is only the new Moderator table; it changes no existing admin records.
 Production migration/application and deployment still require explicit approval
 under AGENTS.md. No production migration or rollout was performed.
+
+## Channel message deletion
+
+`GET permissions/` also returns `can_delete_channel_messages`. A verified
+installation on an active account needs either a Chat owner or admin appointment
+or a current MLAI admin or committee appointment. This flag grants no authority
+to edit messages, manage users or resolve reports.
+
+The client first calls [the message deletion API](mlai-chat-bridge-contract.md#deleting-a-channel-post-or-reply).
+For a signed deletion of another member's message the relay checks channel
+access and calls `GET relay-roles/<public_key>/?include=message_delete` with
+`channel_id` (canonical UUID), `buzz_event_id` (64 lowercase hex characters)
+and `origin` (`native` or `slack`) from the stored event. This read-only
+response echoes the three fields and adds `can_delete_channel_message` to
+the ordinary role response. A malformed target returns 400. The relay must
+reject a mismatch, a false grant or a lookup failure. Each lookup rechecks
+the verified account and current appointment. A mirrored message requires a
+successful Slack receipt for that account and that exact link.
 
 ## Native boost charges (relay only)
 

@@ -44,6 +44,7 @@ from content_factory.lazy_views import lazy_view  # noqa: E402
 urlpatterns += [path(route, lazy_view("founder_tools.startup_team_views", view)) for route, view in (
     ("team/", "TeamView"),
     ("team/requests/", "JoinRequestView"),
+    ("team/requests/status/", "JoinRequestStatusView"),
     ("team/requests/<uuid:request_id>/decision/", "JoinRequestDecisionView"),
     ("team/members/<uuid:member_id>/", "TeamMemberView"),
     ("team/invite-link/", "InviteLinkView"),
