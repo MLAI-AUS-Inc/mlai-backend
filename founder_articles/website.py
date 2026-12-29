@@ -49,11 +49,16 @@ def _opened(setup_id: str, saved_at: str) -> look.Look:
     return look.read(model.objects.filter(pk=setup_id).values_list("look", flat=True).first())
 
 
-def connected(organization) -> bool:
-    """Whether a startup has connected a website on the new path, ready or not: an article is written while it is prepared."""
+def connected(organization, *, include_older=False) -> bool:
+    """Count new connections while preparing them. Only writing may also count an active older connection."""
     try:
         adapter, connection = _adapter(), connection_of(organization)
-        return bool(adapter and connection and connection.state != connection.State.DISCONNECTED and adapter.on_new_path(connection))
+        if not adapter or not connection or connection.state == connection.State.DISCONNECTED:
+            return False
+        if adapter.on_new_path(connection):
+            return True
+        return (include_older and connection.organization_id == organization.pk
+                and connection.state == connection.State.CONNECTED and not adapter.is_leaving(connection))
     except Exception:
         logger.exception("Whether a website is connected could not be read.")
         return False

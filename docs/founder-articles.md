@@ -58,7 +58,9 @@ web address next doesn't read it (`founder_tools.services._purge_org_marketing_d
 - `ARTICLES_REQUIRE_CONNECTED_WEBSITE` asks the same before every article, also one paid with points (the owner's rule of
   9 November 2026). It is off until the newest apps offer no article then. `start_article_generation` asks
   `content_first_article.require_website` before anything is charged, and answers 409 `website_not_connected` with the words of
-  `website_adapter.before_writing`. A website from before the new setup counts as connected.
+  `website_adapter.before_writing`. With both rules enabled, an active, connected website from before the new setup
+  counts for the first article as well as later ones. Its owner still has to prepare it before previewing a build or
+  publishing. With only the first-article rule enabled, the existing preparation step stays in place.
 - For a few websites we find out only while we get them ready that they take no articles. An article that was ordered in that
   time keeps its draft, and its points or the free article go back within a minute (`nowhere.py`). The home says so. That
   holds for the first try at a startup's website: who tries again knows.

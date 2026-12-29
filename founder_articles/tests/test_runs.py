@@ -154,6 +154,19 @@ class StartTests(_OnNewPath):
                 self.assertIs(website_gate_open(self.organization), may_write)
         self.assertEqual(first_article().status_code, 201)
 
+    @override_settings(**ALL_FLAGS_ON, ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE=True,
+                       ARTICLES_REQUIRE_CONNECTED_WEBSITE=True, ARTICLES_FREE_FIRST_ARTICLE_ENABLED=True)
+    def test_first_article_on_an_older_website_when_both_rules_are_on(self):
+        StartupProfile.objects.create(organization=self.organization, short_description="We look after street trees.",
+                                      target_audience="People who plan streets")
+        self.adapter = website_adapter
+        connection, _ = _connect(self.organization, self.made.config, repo="example/website")
+        response = self.post("first-article/start/", {"customTopic": "Street trees", "expectedCostPoints": 0})
+        self.assertEqual(response.status_code, 201, response.data)
+        self.queued.assert_called_once()
+        self.assertFalse(WebsiteSetup.objects.filter(connection=connection).exists())
+        self.assertFalse(website.connected(self.organization))
+
     def test_a_topic_is_not_written_about_twice(self):
         """The page of a second window still offered it, and another article on it cost the points once more."""
         def refused(topic):

@@ -16,7 +16,7 @@ from uuid import uuid4
 import requests
 
 from django.core.cache import cache
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory, force_authenticate
@@ -676,6 +676,63 @@ class ConnectedWebsiteGateTests(CardFixture, TestCase):
             response = self.press()
         self.assertEqual(journey["stage"], "first_article")
         self.assertEqual(response.status_code, 201, response.data)
+
+
+@override_settings(ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE=True, ARTICLES_REQUIRE_CONNECTED_WEBSITE=True)
+class CombinedWebsiteGateTests(SimpleTestCase):
+    """A website from before the adapter must pass the same writing check for first and later articles."""
+
+    def setUp(self):
+        from organizations.models import Organization
+        from .website_models import WebsiteConnection
+
+        self.org = Organization(pk=31)
+        self.connection = WebsiteConnection(organization=self.org, state=WebsiteConnection.State.CONNECTED)
+        self.config = OrganizationContentConfig(organization=self.org, website_connection=self.connection)
+        self.enterContext(patch.object(cards, "_config", return_value=self.config))
+        self.enterContext(patch.object(cards.cohorts, "has_connected_website", return_value=False))
+        self.enterContext(patch("founder_articles.website.connection_of", side_effect=lambda org: self.config.website_connection))
+        self.on_new_path = self.enterContext(patch("website_adapter.on_new_path", return_value=False))
+        self.enterContext(patch("website_adapter.shown_home.standing", return_value=({"state": "not_connected", "words": ""}, None)))
+        self.leaving = self.enterContext(patch("website_adapter.is_leaving", return_value=False))
+
+    def test_connected_older_site_can_write_without_claiming_a_built_preview(self):
+        from founder_articles import website
+
+        self.assertIsNone(cards.website_first(self.config))
+        self.assertTrue(cards.website_gate_open(self.org))
+        cards.require_connected_website(self.org)
+        self.assertFalse(website.connected(self.org))
+
+    def test_a_new_site_still_counts_while_it_is_being_prepared(self):
+        self.on_new_path.return_value = True
+        cards.require_connected_website(self.org)
+
+    @override_settings(ARTICLES_REQUIRE_CONNECTED_WEBSITE=False)
+    def test_first_only_policy_keeps_its_existing_setup_step(self):
+        self.assertFalse(cards.website_gate_open(self.org))
+        with self.assertRaises(cards.FirstArticleRefusal):
+            cards.require_connected_website(self.org)
+
+    def test_stale_or_unrelated_connections_are_not_admitted(self):
+        for state in ("disconnected", "revoked", "paused"):
+            with self.subTest(state=state):
+                self.connection.state = state
+                with self.assertRaises(cards.FirstArticleRefusal):
+                    cards.require_connected_website(self.org)
+        self.connection.state = "connected"
+        self.connection.organization_id = self.org.pk + 1
+        with self.assertRaises(cards.FirstArticleRefusal):
+            cards.require_connected_website(self.org)
+        self.config.website_connection = None
+        with self.assertRaises(cards.FirstArticleRefusal):
+            cards.require_connected_website(self.org)
+
+    def test_a_pending_disconnect_still_blocks_writing(self):
+        self.leaving.return_value = True
+        self.assertFalse(cards.website_gate_open(self.org))
+        with self.assertRaises(cards.FirstArticleRefusal):
+            cards.require_connected_website(self.org)
 
 
 class EveryArticleNeedsAWebsiteTests(CardFixture, TestCase):
