@@ -11,6 +11,7 @@ from django.http import HttpResponse, JsonResponse
 from django.utils.cache import patch_vary_headers
 
 logger = logging.getLogger(__name__)
+STARTUP_TEAM_PREFIX = "/api/v1/my-startup/team/"
 SENSITIVE_QUERY_PARAMETERS = {
     "access_token",
     "client_secret",
@@ -101,9 +102,30 @@ class DesktopAuthCorsMiddleware:
         return response
 
 
+def _team_log_path(path):
+    for section in ("invitations/", "requests/"):
+        prefix = STARTUP_TEAM_PREFIX + section
+        if path.startswith(prefix) and path not in {prefix, prefix + "status/"}:
+            return prefix + "<redacted>"
+    return path
+
+
+class StartupTeamRequestFilter(logging.Filter):
+    """Keep invitation and request references out of Django's HTTP error logs."""
+
+    def filter(self, record):
+        path = getattr(getattr(record, "request", None), "path", "")
+        if path.startswith(STARTUP_TEAM_PREFIX):
+            record.msg = "Startup team request status=%s path=%s"
+            record.args = (getattr(record, "status_code", None), _team_log_path(path))
+        return True
+
+
 def safe_request_path(request) -> str:
     """Return a log-safe request path with OAuth credentials redacted."""
 
+    if request.path.startswith(STARTUP_TEAM_PREFIX):
+        return _team_log_path(request.path)
     full_path = request.get_full_path()
     try:
         parsed = urlsplit(full_path)
