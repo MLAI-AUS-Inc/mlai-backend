@@ -39,6 +39,9 @@ def standing(connection) -> Tuple[Dict[str, Any], Optional[WebsiteJob]]:
     if setup.method_version:
         return _is(READY), None
     connecting = last_connect(connection)
+    if connecting and connecting.state == WebsiteJob.DONE and connecting.result.get("directory"):
+        # A private directory choice can remain open while the founder drafts.
+        return _is(READY), None
     return (_of(connecting, host, at_work=GETTING_READY) if connecting else _is(NOT_CONNECTED)), connecting
 
 

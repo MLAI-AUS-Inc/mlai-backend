@@ -79,7 +79,13 @@ def read(organization, user, *, may: bool, company_id="") -> Dict[str, Any]:
         first, other = (each if each and (each["busy"] or each["does"] == "articles") else None for each in (shown.button, shown.other))
         shown = shown._replace(words=_NOT_YOURS if state in (NOT_CONNECTED, NEEDS_YOU, CANNOT) else shown.words, button=first, other=other)
     there = connection is not None and connection.state != WebsiteConnection.State.DISCONNECTED
-    found = _found(website, user, company_id) if state == READY else None
+    from .directory_jobs import protected
+    guarded = protected(website.record)
+    found = _found(website, user, company_id) if state == READY and not guarded else None
+    if guarded and state == READY:
+        shown = shown._replace(title="Your Articles page", words="Review your website and Articles page before publishing. You can keep writing privately.")
+    if guarded and state == GETTING_READY:
+        shown = shown._replace(page="You can leave this page and come back to check progress.")
     words = " ".join(filter(None, (shown.words, shown.page, _SAMPLES if found and found["pictures"] else "")))
     return {"newPath": True, "state": state, "title": shown.title, "words": words, "button": shown.button, "other": shown.other,
             "choices": _choices(job) if may and state == NEEDS_YOU else [], "website": _about(website) if there else None,

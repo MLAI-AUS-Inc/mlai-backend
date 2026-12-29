@@ -18,7 +18,7 @@ from content_factory.models import OrganizationContentConfig
 from content_factory.website_contract import WebsiteAuthorityError, safe_repository_path
 from content_factory.website_models import WebsiteConnection
 
-from . import ending, is_leaving, on_new_path, older, queue
+from . import directory_jobs, ending, is_leaving, on_new_path, older, queue
 from .changes import is_in_their_code
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .words import CHOOSE
@@ -115,9 +115,12 @@ def start_over(connection, user, **said: Any) -> None:
     jobs = queue.unfinished(connection, locked=True)
     if any(job.kind == WebsiteJob.DISCONNECT for job in jobs):
         raise CantConnect(_LEAVING)
+    record = WebsiteSetup.objects.filter(pk=connection.pk).only("facts").first()
+    if directory_jobs.protected(record) and any(job.kind == WebsiteJob.PUBLISH for job in jobs):
+        raise CantConnect("Resolve the pending publication before changing this website.")
     _clear([job for job in jobs if job.kind != WebsiteJob.REMOVE], connection)          # What they asked to take off goes first.
     WebsiteSetup.objects.update_or_create(connection=connection, defaults={
-        "facts": {}, "method": {}, "method_version": 0, "look": None, "notes": "", "prepared_commit": "", "prepared_at": None})
+        "facts": directory_jobs.restart(record, connection), "method": {}, "method_version": 0, "look": None, "notes": "", "prepared_commit": "", "prepared_at": None})
     _ask(connection, user, **said)
 
 
@@ -132,7 +135,11 @@ def _ask(connection, user, **said: Any) -> None:
     """Ask for the work, or give the one that waits another go."""
     last = WebsiteJob.objects.filter(connection=connection, kind=WebsiteJob.CONNECT).order_by("-created_at").values_list("request", flat=True).first() or {}
     request = {**{name: last[name] for name in _KEPT if name in last}, **said, "pressed": {"by": user.pk, "at": timezone.now().isoformat()}}
-    queue.again(queue.ask(connection, WebsiteJob.CONNECT, request=request, user=user), request=request, user=user)
+    request = directory_jobs.prepare(connection, request)
+    job = queue.ask(connection, WebsiteJob.CONNECT, request=request, user=user)
+    if "directory_v1" in request:
+        directory_jobs.enqueue_connect(job)
+    queue.again(job, request=request, user=user)
 
 
 def _carry_on(connection, user, **said: Any) -> None:
@@ -167,6 +174,8 @@ def press(connection, user, *, folder: Optional[str] = None, branch: str = "", a
     queue.lock(connection.pk)
     connection.refresh_from_db()
     said, ours = {}, holds_ours(connection)
+    protected = directory_jobs.protected(WebsiteSetup.objects.filter(pk=connection.pk).only("facts").first())
+    before = connection.branch
     if folder is not None:
         said = {"app_folder": _folder(folder), "note": ""}
         connection.app_root = said["app_folder"]
@@ -187,6 +196,11 @@ def press(connection, user, *, folder: Optional[str] = None, branch: str = "", a
             if job.kind == WebsiteJob.CONNECT:
                 queue.stop(job, for_now=True)           # It goes on from where it is, and then knows the new one.
     connection.save(update_fields=["app_root", "branch", "site_url", "updated_at"])
+    if protected and (address or connection.branch != before):
+        # A stored method is never evidence for a newly selected site.
+        if ours and any(job.kind == WebsiteJob.PUBLISH for job in queue.unfinished(connection)):
+            raise CantConnect("Resolve the pending publication before correcting this website.")
+        said["branch"] = connection.branch
     if said:
         start_over(connection, user, **said)
     else:

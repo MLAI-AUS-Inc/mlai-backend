@@ -11,6 +11,7 @@ import re
 from typing import Any, List, Mapping
 
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from content_factory.models import OrganizationContentConfig
@@ -58,6 +59,7 @@ def taken_away(websites) -> None:
     """We can't open the code of these any more. ``websites`` is a query for them."""
     there, now = list(websites.filter(state__in=_OPEN).values_list("pk", flat=True)), timezone.now()
     WebsiteConnection.objects.filter(pk__in=there, state__in=_OPEN).update(state=_REVOKED, disconnected_at=now, updated_at=now)
+    WebsiteConnection.objects.filter(pk__in=there, website_setup__facts__has_key="_directory_v1").update(generation=F("generation") + 1)
     ending.forget_keys(there)
 
 
@@ -89,6 +91,7 @@ def _heard_of(repository: Mapping[str, Any], action: Any) -> None:
         OrganizationContentConfig.objects.filter(website_connection__in=websites).update(github_repo=name, updated_at=now)
         websites.update(github_repo=name, updated_at=now)
         if action == "transferred":
+            websites.filter(website_setup__facts__has_key="_directory_v1").update(generation=F("generation") + 1)
             for website in websites.filter(state__in=_OPEN):
                 _open_there(website, name.partition("/")[0])
 

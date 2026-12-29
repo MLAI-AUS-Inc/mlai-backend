@@ -89,6 +89,10 @@ class MyStartupAccess(MyStartupViewMixin):
         except (ValueError, TypeError, DjangoValidationError, Http404):
             from founder_tools import startup_team as teams
             need = MEMBER_ACCESS.get((type(self).__module__, type(self).__name__), {}).get(request.method)
+            if (type(self).__module__, type(self).__name__, request.method) == ('website_adapter.founder_views', 'DirectoryView', 'POST'):
+                # Legacy publish rights cover only visitor checks, never a website decision.
+                if request.data.get('action') == 'verify':
+                    need = 'publish'
             if not teams.enabled() or need is None:
                 raise NotFound('Startup not found.') from None
             context = teams.member_context(request.user, next(iter(ids)), need='read')

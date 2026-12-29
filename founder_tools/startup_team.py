@@ -697,3 +697,16 @@ def run_team_request_sweep(now=None, limit=None):
                     summary['alerted'] += 1
             _save(config, roster)
     return summary
+
+
+def current_publisher(user, organization):
+    """Read current grants without locking parents from a website worker lease."""
+    if not _valid_user(user):
+        return False
+    workspace = membership.shared_workspace(organization)
+    if workspace:
+        return membership.has_membership(user, workspace)
+    roster = _roster(_config(organization))
+    if _owner(organization) == user.pk:
+        return not roster or not roster.get("frozen")
+    return enabled() and "publish" in _rights(user, organization, roster)

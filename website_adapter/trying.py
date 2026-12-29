@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from django.db import transaction
 from django.utils import timezone
 
-from . import files, presentation, queue, shown
+from . import directory_jobs, directory_previews, files, presentation, queue, shown
 from .models import WebsiteChange, WebsiteJob
 from .publishing import Website, day_of
 from .state import GETTING_READY, READY, state_of
@@ -32,8 +32,23 @@ def start(connection, package: Mapping[str, Any], user=None) -> Optional[Website
     if (website.connection != connection or website.standing["state"] != READY or website.is_live(name)
             or not presentation.matches(package, website.connection, website.record)):
         return None
+    command = {}
+    if directory_jobs.protected(website.record):
+        from .directory_contract import usable
+
+        _, proposal, rev = directory_jobs.current(website)
+        data = directory_jobs.state(website.record)
+        if (not proposal or data.get("pending") or proposal.get("blockedStep")
+                or any(job.kind == WebsiteJob.PUBLISH for job in website.jobs)):
+            return None
+        if any(usable(item) for check in directory_previews.checks(website, rev, [article])
+               for item in directory_previews.views(check, rev, real=True)):
+            return None
+        command["directory_v1"] = directory_jobs.envelope(website.connection, rev, "check", proposal=proposal, articleId=article,
+            version=version, confirmed=data.get("confirmed", {}).get("revision") == rev,
+            baseRelease=data.get("lastVerified", {}).get("releaseId"))
     tried = _tried(connection, article, version)
-    if _pages(tried) is not None and ("presentation" not in package or presentation.proved_change(tried, package["presentation"]["schema"])):
+    if not command and _pages(tried) is not None and ("presentation" not in package or presentation.proved_change(tried, package["presentation"]["schema"])):
         return None
     same = [job for job in website.jobs if article in map(queue.id_in, job.about) and not queue.is_ending(job)]
     if any(job.kind != WebsiteJob.CHECK for job in same):
@@ -43,7 +58,7 @@ def start(connection, package: Mapping[str, Any], user=None) -> Optional[Website
             queue.stop(job)             # An older version, that nobody will publish.
     today = day_of(connection.organization)         # The one a press of today will ask for, so nothing has to be built again for it.
     return queue.ask(connection, WebsiteJob.CHECK, about=[name], user=user, request={
-        "articles": [{**package, "date": today}], "live": website.packages_on([article])})
+        **command, "articles": [{**package, "date": today}], "live": website.packages_on([article])})
 
 
 def seen(connection, article_id: str, version: str) -> Dict[str, Any]:
@@ -62,6 +77,18 @@ def seen(connection, article_id: str, version: str) -> Dict[str, Any]:
     now, before = _tried(connection, article_id, version), _of(connection, article_id).filter(checked__has_key="pages").exclude(checked__pages=[]).last()
     job = next((job for job in reversed(website.jobs) if name in job.about and not queue.is_ending(job)), None)
     row = now if _pages(now) else before or now
+    guarded = directory_jobs.protected(website.record)
+    kept = []
+    if guarded:
+        _, proposal, rev = directory_jobs.current(website)
+        checks = directory_previews.checks(website, rev, [article_id]) if proposal and not directory_jobs.state(website.record).get("pending") else []
+        if not checks or not now or str(now.pk) != checks[0].result["directory"].get("entry"):
+            row = None  # A plain article can still be read, but never borrow older website images.
+        else:
+            row = now
+            directory_previews.views(checks[0], rev, real=True, kept_pages=kept)
+    else:
+        kept = _pages(row) or []
     there = website.newest(article_id) if website.is_live(name) else None
     stopped = said(job.problem, host=website.host, link=job.link)["words"] if job and job.problem else ""
     found = row.checked if row else {}
@@ -69,9 +96,10 @@ def seen(connection, article_id: str, version: str) -> Dict[str, Any]:
             "step": job.step if job and not stopped else "", "minutes": queue.minutes_in_line(job) if job and not stopped else 0,
             "tomorrow": queue.begins_tomorrow(job) if job and not stopped else "",
             "publishing": bool(job) and job.kind == WebsiteJob.PUBLISH, "version": row.article_version if row else "", "at": str(found.get("at") or ""),
-            "address": next(iter(row.made.get("addresses") or ()), "") if row else "", "pages": _pages(row) or [],
-            "pictures": files.shown(found.get("pictures") or ()), "remarks": found.get("remarks") or [],
-            "in_code": there is not None, "live": website.address(there) if there and shown._was_there(there) else "",
+            "address": next(iter(row.made.get("addresses") or ()), "") if row else "", "pages": kept,
+            "pictures": [] if guarded else files.shown(found.get("pictures") or ()), "remarks": found.get("remarks") or [],
+            "in_code": there is not None,
+            "live": website.address(there) if there and directory_jobs.visible(website, there) and shown._was_there(there) else "",
             "website": {**{name: website.standing[name] for name in ("state", "words")}, **place_of(website)}}
 
 

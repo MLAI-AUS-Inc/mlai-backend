@@ -1,0 +1,433 @@
+"""Directory v1, exercised through both HTTP boundaries with synthetic, private evidence."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
+
+from django.db import connection as database
+from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
+from django.utils import timezone
+
+from content_factory.models import OrganizationContentConfig
+from founder_tools.models import VibeRaisingCompany
+
+from .. import connecting, directory, granted, publishing, queue, trying
+from ..directory_contract import CAPABILITY, PRIVATE, VIEWS, WIDTHS, digest
+from ..models import WebsiteChange, WebsiteJob, WebsiteSetup
+from .support import KEY, App, Worker, Written, change, founder, website
+
+HOME = "https://example.test"
+LIST, ARTICLE = HOME + "/news", HOME + "/news/one"
+WEBSITE, PUBLISH = "/api/v1/my-startup/website/", "/api/v1/my-startup/publishing/"
+DECIDE = WEBSITE + "directory/"
+OPTIONS = dict(ROO_API_KEY=KEY, ARTICLES_DIRECTORY_V1_ENABLED=True, ARTICLES_DIRECTORY_EMPTY_ENABLED=True)
+
+
+def manifest(job, variant):
+    folder = f"website-adapter/{job['website']['id']}/{job['id']}/"
+    views = []
+    for name in VIEWS[variant]:
+        for width in WIDTHS:
+            path = {"list": "/news", "article": "/news/one"}.get(name, "/")
+            label = f"d-{digest([scope(job), path])[:14]}-{variant}-{name.replace('_', '-')}-{width}"
+            views.append({"target": name, "path": path, "width": width, "state": "available",
+                          "assetId": f"{folder}{label}-aaaaaaaaaaaaaa.jpg", "sha256": "a" * 64})
+    return {"variant": variant, "revision": job["request"][CAPABILITY]["revision"], "views": views}
+
+
+def scope(job):
+    return {**{k: job["request"][CAPABILITY][k] for k in ("generation", "connectionId", "organizationId", "repositoryId", "revision", "targetRevision")},
+            "jobId": job["id"], "attempt": job["attempts"]}
+
+
+class DirectoryIdentityTests(SimpleTestCase):
+    def test_rendered_style_changes_require_review_but_grant_renewal_does_not(self):
+        from .. import directory_jobs
+
+        record = SimpleNamespace(facts={}, method={"type": "standard"})
+        design = {"layoutDigest": "original", "sampleDigest": "same content"}
+        with patch.object(directory_jobs, "target", return_value="site-1"):
+            before = directory_jobs.revision(None, record, [], design)
+            renewed = {**design, "previews": [{"expiresAt": "later"}], "preparedCommit": "another head"}
+            self.assertEqual(before, directory_jobs.revision(None, record, [], renewed))
+            self.assertNotEqual(before, directory_jobs.revision(None, record, [], {**design, "layoutDigest": "new menu"}))
+
+
+class Fixture:
+    def setUp(self):
+        self.written, self.worker = Written(), Worker()
+        replacing = patch.object(publishing, "_written", return_value=self.written)
+        replacing.start()
+        self.addCleanup(replacing.stop)
+        self.article = self.written.write("How to save")
+        self.user = founder()
+        self.connection = website(self.user, ready=False)
+        self.company = VibeRaisingCompany.objects.get(organization=self.connection.organization)
+        self.app = App(self.user, self.company)
+        self.base = {"company_id": str(self.company.pk)}
+        self.day = publishing.day_of(self.connection.organization)
+        self.method = {"format": "mlai-method-1"}
+
+    def claim(self, kind):
+        response = self.worker.post("claim/", kinds=[kind], capabilities=[CAPABILITY])
+        self.assertEqual(response.status_code, 200, response.content)
+        job = response.json()["job"]
+        self.assertNotIn(PRIVATE, job["setup"]["facts"])
+        self.assertNotIn(PRIVATE, job["request"])
+        return job
+
+    def get(self, route=WEBSITE, **query):
+        answer = self.app.http.get(route, {**self.base, "directory": 1, **query})
+        self.assertEqual(answer.status_code, 200, answer.content)
+        return answer.json()["directory"]
+
+    def send(self, route, body, status, app=None):
+        response = (app or self.app).http.post(route, body, format="json")
+        self.assertEqual(response.status_code, status, response.content)
+        return response.json()
+
+    def say(self, action, **values):
+        return {**self.base, "directoryRevision": self.get()["revision"], "requestId": str(uuid4()), "action": action, **values}
+
+    def connect(self, *, kind="new", comparison="match", missing=False, candidates=None, again=False, deployment=False):
+        if not again:
+            connecting.start_over(self.connection, self.user)
+        self.assertIsNone(self.worker.claim("connect"))
+        job = self.claim("connect")
+        self.assertEqual(self.worker.post(job["id"] + "/token/", write=True).json()["problem"], "needs_a_person")
+        self.setup = change("setup")
+        self.setup["made"].update(digest="design", addresses=["/news"])
+        if kind == "existing":
+            self.setup.update(state="live", approved={"by": self.user.pk}, contents="")
+            self.setup["made"]["files"] = []
+        current, sample, empty = [manifest(job, name) for name in ("current", "sample", "empty")]
+        if missing:
+            sample["views"][0]["assetId"] = "website-adapter/somebody-else/picture.jpg"
+        proof = {"state": comparison, "checkedAt": timezone.now().isoformat(), "reason": "Test comparison"}
+        if deployment:
+            proof["deployment"] = {"repositoryId": "42", "branch": "main", "folder": "", "url": HOME, "verified": True}
+        result = {**scope(job), "kind": kind, "candidates": candidates or [], "comparison": proof, "setupId": self.setup["id"],
+                  "setupDigest": "design", "methodDigest": digest(self.method), "preparedCommit": "c0",
+                  "destination": {"requested": HOME, "resolved": HOME, "list": LIST, "title": "News", "folder": "",
+                                  "branch": "main", "repository": "ada/site", "repositoryId": "42", "detailExample": ARTICLE,
+                                  "articlePattern": "/news/{slug}"},
+                  "emptyMessage": "No posts yet", "emptyRendition": "empty", "previews": [current, sample, empty], "changes_code": kind == "new"}
+        response = self.worker.finish(job, "done", changes=[self.setup], result={"directory": result},
+            setup={"method": self.method, "prepared_commit": "c0", "facts": {"address": HOME, "articles_at": "/news",
+                "article_address": "/news/{slug}", PRIVATE: {"accepted": True}}})
+        self.assertEqual(response.status_code, 200, response.content)
+        return self.get()
+
+    def accept(self):
+        preview = next(x["previewId"] for x in self.get()["actions"] if x["action"] == "accept")
+        body = self.say("accept", previewId=preview)
+        result = self.send(DECIDE, body, 200)
+        self.assertEqual(result["directory"]["review"]["state"], "accepted")
+        self.assertEqual(result["receipt"], self.send(DECIDE, body, 200)["receipt"])
+        self.assertFalse(WebsiteJob.objects.filter(kind="publish").exists())
+        return body
+
+    def real(self):
+        trying.start(self.connection, self.written.package_of(self.article), self.user)
+        job = self.claim("check")
+        self.assertEqual(self.worker.post(job["id"] + "/token/", write=True).json()["problem"], "needs_a_person")
+        proposal = job["request"][CAPABILITY]["proposal"]
+        self.assertEqual(proposal["revision"], self.get()["revision"])
+        article = change(article_id=str(self.article.pk), on_top_of=[self.setup["id"]] if self.setup["state"] == "waiting" else [])
+        article["made"].update(date=self.day, digest="article", addresses=["/news/one"])
+        self.entry = article["id"]
+        result = {**scope(job), "setupId": self.setup["id"], "setupDigest": "design", "methodDigest": digest(self.method),
+                  "entry": self.entry, "articleId": str(self.article.pk), "version": self.article.version, "day": self.day,
+                  "packageDigest": digest(job["request"]["articles"][0]),
+                  "articleUrl": ARTICLE, "articleDigest": "article", "preparedCommit": "c0", "previews": [manifest(job, "real")],
+                  "articlePaths": [f["path"] for f in article["made"]["files"]]}
+        self.assertEqual(self.worker.finish(job, "done", changes=[article], result={"directory": result}).status_code, 200)
+
+    def release(self, intent):
+        state = self.get(PUBLISH)
+        action = next(x for x in state["actions"] if x.get("intent") == intent)
+        return {**self.base, "requestId": str(uuid4()), "directoryRevision": state["revision"],
+                **{key: value for key, value in action.items() if key != "action"}}
+
+
+@override_settings(**OPTIONS)
+class Decisions(Fixture, TestCase):
+    def test_no_website_stays_out_of_the_opt_in_contract(self):
+        from .support import startup
+        company = startup(self.user)
+        self.assertIsNone(directory.summary_for(company.organization, self.user, company))
+
+    @override_settings(ARTICLES_DIRECTORY_V1_ENABLED=False)
+    def test_pilot_is_scoped_sticky_and_never_hands_an_existing_pr_to_an_old_worker(self):
+        owner, company = self.user, self.company
+        other = website(owner)
+        other_company = VibeRaisingCompany.objects.get(organization=other.organization)
+        self.assertIsNone(directory.summary_for(self.connection.organization, owner, company))
+        old = WebsiteJob.objects.create(connection=self.connection, kind=WebsiteJob.PUBLISH,
+                                        about=["setup:old"], request={"setup": "old"}, saved={"proposal": "already opened"})
+        with self.settings(ARTICLES_DIRECTORY_ORGANIZATIONS={str(self.connection.organization_id)}):
+            self.assertIsNone(directory.summary_for(other.organization, owner, other_company))
+            self.assertEqual(directory.summary_for(self.connection.organization, owner, company)["review"]["state"], "superseded")
+            self.assertIsNone(self.worker.claim("publish"))
+            self.assertEqual(self.worker.post("claim/", kinds=["publish"], capabilities=[CAPABILITY]).status_code, 204)
+            old.refresh_from_db()
+            self.assertEqual((old.state, old.saved), (WebsiteJob.NEEDS_US, {"proposal": "already opened"}))
+            self.assertFalse(self.get()["actions"])
+            old.state = WebsiteJob.CANCELLED  # External reconciliation completed.
+            old.save(update_fields=["state"])
+            self.connect()
+        self.assertEqual(self.get()["review"]["state"], "awaiting_review")
+        self.send(PUBLISH, {**self.base, "articles": [], "articlesPage": self.setup["id"]}, 409)
+
+    @override_settings(MY_STARTUP_TEAM_ENABLED=True)
+    def test_publisher_can_release_only_after_manager_acceptance_and_revocation_stops_lease(self):
+        self.connect()
+        other = founder("bo")
+        app = App(other, self.company)
+        roster = {"version": 1, "owner_user_id": self.user.pk, "frozen": False, "requests": [], "invite": None, "history": [],
+                  "members": [{"user_id": other.pk, "state": "active", "rights": {"publish": True}}]}
+        config = OrganizationContentConfig.objects.filter(organization=self.connection.organization)
+        config.update(pillar_strategy={"startup_team": roster})
+        waiting = app.http.get(WEBSITE, {**self.base, "directory": 1}).json()
+        self.assertFalse(waiting["canChange"])
+        self.assertFalse(waiting["directory"]["actions"])
+        manager = self.accept()
+        self.assertIn(app.http.post(DECIDE, manager, format="json").status_code, (403, 404))
+        self.send(PUBLISH, self.release("empty"), 202, app)
+        job = self.claim("publish")
+        self.assertTrue(queue.may_write(queue.held(job["id"], self.worker.name, write=True)))
+        roster["members"] = []
+        config.update(pillar_strategy={"startup_team": roster})
+        self.assertFalse(queue.may_write(queue.held(job["id"], self.worker.name, write=True)))
+
+    def test_worker_cannot_move_branch_during_preparation(self):
+        connecting.start_over(self.connection, self.user)
+        job = self.claim("connect")
+        self.assertEqual(self.worker.beat(job, setup={"branch": "other"}).status_code, 400)
+        self.connection.refresh_from_db()
+        self.assertEqual(self.connection.branch, "main")
+
+    def test_only_private_commands_are_valid_at_the_decision_endpoint(self):
+        self.connect()
+        self.accept()
+        for action in ("preview_article", "publish", "", "not_a_command"):
+            self.send(DECIDE, self.say(action), 400)
+        body = self.release("empty")
+        with patch("website_adapter.directory.current_publisher", return_value=False):
+            self.send(PUBLISH, body, 403)
+        self.assertEqual(WebsiteJob.objects.count(), 1)
+
+    def test_private_acceptance_and_legacy_guard(self):
+        proposal = self.connect()
+        self.assertNotIn("directory", self.app.website())
+        self.assertNotIn("directory", self.app.see())
+        summary = directory.summary_for(self.connection.organization, self.user, self.company)
+        self.assertNotIn("previews", summary)
+        self.assertEqual(summary["review"]["state"], "awaiting_review")
+        self.send(DECIDE, self.say("accept", previewId="other"), 409)
+        self.send(DECIDE, self.say("accept"), 409)
+        saved = self.accept()
+        self.send(DECIDE, {**saved, "action": "feedback", "note": "anything"}, 409)
+        self.assertEqual(proposal["revision"], self.get()["revision"])
+        self.send(PUBLISH, {**self.base, "articles": [], "articlesPage": self.setup["id"]}, 409)
+        with self.settings(ARTICLES_DIRECTORY_V1_ENABLED=False):
+            self.send(PUBLISH, {**self.base, "articles": [], "articlesPage": self.setup["id"]}, 409)
+        self.assertNotIn("/image/", str(WebsiteSetup.objects.get().facts))
+        self.assertEqual(WebsiteJob.objects.count(), 1)
+
+    def test_unchanged_existing_still_needs_private_review_and_cannot_publish_empty(self):
+        proposal = self.connect(kind="existing")
+        self.assertEqual(proposal["review"]["state"], "awaiting_review")
+        self.accept()
+        self.assertFalse(any(a.get("intent") == "empty" for a in self.get()["actions"]))
+        self.real()
+        body = self.release("article")
+        self.send(PUBLISH, body, 202)
+        self.assertEqual(self.claim("publish")["request"]["setup"], "")
+
+    def test_address_changes_retire_proofs_and_links(self):
+        state = self.connect()
+        link = state["previews"][1]["views"][0]["url"]
+        with patch("core.firebase_utils.download_storage_object_bytes", return_value=b"jpeg"):
+            self.assertEqual(self.app.http.get(link).status_code, 200)
+            saved = self.accept()
+            self.assertEqual(self.app.say(address="example.test/studio").status_code, 202)
+            self.assertEqual(self.app.http.get(link).status_code, 410)
+            self.assertEqual(self.get()["previews"], [])
+            self.send(DECIDE, {**saved, "requestId": str(uuid4())}, 409)
+            self.assertEqual(self.send(DECIDE, saved, 200)["receipt"]["revision"], state["revision"])
+
+    def test_feedback_is_one_private_replacement_and_invalidates_the_previous_review(self):
+        self.connect()
+        accepted = self.accept()
+        self.send(DECIDE, self.say("feedback", note=""), 400)
+        body = self.say("feedback", note="Use the existing typography")
+        first = self.send(DECIDE, body, 202)
+        self.assertEqual(first["receipt"], self.send(DECIDE, body, 202)["receipt"])
+        self.assertEqual(self.get()["review"]["state"], "preparing")
+        self.send(DECIDE, {**accepted, "requestId": str(uuid4())}, 409)
+        self.assertEqual(self.claim("connect")["request"][CAPABILITY]["feedback"], body["note"])
+        self.assertEqual(WebsiteJob.objects.count(), 2)
+
+    def test_wrong_site(self):
+        self.assertEqual(self.connect(comparison="differs")["actions"], [{"action": "correct_source", "navigationOnly": True}])
+        self.send(DECIDE, self.say("correct_source"), 400)
+
+    def test_unknown_requires_independent_deployment_after_recheck(self):
+        self.connect(comparison="unknown", deployment=True)
+        self.send(DECIDE, self.say("confirm_destination"), 409)
+        self.send(DECIDE, self.say("recheck"), 202)
+        self.connect(comparison="unknown", deployment=True, again=True)
+        result = self.send(DECIDE, self.say("confirm_destination"), 200)
+        self.assertTrue(result["directory"]["comparison"]["confirmed"])
+        self.accept()
+
+    def test_select_only_offered_destination(self):
+        self.connect(kind="unresolved", candidates=[{"id": "news", "title": "News", "url": LIST}])
+        self.send(DECIDE, self.say("select", candidateId="other"), 409)
+        self.send(DECIDE, self.say("select", candidateId="news"), 202)
+        self.assertEqual(self.claim("connect")["request"][CAPABILITY]["candidateId"], "news")
+
+    def test_missing_width_or_cross_tenant_asset_blocks_review(self):
+        result = self.connect(missing=True)
+        self.assertEqual(result["review"]["state"], "preview_unavailable")
+        self.send(DECIDE, self.say("accept", previewId=result["previews"][1]["previewId"]), 409)
+        self.send(DECIDE, self.say("retry_preview"), 202)
+
+    def test_wrong_day_stale_article_and_wrong_variant(self):
+        self.connect()
+        self.accept()
+        self.real()
+        body = self.release("with_article")
+        self.send(PUBLISH, {**body, "day": "1999-01-01"}, 409)
+        self.send(PUBLISH, {**body, "previewId": self.release("empty")["previewId"]}, 409)
+        self.article.version = "v2"
+        self.send(PUBLISH, body, 409)
+        self.assertFalse(WebsiteJob.objects.filter(kind="publish").exists())
+
+    def test_both_request_orders_preserve_one_immutable_release(self):
+        self.connect()
+        self.accept()
+        self.real()
+        empty, full = self.release("empty"), self.release("with_article")
+        first = self.send(PUBLISH, full, 202)
+        self.assertEqual(first["receipt"], self.send(PUBLISH, full, 202)["receipt"])
+        self.send(PUBLISH, {**empty, "requestId": full["requestId"]}, 409)
+        self.send(PUBLISH, empty, 409)
+        self.assertIsNone(self.worker.claim("publish"))
+        job = self.claim("publish")
+        self.assertTrue(queue.may_write(queue.held(job["id"], self.worker.name, write=True)))
+        self.worker.finish(job, "needs_us", problem="needs_a_person")
+        self.send(PUBLISH, empty, 409)
+        self.assertEqual(WebsiteJob.objects.filter(kind="publish").count(), 1)
+
+    def test_empty_first_then_revocation_pause_and_expired_lease(self):
+        self.connect()
+        self.accept()
+        self.real()
+        empty, full = self.release("empty"), self.release("with_article")
+        with self.settings(ARTICLES_DIRECTORY_EMPTY_ENABLED=False):
+            self.send(PUBLISH, empty, 409)
+        self.send(PUBLISH, empty, 202)
+        self.send(PUBLISH, full, 409)
+        job = self.claim("publish")
+        self.assertEqual(job["request"]["articles"], [])
+
+        def writable():
+            return queue.may_write(queue.held(job["id"], self.worker.name, write=True))
+
+        self.assertTrue(writable())
+        with self.settings(ARTICLES_DIRECTORY_WRITES_PAUSED=True):
+            self.assertFalse(writable())
+        with patch("founder_tools.startup_team.current_publisher", return_value=False):
+            self.assertFalse(writable())
+        granted.taken_away(type(self.connection).objects.filter(pk=self.connection.pk))
+        self.assertFalse(writable())
+        WebsiteJob.objects.filter(pk=job["id"]).update(lease_until=timezone.now() - timedelta(minutes=1))
+        self.assertEqual(self.worker.beat(job).status_code, 409)
+
+    def test_already_merged_host_wait_can_be_verified_during_write_pause(self):
+        self.connect()
+        self.accept()
+        self.send(PUBLISH, self.release("empty"), 202)
+        job = self.claim("publish")
+        changes = [{"id": self.setup["id"], "state": "live", "landed": {"commit": "branch", "address": LIST}}]
+        self.assertEqual(self.worker.finish(job, "needs_founder", problem="press_publish_at_host", changes=changes).status_code, 200)
+        with self.settings(ARTICLES_DIRECTORY_WRITES_PAUSED=True):
+            release = self.get()["release"]
+            self.assertEqual(release["state"], "awaiting_host")
+            self.send(DECIDE, self.say("verify", releaseId=release["releaseId"]), 202)
+            verify = self.claim("publish")
+            self.assertTrue(verify["request"][CAPABILITY]["verifyOnly"])
+            self.assertEqual(self.worker.post(verify["id"] + "/token/", write=True).json()["problem"], "needs_a_person")
+            self.assertEqual(WebsiteJob.objects.get(pk=job["id"]).state, WebsiteJob.CANCELLED)
+
+    def test_partial_visibility_then_visitor_only_retry(self):
+        self.connect()
+        self.accept()
+        self.real()
+        self.send(PUBLISH, self.release("with_article"), 202)
+        job = self.claim("publish")
+        landed = {"commit": "merged", "seen_live_at": timezone.now().isoformat()}
+        changes = [{"id": key, "state": "live", "landed": {**landed, "address": url}}
+                   for key, url in [(self.setup["id"], LIST), (self.entry, ARTICLE)]]
+        targets = [{"url": LIST, "state": "stale", "checkedAt": timezone.now().isoformat()},
+                   {"url": ARTICLE, "state": "verified", "expectedVersion": "v1", "checkedAt": timezone.now().isoformat()}]
+        for target, role in zip(targets, ("list", "article")):
+            target.update(canonical=True, fresh=True, role=role)
+        pages = [{"address": "/news", "evidence": {"role": "list", "links": ["/news/one"]}},
+                 {"address": "/news/one", "words": ["How to save", "The first paragraph."], "evidence": {"role": "article", "expectedVersion": "v1"}}]
+        result = {"directory": {**scope(job), "release": {"state": "verified", "landed": True, "targets": targets, "pages": pages, "intent": "with_article",
+                                           "releaseId": job["request"][CAPABILITY]["releaseId"]}}}
+        self.assertEqual(self.worker.finish(job, "done", changes=changes, result=result).status_code, 200)
+        self.assertFalse(any(row.landed.get("seen_live_at") for row in WebsiteChange.objects.all()))
+        release = self.get()["release"]
+        self.assertEqual(release["state"], "partial")
+        self.assertEqual(publishing.progress(self.connection.organization, self.article)["link"], "")
+        body = self.say("verify", releaseId=release["releaseId"])
+        self.send(DECIDE, body, 202)
+        self.send(DECIDE, body, 202)
+        verify = self.claim("publish")
+        self.assertTrue(verify["request"][CAPABILITY]["verifyOnly"])
+        self.assertEqual(self.worker.post(verify["id"] + "/token/", write=True).json()["problem"], "needs_a_person")
+        for target in targets:
+            target.update(state="verified", checkedAt=timezone.now().isoformat())
+        from ..directory_contract import verified
+        plan = verify["request"][CAPABILITY]
+        now = timezone.now()
+        self.assertTrue(verified(plan, result["directory"]["release"], now, now))
+        self.assertFalse(verified(plan, result["directory"]["release"], now, now, package={"title": "Other article"}))
+        pages[1]["words"] = ["How to save"]
+        self.assertFalse(verified(plan, result["directory"]["release"], now, now))
+        pages[1]["words"].append("The first paragraph.")
+        pages[0]["evidence"]["links"] = ["/news/another"]
+        self.assertFalse(verified(plan, result["directory"]["release"], now, now))
+        pages[0]["evidence"]["links"] = ["/news/one"]
+        pages[1]["evidence"]["expectedVersion"] = "v0"
+        self.assertFalse(verified(plan, result["directory"]["release"], now, now))
+        pages[1]["evidence"]["expectedVersion"] = "v1"
+        result["directory"].update(scope(verify))
+        self.assertEqual(self.worker.finish(verify, "done", result=result).status_code, 200)
+        self.assertEqual(self.get()["release"]["state"], "verified")
+        self.assertTrue(all(row.landed.get("seen_live_at") for row in WebsiteChange.objects.all()))
+        self.assertEqual(WebsiteJob.objects.filter(kind="publish").count(), 2)
+
+
+@override_settings(**OPTIONS)
+class Race(Fixture, TransactionTestCase):
+    def test_two_devices_requesting_different_effects(self):
+        self.connect()
+        self.accept()
+        self.real()
+        calls = [(App(self.user, self.company), self.release(intent)) for intent in ("empty", "with_article")]
+
+        def send(call):
+            try:
+                return call[0].http.post(PUBLISH, call[1], format="json").status_code
+            finally:
+                database.close()
+
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(sorted(pool.map(send, calls)), [202, 409])
+        self.assertEqual(WebsiteJob.objects.filter(kind="publish").count(), 1)

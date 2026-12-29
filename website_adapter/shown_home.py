@@ -12,7 +12,7 @@ from content_factory.article_placements import shown_articles
 from content_factory.website_models import WebsiteConnection
 from integrations.services import github_owner_requests
 
-from . import is_leaving, publishing, shown_website
+from . import directory_jobs, is_leaving, publishing, shown_website
 from .state import CANNOT, GETTING_READY, LEAVING, NEEDS_YOU, READY, WE_ARE_ON_IT, standing
 
 _TITLE = "Your website isn't connected"
@@ -53,12 +53,20 @@ def read(organization, user, *, may: bool, began: bool) -> OnHome:
     their website.
 
     Home asks every few seconds, so this changes nothing and starts nothing."""
-    if standing(publishing.connection_of(organization))[0]["state"] == READY:
+    connection = publishing.connection_of(organization)
+    if standing(connection)[0]["state"] == READY:
+        from .models import WebsiteSetup
+        record = WebsiteSetup.objects.filter(pk=connection.pk).only("facts").first()
+        data = directory_jobs.state(record)
+        if directory_jobs.protected(record) and (data.get("pending") or not directory_jobs.current_decision(
+                data.get("accepted", {}), organization) or data.get("targetRevision") != directory_jobs.target(connection)):
+            words = "Review the Articles page under Website. You can keep writing in the meantime."
+            return OnHome(Card("Review your Articles page", words, "Open Website" if may else ""), words, meanwhile=True)
         return OnHome()
     website = publishing.Website(organization, older=True)
     state, said = shown_website.says(website, organization, user)
     words, reason = said.in_short or said.words, website.standing["words"]
-    by_itself = _by_itself(state, said, words, website.standing)
+    by_itself = _by_itself(state, said, words, website.standing, guarded=directory_jobs.protected(website.record))
     if by_itself:
         return by_itself if may else by_itself._replace(card=None)
     if not may:
@@ -75,10 +83,11 @@ def read(organization, user, *, may: bool, began: bool) -> OnHome:
     return _not_connected(said, reason, began=began, articles=_has_articles(organization))
 
 
-def _by_itself(state: str, said, words: str, stands) -> Optional[OnHome]:
+def _by_itself(state: str, said, words: str, stands, *, guarded=False) -> Optional[OnHome]:
     """What goes on there without anybody. None when nothing does, or it waits for its founder."""
     if state == GETTING_READY:
-        return OnHome(Card(said.title, f"{said.words} {_TOLD}"), words, meanwhile=True)
+        tell = "" if guarded else f" {_TOLD}"
+        return OnHome(Card(said.title, f"{said.words}{tell}"), words, meanwhile=True)
     if state == WE_ARE_ON_IT:
         words = f"About your website: {words}"
         return OnHome(Card(said.title, words), words, stands["words"], meanwhile=True)

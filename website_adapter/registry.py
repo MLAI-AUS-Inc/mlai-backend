@@ -21,7 +21,7 @@ from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun
 
 from .changes import what_is_on
-from .models import WebsiteChange
+from .models import WebsiteChange, WebsiteSetup
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +52,22 @@ def _follow(organization_id) -> None:
     startup = Organization.objects.select_for_update(no_key=True).get(pk=organization_id)
     changes = list(WebsiteChange.objects.filter(connection__organization=startup).defer("contents", "checked"))
     ours = {row.article_id for row in changes}
-    seen = {row.article_id: row.landed for row in what_is_on(changes) if row.landed.get("seen_live_at")}
+    from . import directory_jobs
+
+    # An imported timestamp is history. Do not create a live registry entry
+    # from it, or overwrite an already recorded public article on admission.
+    protected = {record.pk: directory_jobs.target(record.connection) for record in
+                 WebsiteSetup.objects.filter(connection__organization=startup).select_related("connection__organization")
+                 .defer("method", "look", "notes") if directory_jobs.protected(record)}
+    seen, historical = {}, set()
+    for change in what_is_on(changes):
+        if not change.landed.get("seen_live_at"):
+            continue
+        if change.connection_id in protected and (not change.landed.get("directory_verified")
+                or change.landed.get("directory_target") != protected[change.connection_id]):
+            historical.add(change.article_id)
+            continue
+        seen[change.article_id] = change.landed
     articles = {each["runId"]: each for each in written.listed(startup) if each["runId"] and each["id"] in ours}
     rows = {row.source_run_id: row for row in WrittenArticle.objects.select_for_update().filter(organization=startup, source_run_id__in=articles)}
     for run_id, article in articles.items():
@@ -61,7 +76,7 @@ def _follow(organization_id) -> None:
             _save(row, _live(article, landed, row))
         elif landed:
             _add(startup, run_id, _live(article, landed))
-        elif row and row.publish_status == ArticlePublishStatus.LIVE:
+        elif row and row.publish_status == ArticlePublishStatus.LIVE and article["id"] not in historical:
             _save(row, _NOWHERE)
 
 

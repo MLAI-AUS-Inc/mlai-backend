@@ -38,7 +38,7 @@ def sent(row: WebsiteChange, *, contents: bool) -> Dict[str, Any]:
     return found
 
 
-def save(connection_id, changes: Sequence[Mapping[str, Any]], *, packages: Sequence[Mapping[str, Any]] = (), native: bool = False) -> None:
+def save(connection_id, changes: Sequence[Mapping[str, Any]], *, packages: Sequence[Mapping[str, Any]] = (), native: bool = False, directory: bool = False) -> None:
     """A row whose name is known is updated field by field, and how it landed field by field too. Any other row is added
     with the next number. Sending the same twice changes nothing."""
     if not changes:
@@ -57,6 +57,12 @@ def save(connection_id, changes: Sequence[Mapping[str, Any]], *, packages: Seque
         had_proof = "presentation" in row.checked
         components = row.checked.get("presentation_schema") == ARTICLE_COMPONENTS
         was_native = row.checked.get("presentation_native") is True
+        if "landed" in change:
+            # Visitor evidence for a protected release is promoted once all targets agree.
+            landed = {key: value for key, value in (change["landed"] or {}).items() if key not in ("directory_verified", "directory_target")}
+            if directory:
+                landed.pop("seen_live_at", None)
+            change = {**change, "landed": landed}
         _update(row, change)
         schema = enhanced.get((row.article_id, row.article_version))
         # Retain the backend's routing evidence across worker updates, even after the

@@ -12,6 +12,10 @@
     else if (window.parent !== window) window.parent.postMessage(out, "*");
   }
 
+  // A browser fires iframe load even for an expired grant. Confirm that our
+  // private viewer was actually delivered before enabling review.
+  if (window.parent !== window) send({ ready: true });
+
   /* As the worker names a page: without a slash or an ending. A query belongs to it where the website has pages by number. */
   function named(path) {
     const [before, query] = path.split("#")[0].split("?");

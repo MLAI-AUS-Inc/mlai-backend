@@ -187,6 +187,8 @@ def _make_way(website: publishing.Website, articles: Set[str], *, everything: bo
 
 
 def _publish_the_rest(website: publishing.Website, job: WebsiteJob, without: Collection[str]) -> None:
+    if "directory_v1" in job.request:
+        return  # An exact release cannot be split by a concurrent removal.
     packages = [package for package in job.request.get("articles") or () if package["article_id"] not in without]
     if packages:
         queue.ask(website.connection, WebsiteJob.PUBLISH, about=[name for name in job.about if queue.id_in(name) not in without],
