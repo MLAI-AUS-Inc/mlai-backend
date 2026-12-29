@@ -377,7 +377,7 @@ class EditorialCatalogAPIUnitTests(unittest.TestCase):
         envelope={'schemaVersion':1,'domain':'example.com','researchRunId':'scan-1','profiles':[{'id':'p1','name':'Owners'}]}
         run=SimpleNamespace(run_id='scan-1',run_request={'editorial_catalog_version':0},result={'autofill':{'editorialSuggestions':envelope}})
         model=SimpleNamespace(objects=Mock())
-        model.objects.filter.return_value.order_by.return_value=[run]
+        model.objects.filter.return_value.exclude.return_value.order_by.return_value=[run]
         module=ModuleType('workflow_runs.models');module.ContentFactoryRun=model
         with patch.dict(sys.modules,{'workflow_runs.models':module}):
             request=self.factory.get('/editorial-catalog/?company_id=company-1&include_suggestions=1')
@@ -389,12 +389,13 @@ class EditorialCatalogAPIUnitTests(unittest.TestCase):
         self.assertEqual(result.data['audience_options'],[])
         self.assertEqual(self.state,{})
         model.objects.filter.assert_called_once_with(organization=self.org,domain='example.com',workflow='startup_autofill')
+        model.objects.filter.return_value.exclude.assert_called_once_with(run_request__has_key="intake_lookup_id")
         self.config_model.objects.update_or_create.assert_not_called()
 
     def test_suggestion_acceptance_retains_evidence_outside_approval_hashes(self):
         envelope={'domain':'example.com','researchRunId':'scan-1','profiles':[{'id':'p1','name':'Owners','rationale':'Website evidence','source_urls':['https://example.com/']} ]}
         run=SimpleNamespace(run_id='scan-1',run_request={'editorial_catalog_version':0},result={'autofill':{'editorialSuggestions':envelope}})
-        model=SimpleNamespace(objects=Mock());model.objects.filter.return_value.first.return_value=run
+        model=SimpleNamespace(objects=Mock());model.objects.filter.return_value.exclude.return_value.first.return_value=run
         module=ModuleType('workflow_runs.models');module.ContentFactoryRun=model
         edit=edit_payload(self.state);entry=edit['audience_options'][0]
         entry.update(version=entry['version']+1,reader_task='A reviewed task')
@@ -416,7 +417,7 @@ class EditorialCatalogAPIUnitTests(unittest.TestCase):
         run = SimpleNamespace(run_id='scan-1', run_request={'editorial_catalog_version': 0},
                               result={'autofill': {'editorialSuggestions': envelope}})
         model = SimpleNamespace(objects=Mock())
-        model.objects.filter.return_value.first.return_value = run
+        model.objects.filter.return_value.exclude.return_value.first.return_value = run
         module = ModuleType('workflow_runs.models')
         module.ContentFactoryRun = model
         edit = edit_payload(self.state)
