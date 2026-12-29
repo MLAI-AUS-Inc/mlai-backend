@@ -35,8 +35,9 @@ web address next doesn't read it (`founder_tools.services._purge_org_marketing_d
   `topic_at_work`. A topic is free again as soon as the points of its order are back (`unwritten.paid_back`), or its draft was
   deleted. An order that is sent again after a lost answer goes on with its own article.
 - What a founder is shown names each topic once (`topic_coverage.each_topic_once`): "kayak hire Sydney" and "kayaks for hire in
-  Sydney" are one article. Another place or another reader is another topic. A press is looked up among all of them, so a list
-  from before still works.
+  Sydney" are one article. A location, direction or audience in the keyword distinguishes choices even if their generated
+  headlines match. The first-article card shows the keywords for those choices. A press is looked up among all eligible
+  IDs, so a list from before still works.
 - The writer gives two articles the same web address now and then. In `WrittenArticle`, where a startup has each address
   once, the later one takes the next that is free, as it does on the website. This older table never holds up a finished
   article: one that gets no row here is written down when it is published.
