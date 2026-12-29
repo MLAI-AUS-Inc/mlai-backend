@@ -1,15 +1,20 @@
 """Account, relay and bridge contracts with storage and network disabled."""
 
+from datetime import timedelta
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from django.test import SimpleTestCase, override_settings
 from django.urls import resolve
+from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from community_chat import message_deletion as api, permission_views, permissions
+from community_chat.models import CommunityChatAccountSession
 from community_chat.throttles import CommunityChatScopedThrottle
 from core.models import User
+from integrations.services import external_connectors as connectors, slack_chat_setup as setup
 from integrations.services.community_bridge import community_delivery, member_delivery, moderation, store
 from integrations.services.community_bridge.deletion import SlackDeletionError, SlackDeletionResult
 from integrations.services.message_sync import delivery
@@ -25,6 +30,10 @@ INSTALL = uuid4()
 class MessageDeletionTests(SimpleTestCase):
     def setUp(self):
         self.user = User(pk=17, is_active=True)
+        self.session = CommunityChatAccountSession(
+            user=self.user, public_key=KEY, installation_id=INSTALL, auth_version=self.user.auth_version,
+            expires_at=timezone.now() + timedelta(hours=1),
+        )
         self.factory = APIRequestFactory()
         self.payload = {"channel_id": ROOM, "buzz_event_id": EVENT, "idempotency_key": str(uuid4())}
         self.channel = api.CommunityBridgeChannel(
@@ -63,6 +72,7 @@ class MessageDeletionTests(SimpleTestCase):
         force_authenticate(request, user=self.user)
         request.community_chat_public_key = KEY
         request.community_chat_installation_id = INSTALL
+        request.community_chat_account_session = self.session
         return resolve(PATH).func(request)
 
     def relay(self, origin="slack", token=True, **overrides):
@@ -184,6 +194,53 @@ class MessageDeletionTests(SimpleTestCase):
         response = self.post()
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.data["error"], "slack_delete_not_allowed")
+
+    @override_settings(
+        COMMUNITY_CHAT_ALLOWED_ORIGINS=["https://chat.example"], COMMUNITY_CHAT_FRONTEND_URL="https://chat.example",
+        MESSAGE_SYNC_SLACK_BOT_WORKSPACE_ID="TTEST", SLACK_CLIENT_ID="test",
+        SLACK_OAUTH_REDIRECT_URI="https://api.example/integrations/callback/slack",
+    )
+    def test_signed_moderation_reconnect_rechecks_original_session_and_never_imports(self):
+        self.delete.side_effect = SlackDeletionError("slack_reauthorization_required", http_status=409, detail="Reconnect.")
+        self.mock(connectors, "_provider_configuration_error", return_value=None)
+        self.mock(connectors, "current_slack_oauth_generation", return_value=0)
+        response = self.post()
+        self.assertEqual(response.status_code, 409)
+        url = urlsplit(response.data["connect_url"])
+        self.assertEqual((url.scheme, url.netloc, url.path), ("https", "slack.com", "/oauth/v2/authorize"))
+        query = parse_qs(url.query)
+        self.assertEqual(set(query), {"client_id", "redirect_uri", "state", "team", "user_scope"})
+        self.assertEqual(query["team"], ["TTEST"])
+        self.assertEqual(query["user_scope"], ["channels:read,chat:write"])
+        request = self.factory.get("/", {"code": "test", "state": query["state"][0]})
+        request.session = {}
+        request.user = self.user
+        self.mock(connectors.cache, "add", return_value=True)
+        sessions = self.mock(CommunityChatAccountSession, "objects").select_related.return_value.filter
+        sessions.return_value.first.return_value = self.session
+        self.enterContext(patch("community_chat.onboarding.has_community_access", return_value=True))
+        verified = self.mock(permissions, "has_verified_installation", return_value=True)
+        allowed = self.mock(permissions, "can_delete_channel_messages", return_value=True)
+        exchange = self.mock(connectors, "_exchange_slack_code")
+        store_grant = self.mock(connectors, "_store_slack_connection")
+        activate = self.enterContext(patch("integrations.services.slack_dm_mirror.activate_connection"))
+        with patch.object(self.session, "revoked_at", timezone.now()), self.assertRaises(connectors.ConnectorStateError):
+            connectors.complete_oauth_callback(request, "slack")
+        for check in (verified, allowed):
+            check.return_value = False
+            with self.assertRaises(connectors.ConnectorStateError):
+                connectors.complete_oauth_callback(request, "slack")
+            check.return_value = True
+        exchange.assert_not_called()
+        store_grant.assert_not_called()
+        self.assertEqual(connectors.complete_oauth_callback(request, "slack"), "https://chat.example/?slack_connected=true")
+        sessions.assert_called_with(user_id=17, pk=str(self.session.pk))
+        verified.assert_called_with(self.user, KEY, INSTALL)
+        state = store_grant.call_args.kwargs["moderation_state"]
+        self.assertEqual(state["flow"], setup.MODERATION_FLOW)
+        self.assertEqual(state["slack_workspace"], "TTEST")
+        self.assertIsNone(store_grant.call_args.args[1])
+        activate.assert_not_called()
 
     def test_relay_read_is_bound_to_verified_user_room_origin_and_exact_event(self):
         self.assertEqual(self.relay(token=False).status_code, 403)

@@ -168,7 +168,7 @@ class ModerateMessageDeleteView(APIView):
                 idempotency_key=data["idempotency_key"],
             )
         except SlackDeletionError as exc:
-            return _failure(request.user, exc)
+            return _failure(request, exc)
 
         return Response({
             "origin": "slack" if link.source_platform == "slack" else "native",
@@ -176,7 +176,7 @@ class ModerateMessageDeleteView(APIView):
         }, status=202 if result.status == "processing" else 200)
 
 
-def _failure(user, exc):
+def _failure(request, exc):
     body = {"error": exc.code, "detail": exc.detail}
     if exc.code == "slack_reauthorization_required":
         from integrations.services.external_connectors import (
@@ -184,7 +184,12 @@ def _failure(user, exc):
         )
 
         try:
-            body["connect_url"] = build_community_chat_slack_authorization_url(user)
+            session = getattr(request, "community_chat_account_session", None)
+            if session is None:
+                raise ConnectorConfigurationError("The current Chat account session is unavailable.")
+            body["connect_url"] = build_community_chat_slack_authorization_url(
+                request.user, moderation_session=session,
+            )
         except ConnectorConfigurationError:
             body["detail"] = "Slack reconnection is temporarily unavailable."
     return Response(body, status=exc.http_status)

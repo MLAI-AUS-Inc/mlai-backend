@@ -10,6 +10,7 @@ from http.client import HTTPException
 
 from django.conf import settings
 from django.db import DatabaseError, transaction
+from django.db.models import Q
 from django.utils import timezone
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError, SlackClientError
@@ -26,6 +27,7 @@ from integrations.models import (
     ExternalServiceConnection,
     SlackDmMirrorConversation,
 )
+from integrations.services import slack_chat_setup
 from integrations.services.message_sync.configuration import user_app_id
 from integrations.services.message_sync.scheduler import BudgetDeferred
 from integrations.services.message_sync.slack_client import budgeted_client
@@ -122,7 +124,7 @@ def _reauthorize():
                   "Reconnect Slack with permission to delete messages.")
 
 
-def _own_token(user, workspace):
+def _own_token(user, workspace, device_public_key):
     # Public moderation is independent of consent to import personal messages.
     # The caller holds User, the first lock in disconnect/token replacement.
     connection = ExternalServiceConnection.objects.select_for_update().filter(
@@ -139,12 +141,29 @@ def _own_token(user, workspace):
     metadata = connection.provider_metadata
     subject = metadata.get("authed_user")
     actor = subject.get("id") if isinstance(subject, dict) else None
-    if (metadata.get("token_source") != "authed_user" or not isinstance(actor, str) or not actor
-            or not CommunityBridgeIdentityLink.objects.select_for_update().filter(
-                user=user, slack_workspace_id=workspace, slack_user_id=actor,
-                revoked_at__isnull=True,
-            ).exists()):
+    if metadata.get("token_source") != "authed_user" or not isinstance(actor, str) or not actor:
         raise _reauthorize()
+    links = CommunityBridgeIdentityLink.objects.select_for_update()
+    if not links.filter(
+        user=user, slack_workspace_id=workspace, slack_user_id=actor, revoked_at__isnull=True,
+    ).exists():
+        # Only a dedicated, current delete grant can stand in for an absent
+        # identity. It can never supersede a revoked, legacy or conflicting one.
+        from integrations.services.slack_dm_mirror import SlackSetupError
+
+        stamp = slack_chat_setup.moderation_stamp(user, workspace, actor, connection_slack_oauth_generation(connection))
+        if metadata.get(slack_chat_setup.MODERATION_KEY) != stamp or connection.organization_id is not None:
+            raise _reauthorize()
+        conflict = _error("slack_moderation_unavailable", 409, "Check the Slack account linked to MLAI Chat.")
+        if links.filter(
+            Q(user=user) | Q(slack_user_id=actor) | Q(buzz_pubkey=device_public_key),
+            slack_workspace_id=workspace,
+        ).exists():
+            raise conflict
+        try:
+            slack_chat_setup.check_moderation_owner(user, workspace, actor)
+        except SlackSetupError:
+            raise conflict from None
     return connection.access_token, actor, user_app_id()
 
 
@@ -158,7 +177,7 @@ def _delete_on_slack(user, device_public_key, target):
         actor = getattr(settings, "SLACK_CHAT_MODERATION_USER_ID", "")
         app = getattr(settings, "SLACK_CHAT_MODERATION_APP_ID", "")
     else:
-        token, actor, app = _own_token(user, workspace)
+        token, actor, app = _own_token(user, workspace, device_public_key)
     unavailable = _error("slack_moderation_unavailable", 503,
                          "Slack moderation is unavailable for this channel.")
     if (not token or not token.startswith(("xoxp-", "xoxe.xoxp-"))
@@ -230,6 +249,7 @@ def _check_actor(user, device_public_key):
     current = permissions.verified_device_user(device_public_key)
     if not current or current.pk != user.pk or not permissions.can_delete_channel_messages(current):
         raise _error("message_delete_forbidden", 403, "You can't delete this message.")
+    return current
 
 
 def delete_moderated_slack_message(*, user, device_public_key, link, idempotency_key) -> SlackDeletionResult:
@@ -262,7 +282,7 @@ def delete_moderated_slack_message(*, user, device_public_key, link, idempotency
             list(model.objects.select_for_update().filter(user_id=user.pk).order_by("pk"))
         list(CommunityBridgeIdentityLink.objects.select_for_update().filter(user=user).order_by("pk"))
         BridgeSyncState.objects.select_for_update().filter(public_channel_id=link.channel_id).first()
-        _check_actor(user, device_public_key)
+        user = _check_actor(user, device_public_key)
         channel = CommunityBridgeChannel.objects.select_for_update().filter(pk=link.channel_id).first()
         current = CommunityBridgeMessageLink.objects.select_for_update().filter(
             pk=link.pk, channel=channel,

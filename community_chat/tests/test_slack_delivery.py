@@ -259,8 +259,17 @@ class SlackSetupTests(SimpleTestCase):
 
     def test_device_readiness_is_independent_of_a_personal_slack_grant(self):
         with patch.object(dm.SlackDmMirrorGrant, "objects") as grants, patch.object(dm, "slack_connection_for_user", return_value=None), \
+                patch.object(dm.SlackDmMirrorConversation, "objects") as conversations, \
+                patch.object(dm.SlackDmMirrorDelivery, "objects") as deliveries, \
+                patch.object(dm, "catalog_conversations", side_effect=lambda rows: rows), \
                 patch.object(dm.CommunityChatDevice, "objects") as devices, patch.object(setup, "last_error", return_value="device"), \
                 patch("integrations.services.slack_chat_catalog.retired_catalog_payload", return_value=[]):
+            # Django's dummy backend cannot compile even an empty queryset.
+            for manager in (conversations, deliveries):
+                empty = manager.none.return_value
+                empty.filter.return_value = empty
+                empty.count.return_value = 0
+                empty.values_list.return_value = []
             links = grants.filter.return_value.select_related.return_value
             links.filter.return_value.order_by.return_value.first.return_value = None
             links.order_by.return_value.first.return_value = None

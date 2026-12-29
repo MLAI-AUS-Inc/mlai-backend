@@ -11,6 +11,8 @@ from django.utils import timezone
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
+from core.models import User
+from integrations.services import external_connectors as connectors, slack_chat_setup as setup, slack_dm_mirror as dm
 from integrations.services.community_bridge import moderation as broker
 from integrations.services.message_sync import slack_client
 
@@ -49,7 +51,7 @@ class ModeratedDeletionTests(SimpleTestCase):
         mock(broker, "transaction")
         self.authority = mock(broker.member_audiences, "_lock_authority")
         self.enterContext(patch("community_chat.models.ChatRole.objects"))
-        self.enterContext(patch("roo.models.PointsAdmin.objects"))
+        self.roster = self.enterContext(patch("roo.models.PointsAdmin.objects"))
         self.state = mock(broker.BridgeSyncState, "objects")
         self.state.filter.return_value.exists.return_value = False
         self.private = mock(broker.SlackDmMirrorConversation, "objects")
@@ -221,6 +223,91 @@ class ModeratedDeletionTests(SimpleTestCase):
             self.delete()
         self.sdk.assert_not_called()
         self.enqueue.assert_not_called()
+
+    @override_settings(SLACK_CHAT_MODERATION_CHANNEL_IDS=[])
+    def test_only_current_moderation_grant_can_replace_a_missing_link(self):
+        linked = self.identity.select_for_update.return_value.filter.return_value.exists
+        linked.return_value = False
+        self.connection.organization_id = None
+        self.client.auth_test.return_value["user_id"] = "UMOD"
+        metadata = self.connection.provider_metadata
+        grant = setup.moderation_stamp(self.user, TEAM, "UMOD", 0)
+        for change in (None, {"actor": "UOTHER"}, {"workspace": "TOTHER"}, {"generation": 1}, {"user_id": 6}):
+            if change:
+                metadata[setup.MODERATION_KEY] = {**grant, **change}
+            with self.assertRaises(broker.SlackDeletionError):
+                self.delete()
+        metadata[setup.MODERATION_KEY] = grant
+        linked.side_effect = [False, True]
+        with self.assertRaises(broker.SlackDeletionError):
+            self.delete()
+        linked.side_effect = None
+        with patch.object(setup, "check_moderation_owner", side_effect=dm.SlackSetupError("identity_conflict")), \
+                self.assertRaises(broker.SlackDeletionError):
+            self.delete()
+        self.sdk.assert_not_called()
+        with patch.object(setup, "check_moderation_owner") as check:
+            self.assertEqual(self.delete().status, "succeeded")
+            check.assert_called_once_with(self.user, TEAM, "UMOD")
+        self.client.auth_test.assert_called_once()
+        self.client.chat_delete.assert_called_once_with(channel=CHANNEL, ts=TS)
+        self.identity.create.assert_not_called()
+
+    def test_oauth_marker_cannot_come_from_provider_or_displace_a_wider_credential(self):
+        user = User(pk=5, is_active=True)
+        state = {"flow": setup.MODERATION_FLOW, "slack_session_id": str(uuid4()), "slack_workspace": TEAM}
+        actor = {"id": "UMOD", "access_token": "xoxp-test-own", "scope": "channels:read,chat:write"}
+        token = {"team": {"id": TEAM}, "authed_user": actor, setup.MODERATION_KEY: {"forged": True}}
+        users = self.enterContext(patch.object(User, "objects"))
+        users.select_for_update.return_value.get.return_value = user
+        self.enterContext(patch.object(connectors, "transaction"))
+        self.enterContext(patch.object(connectors.SlackDmMirrorGrant, "objects"))
+        self.enterContext(patch("integrations.services.source_accounts.preserve_report_account"))
+        save = self.enterContext(patch.object(connectors.ExternalServiceConnection, "save"))
+        session = self.enterContext(patch.object(setup, "session_current", return_value=True))
+        owner = self.enterContext(patch.object(setup, "check_moderation_owner"))
+
+        def store(context=state):
+            return connectors._store_slack_connection(user, None, token, expected_generation=0, moderation_state=context)
+
+        for obj, field, value in ((actor, "scope", ""), (actor, "scope", "channels:read"),
+                                  (actor, "access_token", "xoxb-test"), (state, "slack_workspace", "TOTHER")):
+            with patch.dict(obj, {field: value}), self.assertRaises(connectors.ConnectorOAuthError):
+                store()
+        owner.side_effect = dm.SlackSetupError("identity_conflict")
+        with self.assertRaises(connectors.SlackIdentityConflict):
+            store()
+        owner.side_effect = None
+        session.return_value = False
+        with self.assertRaises(connectors.ConnectorOAuthError):
+            store()
+        session.return_value = True
+        existing = connectors.ExternalServiceConnection(user=user, external_account_id=TEAM, scopes=["im:history"])
+        cohort = self.query.return_value.order_by.return_value
+        cohort.__iter__.return_value = [existing]
+        with self.assertRaises(connectors.ConnectorOAuthError):
+            store()
+        cohort.__iter__.return_value = []
+        save.assert_not_called()
+        connection = store()
+        owner.assert_called_with(user, TEAM, "UMOD")
+        session.assert_called_with(user.pk, state["slack_session_id"], moderation=True)
+        self.assertEqual(connection.provider_metadata[setup.MODERATION_KEY], setup.moderation_stamp(user, TEAM, "UMOD", 0))
+        self.assertNotIn(setup.MODERATION_KEY, store(None).provider_metadata)
+
+    def test_delete_only_identity_cannot_supersede_revoked_or_conflicting_roster_identity(self):
+        revoked = self.identity.filter.return_value.exclude.return_value.exists
+        roster = self.roster.filter.return_value.exclude.return_value.exists
+        with patch.object(setup, "check_owner") as check:
+            revoked.return_value = roster.return_value = False
+            setup.check_moderation_owner(self.user, TEAM, "UMOD")
+            check.assert_called_once_with(self.user, TEAM, "UMOD")
+            self.identity.filter.return_value.exclude.assert_called_with(user_id=5, revoked_at__isnull=True)
+            for conflict in (revoked, roster):
+                conflict.return_value = True
+                with self.assertRaises(dm.SlackSetupError):
+                    setup.check_moderation_owner(self.user, TEAM, "UMOD")
+                conflict.return_value = False
 
     def test_unverified_channel_workspace_and_token_are_rejected_before_write(self):
         for item, field, value in (

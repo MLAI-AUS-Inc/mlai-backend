@@ -8,6 +8,9 @@ from django.core.cache import cache
 from django.utils import timezone
 
 FLOW = "community_chat_import"
+MODERATION_FLOW = "community_chat_moderation"
+MODERATION_KEY = "_chat_moderation_v1"
+MODERATION_SCOPES = ("channels:read", "chat:write")
 ERRORS = {
     "device": "Verify this device in MLAI Chat before connecting Slack.",
     "identity_conflict": "This Slack account doesn’t match the existing link. Check the signed-in accounts before reconnecting.",
@@ -48,8 +51,8 @@ def error_url(reason):
     )
 
 
-def session_current(user_id, session_id):
-    """A revoked or replaced initiating Chat session cannot authorize new imports."""
+def session_current(user_id, session_id, *, moderation=False):
+    """Check the initiating Chat session, including installation and role for moderation."""
     from community_chat.account_sessions import _valid_session
     from community_chat.models import CommunityChatAccountSession
     from community_chat.onboarding import has_community_access
@@ -58,12 +61,39 @@ def session_current(user_id, session_id):
     if not session_id:
         # Existing non-session API clients still require a verified owner device
         # in activate_connection. They have no browser session to revalidate.
-        return True
+        return not moderation
     session = CommunityChatAccountSession.objects.select_related("user").filter(
         user_id=user_id, pk=session_id,
     ).first()
-    return bool(_valid_session(session, timezone.now()) and has_community_access(session.user)
-                and member_device_key_allowed(user_id, session.public_key))
+    if not _valid_session(session, timezone.now()) or not has_community_access(session.user):
+        return False
+    if moderation:
+        from community_chat.permissions import can_delete_channel_messages, has_verified_installation
+        return (has_verified_installation(session.user, session.public_key, session.installation_id)
+                and can_delete_channel_messages(session.user))
+    return member_device_key_allowed(user_id, session.public_key)
+
+
+def moderation_stamp(user, workspace, subject, generation):
+    """Bind a delete-only user credential to its owner, without creating a bridge identity."""
+    return {"user_id": user.pk, "workspace": workspace, "actor": subject, "generation": generation}
+
+
+def check_moderation_owner(user, workspace, subject):
+    """Reject stale, unowned or conflicting records on OAuth and before a delete."""
+    from integrations.models import CommunityBridgeIdentityLink
+    from roo.models import PointsAdmin
+    from .slack_dm_mirror import SlackSetupError
+
+    check_owner(user, workspace, subject)
+    if (workspace != getattr(settings, "MESSAGE_SYNC_SLACK_BOT_WORKSPACE_ID", "")
+            or CommunityBridgeIdentityLink.objects.filter(slack_workspace_id=workspace, slack_user_id=subject)
+            .exclude(user_id=user.pk, revoked_at__isnull=True).exists()
+            or PointsAdmin.objects.filter(is_active=True, user_id=user.pk, slack_user_id__regex=r"^[UW][A-Z0-9]+$")
+            .exclude(slack_user_id=subject).exists()
+            or PointsAdmin.objects.filter(is_active=True, slack_user_id=subject, user_id__isnull=False)
+            .exclude(user_id=user.pk).exists()):
+        raise SlackSetupError("identity_conflict")
 
 
 def validate_identity(user, token):

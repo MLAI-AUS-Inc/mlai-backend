@@ -916,9 +916,19 @@ audiences are excluded.
   unchanged. A 503 `slack_mirror_delete_pending` means Slack succeeded and the
   service needs a retry to queue Chat removal.
 
-By default the service uses the acting member's linked Slack user grant
-with `channels:read`, `chat:write` and permission to delete the target in
-Slack. To delegate that action in specific public channels, configure
+By default the service uses the acting member's Slack user grant with
+`channels:read`, `chat:write` and permission to delete the target in Slack.
+On `slack_reauthorization_required`, open the supplied `connect_url` and
+ask the member to retry the deletion after returning. This signed handoff
+requests only those two user scopes in the configured workspace. It rechecks
+the originating Chat session, verified installation, current role and Slack
+account ownership. It neither imports private history nor retries the delete.
+Where there is no bridge identity, only this dedicated grant can establish
+the acting Slack account. An ordinary connector token cannot replace it.
+A revoked or conflicting identity blocks this recovery. Each attempt checks
+the live Slack identity and public channel before deleting.
+
+To delegate that action in specific public channels, configure
 `SLACK_CHAT_MODERATION_CHANNEL_IDS` (comma-separated channel IDs),
 `SLACK_CHAT_MODERATION_USER_ID`, `SLACK_CHAT_MODERATION_APP_ID` and the
 secret `SLACK_CHAT_MODERATION_USER_TOKEN` for an approved Slack workspace
