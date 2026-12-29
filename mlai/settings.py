@@ -593,6 +593,7 @@ REST_FRAMEWORK = {
         'auth_magic_link': None if _RUNNING_TESTS else os.getenv('AUTH_MAGIC_LINK_RATE', '5/minute'),
         'community_chat_session': os.getenv('COMMUNITY_CHAT_SESSION_RATE', '120/minute'),
         'community_chat_link_preview': os.getenv('COMMUNITY_CHAT_LINK_PREVIEW_RATE', '300/minute'),
+        'community_chat_slack_delivery': os.getenv('COMMUNITY_CHAT_SLACK_DELIVERY_RATE', '240/minute'),
         'community_chat_slack_snapshot_device': os.getenv('COMMUNITY_CHAT_SLACK_SNAPSHOT_DEVICE_RATE', '120/minute'),
         'community_chat_slack_snapshot_account': os.getenv('COMMUNITY_CHAT_SLACK_SNAPSHOT_ACCOUNT_RATE', '600/minute'),
         'community_chat_slack_open': os.getenv('COMMUNITY_CHAT_SLACK_OPEN_RATE', '60/minute'),
@@ -1648,6 +1649,11 @@ MESSAGE_SYNC_SLACK_USER_APP_ID = os.getenv('MESSAGE_SYNC_SLACK_USER_APP_ID', '')
 MESSAGE_SYNC_SLACK_USER_APP_TOKEN = os.getenv('MESSAGE_SYNC_SLACK_USER_APP_TOKEN', '')
 MESSAGE_SYNC_SLACK_USER_SIGNING_SECRET = os.getenv('MESSAGE_SYNC_SLACK_USER_SIGNING_SECRET', '')
 MESSAGE_SYNC_SLACK_BOT_WORKSPACE_ID = os.getenv('MESSAGE_SYNC_SLACK_BOT_WORKSPACE_ID', '')
+# Optional, channel-scoped Slack Workspace Admin delegation for Chat moderation.
+SLACK_CHAT_MODERATION_USER_TOKEN = os.getenv("SLACK_CHAT_MODERATION_USER_TOKEN", "")
+SLACK_CHAT_MODERATION_USER_ID = os.getenv("SLACK_CHAT_MODERATION_USER_ID", "")
+SLACK_CHAT_MODERATION_APP_ID = os.getenv("SLACK_CHAT_MODERATION_APP_ID", "")
+SLACK_CHAT_MODERATION_CHANNEL_IDS = _env_list("SLACK_CHAT_MODERATION_CHANNEL_IDS", [])
 MESSAGE_SYNC_SLACK_DISTRIBUTION = os.getenv('MESSAGE_SYNC_SLACK_DISTRIBUTION', 'restricted')
 SLACK_BRIDGE_BOT_TOKEN = os.getenv('SLACK_BRIDGE_BOT_TOKEN', '')
 SLACK_VOICE_UPLOAD_CHANNELS = os.getenv('SLACK_VOICE_UPLOAD_CHANNELS', '')

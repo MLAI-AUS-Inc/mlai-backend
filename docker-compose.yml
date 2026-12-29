@@ -186,6 +186,8 @@ services:
         required: false
       - path: /etc/mlai/chat-turnstile/runtime.env
         required: false
+      - path: /etc/mlai/chat-moderation/runtime.env
+        required: false
       - path: /etc/mlai/socials/runtime.env
         required: false
       - path: /etc/mlai/google-play/runtime.env
@@ -232,6 +234,8 @@ services:
       - path: /etc/mlai/muse-review/runtime.env
         required: false
       - path: /etc/mlai/chat-turnstile/runtime.env
+        required: false
+      - path: /etc/mlai/chat-moderation/runtime.env
         required: false
       - path: /etc/mlai/socials/runtime.env
         required: false

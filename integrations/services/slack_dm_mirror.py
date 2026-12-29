@@ -212,6 +212,15 @@ class SlackDmMirrorError(RuntimeError):
 DEVICE_ONLY_AUDIENCE_KINDS = frozenset({"im"})
 
 
+class SlackSetupError(SlackDmMirrorError):
+    """An actionable Slack setup failure safe to show to the signed-in owner."""
+
+    def __init__(self, reason, detail=None):
+        from .slack_chat_setup import ERRORS
+        self.reason = reason
+        super().__init__(detail or ERRORS[reason])
+
+
 class SlackDmDeviceOnlyIneligible(SlackDmMirrorError):
     """The current locked room no longer qualifies for a device-only repair."""
 
@@ -1375,7 +1384,10 @@ def status_payload(
             grant, catalog_key, catalog_kinds=catalog_kinds,
         ))
     history_days = _grant_history_days(grant) if grant else _bounded_history_days(30)
+    from .slack_chat_setup import last_error as activation_error
     return {
+        "device_verified": bool(catalog_key),
+        "activation_error": activation_error(user.pk),
         "connected": connection is not None,
         "inventory_enabled": inventory_enabled,
         "recent_history_enabled": bool(getattr(settings, "MESSAGE_SYNC_ENABLED", False) and
@@ -1498,11 +1510,11 @@ def activate_connection(
     workspace_id, slack_user_id = _connection_identity(connection)
     missing = DIRECT_DM_SCOPES - set(connection.scopes or [])
     if missing:
-        raise SlackDmMirrorError(
-            f"Slack grant is missing scopes: {', '.join(sorted(missing))}."
+        raise SlackSetupError(
+            "permissions", f"Slack grant is missing scopes: {', '.join(sorted(missing))}."
         )
     if _preferred_device(connection.user_id) is None:
-        raise SlackDmMirrorError("Verify an MLAI Chat device before linking Slack DMs.")
+        raise SlackSetupError("device", "Verify an MLAI Chat device before linking Slack DMs.")
     if history_days == 0 and not include_private_channels:
         raise SlackDmMirrorError(
             "Choose all available history from MLAI Chat to consent."
@@ -1521,9 +1533,7 @@ def activate_connection(
         slack_user_id=slack_user_id,
     ).first()
     if existing_grant is not None and existing_grant.user_id != connection.user_id:
-        raise SlackDmMirrorError(
-            "This Slack identity is already linked to another MLAI account."
-        )
+        raise SlackSetupError("identity_conflict", "This Slack identity is already linked to another MLAI account.")
     if (
         existing_grant is not None
         and existing_grant.connection_id == connection.pk
@@ -1557,6 +1567,8 @@ def activate_connection(
             current.refresh_from_db()
             from .community_bridge.member_channels import schedule_member_authority_change
             schedule_member_authority_change(current.user_id, reason="slack_consent_changed", reduction=True)
+        # A retry of an interrupted activation must also finish identity binding.
+        ensure_owner_identity(current, allow_preferred_fallback=True)
         return current
     if existing_grant is not None:
         _complete_registration_cleanup_before_activation(
@@ -1611,13 +1623,9 @@ def activate_connection(
                 .first()
             )
         if grant is not None and grant.user_id != locked_connection.user_id:
-            raise SlackDmMirrorError(
-                "This Slack identity is already linked to another MLAI account."
-            )
+            raise SlackSetupError("identity_conflict", "This Slack identity is already linked to another MLAI account.")
         if _preferred_device(locked_connection.user_id) is None:
-            raise SlackDmMirrorError(
-                "Verify an MLAI Chat device before linking Slack DMs."
-            )
+            raise SlackSetupError("device", "Verify an MLAI Chat device before linking Slack DMs.")
         now = timezone.now()
         if grant is None:
             grant = SlackDmMirrorGrant.objects.create(
@@ -9009,9 +9017,7 @@ def ensure_owner_identity(
             .first()
         )
         if link is not None and link.user_id not in (None, locked_grant.user_id):
-            raise SlackDmMirrorError(
-                "This Slack identity is already linked to another MLAI account."
-            )
+            raise SlackSetupError("identity_conflict", "This Slack identity is already linked to another MLAI account.")
         linked_device = None
         if link is not None and link.revoked_at is None:
             linked_device = _locked_active_verified_device(
@@ -9036,9 +9042,7 @@ def ensure_owner_identity(
                     target_device.public_key,
                 )
         if target_device is None:
-            raise SlackDmMirrorError(
-                "Verify an MLAI Chat device before linking Slack DMs."
-            )
+            raise SlackSetupError("device", "Verify an MLAI Chat device before linking Slack DMs.")
 
         now = timezone.now()
         display_name = (
