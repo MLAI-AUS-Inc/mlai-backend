@@ -30,7 +30,7 @@ class VibeMarketingBootstrapPerformanceTests(SimpleTestCase):
             profile=SimpleNamespace(user=SimpleNamespace(id=3, pk=3)),
         )
         config = SimpleNamespace(
-            brand_name="", company_context="", github_repo="", article_delivery_mode="",
+            pillar_strategy={}, brand_name="", company_context="", github_repo="", article_delivery_mode="",
             daily_discovery_priority="", default_timezone="UTC", authors=[], default_author_id=None,
         )
         runs = [SimpleNamespace(run_id="first"), SimpleNamespace(run_id="second")]
