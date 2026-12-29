@@ -19,10 +19,10 @@ from .directory_contract import CAPABILITY, PRIVATE, corroborated, digest, exact
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .state import READY
 
-_STALE = "The website or review changed. Refresh the Articles page and review it again."
-_CONFLICT = "Another change is in progress. Check its status before starting a different release."
+_STALE = "This preview has changed. Refresh the page and review the latest version."
+_CONFLICT = "Another website update is in progress. Check its status before publishing again."
 _UPDATE = "Update MLAI Chat and review this website before publishing."
-_REVIEW = "Review the exact page and saved article before publishing."
+_REVIEW = "Open the latest preview and review what will change before publishing."
 _HELP = "We need to check the existing changes before we can prepare this site again."
 
 
@@ -48,15 +48,27 @@ def _report(website):
     return (result.get("directory") or {}).get("release") or {}
 
 
-def _release(website):
+def _release(website, *, include_title=False):
     data = jobs.state(website.record)
     saved = data.get("release")
     if not saved:
         return {"state": "none", "targets": [], **({"lastVerified": data["lastVerified"]} if data.get("lastVerified") else {})}
     report = _report(website)
     release = {key: saved[key] for key in ("state", "releaseId", "intent", "articles", "problem") if key in saved}
-    release["targets"] = [{key: item[key] for key in ("url", "state", "role", "expected", "expectedVersion", "checkedAt", "canonical", "fresh") if key in item}
-                          for item in report.get("targets", []) if public(item.get("url"))]
+    if include_title and saved.get("original") and saved.get("articles"):
+        # A visitor recheck or later edit must not rename the published version.
+        original = WebsiteJob.objects.filter(connection=website.connection, kind=WebsiteJob.PUBLISH, pk=saved["original"])
+        package = original.values_list("request__articles__0", flat=True).first()
+        release["articles"] = [previews.with_title(article, package) for article in saved["articles"]]
+    release["targets"] = []
+    for item in report.get("targets", []):
+        if not public(item.get("url")):
+            continue
+        target = {key: item[key] for key in ("url", "state", "role", "expected", "expectedVersion", "checkedAt", "canonical", "fresh") if key in item}
+        if (target.get("state") == "verified" and release["state"] != "verified"
+                and digest(item) not in saved.get("confirmedTargets", [])):
+            target["state"] = "unknown"
+        release["targets"].append(target)
     if release["state"] == "queued":
         job = next((item for item in website.jobs if str(item.pk) == saved.get("job")), None)
         if job and job.state == WebsiteJob.WORKING:
@@ -140,7 +152,7 @@ def _status(website, job, review, release, comparison):
         if current.not_before:
             result["retryAt"] = current.not_before.isoformat()
         elif current == pending and current.state == WebsiteJob.QUEUED and queue.money_is_spent():
-            result.update(phase="delayed", step="Website preparation is waiting for MLAI capacity.")
+            result.update(phase="delayed", step="Your preview is waiting its turn. You can keep writing.")
             if settings.WEBSITE_ADAPTER_DAILY_USD:
                 result["retryAt"] = (timezone.now() + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
     return result
@@ -176,7 +188,7 @@ def read(organization, user, company, *, only=None, website=None, summary=False,
                   for x in proposal.get("candidates", []) if x.get("id") and public(x.get("url"))]
     effects = {name: [str(value)[:600] for value in (proposal.get("effects") or {}).get(name, [])[:30]]
                for name in ("create", "navigation", "discovery", "preserve")}
-    release = _release(website)
+    release = _release(website, include_title=sign and not summary)
     if not proposal and not pending and data.get("revision") != rev:
         historical = {"lastVerified": data["lastVerified"]} if data.get("lastVerified") else {}
         if release.get("link") and release["state"] != "verified":
@@ -217,12 +229,41 @@ def read(organization, user, company, *, only=None, website=None, summary=False,
         return {"version": 1, "revision": rev, "kind": kind, "review": {"state": status},
                 "progress": {"phase": progress["phase"], "actor": progress["actor"]}, "release": {"state": release["state"]},
                 "comparison": {"state": confidence}, "destination": {"list": destination["list"]}}
-    active = c.state == c.State.CONNECTED and not any(j.kind in (WebsiteJob.DISCONNECT, WebsiteJob.REMOVE) for j in website.jobs)
+    disconnecting = any(job.kind == WebsiteJob.DISCONNECT for job in website.jobs)
+    removing = any(job.kind == WebsiteJob.REMOVE for job in website.jobs)
+    active = c.state == c.State.CONNECTED and not disconnecting and not removing
     busy = any(j.kind == WebsiteJob.PUBLISH for j in website.jobs)
     incomplete = proposal and release["state"] not in ("none", "verified") and data.get("release", {}).get("landed")
+    checking = any(job.kind == WebsiteJob.CHECK and job.request.get("articles") for job in website.jobs)
+    # Explain unavailable actions independently of permissions. An owner still
+    # manages the site during a pause, and a publisher can still verify it.
+    blocker = ""
+    if disconnecting:
+        blocker = "disconnecting"
+    elif removing:
+        blocker = "removing"
+    elif c.state == c.State.PAUSED:
+        blocker = "paused"
+    elif not active:
+        blocker = "disconnected"
+    elif progress["phase"] == "needs_us" or (release["state"] == "failed" and progress["actor"] == "mlai"):
+        blocker = "needs_us"
+    elif pending and progress["phase"] != WebsiteJob.NEEDS_FOUNDER:
+        blocker = "preparing"
+    elif incomplete or release["state"] == "checking":
+        blocker = "verification"
+    elif busy:
+        blocker = "publishing"
+    elif unresolved:
+        blocker = "needs_us"
+    elif status == "accepted" and settings.ARTICLES_DIRECTORY_WRITES_PAUSED:
+        blocker = "paused"
+    elif status == "accepted" and checking:
+        blocker = "checking"
+    access = {"canManage": _manager(user, company), "canPublish": current_publisher(user, organization), "blocker": blocker}
     available = active and not busy and not pending and not unresolved and not incomplete
-    manage = available and _manager(user, company)
-    publish = available and current_publisher(user, organization)
+    manage = available and access["canManage"]
+    publish = available and access["canPublish"]
     actions = []
     if manage and confidence == "differs":
         actions.append({"action": "correct_source", "navigationOnly": True})
@@ -253,10 +294,10 @@ def read(organization, user, company, *, only=None, website=None, summary=False,
     idle = all(str(j.pk) == previous.get("job") and j.state != WebsiteJob.WORKING
                and not j.request.get(CAPABILITY, {}).get("verifyOnly") for j in website.jobs if j.kind == WebsiteJob.PUBLISH)
     if (proposal and previous.get("landed") and release["state"] not in ("none", "verified") and idle
-            and active and not unresolved and not pending and current_publisher(user, organization)):
+            and active and not unresolved and not pending and access["canPublish"]):
         actions.append({"action": "verify", "releaseId": release["releaseId"]})
     elif publish and status == "accepted" and not settings.ARTICLES_DIRECTORY_WRITES_PAUSED:
-        if not any(job.kind == WebsiteJob.CHECK and job.request.get("articles") for job in website.jobs):
+        if not checking:
             actions.append({"action": "preview_article"})
         page = {"articlesPage": str(website.setup.pk)} if website.brings_page else {}
         for proof in proofs:
@@ -271,7 +312,7 @@ def read(organization, user, company, *, only=None, website=None, summary=False,
             actions.append({"action": "publish", "intent": "empty", "previewId": empty["previewId"], "articles": [], **page})
     return {"version": 1, "revision": rev, "kind": kind, "targetRevision": jobs.target(c), "destination": destination,
             "comparison": comparison, "review": review, "progress": progress, "effects": effects, "previews": proofs,
-            "release": release, "candidates": candidates, "actions": actions}
+            "release": release, "candidates": candidates, "access": access, "actions": actions}
 
 
 def summary_for(organization, user, company):
@@ -292,7 +333,7 @@ def _begin(website, user, company, body, route):
     for receipt in data.get("receipts", ()):
         if receipt["key"] == request["key"]:
             if receipt["digest"] != request["digest"]:
-                raise publishing.CantPublish("That request ID already refers to a different decision.")
+                raise publishing.CantPublish("We already received a different choice. Refresh the page before trying again.")
             return request, receipt["outcome"]
     return request, None
 

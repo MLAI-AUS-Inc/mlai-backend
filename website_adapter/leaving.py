@@ -197,7 +197,7 @@ def _publish_the_rest(website: publishing.Website, job: WebsiteJob, without: Col
 
 # --- what the articles are called -----------------------------------------------------------------------------------
 
-def _as_published(website: publishing.Website, articles: Collection[str]) -> List[Dict[str, str]]:
+def _as_published(website: publishing.Website, articles: Collection[str], *, exact=False) -> List[Dict[str, str]]:
     """Each with the title and the day it carries on the website, which may be older ones than here."""
     versions = {row.article_id: row.article_version for row in website.on if row.article_id in articles}
     found: Dict[str, Mapping[str, Any]] = {}
@@ -205,12 +205,26 @@ def _as_published(website: publishing.Website, articles: Collection[str]) -> Lis
     for job in WebsiteJob.objects.filter(with_these, connection=website.connection, kind=WebsiteJob.PUBLISH, state=WebsiteJob.DONE).only("request").iterator(20):
         found.update({package["article_id"]: _about(package) for package in job.request.get("articles") or ()
                       if versions.get(package.get("article_id"), "") == package.get("version")})
-    found = {**_as_written(website.connection.organization, versions.keys() - found.keys()), **found}
+    missing = versions.keys() - found.keys()
+    if exact:
+        found = {**older.titles(website.connection.organization, missing), **found} if missing else found
+    else:
+        found = {**_as_written(website.connection.organization, missing), **found}
     return [{"article_id": each, **found.get(each, {})} for each in sorted(versions)]
 
 
 def _titles(organization, website: publishing.Website) -> Dict[str, str]:
-    return {each: about["title"] for each, about in _as_written(organization, {row.article_id for row in website.on if row.article_id}).items()}
+    from .directory_jobs import current, protected
+
+    articles = {row.article_id for row in website.on if row.article_id}
+    if website.on and protected(website.record):
+        # A new private title must not replace the public one in a removal decision.
+        titles = {item["article_id"]: item.get("title", "") for item in _as_published(website, articles, exact=True)}
+        _, proposal, _ = current(website)
+        if any(str(row.pk) == proposal.get("setupId") for row in website.on):
+            titles[""] = str(proposal.get("destination", {}).get("title") or "")[:120]
+        return titles
+    return {each: about["title"] for each, about in _as_written(organization, articles).items()}
 
 
 def _as_written(organization, articles: Collection[str]) -> Dict[str, Mapping[str, str]]:

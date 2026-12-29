@@ -191,6 +191,7 @@ class Decisions(Fixture, TestCase):
         config.update(pillar_strategy={"startup_team": roster})
         waiting = app.http.get(WEBSITE, {**self.base, "directory": 1}).json()
         self.assertFalse(waiting["canChange"])
+        self.assertEqual(waiting["directory"]["access"], {"canManage": False, "canPublish": True, "blocker": ""})
         self.assertFalse(waiting["directory"]["actions"])
         manager = self.accept()
         self.assertIn(app.http.post(DECIDE, manager, format="json").status_code, (403, 404))
@@ -266,6 +267,7 @@ class Decisions(Fixture, TestCase):
         first = self.send(DECIDE, body, 202)
         self.assertEqual(first["receipt"], self.send(DECIDE, body, 202)["receipt"])
         self.assertEqual(self.get()["review"]["state"], "preparing")
+        self.assertEqual(self.get()["access"], {"canManage": True, "canPublish": True, "blocker": "preparing"})
         self.send(DECIDE, {**accepted, "requestId": str(uuid4())}, 409)
         self.assertEqual(self.claim("connect")["request"][CAPABILITY]["feedback"], body["note"])
         self.assertEqual(WebsiteJob.objects.count(), 2)
@@ -306,12 +308,46 @@ class Decisions(Fixture, TestCase):
         self.send(PUBLISH, body, 409)
         self.assertFalse(WebsiteJob.objects.filter(kind="publish").exists())
 
+    def test_pauses_and_checks_do_not_look_like_permission_loss(self):
+        site = self.connect()
+        self.assertEqual(site["access"], {"canManage": True, "canPublish": True, "blocker": ""})
+        self.assertNotIn("access", directory.summary_for(self.company.organization, self.user, self.company))
+        self.assertEqual(self.app.website()["title"], "Articles page")
+        self.accept()
+        with self.settings(ARTICLES_DIRECTORY_WRITES_PAUSED=True):
+            paused = self.get(PUBLISH)
+            self.assertEqual(paused["access"], {"canManage": True, "canPublish": True, "blocker": "paused"})
+            self.assertFalse(any(item["action"] in ("publish", "preview_article") for item in paused["actions"]))
+        trying.start(self.connection, self.written.package_of(self.article), self.user)
+        checking = self.get(PUBLISH)
+        self.assertEqual(checking["access"]["blocker"], "checking")
+        self.assertFalse(any(item["action"] == "preview_article" for item in checking["actions"]))
+
+    def test_connection_pause_and_lost_access_have_distinct_explanations(self):
+        self.connect()
+        for state, why in ((self.connection.State.PAUSED, "paused"), (self.connection.State.REVOKED, "disconnected")):
+            type(self.connection).objects.filter(pk=self.connection.pk).update(state=state)
+            directory = self.get()
+            self.assertEqual(directory["access"]["blocker"], why)
+            self.assertFalse(directory["actions"])
+
+    def test_a_question_for_the_founder_does_not_report_an_ordinary_wait(self):
+        connecting.start_over(self.connection, self.user)
+        job = self.claim("connect")
+        answer = self.worker.finish(job, "needs_founder", problem="choose_website", result={"choices": ["apps/site", "docs"]})
+        self.assertEqual(answer.status_code, 200, answer.content)
+        question = self.get()
+        self.assertEqual(question["progress"]["phase"], "needs_founder")
+        self.assertEqual(question["access"]["blocker"], "")
+        self.assertEqual([item["folder"] for item in self.app.website()["choices"]], ["apps/site", "docs"])
+
     def test_both_request_orders_preserve_one_immutable_release(self):
         self.connect()
         self.accept()
         self.real()
         empty, full = self.release("empty"), self.release("with_article")
         first = self.send(PUBLISH, full, 202)
+        self.assertEqual(first["directory"]["access"]["blocker"], "publishing")
         self.assertEqual(first["receipt"], self.send(PUBLISH, full, 202)["receipt"])
         self.send(PUBLISH, {**empty, "requestId": full["requestId"]}, 409)
         self.send(PUBLISH, empty, 409)
@@ -319,6 +355,7 @@ class Decisions(Fixture, TestCase):
         job = self.claim("publish")
         self.assertTrue(queue.may_write(queue.held(job["id"], self.worker.name, write=True)))
         self.worker.finish(job, "needs_us", problem="needs_a_person")
+        self.assertEqual(self.get()["access"]["blocker"], "needs_us")
         self.send(PUBLISH, empty, 409)
         self.assertEqual(WebsiteJob.objects.filter(kind="publish").count(), 1)
 
@@ -367,7 +404,11 @@ class Decisions(Fixture, TestCase):
         self.connect()
         self.accept()
         self.real()
-        self.send(PUBLISH, self.release("with_article"), 202)
+        real = next(p for p in self.get(PUBLISH)["previews"] if p["variant"] == "real")
+        self.assertEqual(real["articles"][0]["title"], "How to save")
+        body = self.release("with_article")
+        self.assertEqual(body["articles"], [{"id": str(self.article.pk), "version": "v1"}])
+        self.send(PUBLISH, body, 202)
         job = self.claim("publish")
         landed = {"commit": "merged", "seen_live_at": timezone.now().isoformat()}
         changes = [{"id": key, "state": "live", "landed": {**landed, "address": url}}
@@ -384,6 +425,8 @@ class Decisions(Fixture, TestCase):
         self.assertFalse(any(row.landed.get("seen_live_at") for row in WebsiteChange.objects.all()))
         release = self.get()["release"]
         self.assertEqual(release["state"], "partial")
+        self.assertEqual([item["state"] for item in release["targets"]], ["stale", "verified"])
+        self.assertEqual(self.get()["access"]["blocker"], "verification")
         self.assertEqual(publishing.progress(self.connection.organization, self.article)["link"], "")
         body = self.say("verify", releaseId=release["releaseId"])
         self.send(DECIDE, body, 202)
@@ -412,6 +455,13 @@ class Decisions(Fixture, TestCase):
         self.assertEqual(self.get()["release"]["state"], "verified")
         self.assertTrue(all(row.landed.get("seen_live_at") for row in WebsiteChange.objects.all()))
         self.assertEqual(WebsiteJob.objects.filter(kind="publish").count(), 2)
+        self.article.title, self.article.version = "Later private edits", "v2"
+        public = self.get(PUBLISH)["release"]["articles"]
+        self.assertEqual(public, [{"id": str(self.article.pk), "version": "v1", "title": "How to save", "day": self.day}])
+        removal = self.app.leaving(self.article)["article"]
+        self.assertEqual(removal["list"][0]["title"], "How to save")
+        self.assertIn("saved writing", removal["words"])
+        self.assertIn("Remove article", removal["button"])
 
 
 @override_settings(**OPTIONS)

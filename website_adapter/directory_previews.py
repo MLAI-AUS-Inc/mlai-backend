@@ -39,6 +39,14 @@ def _path_matches(view, destination, result):
     return same_place(str(destination.get("resolved") or "").rstrip("/") + path, url)
 
 
+def with_title(article, package):
+    """Only name the exact copy that was checked or sent, never a newer draft."""
+    if (package and package.get("article_id") == article["id"] and package.get("version") == article["version"]
+            and package.get("date") == article["day"] and isinstance(package.get("title"), str) and package["title"].strip()):
+        return {**article, "title": package["title"]}
+    return article
+
+
 def views(job, rev, *, user=None, company=None, real=False, kept_pages=None):
     """Private signing happens only when serving the full opted-in read."""
     if not job:
@@ -58,8 +66,9 @@ def views(job, rev, *, user=None, company=None, real=False, kept_pages=None):
         expiry = timezone.now() + _DURATION
         preview = {"previewId": identity, "revision": rev, "variant": variant, "expiresAt": expiry.isoformat(), "views": []}
         if real:
-            preview["articles"] = [{"id": result["articleId"], "version": result["version"], "day": result["day"],
-                                    "url": public(result.get("articleUrl"))}]
+            article = {"id": result["articleId"], "version": result["version"], "day": result["day"],
+                       "url": public(result.get("articleUrl"))}
+            preview["articles"] = [with_title(article, next(iter(job.request.get("articles") or []), None))]
         kept = manifest.get("views") or []
         seen = set()
         for view in kept:

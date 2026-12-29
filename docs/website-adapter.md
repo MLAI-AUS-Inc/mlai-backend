@@ -492,6 +492,18 @@ private previews, public observations and a list of allowed actions.
 Publishing's existing article filter scopes its real previews. Fetch again
 on account changes, return from background, refusals and completed actions.
 
+Website and Publishing include `directory.access`. The role flags
+`canManage` and `canPublish` reflect the current user's grants even when
+work is paused. The optional explanation in `blocker` is an empty string,
+`preparing`, `needs_us`, `disconnecting`, `removing`, `disconnected`, `publishing`, `verification`,
+`paused` or `checking`. For example, `checking` can prevent another
+article preview while a publisher can still publish a different approved
+version. Use these fields to explain missing actions. Only `actions` can
+offer an operation. A missing action alone never proves a lack of permission.
+When `progress.phase=needs_founder`, show the website question and available
+choices even if the design is still being prepared.
+The unsigned journey summary includes no role flags, preview links or titles.
+
 Use the server's offered action. `correct_source` is navigation only.
 `preview_article` uses the existing article built-page POST. The
 `current`, `sample`, `empty` and `real` variants each have their own
@@ -500,6 +512,26 @@ Each available view can supply a signed image `url`, a built `page`, or
 both. A new read renews the two-hour links. An expired, revoked or
 superseded link returns 410. Use only a real preview for the saved version
 and date when publishing an article.
+
+The private viewer sends `{source: "mlai-built", v: 1, ready: true}` to
+the parent frame or the native `mlaiBuilt` handler when the page script
+runs. A load event by itself can also indicate an expired link. If HTML is
+unavailable, use the successfully loaded image of the same page and width.
+
+Real preview and release `articles[]` include a `title` when the retained
+package matches that article ID, version and day. A newer draft cannot
+rename an earlier release. Keep the title out of POST bodies. A partial
+release can have an individually proven target with `state=verified`.
+An unsupported positive observation is shown as `unknown`. Check the
+matching role, address and article version before labelling that page
+public. The complete release still requires every expected target.
+
+When removing or disconnecting, show the server's current choices and
+affected pages, including the title from the published version when known.
+Keeping public pages stops future updates, while removal without disconnect
+keeps the website connected. Both leave saved writing in MLAI. Send the
+affected page count back with the chosen action so a change can be caught
+before it takes effect.
 
 Every decision and release requires `company_id`, `directoryRevision`
 and `requestId`. Reuse the exact body after a transport failure. A saved

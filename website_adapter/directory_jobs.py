@@ -10,7 +10,7 @@ from uuid import uuid4
 from django.conf import settings
 from django.utils import timezone
 
-from .directory_contract import CAPABILITY, PRIVATE, corroborated, digest, verified
+from .directory_contract import CAPABILITY, PRIVATE, confirmed_targets, corroborated, digest, verified
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 
 
@@ -347,6 +347,12 @@ def observed(job):
     release = {**past, "state": status, "job": str(job.pk), "landed": landed, "link": link, "problem": job.problem}
     if report and report.get("releaseId") == plan["releaseId"] and report.get("intent") == plan["intent"]:
         release["reportJob"] = str(job.pk)
+        # Bind partial visibility to this observation. Never trust the worker's
+        # positive label alone when a different target blocked the full release.
+        release["confirmedTargets"] = []
+        if status == "partial" and job.result.get("opened") is not False:
+            proofs = confirmed_targets(plan, report, job.created_at, now, package=package)
+            release["confirmedTargets"] = [proof for proof in proofs if proof]
     if status == "verified":
         data["lastVerified"] = {"releaseId": plan["releaseId"], "revision": plan["revision"],
                                 "url": plan["proposal"]["destination"]["list"], "at": now.isoformat()}

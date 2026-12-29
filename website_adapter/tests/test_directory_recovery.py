@@ -216,6 +216,7 @@ class Recovery(Fixture, TestCase):
         reply["directory"]["release"]["targets"][0]["canonical"] = False
         self.worker.finish(job, "done", changes=self.merged(), result=reply)
         self.assertEqual(self.get()["release"]["state"], "partial")
+        self.assertEqual(self.get()["release"]["targets"][0]["state"], "unknown")
         self.assertEqual([a["action"] for a in self.get()["actions"]], ["verify"])
         with patch("website_adapter.tell._tell_founder") as sent:
             tell.sweep()
@@ -244,6 +245,7 @@ class Recovery(Fixture, TestCase):
     def test_remove_generated_list_retires_verified_release_and_preserves_ledger(self):
         self.finish(self.publish())
         self.assertEqual(self.app.leave("remove_all").status_code, 202)
+        self.assertEqual(self.get()["access"]["blocker"], "removing")
         job = self.worker.claim("remove")
         gone = change("removal", article_id="", state="live", takes_out=[self.setup["id"]])
         self.assertEqual(self.worker.finish(job, "done", changes=[gone, change("setup")]).status_code, 200)
@@ -256,7 +258,14 @@ class Recovery(Fixture, TestCase):
     def test_disconnect_keep_and_reconnect_never_reuses_the_approval(self):
         self.finish(self.publish())
         before = self.get()
+        ways = {way["does"]: way for way in self.app.leaving()["ways"]}
+        self.assertEqual(ways["disconnect_keep"]["button"], "Disconnect and keep pages")
+        self.assertEqual(ways["disconnect_take_out"]["button"], "Remove articles page and disconnect")
+        self.assertEqual(ways["remove_all"]["button"], "Remove articles page")
+        self.assertEqual(ways["remove_all"]["list"][0]["title"], "News")
+        self.assertIn("stays connected", ways["remove_all"]["words"])
         self.assertEqual(self.app.leave("disconnect_keep").status_code, 202)
+        self.assertEqual(self.get()["access"]["blocker"], "disconnecting")
         job = self.worker.claim("disconnect")
         self.assertTrue(job["request"]["keep_articles"])
         self.worker.finish(job, "done", result={"kept": 1})

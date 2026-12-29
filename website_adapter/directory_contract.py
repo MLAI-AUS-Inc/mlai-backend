@@ -87,20 +87,16 @@ def _observed(value, since, now):
         return False
 
 
-def verified(plan, release, since, now, *, package=None):
-    """A merge, HTTP 200, or article without a current list is insufficient."""
+def confirmed_targets(plan, release, since, now, *, package=None):
+    """One proof or None for each required page, even when only some are visible."""
     targets = release.get("targets") or []
-    if release.get("releaseId") != plan.get("releaseId") or release.get("intent") != plan["intent"]:
-        return False
-    if release.get("state") != "verified" or release.get("landed") is not True or not targets or not all(
-            target.get("state") == "verified" and public(target.get("url"))
-            and target.get("canonical") is True and target.get("fresh") is True
-            and _observed(target.get("checkedAt"), since, now) for target in targets):
-        return False
+    if (release.get("releaseId") != plan.get("releaseId") or release.get("intent") != plan["intent"]
+            or release.get("landed") is not True or not targets):
+        return []
     destination = plan["proposal"]["destination"]
     home = destination["resolved"]
     if not public(home):
-        return False
+        return []
 
     def address(path):
         # Page addresses are relative to the selected application, not the domain.
@@ -111,36 +107,51 @@ def verified(plan, release, since, now, *, package=None):
 
     pages = release.get("pages") or []
     def proven(role, url, link=None, version=None):
-        target = next((item for item in targets if item.get("role") == role and same_place(item["url"], url)), None)
+        matches = [item for item in targets if item.get("role") == role and same_place(item.get("url"), url)]
+        if len(matches) != 1:
+            return None
+        target = matches[0]
+        if (target.get("state") != "verified" or target.get("canonical") is not True or target.get("fresh") is not True
+                or not _observed(target.get("checkedAt"), since, now)):
+            return None
         page = next((item for item in pages if (item.get("evidence") or {}).get("role") == role
                      and same_place(address(item.get("address")), url)), None)
-        if not target or not page:
-            return False
+        if not page:
+            return None
         evidence = page["evidence"]
         if link and not any(same_place(address(path), link) for path in evidence.get("links", [])):
-            return False
+            return None
         if role == "article":
             words = page.get("words") or []
-            return bool(version and version == target.get("expectedVersion") == evidence.get("expectedVersion")
-                        and isinstance(words, list) and len(words) > 1 and isinstance(words[0], str) and words[0].strip()
-                        and any(isinstance(word, str) and word.strip() and word != words[0] for word in words[1:])
-                        and (package is None or package.get("title") == words[0]))
+            if not (version and version == target.get("expectedVersion") == evidence.get("expectedVersion")
+                    and isinstance(words, list) and len(words) > 1 and isinstance(words[0], str) and words[0].strip()
+                    and any(isinstance(word, str) and word.strip() and word != words[0] for word in words[1:])
+                    and (package is None or package.get("title") == words[0])):
+                return None
         if role == "list" and plan["intent"] == "empty":
-            return (target.get("empty") is True and evidence.get("empty") is True and not evidence.get("links")
-                    and plan["proposal"].get("emptyMessage") in (page.get("words") or []))
-        return True
+            if not (target.get("empty") is True and evidence.get("empty") is True and not evidence.get("links")
+                    and plan["proposal"].get("emptyMessage") in (page.get("words") or [])):
+                return None
+        return digest(target)
 
     listing = destination["list"]
     effects = plan["proposal"].get("effects") or {}
-    if (effects.get("navigation") or plan["proposal"].get("navigation")) and not proven("home", home, listing):
-        return False
+    proofs = []
+    if effects.get("navigation") or plan["proposal"].get("navigation"):
+        proofs.append(proven("home", home, listing))
     checked = plan.get("checked") or {}
     article = checked.get("articleUrl")
     discovery = set(effects.get("discovery", [])) | {address(path) for path in plan["proposal"].get("discovery", [])}
     advertised = listing if plan["intent"] == "empty" else article
-    if any(not proven("discovery", url, advertised) for url in discovery):
-        return False
+    if plan["intent"] != "empty" and (not public(article) or same_place(article, listing)):
+        return []
+    proofs.extend(proven("discovery", url, advertised) for url in discovery)
     if plan["intent"] == "empty":
-        return proven("list", listing)
-    return bool(public(article) and not same_place(article, listing) and proven("list", listing, article)
-                and proven("article", article, version=checked.get("version")))
+        return [*proofs, proven("list", listing)]
+    return [*proofs, proven("list", listing, article), proven("article", article, version=checked.get("version"))]
+
+
+def verified(plan, release, since, now, *, package=None):
+    """A merge, HTTP 200, or article without a current list is insufficient."""
+    proofs = confirmed_targets(plan, release, since, now, package=package)
+    return bool(release.get("state") == "verified" and proofs and all(proofs) and len(proofs) == len(release["targets"]))
