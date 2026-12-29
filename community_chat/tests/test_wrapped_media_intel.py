@@ -6,7 +6,10 @@ test reaches a real media-intel. Storage is the in-memory ``FakeBucket``.
 
 import io
 import json
-from datetime import timedelta, timezone as tz
+import time
+import uuid
+from types import SimpleNamespace
+from datetime import datetime, timedelta, timezone as tz
 from unittest.mock import patch
 
 from django.core.cache import cache
@@ -14,9 +17,12 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.utils import timezone
-from rest_framework.test import APIRequestFactory, force_authenticate
+from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 
 from community_chat import media_intel_shows as mi
+from community_chat import wrapped_attendance, wrapped_capture
+from community_chat.account_sessions import issue_account_session
+from crm.models import Contact, CrmEvent, EventRegistration
 from community_chat import wrapped, wrapped_media_intel as maker, wrapped_storage, wrapped_views as views
 from community_chat.onboarding_models import CommunityMemberConsent, CommunityMemberProfile
 from community_chat.wrapped_models import MEDIA_INTEL, WrappedCleanup, WrappedRequest, show_cleanup
@@ -28,12 +34,7 @@ from .wrapped_fixtures import ASSETS, MI_SETTINGS, MP4, PERSON_A, PERSON_B, Fake
 STATS = {"year": 2026, "as_of": "2026-12-23T01:00:00+00:00",
          "columns": {"Roo points earned": "120", "Level": "7", "Rank": "Prompt Heckler"}}
 BADGES = [{"id": "events.first-checkin", "name": "First Check-in", "awarded_on": "2026-11-20"}]
-CONSENT = {"consent_version": wrapped.CONSENT_VERSION, "consent_photo_match": "true"}
 State = WrappedRequest.State
-
-
-def rfc3339(moment):
-    return moment.astimezone(tz.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 @override_settings(
@@ -46,13 +47,20 @@ def rfc3339(moment):
 class WrappedMediaIntelTests(TestCase):
     def setUp(self):
         cache.clear()
+        self.enterContext(patch("community_chat.wrapped_capture.enabled", return_value=True))
+        self.real_attendance = wrapped_attendance.attendance
+        self.attendance = self.enterContext(patch.object(
+            wrapped_attendance, "attendance", return_value={("hack night", "2026-03")}))
         self.ada = User.objects.create(email="ada@example.test", first_name="Augusta", last_name="King")
         CommunityMemberProfile.objects.create(user=self.ada, first_name="Ada", last_name="Lovelace", status="approved")
         self.operator = User.objects.create(email="op@example.test", first_name="Olive", slack_id="UOP")
         PointsAdmin.objects.create(slack_user_id="UOP", user=self.operator, role="admin")
         self.enterContext(self.settings(COMMUNITY_CHAT_WRAPPED_ACCOUNT_IDS=str(self.ada.pk)))
         self.bucket = FakeBucket()
-        self.enterContext(patch.object(wrapped_storage, "get_storage_bucket", return_value=self.bucket))
+        self.legacy = FakeBucket()
+        self.legacy.name = "default.test"
+        self.legacy.client = SimpleNamespace(bucket=lambda name: self.bucket)
+        self.enterContext(patch.object(wrapped_storage, "get_storage_bucket", return_value=self.legacy))
         self.enterContext(patch.object(wrapped, "member_snapshot", return_value=(STATS, BADGES)))
         self.slack = self.enterContext(
             patch("integrations.services.slack.SlackService.send_message", return_value=(True, "1.2")))
@@ -60,6 +68,84 @@ class WrappedMediaIntelTests(TestCase):
         self.mi = FakeMediaIntel()
         for patcher in self.mi.patches(mi):
             self.enterContext(patcher)
+
+    @override_settings(DEFAULT_BACKEND_URL="https://api.example.test")
+    def test_account_bound_capture_through_review_with_real_registration(self):
+        self.attendance.side_effect = self.real_attendance
+        device = SimpleNamespace(client_id="mlai-chat-ios", installation_id=uuid.uuid4(),
+                                 origin="mlaichat://callback", platform="ios", device_name="Test phone",
+                                 public_key="a" * 64)
+        credentials = issue_account_session(self.ada, device)
+        member = APIClient()
+        member.credentials(HTTP_AUTHORIZATION=f"Bearer {credentials.access_token}")
+        base = "/api/v1/community-chat/wrapped/"
+        choices = {"consent_version": wrapped.CONSENT_VERSION}
+        moment = datetime(2026, 3, 9, tzinfo=tz.utc)
+        event = CrmEvent.objects.create(name="Hack Night", luma_event_id="evt-test", start_at=moment)
+        contact = Contact.objects.create(email=self.ada.email, user=self.ada, source="luma")
+        registration = EventRegistration.objects.create(event=event, contact=contact)
+        self.assertEqual(member.post(base + "capture/", choices, format="json").status_code, 409)
+        registration.checked_in_at = moment
+        registration.save()
+        grant = member.post(base + "capture/", choices, format="json")
+        self.assertEqual(grant.status_code, 201, grant.data)
+        ticket = grant.data["url"].split("#")[1]
+
+        def step(**fields):
+            return self.client.post(base + "camera/step/", {"ticket": ticket, **fields},
+                                    content_type="application/json", HTTP_ORIGIN="https://api.example.test")
+
+        self.assertFalse(CommunityMemberConsent.objects.exists())
+        self.assertFalse(WrappedRequest.objects.exists())
+        challenge = step().json()
+        cache.set(wrapped_capture._key(ticket) + ":prompt", time.time() - 3, 60)
+        final = {"consent": True, "proof": challenge["proof"], "frames": ["mock"] * (3 + 2 * challenge["blinks"])}
+        with patch.object(wrapped_capture, "_verify", return_value=SimpleUploadedFile("live.jpg", photo(), "image/jpeg")):
+            self.assertEqual(step(**final).status_code, 200)
+            self.assertEqual(step(**final).status_code, 400)
+        self.assertFalse(wrapped.admin_request(self.row())["selfie"]["available"])
+        self.assertEqual(self.mi.queries, {})
+        self.assertEqual(wrapped.tick()["photos_sent"], 0)
+        self.assertFalse(self.bucket.counter)
+        self.assertIsNone(self.row().selfie)
+        status = member.get(base).data
+        self.assertEqual(status["state"], "queued")
+        self.assertIsNone(status["confirm_step"])
+        self.assertFalse(status["photos"] or status["candidates"] or status["share"]["public"])
+        self.assertEqual(member.get(base + "photos/1/").status_code, 404)
+        self.assertEqual(member.post(base + "confirm/", {"make": True}, format="json").status_code, 410)
+        self.assertEqual(sum(bool(args.get("start")) for _, args in self.mi.calls), 1)
+        self.assertTrue(CommunityMemberConsent.objects.filter(
+            user=self.ada, purpose=wrapped.PHOTO_MATCH, policy_version="wrapped-au-2", granted=True).exists())
+        registration.removed_at = timezone.now()
+        registration.save()
+        self.due()
+        wrapped.tick()
+        self.assertEqual(member.get(base).data["state"], "failed")
+        self.assertFalse(self.mi.shows)
+
+    def test_lost_match_answer_recovers_without_a_second_camera_or_person_selection(self):
+        self.mi.lose_answer = {"confirm_wrapped_show"}
+        self.assertEqual(self.start().data["state"], "matching")
+        self.assertEqual(wrapped.tick()["shows_read"], 1)
+        self.assertEqual(self.status()["state"], "queued")
+        self.assertEqual(self.row().show["approved"], [{"event": "hack night", "date": "2026-03"}])
+        self.assertEqual(sum("person_ids" in args for _, args in self.mi.calls), 1)
+
+    def test_lost_render_reply_is_reconciled_without_starting_again(self):
+        real = self.mi.tool_confirm_wrapped_show
+
+        def lose_start(**arguments):
+            if arguments.get("start"):
+                self.mi.lose_answer = {"confirm_wrapped_show"}
+            return real(**arguments)
+
+        with patch.object(self.mi, "tool_confirm_wrapped_show", side_effect=lose_start):
+            self.assertEqual(self.start().data["state"], "matching")
+        self.assertEqual(wrapped.tick()["shows_read"], 1)
+        self.assertEqual(self.status()["state"], "queued")
+        self.assertEqual(sum(bool(args.get("start")) for _, args in self.mi.calls), 1)
+        self.assertNotIn(PERSON_A, json.dumps(self.row().show))
 
     # ------------------------------------------------------------ helpers
 
@@ -73,12 +159,22 @@ class WrappedMediaIntelTests(TestCase):
             response.render()
         return response
 
-    def start(self, image=None, **fields):
-        data = {**CONSENT, **fields,
-                "photo": SimpleUploadedFile("me.jpg", image or photo(), content_type="image/jpeg")}
-        return self.call(views.WrappedStartView, "post", self.ada, data, format="multipart")
+    def start(self):
+        from rest_framework.response import Response
+
+        with patch.object(wrapped_capture, "authorise_commit"):
+            try:
+                row = wrapped.start(
+                    self.ada, capture=None, photo=SimpleUploadedFile("live.jpg", photo(), "image/jpeg"),
+                    consent_version=wrapped.CONSENT_VERSION, photo_match=True, platform="macos",
+                )
+            except wrapped.WrappedError as error:
+                return views._answer(error)
+        row.refresh_from_db()
+        return Response(wrapped.status(self.ada, row), status=201)
 
     def confirm(self, **body):
+        body.setdefault("include_photos", [a for a in ASSETS if a not in body.get("exclude_photos", [])])
         return self.call(views.WrappedConfirmView, "post", self.ada, body)
 
     def status(self):
@@ -96,73 +192,83 @@ class WrappedMediaIntelTests(TestCase):
     def due(self):
         WrappedRequest.objects.update(sync_after=timezone.now())
 
-    def to_review(self):
-        self.assertEqual(self.start().status_code, 201)
-        response = self.confirm(people=[PERSON_A])
-        self.assertEqual(response.status_code, 200, response.data)
+    def to_queue(self):
+        response = self.start()
+        self.assertEqual(response.status_code, 201, response.data)
         return response.data
 
     def made(self, **show):
-        self.to_review()
-        self.assertEqual(self.confirm(make=True).status_code, 200)
+        self.to_queue()
         self.mi.advance(str(self.row().show_id), "ready", **show)
         self.due()
         return wrapped.tick()
 
     # ------------------------------------------------------------ the flag
 
-    def test_with_the_flag_off_the_operator_queue_is_unchanged(self):
+    def test_no_operator_fallback_when_the_flag_is_off(self):
         with self.settings(COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED=False):
-            response = self.start()
-            self.assertEqual((response.status_code, response.data["state"]), (201, "queued"))
-            self.assertEqual(wrapped.tick()["photos_sent"], 0)
-        row = self.row()
-        self.assertEqual((row.maker, row.show_id, row.sync_after), ("", None, None))
-        self.assertEqual(self.mi.calls, [])
-        self.assertIn("New MLAI Wrapped", self.slack.call_args.args[1])
-        self.assertEqual(len(self.bucket.names()), 1, "the operator still needs the photo")
-        # Turning the flag on later leaves this request with the operator.
-        self.assertEqual(wrapped.tick()["photos_sent"], 0)
+            self.assertEqual(self.start().status_code, 404)
+        self.assertIsNone(self.row())
+        self.assertFalse(self.bucket.counter)
         self.assertEqual(self.mi.calls, [])
 
-    # ------------------------------------------------------------ the happy path
+    def test_unapproved_storage_blocks_processing_before_matching(self):
+        for attr, value in (("name", "other"), ("location", "EU"), ("versioning_enabled", True),
+                            ("default_event_based_hold", True), ("iam_configuration", None),
+                            ("iam_configuration", SimpleNamespace(public_access_prevention="inherited",
+                                                                  uniform_bucket_level_access_enabled=True)),
+                            ("iam_configuration", SimpleNamespace(public_access_prevention="enforced",
+                                                                  uniform_bucket_level_access_enabled=False)),
+                            ("retention_period", 30), ("soft_delete_policy", SimpleNamespace(retention_duration_seconds=30))):
+            with patch.object(self.bucket, attr, value):
+                self.assertEqual(self.start().status_code, 404)
+        self.assertFalse(self.mi.calls)
+        self.assertIsNone(self.row())
 
-    def test_the_photo_goes_to_media_intel_and_the_backend_copy_is_deleted(self):
-        response = self.start(consent_pixel_character="true")
+    def test_default_bucket_cannot_be_reused_for_live_capture(self):
+        with self.settings(COMMUNITY_CHAT_WRAPPED_AU_BUCKET=self.legacy.name):
+            self.assertFalse(wrapped_storage.approved_bucket())
+        self.assertFalse(self.legacy.counter)
+
+    def test_the_camera_image_never_enters_storage_or_a_worker_queue(self):
+        response = self.start()
         self.assertEqual(response.status_code, 201, response.data)
-        self.assertEqual(self.tools(), ["find_person_by_photo", "start_wrapped_show"])
+        self.assertEqual(self.tools(), ["find_person_by_photo", "start_wrapped_show", "confirm_wrapped_show",
+                                        "get_wrapped_show", "confirm_wrapped_show"])
         start = self.mi.calls[1][1]
         self.assertEqual((start["display_name"], start["photo_consent"], start["external_ref"], start["year"]),
-                         ("Ada Lovelace", True, str(self.row().pk), 2026))
+                         ("Ada Lovelace", False, str(self.row().pk), 2026))
         self.assertEqual(start["level_up"], {"level": "7", "rank": "Prompt Heckler"})
         self.assertEqual(start["stats"], [{"key": "Roo points earned", "label": "Roo points earned", "value": "120"}])
         self.assertNotIn("ada@example.test", json.dumps(self.mi.calls))
-        self.assertEqual(self.bucket.names(), [], "the selfie went once media-intel had it")
+        self.assertEqual(self.bucket.counter, 0, "no persistent portrait, even temporarily")
         row = self.row()
-        self.assertEqual((row.maker, row.state, row.selfie, row.alert_due), (MEDIA_INTEL, "confirm", None, ""))
+        self.assertEqual((row.maker, row.state, row.selfie, row.alert_due), (MEDIA_INTEL, "queued", None, ""))
         self.slack.assert_not_called()
         status = response.data
-        self.assertEqual((status["state"], status["confirm_step"], status["working"]), ("confirm", "people", False))
-        self.assertEqual([(c["id"], c["band"], [f["number"] for f in c["faces"]]) for c in status["candidates"]],
-                         [(PERSON_A, "strong", [1, 2]), (PERSON_B, "possible", [3])])
+        self.assertEqual((status["state"], status["confirm_step"], status["working"]), ("queued", None, True))
+        self.assertEqual(status["candidates"], [])
+        self.assertEqual(self.show()["people"], [PERSON_A])
+        self.assertNotIn(PERSON_B, json.dumps(status, default=str))
+        self.assertNotIn(PERSON_A, json.dumps(row.show))
+        self.assertNotIn(PERSON_B, json.dumps(row.show))
         self.assertNotIn("Sam", json.dumps(status, default=str))
         kinds = list(row.events.values_list("kind", flat=True))
-        self.assertEqual(kinds[:2], ["started", "photo_sent_to_maker"])
-        self.assertIn("photo_deleted", kinds)
+        self.assertEqual(kinds[:2], ["started", "disposal_acknowledged"])
+        self.assertTrue(status["seasonal"])
+        with self.settings(COMMUNITY_CHAT_WRAPPED_ENABLED=False):
+            self.assertFalse(self.status()["seasonal"])
+        self.assertFalse(self.row().character)
+        self.assertFalse(CommunityMemberConsent.objects.filter(purpose=wrapped.PIXEL_CHARACTER, granted=True).exists())
 
-    def test_a_member_confirms_leaves_photos_out_and_gets_their_video(self):
-        review = self.to_review()
-        self.assertEqual((review["state"], review["confirm_step"]), ("confirm", "photos"))
-        self.assertEqual([p["id"] for p in review["photos"]], ASSETS)
-        left_out = self.confirm(exclude_photos=[ASSETS[1]]).data
-        self.assertEqual((left_out["excluded_photos"], len(left_out["photos"])), ([ASSETS[1]], 3))
-        thumbnail = self.call(views.WrappedPhotoView, "get", self.ada, number=left_out["photos"][0]["number"])
-        self.assertEqual((thumbnail.status_code, thumbnail["Content-Type"]), (200, "image/jpeg"))
-        queued = self.confirm(exclude_photos=[ASSETS[1]], make=True).data
+    def test_a_successful_match_automatically_makes_a_private_video(self):
+        queued = self.to_queue()
         self.assertEqual((queued["state"], queued["working"], queued["queue"]["position"]), ("queued", True, 2))
-        self.assertTrue(queued["progress_label"].startswith("You're number 2 in the queue."))
-        self.assertEqual(self.show()["removed"], [ASSETS[1]])
-
+        self.assertFalse(queued["photos"] or queued["share"]["public"])
+        self.assertEqual(self.show()["removed"], [])
+        self.assertEqual(self.show()["plan"], ASSETS)
+        self.assertEqual(self.mi.calls[-1][1].get("stock_character"), True)
+        self.assertNotIn(ASSETS[0], json.dumps(self.row().show))
         show_id = str(self.row().show_id)
         self.mi.advance(show_id, "making", stage="rendering")
         self.due()
@@ -173,6 +279,7 @@ class WrappedMediaIntelTests(TestCase):
         wrapped.tick()
         ready = self.status()
         self.assertEqual(ready["state"], "ready")
+        self.assertFalse(ready["share"]["public"])
         self.assertTrue(ready["video"]["url"].startswith("https://storage.example.test/wrapped/"))
         stored = self.bucket.names()
         self.assertEqual([name.rsplit("/", 1)[1] for name in stored], ["poster.jpg", "video.mp4"])
@@ -182,42 +289,59 @@ class WrappedMediaIntelTests(TestCase):
         self.assertEqual((row.sync_after, WrappedCleanup.objects.count()), (None, 0))
         self.assertEqual(self.call(views.WrappedShareView, "post", self.ada, {"public": True}).status_code, 200)
 
-    def test_a_drawn_character_is_paid_only_up_to_the_estimate(self):
-        self.assertEqual(self.start(consent_pixel_character="true").status_code, 201)
-        self.confirm(people=[PERSON_A])
-        self.assertEqual(self.confirm(make=True).data["state"], "queued")
-        starts = [args for name, args in self.mi.calls if name == "confirm_wrapped_show" and args.get("start")]
-        self.assertEqual([args.get("max_cost_usd") for args in starts], [None, 1.48])
-        self.assertEqual(self.show()["character"], "pending")
+    def test_shared_cover_is_branded_and_revocable_without_exposing_event_stills(self):
+        self.made()
+        self.assertFalse(self.row().share_code)
+        self.call(views.WrappedShareView, "post", self.ada, {"public": True})
+        base = f"/wrapped/{self.row().share_code}"
+        page = self.client.get(base)
+        self.assertContains(page, "Ada&#x27;s MLAI Wrapped 2026")
+        self.assertNotContains(page, "Lovelace")
+        with patch.object(wrapped, "poster_bytes", side_effect=AssertionError("no member still")):
+            poster = self.client.get(base + "/poster.jpg")
+        self.assertEqual(poster.status_code, 200)
+        self.assertEqual(poster["Cache-Control"], "no-store")
+        self.assertEqual(maker._size(poster.content), {"width": 1200, "height": 630})
+        self.assertEqual(len(self.bucket.names()), 2)
+        self.call(views.WrappedShareView, "post", self.ada, {"public": False})
+        self.assertEqual(self.client.get(base + "/poster.jpg").status_code, 404)
+
+    def test_delivery_retires_the_processor_copy_before_member_deletion(self):
+        self.made()
+        self.assertEqual(self.mi.shows, {})
+        self.assertFalse(self.row().show or self.row().show_id)
+        self.assertEqual(len(self.bucket.names()), 2)
+        self.assertTrue(self.status()["seasonal"])
+        self.call(views.WrappedShareView, "post", self.ada, {"public": True})
+        self.call(views.WrappedView, "delete", self.ada)
+        self.assertFalse(self.row().video or self.row().poster or self.row().share_code or self.row().show)
+        self.assertEqual(self.bucket.names(), [])
 
     def test_without_the_character_consent_nothing_is_spent(self):
-        self.to_review()
-        self.confirm(make=True)
+        self.to_queue()
         self.assertFalse(any("max_cost_usd" in args for _, args in self.mi.calls))
         self.assertEqual(self.show()["character"], "stock")
 
-    def test_confirm_steps_refuse_what_the_member_was_not_shown(self):
-        self.assertEqual(self.start().status_code, 201)
-        for body in ({"people": []}, {"people": ["aaaaaaaa-0000-4000-8000-000000000099"]},
-                     {"people": [PERSON_A], "make": True}, {"people": [PERSON_A], "make": "maybe"}):
-            with self.subTest(body=body):
-                self.assertEqual(self.confirm(**body).status_code, 400)
-        self.confirm(people=[PERSON_A])
-        self.assertEqual(self.confirm(exclude_photos=["bbbbbbbb-0000-4000-8000-000000000099"]).status_code, 400)
-        self.assertEqual(self.call(views.WrappedPhotoView, "get", self.ada, number=1).status_code, 404,
-                         "a face from the earlier step is no longer on screen")
+    def test_retired_gallery_cannot_be_used_to_expose_or_change_the_video(self):
+        self.to_queue()
+        before = self.tools()
+        for body in ({"people": []}, {"people": [PERSON_A], "make": True}, {"exclude_photos": ASSETS}):
+            self.assertEqual(self.confirm(**body).status_code, 410)
+        self.assertEqual(self.call(views.WrappedPhotoView, "get", self.ada, number=1).status_code, 404)
+        self.assertEqual(before, self.tools())
 
-    def test_photos_that_changed_meanwhile_are_shown_again_not_queued(self):
-        self.to_review()
+    def test_a_changed_plan_is_never_automatically_accepted(self):
         real = self.mi.tool_confirm_wrapped_show
 
         def changed(**arguments):
             view = real(**{**arguments, "start": False})
-            return {**view, "queued": False, "not_queued": "Nothing was queued."} if arguments.get("start") else view
+            return {**view, "queued": False} if arguments.get("start") else view
 
         with patch.object(self.mi, "tool_confirm_wrapped_show", side_effect=changed):
-            status = self.confirm(make=True).data
-        self.assertEqual((status["state"], status["progress_label"]), ("confirm", maker.NOT_QUEUED))
+            status = self.start().data
+        self.assertEqual(status["state"], "failed")
+        self.assertIsNone(status["confirm_step"])
+        self.assertFalse(self.mi.shows or status["photos"])
 
     # ------------------------------------------------------------ another photo, owners
 
@@ -231,31 +355,21 @@ class WrappedMediaIntelTests(TestCase):
         later = timezone.now() + timedelta(hours=3)
         with patch("django.utils.timezone.now", return_value=later):
             second = self.start().data
-        self.assertEqual(second["state"], "confirm")
+        self.assertEqual(second["state"], "queued")
         self.assertEqual((self.row().show_id, self.row().attempts), (show_id, 2))
         again = [args for name, args in self.mi.calls if name == "start_wrapped_show"][-1]
-        self.assertEqual(set(again), {"show_id", "query_id", "photo_expires_at"})
-        # The new photo's own deadline: a day from when the member sent it.
-        self.assertEqual(again["photo_expires_at"], rfc3339(later + timedelta(hours=24)))
-
-    def test_a_changed_character_tick_starts_a_new_show(self):
-        self.mi.outcome = "needs_photo"
-        self.start(consent_pixel_character="true")
-        first = str(self.row().show_id)
-        self.mi.outcome = "confirm"
-        self.assertEqual(self.start(consent_pixel_character="false").data["state"], "confirm")
-        self.assertNotIn(first, self.mi.shows)
-        start = [args for name, args in self.mi.calls if name == "start_wrapped_show"][-1]
-        self.assertEqual((start.get("show_id"), start["photo_consent"]), (None, False))
+        self.assertEqual(set(again), {"show_id", "query_id"})
+        self.assertIsNone(self.row().selfie_expires_at)
+        self.assertEqual(self.bucket.counter, 0)
 
     def test_a_weak_match_waits_for_an_owner_and_takes_a_clearer_photo(self):
         self.mi.outcome = "weak"
         status = self.start().data
         self.assertEqual((status["state"], status["failure"]["code"], status["working"]),
                          ("needs_attention", "weak_match", True))
-        self.assertIn("Automatic shows", self.slack.call_args.args[1])
+        self.slack.assert_not_called()
         self.mi.outcome = "confirm"
-        self.assertEqual(self.start().data["state"], "confirm")
+        self.assertEqual(self.start().data["state"], "queued")
 
     def test_an_owner_letting_the_show_go_on_reaches_the_member(self):
         self.mi.outcome = "weak"
@@ -268,94 +382,38 @@ class WrappedMediaIntelTests(TestCase):
         self.mi.advance(str(self.row().show_id), "confirm")
         self.due()
         wrapped.tick()
-        self.assertEqual(self.status()["confirm_step"], "people")
+        self.assertEqual(self.status()["state"], "queued")
 
     # ------------------------------------------------------------ media-intel down or refusing
 
-    def test_an_unreachable_media_intel_keeps_the_photo_until_the_worker_gets_through(self):
+    def test_unavailable_matcher_does_not_store_or_retry_a_portrait(self):
         self.mi.down = True
-        status = self.start().data
-        self.assertEqual((status["state"], status["working"]), ("matching", True))
-        self.assertEqual(len(self.bucket.names()), 1)
-        self.due()
+        self.assertEqual(self.start().status_code, 503)
+        self.assertIsNone(self.row())
+        self.mi.down = False
         self.assertEqual(wrapped.tick()["photos_sent"], 0)
-        self.mi.down = False
-        self.due()
-        self.assertEqual(wrapped.tick()["photos_sent"], 1)
-        self.assertEqual((self.status()["state"], self.bucket.names()), ("confirm", []))
+        self.assertEqual(self.bucket.counter, 0)
+        self.assertFalse(self.mi.calls)
+        self.assertEqual(self.start().data["state"], "queued")
 
-    def test_a_photo_handed_over_late_keeps_the_members_own_deadline(self):
-        self.mi.down = True
-        sent_at = timezone.now()
-        with patch("django.utils.timezone.now", return_value=sent_at):
-            self.start()
-        # media-intel comes back 23 hours later: it is told to delete the photo an hour from then, not a day.
-        with patch("django.utils.timezone.now", return_value=sent_at + timedelta(hours=23)):
-            self.mi.down = False
-            self.due()
-            self.assertEqual(wrapped.tick()["photos_sent"], 1)
-        start = [args for name, args in self.mi.calls if name == "start_wrapped_show"][-1]
-        self.assertEqual(start["photo_expires_at"], rfc3339(sent_at + timedelta(hours=24)))
-        self.assertEqual(self.show()["photo_expires_at"], rfc3339(sent_at + timedelta(hours=24)))
-
-    def test_a_replacement_photo_media_intel_took_is_followed_after_our_copy_expires(self):
-        self.mi.outcome = "needs_photo"
-        self.start()
-        show_id = str(self.row().show_id)
-        # media-intel takes the clearer photo, but its answer never arrives.
-        self.mi.outcome = "confirm"
-        self.mi.lose_answer = {"start_wrapped_show"}
-        self.assertEqual(self.start().data["state"], "matching")
-        self.assertEqual(self.mi.shows[show_id]["state"], "confirm")
-        self.mi.down = True
-        self.due()
-        wrapped.tick()
-        WrappedRequest.objects.update(selfie_expires_at=timezone.now() - timedelta(seconds=1))
-        self.assertEqual(wrapped.tick()["photos_expired"], 1)
-        self.assertEqual((self.status()["state"], self.bucket.names()), ("needs_photo", []))
-        self.mi.down = False
-        self.due()
-        self.assertEqual(wrapped.tick()["shows_read"], 1)
-        status = self.status()
-        self.assertEqual((status["state"], status["confirm_step"]), ("confirm", "people"))
-
-    def test_a_replacement_photo_media_intel_never_got_is_asked_for_again(self):
-        self.mi.outcome = "needs_photo"
-        self.start()
-        self.mi.down = True
-        self.start()
-        self.mi.down = False
-        WrappedRequest.objects.update(selfie_expires_at=timezone.now() - timedelta(seconds=1))
-        self.assertEqual(wrapped.tick()["shows_read"], 1)
-        status = self.status()
-        self.assertEqual((status["state"], status["failure"]["code"]), ("needs_photo", "photo_expired"))
-        self.assertEqual(wrapped.worker_status()["shows_due"], 0, "then it waits for the member, unread")
-
-    def test_a_photo_media_intel_never_took_is_still_deleted_at_its_deadline(self):
-        self.mi.down = True
-        self.start()
-        WrappedRequest.objects.update(selfie_expires_at=timezone.now() - timedelta(seconds=1))
-        self.assertEqual(wrapped.tick()["photos_expired"], 1)
-        status = self.status()
-        self.assertEqual((status["state"], status["failure"]["code"]), ("needs_photo", "photo_expired"))
-        self.assertEqual(self.bucket.names(), [])
-
-    def test_repeated_refusals_pull_in_an_admin_and_drop_the_photo(self):
+    def test_a_refused_start_clears_the_match_and_requires_a_new_check(self):
         self.mi.outcome = "refuse"
-        self.start()
-        for _ in range(maker.MAX_REFUSALS - 1):
-            self.due()
-            wrapped.tick()
-        status = self.status()
-        self.assertEqual((status["state"], status["failure"]["code"]), ("needs_attention", "could_not_start"))
-        self.assertEqual(self.bucket.names(), [])
-        self.assertIn("refused to start", self.slack.call_args.args[1])
-        # No show exists, so an operator can ask for the photo again once media-intel is fixed.
-        asked = self.call(views.AdminWrappedStateView, "post", self.operator, {"state": "needs_photo"},
-                          request_id=self.row().pk)
-        self.assertEqual(asked.status_code, 200, asked.data)
+        self.assertEqual(self.start().data["state"], "failed")
+        self.assertFalse(self.row().selfie or self.row().show or self.row().show_id)
+        self.assertEqual(wrapped.tick()["photos_sent"], 0)
+        self.assertEqual(self.mi.queries, {})
         self.mi.outcome = "confirm"
-        self.assertEqual(self.start().data["state"], "confirm")
+        self.assertEqual(self.start().data["state"], "queued")
+
+    def test_unavailable_replacement_keeps_no_private_camera_data(self):
+        self.mi.outcome = "needs_photo"
+        self.start()
+        self.mi.down = True
+        self.assertEqual(self.start().status_code, 503)
+        self.assertEqual(self.row().state, "needs_photo")
+        self.assertIsNone(self.row().selfie)
+        self.assertFalse(self.bucket.counter)
+        self.assertEqual(wrapped.tick()["photos_sent"], 0)
 
     def test_a_show_in_a_state_we_do_not_know_is_kept_and_read_again(self):
         real = self.mi.tool_start_wrapped_show
@@ -377,10 +435,10 @@ class WrappedMediaIntelTests(TestCase):
         self.mi.advance(str(row.show_id), "confirm")
         self.due()
         self.assertEqual(wrapped.tick()["shows_read"], 1)
-        self.assertEqual((self.status()["confirm_step"], self.row().show_id), ("people", row.show_id))
+        self.assertEqual((self.status()["state"], self.row().show_id), ("queued", row.show_id))
 
     def test_a_show_that_breaks_the_worker_does_not_stop_the_rest_of_the_pass(self):
-        self.to_review()
+        self.to_queue()
         WrappedCleanup.objects.create(prefix="wrapped/elsewhere/", due=timezone.now())
         self.due()
         with patch.object(self.mi, "tool_get_wrapped_show", side_effect=RuntimeError("bad answer")):
@@ -400,21 +458,23 @@ class WrappedMediaIntelTests(TestCase):
             self.start()
         row = self.row()
         self.assertIn(str(row.show_id), self.mi.shows)
-        self.assertEqual((row.state, row.selfie), ("matching", None))
+        self.assertEqual((row.state, row.selfie), ("needs_attention", None))
         self.due()
         self.assertEqual(wrapped.tick()["shows_read"], 1)
         self.assertEqual(self.tools().count("start_wrapped_show"), 1, "no second show for the same photo")
-        self.assertEqual((self.status()["confirm_step"], self.row().show_id), ("people", row.show_id))
+        self.assertEqual((self.status()["state"], self.row().show_id), ("queued", row.show_id))
 
-    def test_a_person_never_offered_cannot_be_chosen_at_the_photos_step(self):
-        self.to_review()
-        response = self.confirm(people=["aaaaaaaa-0000-4000-8000-000000000099"])
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(self.confirm(people=[PERSON_A, PERSON_B]).status_code, 200)
+    def test_no_second_start_after_a_show_reverts_to_review(self):
+        self.to_queue()
+        self.mi.advance(str(self.row().show_id), "review")
+        self.due()
+        wrapped.tick()
+        self.assertEqual(self.row().state, "failed")
+        self.assertEqual(sum(bool(args.get("start")) for _, args in self.mi.calls), 1)
+        self.assertFalse(self.mi.shows)
 
     def test_a_show_withdrawn_in_media_intel_fails_the_request(self):
-        self.to_review()
-        self.confirm(make=True)
+        self.to_queue()
         del self.mi.shows[str(self.row().show_id)]
         self.due()
         wrapped.tick()
@@ -422,15 +482,14 @@ class WrappedMediaIntelTests(TestCase):
         self.assertEqual((row.state, row.show_id, row.failure_code), ("failed", None, "could_not_make"))
 
     def test_a_failed_show_is_withdrawn_and_a_new_start_makes_a_new_one(self):
-        self.to_review()
-        self.confirm(make=True)
+        self.to_queue()
         first = str(self.row().show_id)
         self.mi.advance(first, "failed", reason="render_failed")
         self.due()
         wrapped.tick()
         self.assertEqual(self.status()["state"], "failed")
         self.assertNotIn(first, self.mi.shows)
-        self.assertEqual(self.start().data["state"], "confirm")
+        self.assertEqual(self.start().data["state"], "queued")
         self.assertNotEqual(str(self.row().show_id), first)
 
     def test_files_that_are_not_a_video_fail_the_request(self):
@@ -451,7 +510,7 @@ class WrappedMediaIntelTests(TestCase):
         self.assertFalse(CommunityMemberConsent.objects.filter(purpose=wrapped.PHOTO_MATCH).last().granted)
 
     def test_a_withdrawal_media_intel_misses_is_retried_by_the_worker(self):
-        self.to_review()
+        self.to_queue()
         show_id = str(self.row().show_id)
         self.mi.down = True
         self.call(views.WrappedView, "delete", self.ada)
@@ -463,8 +522,34 @@ class WrappedMediaIntelTests(TestCase):
         self.assertNotIn(show_id, self.mi.shows)
         self.assertEqual(WrappedCleanup.objects.count(), 0)
 
+    def test_cleanup_targets_original_bucket_even_after_config_change(self):
+        self.made()
+        self.assertEqual(len(self.bucket.names("wrapped/au/wrapped.test/")), 2)
+        self.assertFalse(self.legacy.counter)
+        self.call(views.WrappedShareView, "post", self.ada, {"public": True})
+        code = self.row().share_code
+        with self.settings(COMMUNITY_CHAT_WRAPPED_AU_BUCKET="wrong.test"):
+            result = self.call(views.WrappedView, "delete", self.ada)
+            self.assertEqual(result.data["state"], "withdrawn")
+            self.assertEqual(self.client.get(f"/wrapped/{code}").status_code, 404)
+            self.assertEqual(WrappedCleanup.objects.count(), 1)
+            self.assertEqual(len(self.bucket.names()), 2)
+        WrappedCleanup.objects.update(due=timezone.now())
+        wrapped.tick()
+        self.assertFalse(self.bucket.names())
+        self.assertFalse(WrappedCleanup.objects.exists())
+
+    def test_account_deletion_removes_ready_private_files(self):
+        self.made()
+        self.assertEqual(wrapped.admin_list()["generated_members"], 1)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.ada.delete()
+        self.assertFalse(self.bucket.names())
+        self.assertFalse(WrappedCleanup.objects.exists())
+        self.assertEqual(wrapped.admin_list()["generated_members"], 0)
+
     def test_deleting_the_account_withdraws_the_show(self):
-        self.to_review()
+        self.to_queue()
         show_id = str(self.row().show_id)
         with self.captureOnCommitCallbacks(execute=True):
             self.ada.delete()
@@ -473,105 +558,43 @@ class WrappedMediaIntelTests(TestCase):
 
     # ------------------------------------------------------------ a start whose answer was lost
 
-    def lost_start(self):
+    def test_an_unknown_start_is_withdrawn_by_reference_immediately(self):
         self.mi.lose_answer = {"start_wrapped_show"}
-        status = self.start().data
-        self.assertEqual((status["state"], self.row().show_id), ("matching", None))
-        ref = str(self.row().pk)
-        self.assertEqual(len(self.mi.shows_for(ref)), 1, "media-intel made the show; only its answer was lost")
-        return ref
+        self.assertEqual(self.start().data["state"], "failed")
+        self.assertFalse(self.mi.shows)
+        self.assertIn(("withdraw_wrapped_show", {"external_ref": str(self.row().pk)}), self.mi.calls)
+        self.assertFalse(self.row().show or self.row().selfie)
+        self.assertEqual(wrapped.tick()["photos_sent"], 0)
+        self.assertEqual(self.tools().count("start_wrapped_show"), 1)
 
-    def test_withdrawing_after_a_lost_start_withdraws_the_show_by_its_reference(self):
-        ref = self.lost_start()
-        self.call(views.WrappedView, "delete", self.ada)
-        self.assertEqual(self.mi.shows_for(ref), [])
-        withdrawals = [args for name, args in self.mi.calls if name == "withdraw_wrapped_show"]
-        self.assertEqual(withdrawals, [{"external_ref": ref}])
-        self.assertEqual(WrappedCleanup.objects.count(), 0)
-
-    def test_deleting_the_account_after_a_lost_start_withdraws_the_show_by_its_reference(self):
-        ref = self.lost_start()
-        with self.captureOnCommitCallbacks(execute=True):
-            self.ada.delete()
-        self.assertEqual(self.mi.shows_for(ref), [])
-        self.assertEqual(WrappedCleanup.objects.count(), 0)
-
-    def test_a_retried_start_after_a_lost_one_still_ends_every_show_for_the_request(self):
-        ref = self.lost_start()
+    def test_interrupted_start_is_cleaned_without_a_stored_portrait(self):
+        with patch.object(wrapped.maker, "begin"):
+            self.assertEqual(self.start().data["state"], "matching")
+        self.assertIsNone(self.row().selfie)
         self.due()
-        self.assertEqual(wrapped.tick()["photos_sent"], 1)
-        self.assertEqual(self.status()["state"], "confirm")
-        self.assertEqual(len(self.mi.shows_for(ref)), 2)
-        self.mi.down = True
-        self.call(views.WrappedView, "delete", self.ada)
-        self.mi.down = False
-        WrappedCleanup.objects.update(due=timezone.now())
-        wrapped.tick()
-        self.assertEqual((self.mi.shows_for(ref), WrappedCleanup.objects.count()), ([], 0))
+        self.assertEqual(wrapped.tick()["photos_sent"], 0)
+        self.assertEqual(self.row().state, "failed")
+        self.assertIn(("withdraw_wrapped_show", {"external_ref": str(self.row().pk)}), self.mi.calls)
+        self.assertEqual(self.bucket.counter, 0)
 
-    def test_no_new_show_starts_while_a_lost_one_is_still_being_withdrawn(self):
-        ref = self.lost_start()
-        old = self.mi.shows_for(ref)
-        self.mi.down = True
-        stopped = self.call(views.AdminWrappedStateView, "post", self.operator, {"state": "failed"},
-                            request_id=self.row().pk)
-        self.assertEqual(stopped.status_code, 200, stopped.data)
-        self.mi.down = False
-        self.assertEqual(self.start().data["state"], "matching")
-        self.assertEqual(self.mi.shows_for(ref), old, "the withdrawal would take a new show with it")
-        WrappedCleanup.objects.update(due=timezone.now())
-        self.due()
-        wrapped.tick()
-        self.assertEqual(self.mi.shows_for(ref), [])
-        self.due()
-        self.assertEqual(wrapped.tick()["photos_sent"], 1)
-        self.assertEqual(self.mi.shows_for(ref), [str(self.row().show_id)])
-
-    def starts(self):
-        return [args for name, args in self.mi.calls if name == "start_wrapped_show"]
-
-    def test_a_changed_tick_waits_for_the_old_show_to_be_withdrawn(self):
-        self.mi.outcome = "needs_photo"
-        self.start(consent_pixel_character="true")
-        old = str(self.row().show_id)
-        self.mi.outcome = "confirm"
-        self.mi.down = True
-        self.assertEqual(self.start(consent_pixel_character="false").data["state"], "matching")
-        self.mi.down = False
-        self.due()
-        wrapped.tick()
-        self.assertEqual(len(self.starts()), 1, "a new start would share the old show's external_ref")
-        self.assertIn(old, self.mi.shows)
-        WrappedCleanup.objects.update(due=timezone.now())
-        wrapped.tick()
-        self.assertNotIn(old, self.mi.shows)
-        self.due()
-        self.assertEqual(wrapped.tick()["photos_sent"], 1)
-        self.assertEqual([args["photo_consent"] for args in self.starts()], [True, False])
-        self.assertEqual(self.status()["state"], "confirm")
-
-    def test_a_restart_from_failed_waits_for_the_failed_show_to_be_withdrawn(self):
-        self.to_review()
+    def test_a_restart_waits_for_the_failed_show_to_be_withdrawn(self):
+        self.to_queue()
         old = str(self.row().show_id)
         self.mi.down = True
         stopped = self.call(views.AdminWrappedStateView, "post", self.operator, {"state": "failed"},
                             request_id=self.row().pk)
         self.assertEqual(stopped.status_code, 200, stopped.data)
         self.mi.down = False
-        self.assertEqual(self.start().data["state"], "matching")
-        self.assertEqual(len(self.starts()), 1)
+        self.assertEqual(self.start().status_code, 409)
+        self.assertEqual(self.tools().count("start_wrapped_show"), 1)
         WrappedCleanup.objects.update(due=timezone.now())
-        self.due()
         wrapped.tick()
         self.assertNotIn(old, self.mi.shows)
-        self.due()
-        self.assertEqual(wrapped.tick()["photos_sent"], 1)
-        self.assertEqual(len(self.starts()), 2)
+        self.assertEqual(self.start().data["state"], "queued")
         self.assertNotEqual(str(self.row().show_id), old)
 
     def test_a_video_slower_to_download_than_its_links_live_still_gets_its_poster(self):
-        self.to_review()
-        self.assertEqual(self.confirm(make=True).status_code, 200)
+        self.to_queue()
         show_id = str(self.row().show_id)
         self.mi.advance(show_id, "ready")
         first = self.mi.view(show_id)
@@ -584,8 +607,7 @@ class WrappedMediaIntelTests(TestCase):
             mi.download(first["poster_url"], max_bytes=wrapped.MAX_POSTER_BYTES)
 
     def test_a_withdrawal_while_the_video_is_copied_keeps_nothing(self):
-        self.to_review()
-        self.confirm(make=True)
+        self.to_queue()
         self.mi.advance(str(self.row().show_id), "ready")
         real = maker._copy
 
@@ -603,7 +625,7 @@ class WrappedMediaIntelTests(TestCase):
     # ------------------------------------------------------------ operators and the worker
 
     def test_operators_leave_a_live_show_alone_except_to_stop_it(self):
-        self.to_review()
+        self.to_queue()
         pk = self.row().pk
         refused = self.call(views.AdminWrappedStateView, "post", self.operator, {"state": "queued"}, request_id=pk)
         self.assertEqual((refused.status_code, refused.data["error"]), (409, "made_by_media_intel"))
@@ -612,15 +634,14 @@ class WrappedMediaIntelTests(TestCase):
             "poster": {"size_bytes": 10, "content_type": "image/jpeg"}}, request_id=pk)
         self.assertEqual(upload.status_code, 409)
         detail = self.call(views.AdminWrappedDetailView, "get", self.operator, request_id=pk).data["request"]
-        self.assertEqual((detail["maker"], detail["show"]["state"]), ("media_intel", "review"))
+        self.assertEqual((detail["maker"], detail["show"]["state"]), ("media_intel", "queued"))
         show_id = str(self.row().show_id)
         stopped = self.call(views.AdminWrappedStateView, "post", self.operator, {"state": "failed"}, request_id=pk)
         self.assertEqual(stopped.status_code, 200, stopped.data)
         self.assertNotIn(show_id, self.mi.shows)
 
     def test_turning_the_flag_off_still_follows_shows_already_under_way(self):
-        self.to_review()
-        self.confirm(make=True)
+        self.to_queue()
         with self.settings(COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED=False):
             self.mi.advance(str(self.row().show_id), "ready")
             self.due()
@@ -628,6 +649,6 @@ class WrappedMediaIntelTests(TestCase):
             self.assertEqual(self.status()["state"], "ready")
 
     def test_worker_status_counts_shows(self):
-        self.to_review()
+        self.to_queue()
         status = wrapped.worker_status()
         self.assertEqual((status["shows_live"], status["photos_to_send"], status["shows_to_withdraw"]), (1, 0, 0))

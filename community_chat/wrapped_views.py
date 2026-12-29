@@ -3,29 +3,16 @@
 Shapes are documented in ``docs/community-chat-wrapped.md``.
 """
 
-from django.http import HttpResponse
-from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from rest_framework.parsers import JSONParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import wrapped
+from . import wrapped, wrapped_capture
 from .admin_access import AdminError
 from .admin_views import MlaiAdminView
 from .authentication import CommunityChatAccountAuthentication
 from .throttles import CommunityChatScopedThrottle
-
-TRUE, FALSE = ("true", "1"), ("false", "0", "")
-
-
-def _flag(value, *, default=None):
-    """Read a tick from JSON or a form field. Anything unclear is not a yes."""
-    if isinstance(value, bool):
-        return value
-    if value is None:
-        return default
-    text = str(value).strip().lower()
-    return True if text in TRUE else False if text in FALSE else None
 
 
 def _body(request):
@@ -88,33 +75,31 @@ class WrappedView(WrappedMemberView):
 
 
 class WrappedStartView(WrappedMemberView):
-    """``wrapped/start/``: opt in with a photo, or send another one."""
-
-    parser_classes = (MultiPartParser, FormParser)
+    """Reject old apps without parsing or retaining the multipart body."""
 
     def post(self, request):
-        data = request.data
-        row = wrapped.start(
-            request.user,
-            photo=request.FILES.get("photo"),
-            consent_version=str(data.get("consent_version") or ""),
-            photo_match=_flag(data.get("consent_photo_match")),
-            pixel_character=_flag(data.get("consent_pixel_character"), default=False),
-            **self.client(),
+        raise wrapped.WrappedError(
+            "live_capture_required", "Update MLAI Chat or open Chat on the web to make your Wrapped.", 410,
         )
-        return Response(wrapped.status(request.user, row), status=201)
+
+
+class WrappedCaptureView(WrappedMemberView):
+    """Start a short-lived guided check on a camera-equipped device."""
+
+    def post(self, request):
+        grant = wrapped_capture.issue(request.user, request.auth, _body(request))
+        return Response(grant, status=201)
+
+    def delete(self, request):
+        wrapped_capture.revoke(request.user.pk)
+        return Response(status=204)
 
 
 class WrappedConfirmView(WrappedMemberView):
-    """``wrapped/confirm/``: the "Is this you?" answers, the photos to leave out, and "make it"."""
+    """Old clients cannot override automatic matching or start another render."""
 
     def post(self, request):
-        body = _body(request)
-        wrapped.confirm(
-            request.user, people=body.get("people", []), exclude_photos=body.get("exclude_photos", []),
-            make=_flag(body.get("make"), default=False),
-        )
-        return Response(wrapped.status(request.user))
+        raise wrapped.WrappedError("automatic_wrapped", "Wrapped now starts after your camera check.", 410)
 
 
 class WrappedShareView(WrappedMemberView):
@@ -126,13 +111,10 @@ class WrappedShareView(WrappedMemberView):
 
 
 class WrappedPhotoView(WrappedMemberView):
-    """``wrapped/photos/<n>/``: one picture of the confirm step, fetched from media-intel for the member."""
+    """Never expose event photos or candidate faces through the old gallery."""
 
     def get(self, request, number):
-        data, content_type = wrapped.thumbnail(request.user, number)
-        response = HttpResponse(data, content_type=content_type)
-        response["X-Content-Type-Options"] = "nosniff"
-        return response
+        raise wrapped.WrappedError("photo_not_found", "This photo isn’t available.", 404)
 
 
 class WrappedAdminView(MlaiAdminView):

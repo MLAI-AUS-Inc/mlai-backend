@@ -37,15 +37,17 @@
 </head>
 <body>
 <main>
-  <p class="brand">MLAI Wrapped {{ year }}</p>
+  <p class="brand"><span aria-hidden="true">✦</span> MLAI Australia</p>
   <h1>{{ title }}</h1>
-  <video controls playsinline preload="metadata" poster="{{ poster_url }}">
-    <source src="{{ video_url }}" type="video/mp4">
-    <a href="{{ video_url }}">Watch the video</a>
-  </video>
-  <p class="about">MLAI is Australia's community for people building with machine learning and AI. Every member gets a Wrapped: their year of events, volunteering and Roo points, presented by Roo.</p>
+  <div class="film">
+    <video controls playsinline preload="none" poster="{{ poster_url }}" aria-label="{{ title }}">
+      <source src="{{ video_url }}" type="video/mp4">
+      <a href="{{ video_url }}">Watch the video</a>
+    </video>
+  </div>
+  <p class="about">A year in photos with Australia’s AI community.</p>
   <p><a class="make" href="{{ make_url }}">Make your own MLAI Wrapped</a></p>
-  <p class="member">Already a member? <a href="{{ chat_url }}">Open MLAI Chat</a> and find Wrapped on your profile.</p>
+  <p class="member">Already a member? <a href="{{ chat_url }}">Open MLAI Chat</a></p>
 </main>
 <footer><a href="{{ report_url }}">Report this video</a></footer>
 </body>

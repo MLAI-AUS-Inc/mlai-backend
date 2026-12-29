@@ -1,0 +1,9 @@
+# Vision-only dependencies for MediaPipe 1.5.0. Use OpenCV headless instead
+# of the GUI contrib wheel. The audio APIs are not used. See Dockerfile.
+absl-py==2.5.1
+flatbuffers==25.12.19
+certifi
+matplotlib
+numpy==2.4.6
+opencv-python-headless==5.1.0.95
+Pillow==13.0.0

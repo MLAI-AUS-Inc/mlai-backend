@@ -1,9 +1,8 @@
 """MLAI Wrapped: a member's opt-in request, its private media and its public link.
 
-One row is one member's Wrapped for one calendar year. The uploaded photo, the
-finished video and the poster live in private storage under
-``wrapped/<request id>/`` (``wrapped_storage``); this row only holds their
-object keys and generations. A withdrawn row stays as a tombstone with every
+One row is one member's Wrapped for one calendar year. Camera shots stay out of storage.
+Only finished videos and posters use the dedicated bucket. Older operator
+requests may also have a photo in the original bucket. A withdrawn row stays as a tombstone with every
 key, name and stat cleared, and a new opt-in creates a new row.
 
 A request is made either by an operator (step 1) or, when
@@ -157,7 +156,9 @@ class WrappedCleanup(models.Model):
 @receiver(pre_delete, sender=WrappedRequest, dispatch_uid="community_chat.wrapped_request_cleanup")
 def _schedule_media_removal(sender, instance, **kwargs):
     # Runs inside the caller's transaction, before the cascade loses the id.
-    prefixes = [f"wrapped/{instance.pk}/"]
+    from .wrapped_storage import request_prefix
+
+    prefixes = [request_prefix(instance)]
     if show_withdrawal(instance):
         prefixes.append(show_withdrawal(instance))
     for prefix in prefixes:

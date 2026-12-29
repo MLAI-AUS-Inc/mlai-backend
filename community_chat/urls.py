@@ -25,10 +25,11 @@ from .socials_views import (
 )
 from .admin_member_progress_views import AdminMemberProgressView
 from .admin_wrapped_stats_views import AdminWrappedStatsSendView, AdminWrappedStatsView
+from . import wrapped_capture
 from .wrapped_views import (
     AdminWrappedDetailView, AdminWrappedListView, AdminWrappedSelfieView, AdminWrappedStateView,
     AdminWrappedUploadCompleteView, AdminWrappedUploadView, WrappedConfirmView, WrappedPhotoView,
-    WrappedShareView, WrappedStartView, WrappedView,
+    WrappedCaptureView, WrappedShareView, WrappedStartView, WrappedView,
 )
 from .admin_views import (
     AdminAccessView,
@@ -239,6 +240,9 @@ urlpatterns = [
     # MLAI Wrapped self-serve (docs/community-chat-wrapped.md): the member's own Wrapped, then the operator's queue.
     path("wrapped/", WrappedView.as_view(), name="community_chat_wrapped"),
     path("wrapped/start/", WrappedStartView.as_view(), name="community_chat_wrapped_start"),
+    path("wrapped/capture/", WrappedCaptureView.as_view(), name="wrapped_capture"),
+    path("wrapped/camera/", wrapped_capture.camera, name="wrapped_camera"),
+    path("wrapped/camera/step/", wrapped_capture.step, name="wrapped_camera_step"),
     path("wrapped/confirm/", WrappedConfirmView.as_view(), name="community_chat_wrapped_confirm"),
     path("wrapped/share/", WrappedShareView.as_view(), name="community_chat_wrapped_share"),
     path("wrapped/photos/<int:number>/", WrappedPhotoView.as_view(), name="community_chat_wrapped_photo"),

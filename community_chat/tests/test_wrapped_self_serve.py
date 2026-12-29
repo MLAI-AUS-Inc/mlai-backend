@@ -21,6 +21,7 @@ from community_chat.wrapped_models import WrappedCleanup, WrappedEvent, WrappedR
 from core.models import User
 from roo.models import PointsAdmin
 
+from .wrapped_fixtures import seed_operator
 from .wrapped_fixtures import MP4, FakeBucket, photo, poster
 
 STATS = {"year": 2026, "as_of": "2026-12-23T01:00:00+00:00",
@@ -53,6 +54,12 @@ class WrappedSelfServeTests(TestCase):
             patch("integrations.services.slack.SlackService.send_message", return_value=(True, "1.2")))
         self.enterContext(patch("community_chat.admin_views.is_mlai_admin_request", return_value=True))
 
+    def test_no_camera_free_route_or_alternative_upload_is_available(self):
+        self.assertEqual(self.client.post("/api/v1/community-chat/wrapped/stats/", {}).status_code, 404)
+        self.assertNotIn("stats_only", self.status()["photo"])
+        self.assertFalse(self.status()["seasonal"])
+        self.assertFalse(WrappedRequest.objects.exists())
+
     # ------------------------------------------------------------ helpers
 
     def call(self, view, method, user, data=None, format="json", **kwargs):
@@ -64,11 +71,17 @@ class WrappedSelfServeTests(TestCase):
         response.render()
         return response
 
-    def start(self, user=None, image=None, **fields):
-        data = {**CONSENT, **fields}
-        if image is not False:
-            data["photo"] = SimpleUploadedFile("me.jpg", image or photo(), content_type="image/jpeg")
-        return self.call(views.WrappedStartView, "post", user or self.ada, data, format="multipart")
+    def start(self, user=None, **fields):
+        """Seed an existing operator request for historical cleanup and admin tests."""
+        return seed_operator(user or self.ada, {**CONSENT, **fields})
+
+    def assert_upload_retired(self, image):
+        file = SimpleUploadedFile("me.jpg", image, content_type="image/jpeg")
+        response = self.call(views.WrappedStartView, "post", self.ada, {**CONSENT, "photo": file}, format="multipart")
+        self.assertEqual((response.status_code, response.data["error"]), (410, "live_capture_required"))
+        self.assertEqual((WrappedRequest.objects.count(), self.bucket.names()), (0, []))
+        self.assertFalse(CommunityMemberConsent.objects.exists())
+        self.slack.assert_not_called()
 
     def status(self, user=None):
         return self.call(views.WrappedView, "get", user or self.ada).data
@@ -145,11 +158,11 @@ class WrappedSelfServeTests(TestCase):
 
     # -------------------------------------------------------------- opt in
 
-    def test_opt_in_stores_a_private_photo_records_consent_and_alerts_admins(self):
+    def test_historical_operator_request_keeps_its_existing_photo_consent_and_alerts(self):
         before = self.status()
         self.assertEqual((before["state"], before["working"], before["consent"]["version"]),
                          ("none", False, wrapped.CONSENT_VERSION))
-        self.assertEqual([item["required"] for item in before["consent"]["items"]], [True, False])
+        self.assertEqual([item["required"] for item in before["consent"]["items"]], [True])
 
         response = self.start(consent_pixel_character="true")
         self.assertEqual(response.status_code, 201, response.data)
@@ -202,66 +215,35 @@ class WrappedSelfServeTests(TestCase):
         self.assertEqual((WrappedRequest.objects.count(), CommunityMemberConsent.objects.count(), self.bucket.names()),
                          (0, 0, []))
 
-    def test_photo_must_be_a_readable_jpeg_or_png_within_limits(self):
-        gif = io.BytesIO()
-        Image.new("RGB", (640, 480)).save(gif, "GIF")
-        cases = (
-            (False, 400, "photo_required"),
-            (b"not an image", 400, "photo_invalid"),
-            (gif.getvalue(), 400, "photo_invalid"),
-            (photo(size=(5000, 100)), 400, "photo_invalid"),
-            (photo(size=(32, 32)), 400, "photo_invalid"),
-            (b"\xff\xd8\xff" + b"0" * (wrapped.MAX_PHOTO_BYTES + 1), 413, "photo_too_large"),
-        )
-        for image, code, error in cases:
-            response = self.start(image=image)
-            self.assertEqual((response.status_code, response.data["error"]), (code, error))
-        self.assertEqual((WrappedRequest.objects.count(), self.bucket.names()), (0, []))
-        self.assertEqual(self.start(image=photo("PNG")).status_code, 201)
-        self.assertEqual(self.row().selfie["content_type"], "image/png")
+    def test_standalone_photos_are_rejected_regardless_of_type_or_size(self):
+        for image in (photo(), photo("PNG"), b"not an image", b"0" * (wrapped.MAX_PHOTO_BYTES + 1)):
+            self.assert_upload_retired(image)
 
-    def test_location_metadata_is_removed_from_the_stored_photo(self):
+    def test_an_upload_with_location_metadata_is_never_stored(self):
         exif = Image.Exif()
         exif[0x010F] = "PhoneMaker"
-        exif[0x0112] = 6  # rotated: the stored copy is turned upright instead
-        self.assertEqual(self.start(image=photo(size=(640, 480), exif=exif)).status_code, 201)
-        stored = Image.open(io.BytesIO(self.bucket.objects[self.row().selfie["key"]].data))
-        self.assertEqual((dict(stored.getexif()), stored.size), ({}, (480, 640)))
+        self.assert_upload_retired(photo(exif=exif))
 
-    def test_a_jpeg_carrying_a_second_picture_is_accepted_and_only_the_first_is_stored(self):
+    def test_a_jpeg_carrying_a_second_picture_is_never_stored(self):
         extra = Image.new("RGB", (640, 480), (10, 200, 90))
-        upload = photo("MPO", save_all=True, append_images=[extra])
-        sent = Image.open(io.BytesIO(upload))
-        self.assertEqual((upload[:3], sent.format, sent.n_frames), (b"\xff\xd8\xff", "MPO", 2))
-        self.assertEqual(self.start(image=upload).status_code, 201)
-        row = self.row()
-        stored = Image.open(io.BytesIO(self.bucket.objects[row.selfie["key"]].data))
-        self.assertEqual((row.selfie["content_type"], stored.format, stored.size), ("image/jpeg", "JPEG", (640, 480)))
-        self.assertEqual(getattr(stored, "n_frames", 1), 1)
-        red, green, blue = stored.getpixel((320, 240))
-        self.assertTrue(red > green > blue, (red, green, blue))
+        self.assert_upload_retired(photo("MPO", save_all=True, append_images=[extra]))
 
-    def test_comments_and_text_are_removed_from_the_stored_photo(self):
+    def test_comments_and_text_in_uploads_are_never_stored(self):
         note = b"taken at 12 Example Street"
         text = PngImagePlugin.PngInfo()
         text.add_text("Comment", note.decode())
-        uploads = (photo(comment=note), photo("PNG", pnginfo=text))
-        for upload in uploads:
+        for upload in (photo(comment=note), photo("PNG", pnginfo=text)):
             self.assertIn(note, upload)
-            self.assertEqual(self.start(image=upload).status_code, 201)
-            data = self.bucket.objects[self.row().selfie["key"]].data
-            self.assertNotIn(note, data)
-            self.assertEqual(Image.open(io.BytesIO(data)).size, (640, 480))
-            self.call(views.WrappedView, "delete", self.ada)
+            self.assert_upload_retired(upload)
 
     def test_one_wrapped_per_member_and_the_reserved_steps_change_nothing(self):
         self.assertEqual(self.start().status_code, 201)
         again = self.start()
         self.assertEqual((again.status_code, again.data["error"], again.data["state"]), (409, "wrong_state", "queued"))
         confirm = self.call(views.WrappedConfirmView, "post", self.ada, {"people": ["c1"], "exclude_photos": []})
-        self.assertEqual((confirm.status_code, confirm.data["error"]), (409, "wrong_state"))
+        self.assertEqual((confirm.status_code, confirm.data["error"]), (410, "automatic_wrapped"))
         bad = self.call(views.WrappedConfirmView, "post", self.ada, {"people": "c1"})
-        self.assertEqual((bad.status_code, bad.data["error"]), (400, "invalid_request"))
+        self.assertEqual((bad.status_code, bad.data["error"]), (410, "automatic_wrapped"))
         thumbnail = self.call(views.WrappedPhotoView, "get", self.ada, number=1)
         self.assertEqual((thumbnail.status_code, thumbnail.data["error"]), (404, "photo_not_found"))
         early = self.call(views.WrappedShareView, "post", self.ada, {"public": True})
@@ -427,6 +409,37 @@ class WrappedSelfServeTests(TestCase):
         unknown = self.call(views.AdminWrappedDetailView, "get", self.operator, request_id=uuid.uuid4())
         self.assertEqual((unknown.status_code, unknown.data["error"]), (404, "not_found"))
 
+    def test_generated_members_counts_each_owner_once_per_wrapped_year(self):
+        def listing(**params):
+            return self.call(views.AdminWrappedListView, "get", self.operator, params).data
+
+        self.assertEqual(listing()["generated_members"], 0)
+        first = self.ready()
+        # An operator replacing the video records a second successful upload.
+        self.assertEqual(self.upload(first).status_code, 200)
+        self.assertEqual(WrappedEvent.objects.filter(request=first, kind="video_ready").count(), 2)
+        self.assertEqual(listing()["generated_members"], 1)
+        self.assertEqual(self.call(views.WrappedView, "delete", self.ada).status_code, 200)
+        self.assertEqual(listing()["generated_members"], 1)
+        self.assertNotEqual(self.ready().pk, first.pk)
+
+        with self.settings(COMMUNITY_CHAT_WRAPPED_AUDIENCE="members"):
+            self.assertEqual(self.start(self.bob).status_code, 201)
+            self.assertEqual(listing()["generated_members"], 1)
+            self.assertEqual(self.upload(self.row(self.bob)).status_code, 200)
+
+        # Count the request year, even if a video finished in a different calendar year.
+        previous = WrappedRequest.objects.create(user=self.ada, year=2025, state="withdrawn")
+        WrappedEvent.objects.create(request=previous, kind="video_ready")
+        page = listing(state="withdrawn", limit=1)
+        self.assertEqual((len(page["requests"]), page["generated_members"]), (1, 2))
+        self.assertEqual(listing(year=2025)["generated_members"], 1)
+        self.assertEqual(listing(year=2024)["generated_members"], 0)
+        self.assertNotIn("generated_members", self.status())
+        out = io.StringIO()
+        call_command("process_wrapped", "--status", stdout=out)
+        self.assertEqual(json.loads(out.getvalue())["generated_members_by_year"], {"2025": 1, "2026": 2})
+
     def test_admin_list_filters_pages_and_counts(self):
         people = [self.ada] + [User.objects.create(email=f"m{n}@example.test", first_name=f"M{n}") for n in range(3)]
         with self.settings(COMMUNITY_CHAT_WRAPPED_AUDIENCE="members"):
@@ -440,6 +453,7 @@ class WrappedSelfServeTests(TestCase):
             self.assertEqual((response.status_code, response.data["error"]), (400, "invalid_request"), bad)
         listing = self.call(views.AdminWrappedListView, "get", self.operator).data
         self.assertEqual(listing["counts"], {"queued": 3, "failed": 1})
+        self.assertEqual(listing["generated_members"], 0)
         self.assertEqual([item["name"] for item in listing["requests"]], ["Ada Lovelace", "M0", "M1", "M2"])
         first = listing["requests"][0]
         self.assertEqual((first["profile_id"], first["stats"], first["badges"], first["selfie"]["available"]),
@@ -473,7 +487,7 @@ class WrappedSelfServeTests(TestCase):
         status = self.status()
         self.assertEqual(status["share"], {
             "public": True, "url": f"https://chat.example.test/wrapped/{code}",
-            "caption": "My MLAI Wrapped 2026 is here. Make your own with MLAI.",
+            "caption": "The people who made my year at MLAI 💛 Here’s my 2026 in photos. #MLAIWrapped",
         })
         again = self.call(views.WrappedShareView, "post", self.ada, {"public": True})
         self.assertEqual(again.data["share"]["url"], status["share"]["url"])
@@ -509,6 +523,7 @@ class WrappedSelfServeTests(TestCase):
 
         image = self.client.get(f"/wrapped/{code}/poster.jpg")
         self.assertEqual((image.status_code, image["Content-Type"], image.content), (200, "image/jpeg", poster()))
+        self.assertEqual(image["Cache-Control"], "no-store")
         video = self.client.get(f"/wrapped/{code}/video.mp4")
         self.assertEqual(video.status_code, 302)
         self.assertIn(self.row().video["key"], video["Location"])
@@ -527,7 +542,9 @@ class WrappedSelfServeTests(TestCase):
         self.assertEqual(self.client.get("/wrapped/not-a-real-code1").status_code, 404)
         on = self.call(views.WrappedShareView, "post", self.ada, {"public": True})
         self.assertNotEqual(on.data["share"]["url"].rsplit("/", 1)[1], code)
-        bad = self.call(views.WrappedShareView, "post", self.ada, {"public": "yes"})
+        for value in (1, 0, "yes", "true", None):
+            bad = self.call(views.WrappedShareView, "post", self.ada, {"public": value})
+            self.assertEqual(bad.status_code, 400)
         self.assertEqual((bad.status_code, bad.data["error"]), (400, "invalid_request"))
         self.assertEqual(
             list(WrappedEvent.objects.filter(kind__startswith="share").order_by("pk").values_list("kind", flat=True)),
@@ -800,7 +817,8 @@ class WrappedSelfServeTests(TestCase):
         out = io.StringIO()
         call_command("process_wrapped", "--status", stdout=out)
         self.assertEqual(json.loads(out.getvalue()), {
-            "states": {}, "alerts_owed": 0, "snapshots_missing": 0, "holding_media": 0,
+            "states": {}, "generated_members_by_year": {"2026": 0},
+            "alerts_owed": 0, "snapshots_missing": 0, "holding_media": 0,
             "photos_past_deadline": 0, "cleanup_due": 0, "cleanup_pending": 0,
             "shows_live": 0, "shows_due": 0, "photos_to_send": 0, "shows_to_withdraw": 0,
         })
