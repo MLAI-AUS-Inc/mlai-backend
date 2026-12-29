@@ -57,6 +57,14 @@ class DirectoryIdentityTests(SimpleTestCase):
                                address=lambda change: ARTICLE, to_open=lambda change: ARTICLE, standing={"state": "ready"})
         with patch.object(publishing, "Website", return_value=site), patch.object(publishing, "_written", return_value=written), \
                 patch.object(directory_jobs, "target", return_value="site"):
+            def library():
+                return publishing.shown.article(site, str(article.pk), article.version, not_ready="", may=False)
+
+            previous = library()
+            self.assertEqual((previous["state"], previous["liveVersion"], previous["label"]),
+                             ("changed", "v1", "Earlier version live · Latest edits private"))
+            with patch.object(site, "record", None):
+                self.assertEqual(library()["label"], "Live, without your last changes")
             edited = publishing.progress(None, article)
             self.assertEqual((edited["state"], edited["link"]), ("changed", ARTICLE))
             with patch("founder_articles.website.progress_of", return_value=edited):
@@ -69,11 +77,21 @@ class DirectoryIdentityTests(SimpleTestCase):
             self.assertFalse(founder_journey._makes_way(decision, None, SimpleNamespace(card=True), None))
             article.version = "v1"
             self.assertEqual(publishing.progress(None, article)["state"], "live")
+            self.assertEqual(library()["label"], "Live")
             article.version = "v2"
             for key in ("directory_verified", "directory_target", "seen_live_at"):
                 with self.subTest(key=key), patch.dict(row.landed, {key: ""}):
                     checking = publishing.progress(None, article)
                     self.assertEqual((checking["state"], checking["link"]), ("publishing", ""))
+                    unconfirmed = library()
+                    self.assertEqual((unconfirmed["label"], unconfirmed["liveVersion"]), ("Checking the public page", ""))
+            with patch.object(row, "article_version", ""):
+                self.assertEqual(library()["label"], "Awaiting public check")
+            job = SimpleNamespace(kind=WebsiteJob.PUBLISH, state=WebsiteJob.NEEDS_FOUNDER, problem="needs_review_on_github",
+                                  about=[queue.of_article(article.pk, article.version)], step="", link="https://github.com/ada/site/pull/1")
+            site.jobs, site.publishing, site.host = [job], lambda: [job], ""
+            with patch.dict(row.landed, {"directory_verified": ""}):
+                self.assertEqual(library()["label"], "Waiting for approval")
 
     def test_byline_is_limited_to_the_saved_version_and_day(self):
         from ..directory_previews import with_title
