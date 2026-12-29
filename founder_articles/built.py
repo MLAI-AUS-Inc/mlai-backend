@@ -83,6 +83,7 @@ def of_article(article, *, user, company_id) -> Dict[str, Any]:
     else:
         words = NOT_KEPT if state == "done" else NOT_NOW
     return {"state": {"working": "building", "waiting": "waiting"}.get(state, "ready" if pages else "none"), "words": words, "step": found.get("step") or "",
+            "version": now, "builtVersion": (found.get("version") or "") if pages else "",
             "newest": newest, "builtAt": found.get("at") if pages else None, "link": found.get("live") or "", "pages": pages,
             "pollAfterMs": 0 if state != "working" else _LATER if found.get("tomorrow") else _SOON}
 

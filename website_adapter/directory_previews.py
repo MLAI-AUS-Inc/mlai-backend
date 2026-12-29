@@ -43,7 +43,10 @@ def with_title(article, package):
     """Only name the exact copy that was checked or sent, never a newer draft."""
     if (package and package.get("article_id") == article["id"] and package.get("version") == article["version"]
             and package.get("date") == article["day"] and isinstance(package.get("title"), str) and package["title"].strip()):
-        return {**article, "title": package["title"]}
+        author = package.get("author")
+        name = author.get("name") if isinstance(author, dict) else None
+        byline = {"byline": name.strip()} if isinstance(name, str) and name.strip() else {}
+        return {**article, "title": package["title"], **byline}
     return article
 
 

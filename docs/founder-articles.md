@@ -128,12 +128,12 @@ give it one, it would lie over the words, so it scrolls away with the page (`men
 |---|---|
 | `GET articles` | every article of the startup, newest first, and `canDelete` |
 | `GET articles/<id>` | one article: `page` (`url`, a path on this server that works for 15 minutes, and `key`), `notice` (why the page doesn't look like their website, or nothing), `notes`, `number`, `undo`, `redo`, `working`, `failed`, `version`, `notReady` (why Publish waits: a change is being made, there is nothing to read in it, or places still need a look), `canDelete`, `canOpenBuilt` (there is a website to see it on) |
-| `GET articles/<id>/copy` | the article for the clipboard: `html`, and `text` as Markdown |
+| `GET articles/<id>/copy` | the saved article as `html` and Markdown `text`, plus its exact `version` |
 | `DELETE articles/<id>` | 204, or 409 with `detail` while the website has it. Only the owner may |
 | `POST articles/<id>/page/<verb>` | what the page asks for: `edits`, `undo`, `redo`, `latest`, `change`, `picture` (made for them, or their own) |
 | `POST articles/<id>/prepare` | the founder stopped typing: a connected website starts to build and check the real page |
 | `GET article-page/<token>/` | the page itself. Its address is the permission |
-| `POST articles/<id>/built` | the founder's own website with this article on it, as it was built. The version of now is built when it wasn't |
+| `POST articles/<id>/built` | request a private preview of the saved article. Send the editor's `version` to reject a conflicting save with 409 before any work starts. Older clients can omit it |
 | `GET articles/<id>/built` | the same, and nothing is started |
 | `GET built-page/<token>/` | one page of it. Its address is the permission |
 
@@ -280,6 +280,12 @@ place:
   is opened again.
 
 ## The built website
+
+Both built responses identify the current saved `version` and the displayed
+`builtVersion` (empty when no pages are available). Require `newest` and a
+match to the editor's saved version before using a preview to review a change.
+If the version returned by Copy differs from the editor's version, refresh
+the saved article before copying.
 
 The page above is quick and can be edited, but it is a drawing. What a visitor will find is the founder's own website with
 the article on it, and their website builds that. A worker does it for each finished article, checks the result, and saves

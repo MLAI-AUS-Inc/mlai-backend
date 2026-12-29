@@ -518,9 +518,17 @@ the parent frame or the native `mlaiBuilt` handler when the page script
 runs. A load event by itself can also indicate an expired link. If HTML is
 unavailable, use the successfully loaded image of the same page and width.
 
-Real preview and release `articles[]` include a `title` when the retained
-package matches that article ID, version and day. A newer draft cannot
-rename an earlier release. Keep the title out of POST bodies. A partial
+Real preview and release `articles[]` include a `title` and, when available,
+an author name in `byline` when the retained package matches the article ID,
+version and day. A newer draft cannot rename an earlier release. Keep these
+fields out of publication requests. The article selected with
+`publishing/?directory=1&article=<id>` carries its current private title
+in `articles[id].title` for the return to the draft.
+
+When a prior public article has private edits, publication progress returns
+`changed` with the proven earlier link. The journey keeps the saved draft as
+the primary action (`review_draft`), so the founder can review their edits.
+The public version remains separate in `liveVersion`. A partial
 release can have an individually proven target with `state=verified`.
 An unsupported positive observation is shown as `unknown`. Check the
 matching role, address and article version before labelling that page
