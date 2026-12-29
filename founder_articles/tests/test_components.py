@@ -225,7 +225,9 @@ class ComponentTests(TestCase):
                                "composition": mixed()})) as call, patch.object(store, "_name_of", return_value="Test"),
                   patch.object(store.Article, "objects") as objects, patch("django.db.transaction.atomic"),
                   patch.object(runs.website, "connection_of", return_value=self.connection), patch("website_adapter.models.WebsiteSetup.objects") as setups,
-                  patch.object(runs.website, "renew_look"), patch.object(runs.website, "start_check") as check):
+                  patch.object(runs.website, "renew_look"), patch.object(runs.website, "start_check") as check,
+                  patch("workflow_runs.models.ContentFactoryRun.objects") as run_rows):
+                run_rows.select_for_update.return_value.filter.return_value.first.return_value = run
                 setups.filter.return_value.first.return_value = self.setup
                 setups.filter.return_value.only.return_value.first.return_value = self.setup
                 objects.filter.return_value.first.return_value = None
