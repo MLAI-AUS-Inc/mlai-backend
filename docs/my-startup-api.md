@@ -14,6 +14,57 @@ Shared companies and team responses include `accessPolicy: "shared"`. Team respo
 
 New saved startups are always enrolled in shared access. Inspect an existing startup with `manage.py migrate_startup_membership --company <uuid>`. An authorized `--apply` cutover admits confirmed teammates, preserves company and member UUIDs, and revokes outstanding legacy invites. Pending requests still require approval. Frozen or ambiguous cases require review.
 
+## Joining an existing team
+
+The [onboarding projection](community-chat-onboarding.md#my-startup-while-an-application-is-under-review)
+indicates whether the current account can enter My Startup. Each operation
+below checks admission again. Pending members with permission may use team
+actions subject to the same team policy and role checks. They cannot enter
+Chat, manage company billing or buy points.
+
+### Checking a domain or returning to a request
+
+Send a JSON POST to `/api/v1/my-startup/team/requests/status/` with exactly
+one of `{"domain":"example.com"}` or `{"joinReference":"<opaque reference>"}`.
+No selected startup is required. This account-authenticated lookup uses the
+existing POST throttle and exact-origin protection for cookies. It never
+creates a startup, sends a request or consumes a team invitation. The server
+may cache a seven-day reference bound to the requester and organisation.
+
+For a fresh lookup, enter the bare registrable domain of the verified work
+email. An address on a subdomain can check the parent domain. Shared hosts,
+free mail and blocked domains cannot issue a fresh reference. Someone with
+an existing request may check their own result by domain after losing the
+reference. The existing `company_domain_claimed` conflict can also provide a
+reference to an applicant with a different email domain.
+
+| HTTP 200 result | Client action |
+| --- | --- |
+| `{"status":"available","joinReference":"<opaque reference>"}` | Offer **Ask to join**. Only submit on explicit confirmation. |
+| `{"status":"already_requested"}` | Show the team's pending decision and offer another status check. |
+| `{"status":"joined","companyId":"00000000-0000-4000-8000-000000000001"}` | Refresh memberships and select that accessible shared startup. |
+| `{"status":"joined"}` | Refresh memberships. Show a chooser if the target cannot be determined. |
+| `{"status":"closed"}` | Ask for an email invitation. Missing teams, unavailable policies, expired references and declined requests share this answer. |
+
+An invalid body returns 400. Unverified email returns 403. On 429 wait for
+the indicated cooldown. A 404 from an older server should offer help getting
+an invitation. Never fall back to a write to check status.
+
+### Explicit team actions
+
+| Operation | Result |
+| --- | --- |
+| POST `team/requests/` with `{"joinReference":"<opaque reference>"}` | HTTP 202 with `{"status":"requested"}`, `{"status":"already_requested"}` or either joined result above. An invitation-only team can return 409 with `reason: "invite_closed"`. |
+| POST `team/join/` with `{"token":"<private fragment>"}` | HTTP 202 with either joined result. Revoked, expired or exhausted links return 409. Never pass a private token in a URL or a status lookup. |
+| GET `team/invitations/<public-id>/accept/` | An eligible verified recipient sees `{"status":"pending","startupName":"Example","inviterName":"Alex","accessPolicy":"shared"}` or the corresponding `legacy` policy. Previously accepted invitations can return a joined result. A mismatched or unavailable invitation returns 404. |
+| POST `team/invitations/<public-id>/accept/` | Confirmation rechecks the recipient and invitation and returns `joined` with the authorised company ID. |
+
+All paths above are relative to `/api/v1/my-startup/`. A legacy domain
+auto-join may grant limited `unconfirmed` access while owner review continues.
+Refresh `founder-tools/companies/` to determine the actual role and rights.
+Successful membership and opening the destination are independent. Avoid
+repeating a confirmation when only navigation failed.
+
 ## Additional endpoints
 
 ### Request budgets

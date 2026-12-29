@@ -1,5 +1,6 @@
 """Authenticated Chat facade for team membership; tokens stay in request bodies."""
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -38,6 +39,20 @@ class JoinRequestView(_TeamAccess):
 
     def post(self, request):
         return Response(teams.request_join(user=request.user, join_reference=request.data.get('joinReference')), status=202)
+
+
+class JoinRequestStatusView(_TeamAccess):
+    """Read a caller-bound result without replaying a membership action."""
+    requires_company = False
+    parser_classes = (JSONParser,)
+
+    def post(self, request):
+        data = request.data
+        if set(data) not in ({'domain'}, {'joinReference'}) or not all(isinstance(v, str) for v in data.values()):
+            raise ValidationError('Provide a single domain or join reference.')
+        return Response(teams.join_request_status(
+            user=request.user, domain=data.get('domain'), join_reference=data.get('joinReference'),
+        ))
 
 
 class JoinRequestDecisionView(_TeamAccess):
