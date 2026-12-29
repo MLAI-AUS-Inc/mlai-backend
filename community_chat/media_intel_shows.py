@@ -1,8 +1,7 @@
-"""media-intel's Wrapped show tools, over the same channel and token as the stat sheet.
+"""media-intel's Wrapped show tools, using a dedicated or shared connection.
 
-One JSON-RPC ``tools/call`` per request to ``{MEDIA_INTEL_BASE_URL}/api/mcp``
-with the integration's access token (``media_intel._config``). The tools and
-their states are media-intel's ``specs/036-wrapped-show-job/spec.md``:
+One JSON-RPC ``tools/call`` per request to the service's ``/api/mcp``.
+The tools and their states are media-intel's ``specs/036-wrapped-show-job/spec.md``:
 ``find_person_by_photo`` gives a one-time upload address for the member's
 photo, then ``start_wrapped_show``, ``get_wrapped_show``,
 ``confirm_wrapped_show`` and ``withdraw_wrapped_show``.
@@ -18,15 +17,21 @@ token, the photo and every link stay out of logs and errors.
 
 from __future__ import annotations
 
+import hashlib
+import io
+import json
 import logging
 import re
+import secrets
 import tempfile
 from urllib.parse import urlsplit
 
 import requests
 from django.conf import settings
+from PIL import Image
 
-from .media_intel import MCP_PATH, PROTOCOL_VERSION, _config, _message, _text
+from .media_intel import MCP_PATH, PROTOCOL_VERSION, _message, _text
+from .media_intel import _config as _shared_config
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +58,24 @@ class ShowError(Exception):
         return self.code == "refused" and self.message.lower().rstrip(".") in GONE
 
 
+def _dedicated_config():
+    return (
+        settings.COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_BASE_URL,
+        settings.COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_WORKSPACE_ID,
+        settings.COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ACCESS_TOKEN,
+    )
+
+
+def _config():
+    dedicated = _dedicated_config()
+    return dedicated if any(dedicated) else _shared_config()
+
+
+def uses_dedicated_connection():
+    """Whether show calls must stay separate from the admin stats connection."""
+    return any(_dedicated_config())
+
+
 def configured():
     return all(_config())
 
@@ -61,15 +84,26 @@ def _origins():
     return [s.strip().rstrip("/") for s in settings.COMMUNITY_CHAT_WRAPPED_AU_ORIGINS.split(",")]
 
 
-def approved_deployment():
-    """Pin the reviewed deployment. A hostname alone is not evidence of residency."""
+def destination():
+    """Identify the original service and workspace across credential rotations."""
+    api, workspace, _ = _config()
+    return hashlib.sha256(json.dumps([api, workspace]).encode()).hexdigest()
+
+
+def approved_matcher():
+    """Verify the service pins independently of the output bucket and rollout."""
     api, workspace, _ = _config()
     origins = _origins()
-    return bool(configured() and settings.COMMUNITY_CHAT_WRAPPED_AU_BUCKET
+    return bool(configured()
                 and len(origins) in (2, 3)
                 and all(re.fullmatch(r"https://[a-z0-9][a-z0-9.-]*(?::[0-9]+)?", o) for o in origins)
                 and origins[:2] == [settings.DEFAULT_BACKEND_URL.rstrip("/"), api]
                 and settings.COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE == workspace)
+
+
+def approved_deployment():
+    """Member capture also requires the private video destination."""
+    return approved_matcher() and bool(settings.COMMUNITY_CHAT_WRAPPED_AU_BUCKET)
 
 
 def _timeout():
@@ -84,14 +118,13 @@ def call(tool, arguments):
     # Switching off new requests must leave cleanup working. Once pinned,
     # never mistake a "not found" in a different workspace for deletion.
     if tool == "withdraw_wrapped_show":
-        workspace = settings.COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE
-        if ((workspace and workspace != workspace_id)
-                or (settings.COMMUNITY_CHAT_WRAPPED_AU_ORIGINS and _origins()[1:2] != [base_url])):
+        if not approved_matcher():
             raise ShowError("cleanup_destination_changed", transient=True)
-    elif not approved_deployment():
+    elif not (approved_matcher() if tool == "find_person_by_photo" else approved_deployment()):
         raise ShowError("unapproved_deployment", transient=False)
     payload = {
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        # Correlate the first start response before we have a show ID.
+        "jsonrpc": "2.0", "id": secrets.randbits(52), "method": "tools/call",
         "params": {"name": tool, "arguments": {"workspace_id": workspace_id, **arguments}},
     }
     try:
@@ -117,7 +150,8 @@ def call(tool, arguments):
         body = _message(response)
     except ValueError:
         raise ShowError("unreadable", transient=True) from None
-    if not isinstance(body, dict):
+    if (not isinstance(body, dict) or body.get("jsonrpc") != "2.0"
+            or type(body.get("id")) is not int or body["id"] != payload["id"]):
         raise ShowError("unreadable", transient=True)
     if body.get("error"):
         error = body["error"]
@@ -126,8 +160,15 @@ def call(tool, arguments):
     if not isinstance(result, dict):
         raise ShowError("unreadable", transient=True)
     if result.get("isError"):
-        raise _refused(_text(result))
+        raise _refused(_text(result) if isinstance(result.get("content"), list) else None)
     content = result.get("structuredContent")
+    # The stat-sheet endpoint also supports MCP clients returning JSON as text.
+    # Do not let a text block override a malformed structured response.
+    if "structuredContent" not in result and isinstance(result.get("content"), list):
+        try:
+            content = json.loads(_text(result))
+        except (TypeError, ValueError):
+            raise ShowError("unreadable", transient=True) from None
     if not isinstance(content, dict):
         raise ShowError("unreadable", transient=True)
     return content
@@ -145,7 +186,8 @@ def _checked_link(url, *, upload=False):
     except ValueError:
         raise ShowError("unreadable", transient=True) from None
     allowed = _origins()[1:2] if upload else _origins()[1:]
-    if (not approved_deployment() or f"{parts.scheme}://{parts.netloc}" not in allowed
+    approved = approved_matcher() if upload else approved_deployment()
+    if (not approved or f"{parts.scheme}://{parts.netloc}" not in allowed
             or parts.fragment or any(ord(c) < 32 or c == chr(92) for c in url)):
         raise ShowError("unapproved_destination", transient=False)
     return url
@@ -153,16 +195,44 @@ def _checked_link(url, *, upload=False):
 
 # ------------------------------------------------------------------ the tools
 
-def send_photo(data, content_type):
-    """Release one frame only to a matcher that explicitly supports immediate disposal."""
+def _open_query():
+    """Validate the grant before sending any bytes to the matcher."""
     opened = call("find_person_by_photo", {})
-    query_id, upload_url = opened.get("query_id"), opened.get("upload_url")
-    if (not isinstance(query_id, str) or not query_id or content_type != "image/jpeg"
+    query_id = opened.get("query_id")
+    if (not isinstance(query_id, str) or not query_id.strip()
             or opened.get("privacy") != "au-ephemeral-v1"):
         raise ShowError("private_match_unavailable", transient=False)
+    accepts = opened.get("accepts", ["image/jpeg"])
+    limit = opened.get("max_bytes")
+    if (not isinstance(accepts, list) or "image/jpeg" not in accepts
+            or (limit is not None and (type(limit) is not int or limit < 1))):
+        raise ShowError("incompatible_upload", transient=False)
+    return query_id, _checked_link(opened.get("upload_url"), upload=True), limit
+
+
+def send_photo(data, content_type):
+    """Release one frame only to a matcher that explicitly supports immediate disposal."""
+    if not approved_deployment():
+        raise ShowError("unapproved_deployment", transient=False)
+    if content_type != "image/jpeg" or not data:
+        raise ShowError("incompatible_upload", transient=False)
+    return _send_jpeg(data)
+
+
+def probe_disposal():
+    """Test a pinned matcher before storage setup, with no user-provided inputs."""
+    data = io.BytesIO()
+    Image.new("RGB", (320, 240), "#808080").save(data, format="JPEG")
+    _send_jpeg(data.getvalue())
+
+
+def _send_jpeg(data):
+    query_id, upload_url, limit = _open_query()
+    if limit is not None and len(data) > limit:
+        raise ShowError("incompatible_upload", transient=False)
     try:
         response = requests.put(
-            _checked_link(upload_url, upload=True), data=data, headers={"Content-Type": content_type},
+            upload_url, data=data, headers={"Content-Type": "image/jpeg"},
             timeout=_timeout(), allow_redirects=False,
         )
     except requests.RequestException as error:

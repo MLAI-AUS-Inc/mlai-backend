@@ -218,9 +218,9 @@ class ScopeTests(SimpleTestCase):
         self.row._state.fields_cache["user"] = SimpleNamespace(pk=1)
         self.access = self.enterContext(patch.object(access, "attendance", return_value=ELIGIBLE))
         self.enterContext(patch.object(wrapped, "_event"))
-        self.candidates = {"state": "confirm", "candidates": [
+        self.candidates = {"show_id": PERSON_B, "state": "confirm", "candidates": [
             {"person_id": PERSON_A, "band": "strong"}, {"person_id": PERSON_B, "band": "possible"}]}
-        self.review = {"state": "review", "people": [PERSON_A], "events": [
+        self.review = {"show_id": PERSON_B, "state": "review", "people": [PERSON_A], "events": [
             {"title": title, "date": "2026-05", "photos": [{"asset_id": asset, "url": "private"}]}
             for title, asset in zip(["Hack Night", "Unrelated"], ASSETS)]}
 
@@ -248,7 +248,8 @@ class ScopeTests(SimpleTestCase):
 
     def test_removals_are_verified_before_render_and_only_event_labels_remain(self):
         allowed = {**self.review, "events": self.review["events"][:1]}
-        with patch.object(maker.mi, "confirm_show", side_effect=[self.review, allowed, {"state": "queued"}]) as send, \
+        queued = {"show_id": PERSON_B, "state": "queued"}
+        with patch.object(maker.mi, "confirm_show", side_effect=[self.review, allowed, queued]) as send, \
                 patch.object(maker.mi, "get_show", return_value=allowed):
             self.assertEqual(maker._protected(self.row, self.candidates, NOW), "queued")
         self.assertEqual([c.kwargs for c in send.call_args_list], [
@@ -258,7 +259,13 @@ class ScopeTests(SimpleTestCase):
         for secret in (ASSETS[0], ASSETS[1], PERSON_A, "private", "Unrelated"):
             self.assertNotIn(secret, json.dumps(self.row.show))
         self.access.return_value = set()
-        self.assertEqual(maker._protected(self.row, {"state": "ready"}, NOW), "failed")
+        self.assertEqual(maker._protected(self.row, {"show_id": PERSON_B, "state": "ready"}, NOW), "failed")
+
+    def test_missing_show_id_cannot_authorise_a_selection(self):
+        del self.candidates["show_id"]
+        with patch.object(maker.mi, "confirm_show") as send:
+            self.assertEqual(maker._protected(self.row, self.candidates, NOW), "failed")
+            send.assert_not_called()
 
     def test_unverified_removals_and_changed_or_substituted_plans_never_start(self):
         allowed = {**self.review, "events": self.review["events"][:1]}
@@ -284,7 +291,7 @@ class ScopeTests(SimpleTestCase):
             send.assert_not_called()
 
     def test_never_renders_unreviewed_or_legacy_uploads(self):
-        self.assertEqual(maker._protected(self.row, {"state": "queued"}, NOW), "failed")
+        self.assertEqual(maker._protected(self.row, {"show_id": PERSON_B, "state": "queued"}, NOW), "failed")
         self.row.consent_version = "wrapped-2026-pilot-1"
         self.assertEqual(maker._protected(self.row, self.candidates, NOW), "failed")
 

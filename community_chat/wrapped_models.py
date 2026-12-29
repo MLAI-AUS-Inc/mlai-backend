@@ -123,9 +123,15 @@ def shows_cleanup(request_id):
 
 def show_withdrawal(row):
     """The cleanup that withdraws the request's show(s) in media-intel, or None when there is none to withdraw."""
-    if (row.show or {}).get(UNCONFIRMED_START):
-        return shows_cleanup(row.pk)
-    return show_cleanup(row.show_id) if row.show_id else None
+    show = row.show or {}
+    if show.get(UNCONFIRMED_START):
+        prefix = shows_cleanup(row.pk)
+    elif row.show_id:
+        prefix = show_cleanup(row.show_id)
+    else:
+        return None
+    # Cleanup outlives the request, even if the account is deleted.
+    return prefix + "@" + show["destination"] if show.get("destination") else prefix
 
 
 class WrappedEvent(models.Model):

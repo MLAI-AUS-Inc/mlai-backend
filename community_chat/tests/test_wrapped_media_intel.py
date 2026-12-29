@@ -447,6 +447,22 @@ class WrappedMediaIntelTests(TestCase):
         self.assertEqual(WrappedCleanup.objects.count(), 0)
         self.assertGreater(self.row().sync_after, timezone.now(), "a show that breaks waits its turn")
 
+    def test_provider_text_is_not_logged_or_saved_as_a_reason(self):
+        self.to_queue()
+        secret = "private signed URL or member name"
+        show_id = str(self.row().show_id)
+        self.mi.advance(show_id, secret)
+        self.due()
+        with self.assertLogs(maker.logger, level="WARNING") as captured:
+            wrapped.tick()
+        self.assertNotIn(secret, "".join(captured.output))
+        self.mi.advance(show_id, "needs_admin", reason=secret)
+        self.due()
+        wrapped.tick()
+        row = self.row()
+        self.assertEqual(row.show["reason"], "")
+        self.assertNotIn(secret, json.dumps(list(row.events.values_list("detail", flat=True))))
+
     def test_a_start_answer_that_cannot_be_read_keeps_the_show(self):
         real = self.mi.tool_start_wrapped_show
 
@@ -498,6 +514,80 @@ class WrappedMediaIntelTests(TestCase):
         self.assertEqual((row.state, row.video, row.show_id), ("failed", None, None))
         self.assertEqual(self.bucket.names(), [])
 
+    def test_first_response_with_a_different_reference_never_claims_or_withdraws_that_show_id(self):
+        start = self.mi.tool_start_wrapped_show
+
+        def foreign_reply(**arguments):
+            return {**start(**arguments), "external_ref": str(uuid.uuid4()), "show_id": PERSON_B}
+
+        with patch.object(self.mi, "tool_start_wrapped_show", side_effect=foreign_reply):
+            self.assertEqual(self.start().data["state"], "failed")
+        self.assertNotIn("confirm_wrapped_show", self.tools())
+        self.assertEqual(self.mi.calls[-1], ("withdraw_wrapped_show", {"external_ref": str(self.row().pk)}))
+        self.assertFalse(self.mi.shows)
+
+    def test_changed_consent_or_personalised_character_stops_the_render(self):
+        confirm = self.mi.tool_confirm_wrapped_show
+        for unexpected in ({"photo_consent": True}, {"character": {"source": "drawn"}}):
+            with self.subTest(unexpected=unexpected), patch.object(
+                self.mi, "tool_confirm_wrapped_show", side_effect=lambda **args: {**confirm(**args), **unexpected},
+            ):
+                self.assertEqual(self.start().data["state"], "failed")
+                self.assertFalse(any(args.get("start") for _, args in self.mi.calls))
+                self.assertFalse(self.mi.shows)
+
+    def test_each_media_link_must_come_from_the_expected_show(self):
+        for link, valid_reads in (("video", 1), ("poster", 2)):
+            with self.subTest(link=link):
+                self.to_queue()
+                show_id = str(self.row().show_id)
+                self.mi.advance(show_id, "ready")
+                ready = self.mi.view(show_id)
+                replies = [ready] * valid_reads + [{**ready, "show_id": PERSON_B}]
+                self.due()
+                with patch.object(mi, "get_show", side_effect=replies), patch.object(
+                    mi, "download", wraps=mi.download,
+                ) as download:
+                    wrapped.tick()
+                self.assertEqual(download.call_count, valid_reads - 1)
+                self.assertEqual(self.row().state, "failed")
+                self.assertFalse(self.mi.shows or self.bucket.names())
+                self.assertFalse(self.row().events.filter(kind="video_ready").exists())
+
+    def test_attendance_lost_during_copy_retires_both_copies_without_delivery(self):
+        copy = maker._copy
+
+        def revoke_after_copy(row, view):
+            files = copy(row, view)
+            self.attendance.return_value = set()
+            return files
+
+        with patch.object(maker, "_copy", side_effect=revoke_after_copy):
+            self.made()
+        row = self.row()
+        self.assertEqual(self.bucket.counter, 2)
+        self.assertEqual((row.state, row.video, row.poster), ("failed", None, None))
+        self.assertFalse(row.events.filter(kind="video_ready").exists())
+        self.assertFalse(self.mi.shows or self.bucket.names())
+
+    def test_lost_poster_write_response_purges_the_attempt_and_allows_a_retry(self):
+        put = wrapped_storage.put
+
+        def lose_response(key, data, content_type):
+            result = put(key, data, content_type)
+            if content_type == wrapped.POSTER_TYPE:
+                raise OSError("lost response")
+            return result
+
+        with patch.object(wrapped_storage, "put", side_effect=lose_response):
+            self.made()
+        self.assertEqual((self.bucket.counter, self.bucket.names()), (2, []))
+        self.assertEqual(self.row().state, "making")
+        self.due()
+        wrapped.tick()
+        self.assertEqual(self.row().state, "ready")
+        self.assertEqual(self.row().events.filter(kind="video_ready").count(), 1)
+
     # ------------------------------------------------------------ withdrawal and deletion
 
     def test_withdrawing_withdraws_the_show_in_media_intel(self):
@@ -514,13 +604,36 @@ class WrappedMediaIntelTests(TestCase):
         show_id = str(self.row().show_id)
         self.mi.down = True
         self.call(views.WrappedView, "delete", self.ada)
-        self.assertEqual(WrappedCleanup.objects.filter(prefix=show_cleanup(show_id)).count(), 1)
+        self.assertEqual(WrappedCleanup.objects.filter(prefix=show_cleanup(show_id) + "@" + mi.destination()).count(), 1)
         self.mi.down = False
         WrappedCleanup.objects.update(due=timezone.now())
         out = io.StringIO()
         call_command("process_wrapped", stdout=out)
         self.assertNotIn(show_id, self.mi.shows)
         self.assertEqual(WrappedCleanup.objects.count(), 0)
+
+    def test_job_and_pending_deletion_stay_bound_to_the_first_workspace(self):
+        self.to_queue()
+        show_id = str(self.row().show_id)
+        dest = mi.destination()
+        with self.settings(MEDIA_INTEL_WORKSPACE_ID="other", COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE="other"), \
+                patch.object(mi.requests, "post") as send:
+            self.assertTrue(mi.approved_deployment())
+            self.due()
+            wrapped.tick()
+            self.assertEqual(self.row().state, "queued")
+            self.call(views.WrappedView, "delete", self.ada)
+            self.assertIn(show_id, self.mi.shows)
+            cleanup = WrappedCleanup.objects.get()
+            self.assertEqual(cleanup.prefix, show_cleanup(show_id) + "@" + dest)
+            self.assertFalse(wrapped.purge(cleanup.prefix))
+            send.assert_not_called()
+        WrappedCleanup.objects.update(due=timezone.now())
+        with self.settings(COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED=False,
+                           COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED=False, COMMUNITY_CHAT_WRAPPED_AU_BUCKET=""):
+            wrapped.tick()
+        self.assertNotIn(show_id, self.mi.shows)
+        self.assertFalse(WrappedCleanup.objects.exists())
 
     def test_cleanup_targets_original_bucket_even_after_config_change(self):
         self.made()
