@@ -91,6 +91,17 @@ for articles_setting in $ARTICLES_DEPLOY_SETTINGS; do
     export "$articles_setting"
 done
 python3 scripts/validate_articles_deploy_config.py
+# MLAI Wrapped automatic shows and the media-intel connection they use. Empty
+# values keep the host's own, so a release never switches shows off or clears a
+# working connection by omission.
+WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS="COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED MEDIA_INTEL_BASE_URL MEDIA_INTEL_WORKSPACE_ID COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE"
+for wrapped_setting in $WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS; do
+    printf -v "$wrapped_setting" '%s' "${!wrapped_setting:-}"
+    export "$wrapped_setting"
+done
+MEDIA_INTEL_ACCESS_TOKEN="${MEDIA_INTEL_ACCESS_TOKEN:-}"
+export MEDIA_INTEL_ACCESS_TOKEN
+python3 scripts/validate_wrapped_deploy_config.py
 MLAI_MCP_NATIVE_AGENTS_ENABLED="${MLAI_MCP_NATIVE_AGENTS_ENABLED:-false}"
 AGENT_RUNTIME_ENABLED="${AGENT_RUNTIME_ENABLED:-false}"
 AGENT_RUNTIME_NATIVE_ENABLED="${AGENT_RUNTIME_NATIVE_ENABLED:-false}"
@@ -507,6 +518,10 @@ for crm_seed_secret in CRM_SEED_GMAIL_PASSWORD CRM_SEED_YAHOO_PASSWORD CRM_SEED_
     fi
     install_remote_env_secret "$crm_seed_secret" "$crm_seed_value"
 done
+if [ -n "$MEDIA_INTEL_ACCESS_TOKEN" ]; then
+    echo "🔐 Updating media-intel credential (value redacted)..."
+    install_remote_env_secret MEDIA_INTEL_ACCESS_TOKEN "$MEDIA_INTEL_ACCESS_TOKEN"
+fi
 if [ -n "${KINDNESS_CREDITS_ENCODED:-}" ]; then
     echo "🔐 Updating Kindness participant credits (value redacted)..."
     install_remote_env_secret KINDNESS_CREDITS_ENCODED "$KINDNESS_CREDITS_ENCODED"
@@ -596,6 +611,11 @@ done
 for articles_setting in $ARTICLES_DEPLOY_SETTINGS; do
     if [ -n "${!articles_setting}" ]; then
         install_remote_env_value "$articles_setting" "${!articles_setting}"
+    fi
+done
+for wrapped_setting in $WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS; do
+    if [ -n "${!wrapped_setting}" ]; then
+        install_remote_env_value "$wrapped_setting" "${!wrapped_setting}"
     fi
 done
 if [ -n "$VALLEY_MCP_DOMAIN_VERIFICATION_TOKEN" ]; then

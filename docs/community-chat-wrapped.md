@@ -506,10 +506,10 @@ To remove a reported shared video an operator can mark it failed.
 | `COMMUNITY_CHAT_WRAPPED_SHARE_BASE_URL` | `COMMUNITY_CHAT_FRONTEND_URL` | Public origin of the share page |
 | `COMMUNITY_CHAT_WRAPPED_INVITE_URL` | `https://mlai.au/community` | Where "Make your own" goes |
 | `COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED` | `false` | Send X's player card tags instead of the large image card |
-| `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | `false` | Enable automatic shows with the configured media-intel connection |
+| `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | `false` | Enable automatic shows with the configured media-intel connection. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 | `COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED` | `false` | Enable guided capture and automatic matching. Requires both switches above, eligible attendance, a working verifier and the Australian processing configuration |
 | `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` | empty | Comma-separated HTTPS origins in order. Camera API, media-intel, optional download origin. Uploads must use the media-intel origin. No redirects |
-| `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` | empty | Approved Australian workspace. Must match the selected connection |
+| `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` | empty | Approved Australian workspace. Must match the selected connection. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 | `COMMUNITY_CHAT_WRAPPED_AU_BUCKET` | empty | Dedicated private bucket, distinct from the Firebase default. Requires metadata read permission, enforced public access prevention, uniform bucket-level access, Australian region, no default hold, soft deletion, retention period or versioning |
 
 Do not move `COMMUNITY_CHAT_WRAPPED_YEAR` from `2026` until year rollover has
@@ -586,6 +586,36 @@ return the request reference and a count for cleanup after a lost start.
 Check that no orphan queries or render copies remain. The three legacy
 steps of uploading a saved portrait, selecting photos manually and drawing
 a character from the portrait are unavailable for new requests.
+
+### Production deploy
+
+The production deploy (`.github/workflows/deploy.yml` and `deploy.sh`)
+copies these settings from GitHub into the host `.env`, which the web
+service and the Wrapped worker both read:
+
+| Setting | GitHub source | Release rule |
+| --- | --- | --- |
+| `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | Repository variable | `true` or `false`. `true` must come in the same release as the three connection settings below |
+| `MEDIA_INTEL_BASE_URL` | Repository variable | Lowercase HTTPS origin, with no path or trailing slash |
+| `MEDIA_INTEL_WORKSPACE_ID` | Repository variable | Must be set together with `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` |
+| `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` | Repository variable | Must equal `MEDIA_INTEL_WORKSPACE_ID` |
+| `MEDIA_INTEL_ACCESS_TOKEN` | Repository secret | A media-intel personal access token (`mi_pat_…`) |
+
+`deploy.sh` checks these rules with `scripts/validate_wrapped_deploy_config.py`
+before it syncs files or writes anything to the host. A release that breaks
+a rule stops there. Errors name the setting but never print its value. If a
+variable or the secret is unset or empty, the deploy leaves the host's own
+value alone, so a missing variable never turns shows on or clears a working
+connection. To turn shows off, set the variable to `false`. Turning shows off
+leaves the connection in place for cleanup. Deleting the variable keeps
+whatever value the host already has.
+
+The shared `MEDIA_INTEL_*` connection also connects the admin stat sheet
+exporter ([volunteer API](volunteer-api.md)). The deploy does not carry the
+dedicated `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_*` settings. If they are set
+on the host, Wrapped uses them instead of the shared connection. The
+Australian workspace must then match their workspace, so keep it the same as
+`MEDIA_INTEL_WORKSPACE_ID`.
 
 ### Australian processing and disposal requirements
 

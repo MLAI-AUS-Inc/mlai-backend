@@ -231,14 +231,17 @@ class LinearDeploymentWiringTests(unittest.TestCase):
         import re
 
         keys = set(re.findall(r"^\s*install_remote_env_secret ([A-Z_]+)", (REPO_ROOT / "deploy.sh").read_text(), re.MULTILINE))
+        # Secrets with a fixed provider format get a synthetic value of that shape.
+        formatted = {"MEDIA_INTEL_ACCESS_TOKEN": "mi_pat_test-service-credential-at-least-32-characters"}
         for key in sorted(keys):
             with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / "scripts").mkdir()
                 shutil.copy(REPO_ROOT / "scripts/upsert_env_secret_from_stdin.sh", root / "scripts")
                 shutil.copy(REPO_ROOT / "scripts/validate_native_agent_deploy_config.py", root / "scripts")
+                shutil.copy(REPO_ROOT / "scripts/validate_wrapped_deploy_config.py", root / "scripts")
                 (root / ".env").write_text("KEEP_ME=yes\n")
-                secret = "test-service-credential-at-least-32-characters"
+                secret = formatted.get(key, "test-service-credential-at-least-32-characters")
                 result = subprocess.run(
                     ["bash", "scripts/upsert_env_secret_from_stdin.sh", key],
                     cwd=root, input=secret, text=True, capture_output=True,
