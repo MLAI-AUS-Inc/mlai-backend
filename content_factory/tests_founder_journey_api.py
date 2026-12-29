@@ -72,7 +72,7 @@ class JourneyEndpointTests(ApiFixture, TestCase):
                 self.assertRegex(response.data["etag"], r"^[0-9a-f]{32}$")
 
     @override_settings(**FLAGS)
-    def test_a_startup_without_an_organisation_gets_one(self):
+    def test_a_startup_without_an_organisation_gets_a_passive_journey(self):
         built = make_new_journey_org()
         company = VibeRaisingCompany.objects.create(profile=built.company.profile, name="Early Bird")
         response = self.call(journey_views.FounderJourneyView, built.owner, company)
@@ -80,7 +80,7 @@ class JourneyEndpointTests(ApiFixture, TestCase):
         self.assertEqual((response.data["companyId"], response.data["next"]["kind"]), (str(company.pk), "add_website"))
         company.refresh_from_db()
         self.assertFalse(cohorts.organization_has_website(company.organization))
-        # Asking again makes no second one.
+        self.assertIsNone(company.organization_id)
         self.call(journey_views.FounderJourneyView, built.owner, company)
         self.assertEqual(VibeRaisingCompany.objects.get(pk=company.pk).organization_id, company.organization_id)
 

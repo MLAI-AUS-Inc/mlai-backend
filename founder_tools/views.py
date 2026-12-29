@@ -6,7 +6,7 @@ from rest_framework.views import APIView
 
 from integrations.models import ExternalServiceConnection
 
-from . import membership
+from . import membership, startup_intake, website_address
 from .models import VibeRaisingCompany, VibeRaisingProfile
 from .serializers import (
     FounderActiveCompanySerializer,
@@ -140,6 +140,12 @@ class FounderToolsCompanyView(APIView):
 
     def post(self, request):
         from .one_field_start import one_field_create_requested
+        if startup_intake.requested(request.data):
+            if not getattr(self, "supports_intake", False):
+                return Response(startup_intake.UNAVAILABLE, status=409)
+            startup_intake.validate_request(request)
+            if request.data.get("createNew"):
+                return self._one_field_create(request, intake=True)
         if one_field_create_requested(request.data):
             return self._one_field_create(request)
         # The claim check can fail after company rows were written (binding to
@@ -152,69 +158,98 @@ class FounderToolsCompanyView(APIView):
             queue_domain_claim_alert(organization=exc.organization, claimant_user_id=request.user.id)
             return exc.response()
 
-    def _one_field_create(self, request):
-        """P1.5 (IF-P1-06): create a startup from one field, once per Idempotency-Key."""
+    def _one_field_create(self, request, *, intake=False):
+        """Serialize per profile even without a working cache or after lock expiry."""
+        from content_factory import startup_intake as research, startup_onboarding
         from content_factory.founder_journey_cohort import mark_created, read_marker
         from content_factory.startup_first_profile import record_create, seed_no_website_keywords
-        from . import one_field_start
+        from . import one_field_start, website_preflight
 
-        error, preflight = one_field_start.check_website(request.data)
-        if error is not None:
-            return Response(error, status=status.HTTP_400_BAD_REQUEST)
-        body, error, derived_name = one_field_start.prepare_body(request.data, preflight=preflight)
-        if error is not None:
-            return Response(error, status=status.HTTP_400_BAD_REQUEST)
         key_sha = one_field_start.create_key_sha256(request)
+        user = request.user
+
+        def replay(profile):
+            if not key_sha:
+                return None
+            if intake:
+                return startup_intake.replay(request, profile, key_sha, self._one_field_response)
+            existing = one_field_start.find_created_company(profile, user.pk, key_sha)
+            if existing is not None:
+                if (not membership.companies_for_user(user).filter(pk=existing.pk).exists()
+                        or not user_may_use_organization(user, existing.organization)):
+                    return Response({"detail": "Startup unavailable."}, status=403)
+                return self._one_field_response(existing, status_code=200)
+            return None
+
         locked = False
         if key_sha:
-            locked = one_field_start.acquire_create_lock(request.user.pk, key_sha)
+            profile = VibeRaisingProfile.objects.filter(user=user).first()
+            if profile:
+                response = replay(profile)
+                if response is not None:
+                    return response
+            locked = one_field_start.acquire_create_lock(user.pk, key_sha)
             if not locked:
-                outcome, company = one_field_start.wait_for_replay(
-                    get_or_create_founder_profile(request.user), request.user.pk, key_sha)
-                if outcome == "replay":
-                    return self._one_field_response(company, status_code=status.HTTP_200_OK)
-                if outcome == "busy":
-                    return Response(one_field_start.CREATE_IN_PROGRESS, status=status.HTTP_409_CONFLICT)
-                locked = True
+                outcome, _ = one_field_start.wait_for_replay(
+                    get_or_create_founder_profile(user), user.pk, key_sha)
+                locked = outcome == "acquired"
+                if not locked:
+                    response = replay(VibeRaisingProfile.objects.get(user=user))
+                    if response is not None:
+                        return response
+                    return Response(one_field_start.CREATE_IN_PROGRESS, status=409, headers={"Retry-After": "2"})
         try:
+            submitted, address = request.data, None
+            if intake:
+                if not research.capabilities():
+                    return Response(startup_intake.UNAVAILABLE, status=409)
+                submitted, address = startup_intake.prepare(request.data, creating=True)
+            error, preflight = one_field_start.check_website(submitted)
+            if error is not None:
+                return Response(error, status=400)
+            if address and preflight:
+                preflight = website_preflight.for_address(preflight, address)
+            body, error, derived_name = one_field_start.prepare_body(submitted, preflight=preflight)
+            if error is not None:
+                return Response(error, status=400)
             with transaction.atomic():
-                profile = get_or_create_founder_profile(request.user)
+                profile = get_or_create_founder_profile(user)
                 profile = VibeRaisingProfile.objects.select_for_update().get(pk=profile.pk)
-                if key_sha:
-                    existing = one_field_start.find_created_company(profile, request.user.pk, key_sha)
-                    if existing is not None:
-                        return self._one_field_response(existing, status_code=status.HTTP_200_OK)
-                # Plan E5: the caller's own profile only. Another account's
-                # startup is never named here (the exact-domain claim below
-                # stays the only cross-account answer).
-                from .website_preflight import already_added_body, own_duplicate
-                duplicate, match = own_duplicate(profile, name=body.get("name"), domain=body.get("domain"))
-                if duplicate is not None and not (match == "name" and one_field_start.add_anyway(request.data)):
-                    return Response(already_added_body(duplicate, match), status=status.HTTP_409_CONFLICT)
+                response = replay(profile)
+                if response is not None:
+                    return response
+                duplicate = website_preflight.duplicate_body(
+                    user, name=body.get("name"), domain=body.get("domain"), intake=intake)
+                # A matching name must not offer an override for an address
+                # that is already claimed by another startup.
+                if (intake and duplicate and duplicate["match"] == "name" and address
+                        and not domain_is_available_to(user, address.host)):
+                    raise CompanyDomainClaimedError(claimed_organization(address.host))
+                if duplicate and not (duplicate["canAddAnyway"] and one_field_start.add_anyway(request.data)):
+                    return Response(duplicate, status=409)
                 response = self._save_company(request, data=body)
-                if response.status_code != status.HTTP_200_OK:
+                if response.status_code != 200:
                     return response
                 company = VibeRaisingCompany.objects.select_related("organization").get(pk=response.data["id"])
                 mark_created(company.organization, company_id=company.pk, create_key_sha256=key_sha)
                 record_create(company.organization, derived_name=derived_name)
                 seed_no_website_keywords(company.organization, name=company.name,
                                          description=body.get("shortDescription"))
-                from content_factory import startup_onboarding
                 if startup_onboarding.enabled() and not body.get("domain") and body.get("shortDescription"):
-                    # Nothing to read: what the founder typed is already confirmed.
-                    startup_onboarding.confirm(company.organization, user=request.user)
-                if key_sha and (read_marker(company.organization) or {}).get("createKeySha256") != key_sha:
-                    # The create bound to an organisation that has a marker
-                    # already, so remember this key for the replay. A
-                    # rolled-back create leaves an id no lookup finds.
-                    one_field_start.remember_create(request.user.pk, key_sha, company.pk)
-                return self._one_field_response(company, status_code=status.HTTP_201_CREATED)
+                    startup_onboarding.confirm(company.organization, user=user)
+                if intake:
+                    website_address.save_address(company.organization, address,
+                                                 receipt=startup_intake.receipt(request, company))
+                    research.begin(company, user=user, created=True)
+                elif key_sha and (read_marker(company.organization) or {}).get("createKeySha256") != key_sha:
+                    one_field_start.remember_create(user.pk, key_sha, company.pk)
+                return self._one_field_response(company, status_code=201)
         except CompanyDomainClaimedError as exc:
-            queue_domain_claim_alert(organization=exc.organization, claimant_user_id=request.user.id)
+            queue_domain_claim_alert(organization=exc.organization, claimant_user_id=user.id)
             return exc.response()
         finally:
             if locked:
-                one_field_start.release_create_lock(request.user.pk, key_sha)
+                one_field_start.release_create_lock(user.pk, key_sha)
 
     @staticmethod
     def _one_field_response(company, *, status_code):
@@ -228,6 +263,11 @@ class FounderToolsCompanyView(APIView):
 
     def _save_company(self, request, data=None):
         profile = get_or_create_founder_profile(request.user)
+        from content_factory import startup_intake as research
+        intake_edit = data is None and startup_intake.requested(request.data)
+        address, changed = None, False
+        if intake_edit:
+            data, address = startup_intake.prepare(request.data, creating=False)
         serializer = FounderCompanyUpsertSerializer(data=request.data if data is None else data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
@@ -274,6 +314,17 @@ class FounderToolsCompanyView(APIView):
             # whose organisation belongs to another founder.
             if company.organization_id and not user_may_use_organization(request.user, company.organization):
                 raise CompanyDomainClaimedError(company.organization)
+            if intake_edit:
+                if first_save or not company.organization_id:
+                    return Response(startup_intake.UNAVAILABLE, status=409)
+                refused = research.check_save(request, company)
+                if refused is not None:
+                    return refused
+                # An unclaimed public address must not fall through to the
+                # legacy domain setter, even when the client sent both fields.
+                plain_fields.pop("domain", None)
+                if address:
+                    changed = website_address.correct(company, address, user=request.user)
             if confirm_profile and company.organization_id and not first_save:
                 from .services import organization_owner_user_id
                 if organization_owner_user_id(company.organization) != request.user.pk:
@@ -315,6 +366,10 @@ class FounderToolsCompanyView(APIView):
             if "abn" in data or "acn" in data:
                 attempt_company_verification(company, abn=company.abn, acn=data.get("acn"))
         except DuplicateCompanyDomainError as exc:
+            if (not membership.companies_for_user(request.user).filter(pk=exc.existing_company.pk).exists()
+                    or exc.existing_company.organization_id and not user_may_use_organization(
+                        request.user, exc.existing_company.organization)):
+                raise CompanyDomainClaimedError(exc.existing_company.organization) from None
             transaction.set_rollback(True)
             return Response(
                 {
@@ -327,6 +382,10 @@ class FounderToolsCompanyView(APIView):
             )
         except CompanyDomainChangeBlocked as exc:
             transaction.set_rollback(True)
+            if intake_edit or exc.company.membership_policy == VibeRaisingCompany.SHARED_ACCESS:
+                return Response({"code": "company_domain_change_moves_data", "reason": "assisted_change",
+                                 "detail": "Ask MLAI support to change this website without moving your startup’s data.",
+                                 "field": "domain", "canConfirm": False}, status=409)
             return Response(
                 {
                     "detail": str(exc),
@@ -341,7 +400,7 @@ class FounderToolsCompanyView(APIView):
             )
 
         ensure_company_organization(company)
-        apply_shared_startup_details(user=request.user, company=company, data=data)
+        apply_shared_startup_details(user=request.user, company=company, data=data, bind=not intake_edit)
         if first_save:
             seed_new_company_founder_and_author(user=request.user, company=company)
             membership.activate_new_company(company, request.user)
@@ -353,6 +412,10 @@ class FounderToolsCompanyView(APIView):
                 transaction.set_rollback(True)
                 return Response(CONFIRM_DESCRIPTION_REQUIRED, status=status.HTTP_400_BAD_REQUEST)
             startup_onboarding.confirm(company.organization, user=request.user)
+        if intake_edit:
+            if changed:
+                research.begin(company, user=request.user)
+            research.saved(request, company)
         company.refresh_from_db()
 
         return Response(FounderCompanySerializer(company).data, status=status.HTTP_200_OK)

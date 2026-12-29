@@ -336,7 +336,8 @@ def _refresh_article_editorial_payload(*, organization, payload, superseded=None
 def _roo_points_balance_for_user(user) -> int:
     from roo.services import PointsService
 
-    balance_data = PointsService.get_balance(user)
+    # Quoting an article or displaying a journey must not open a wallet.
+    balance_data = PointsService.get_balance(user, create=False)
     try:
         return int(balance_data.get("digital_service_balance_microroo") or 0) // 1_000_000
     except (TypeError, ValueError):
@@ -763,7 +764,13 @@ def _run_belongs_to_context(run, context) -> bool:
 def _latest_runs_for_org(organization, limit=24, *, config=None):
     from .research_workspace import current_research_runs
     from .vibe_marketing_workflows import living_runs
-    rows = ContentFactoryRun.objects.filter(living_runs(), domain=organization.domain, workflow__in=VIBE_MARKETING_WORKFLOWS).exclude(status=ContentFactoryRunStatus.CANCELLED)
+    from django.db.models import Q
+    # Intake runs are private review proposals. A reassigned domain must not
+    # reveal any previous tenant's runs or resurrect retired suggestions.
+    rows = ContentFactoryRun.objects.filter(
+        living_runs(), Q(organization=organization) | Q(organization__isnull=True),
+        domain=organization.domain, workflow__in=VIBE_MARKETING_WORKFLOWS,
+    ).exclude(status=ContentFactoryRunStatus.CANCELLED).exclude(run_request__has_key="intake_lookup_id")
     if config is None:
         config = _get_config(organization)
     rows = current_research_runs(rows, config).order_by("-updated_at")
@@ -787,15 +794,16 @@ def _recent_discovery_topic_runs_for_org(organization, limit=RECENT_DISCOVERY_TO
     return list(current_research_runs(rows, config).order_by("-updated_at")[:limit])
 
 
-def _active_startup_autofill_run_for_domain(domain):
+def _active_startup_autofill_run_for_domain(domain, *, company):
     cutoff = timezone.now() - STARTUP_AUTOFILL_ACTIVE_REUSE_WINDOW
     return (
         ContentFactoryRun.objects.filter(
-            domain=domain,
+            domain=domain, organization_id=company.organization_id, run_request__company_id=str(company.pk),
             workflow="startup_autofill",
             status__in=RUNNING_RUN_STATUSES,
             updated_at__gte=cutoff,
         )
+        .exclude(run_request__has_key="intake_lookup_id")
         .order_by("-updated_at")
         .first()
     )
@@ -2873,6 +2881,13 @@ def _persist_baseline_snapshot_from_payload(*, organization, run=None, baseline=
         overall_score = int(raw_score) if raw_score is not None else None
     except (TypeError, ValueError):
         overall_score = None
+    # A provider response cannot claim a different project or revision.
+    # Only a matching local dispatch can supply this evidence.
+    baseline = dict(baseline)
+    baseline.pop("startup_website_scope", None)
+    if (run and run.organization_id == organization.pk and run.workflow == "website_baseline"
+            and (scope := _run_mapping(run.run_request).get("startup_website_scope"))):
+        baseline["startup_website_scope"] = scope
     snapshot, _created = WebsiteBaselineSnapshot.objects.update_or_create(
         organization=organization,
         run_id=str((run.run_id if run else baseline.get("runId") or baseline.get("run_id")) or ""),
@@ -3177,7 +3192,8 @@ def _serialize_startup_profile(organization):
         "organizationKind": getattr(profile, "organization_kind", ""),
         "notes": profile.notes,
         "companyAliases": list(profile.company_aliases or []),
-        "domainAliases": list(profile.domain_aliases or []),
+        "domainAliases": [d for d in profile.domain_aliases or []
+                          if not str(d).lower().rstrip(".").endswith(".invalid")],
         "competitorDomains": list(profile.competitor_domains or []),
         "positiveKeywords": list(profile.positive_keywords or []),
     }
@@ -4207,12 +4223,16 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
     serialized_runs = [_serialize_run(run, context=context, mode=run_mode) for run in latest_runs]
     lap("runs")
     from .no_website_capabilities import apply_no_website_capabilities
+    from founder_tools.website_address import public_url, website_revision
     daily_research = _daily_research_check(context.organization, config)
     payload = {
         "company": {
             "id": str(context.company.id),
             "name": context.company.name,
             "domain": context.company.domain,
+            **({"publicUrl": public_url(context.organization, config),
+                "websiteRevision": website_revision(context.organization, config)}
+               if website_revision(context.organization, config) else {}),
             "location": context.company.location,
             "abn": context.company.abn,
             "acn": getattr(context.company, "acn", None),
@@ -4738,7 +4758,7 @@ def _persist_web_article_billing_to_job(run, payload) -> None:
         )
 
 
-def _create_local_run(*, workflow, domain, github_repo="", actor_id="", payload=None, remote_data=None, fallback_run_id=""):
+def _create_local_run(*, workflow, domain, github_repo="", actor_id="", payload=None, remote_data=None, fallback_run_id="", intake_org=None):
     remote_data = sanitize_json_for_postgres(remote_data or {})
     payload = sanitize_json_for_postgres(payload or {})
     # A dispatch-key lookup acknowledges identity after a lost response. It is
@@ -4755,6 +4775,7 @@ def _create_local_run(*, workflow, domain, github_repo="", actor_id="", payload=
     run, _created = ContentFactoryRun.objects.get_or_create(
         run_id=run_id,
         defaults={
+            **({"organization": intake_org} if intake_org is not None else {}),
             "workflow": workflow,
             "domain": domain,
             "github_repo": github_repo or "",
@@ -4766,6 +4787,18 @@ def _create_local_run(*, workflow, domain, github_repo="", actor_id="", payload=
             "error": str(projection.get("error") or ""),
         },
     )
+    if not _created and intake_org is not None:
+        # A callback can win this race. A host can also be reassigned while
+        # delivery is in flight. Never infer tenancy from today's domain.
+        original = run.run_request or {}
+        if (run.organization_id != intake_org.pk or run.workflow != workflow or
+                any(original.get(key) != payload.get(key) for key in
+                    ("client_request_id", "intake_lookup_id", "website_revision", "public_url"))):
+            raise ValueError("Startup lookup scope changed.")
+        # Keep callback progress and supplement only the server-owned request.
+        ContentFactoryRun.objects.filter(pk=run.pk).update(run_request={**original, **payload})
+        run.refresh_from_db()
+        return run
     if not _created:
         run.workflow = run.workflow or workflow
         run.domain = run.domain or domain
@@ -5269,6 +5302,12 @@ def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, 
     require_unlocked_remote_call()
     from .p2_foundation import stamp_run_request
     stamp_run_request(payload, organization=context.organization)
+    # Freeze the address before dispatch. This is local provenance only and
+    # must not change the worker request or its billing/deduplication key.
+    scope = None
+    if workflow in ("auto_discovery", "website_baseline"):
+        from founder_tools.website_address import site_scope
+        scope = site_scope(config)
     actor_id = founder_actor_id_for_user(context.profile.user)
     remote_config = _content_factory_remote_config()
     remote_data = {}
@@ -5633,9 +5672,10 @@ def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, 
             domain=context.organization.domain,
             github_repo="" if payload.get("delivery_mode") == "content_only" else config.github_repo or payload.get("github_repo") or "",
             actor_id=actor_id,
-            payload=payload,
+            payload={**payload, "startup_website_scope": scope} if scope else payload,
             remote_data=remote_data,
             fallback_run_id=remote_run_id or dispatch_key,
+            **({"intake_org": context.organization} if workflow == "startup_autofill" and payload.get("intake_lookup_id") else {}),
         )
         if remote_run_id and run.status == "cancelled" and billing_refund_context:
             # The run was stopped before the worker took it. Its cancelled history
@@ -6818,6 +6858,23 @@ class VibeMarketingAutofillView(APIView):
         from content_factory.startup_first_profile import derive_company_name, first_profile_gate
         first_profile_company, refuse_no_website = first_profile_gate(
             profile, request.data, _company_id_from_request(request))
+        # During rollback the legacy gate may be off, or the owner may be
+        # attaching a website to a manual company. Neither permits a second
+        # chargeable dispatch for a managed first-profile request.
+        candidate = first_profile_company
+        depth = str(request.data.get("researchDepth") or request.data.get("research_depth") or "").strip()
+        if candidate is None and depth == "first_profile" and _company_id_from_request(request):
+            from django.core.exceptions import ValidationError as InvalidCompany
+            try:
+                candidate = membership.companies_for_user(request.user).select_related("organization").filter(
+                    pk=_company_id_from_request(request)).first()
+            except (InvalidCompany, ValueError, TypeError):
+                candidate = None
+        if candidate is not None and candidate.organization_id:
+            from .startup_intake_lookup import legacy_start
+            managed = legacy_start(candidate)
+            if managed is not None:
+                return managed
         if refuse_no_website:
             return Response({"detail": "Add your website first.", "reason": "no_website"},
                             status=status.HTTP_409_CONFLICT)
@@ -6988,7 +7045,7 @@ class VibeMarketingAutofillView(APIView):
         organization = context.organization
         config = _get_config(organization)
         actor_id = founder_actor_id_for_user(request.user)
-        active_run = _active_startup_autofill_run_for_domain(organization.domain)
+        active_run = _active_startup_autofill_run_for_domain(organization.domain, company=company)
         if active_run is not None and not draft_only:
             return _autofill_start_response(
                 active_run, reused_active_run=True, research_company_id=company.id

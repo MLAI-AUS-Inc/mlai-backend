@@ -2,6 +2,7 @@
 from uuid import UUID
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from django.http import Http404
 from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import NotFound, ValidationError
@@ -68,8 +69,10 @@ class MyStartupAccess(MyStartupViewMixin):
             return
         if not isinstance(request.data, dict):
             raise ValidationError("Provide a request object.")
-        values = [source.get(key) for source in (request.query_params, request.data)
-                  for key in ("company_id", "companyId") if source.get(key)]
+        values = [value for source in (request.query_params, request.data)
+                  for key in ("company_id", "companyId")
+                  for value in (source.getlist(key) if hasattr(source, "getlist") else [source.get(key)])
+                  if value]
         if kwargs.get("company_id"):
             values.append(kwargs["company_id"])
         try:
@@ -93,7 +96,8 @@ class MyStartupAccess(MyStartupViewMixin):
             need = MEMBER_ACCESS.get((type(self).__module__, type(self).__name__), {}).get(request.method)
             if not teams.enabled() or need is None:
                 raise NotFound('Startup not found.') from None
-            context = teams.member_context(request.user, next(iter(ids)), need='read')
+            passive = request.method in {"GET", "HEAD"}
+            context = teams.member_context(request.user, next(iter(ids)), need='read', passive=passive)
             if context is None:
                 raise NotFound('Startup not found.') from None
             if kwargs.get('run_id'):
@@ -101,9 +105,10 @@ class MyStartupAccess(MyStartupViewMixin):
                 if not ContentFactoryRun.objects.filter(
                         run_id=kwargs['run_id'], organization=context.organization, workflow__in=teams.ARTICLE_WORKFLOWS).exists():
                     raise NotFound('Startup not found.') from None
-            context = teams.member_context(request.user, next(iter(ids)), need=need)
-            if context is None:
-                raise NotFound('Startup not found.') from None
+            if need != 'read':
+                context = teams.member_context(request.user, next(iter(ids)), need=need)
+                if context is None:
+                    raise NotFound('Startup not found.') from None
             self.company, self.startup_context = context.company, context
             self._team_context_token = teams.bind_member_context(context, need=need)
             return
@@ -128,12 +133,15 @@ class MyStartupAccess(MyStartupViewMixin):
 
 
 class AccountView(MyStartupAccess, CurrentUserView):
+    passive_session_read = True
     startup_read_bucket = "bootstrap"
     requires_company = False
     account_scoped_reads = True
 
 
 class BalanceView(MyStartupAccess, CurrentUserBalanceView):
+    passive_session_read = True
+    passive_read = True
     startup_read_bucket = "bootstrap"
     requires_company = False
 
@@ -155,6 +163,7 @@ class FounderBootstrapView(MyStartupAccess, founder.FounderToolsBootstrapView):
 
 
 class ProfileView(MyStartupAccess, founder.FounderToolsProfileView):
+    passive_session_read = True
     startup_read_bucket = "bootstrap"
     requires_company = False
     account_scoped_reads = True
@@ -170,7 +179,15 @@ class ProfileView(MyStartupAccess, founder.FounderToolsProfileView):
         serializer = FounderProfileSerializer(profile, context={"startup_owner_only": True})
         payload = {**serializer.data, "founderJourney": account_payload(request.user)}
         if dashboard:
-            payload["dashboard"] = dashboard_payload(request.user, serializer.startup_companies(profile))
+            payload["dashboard"] = dashboard_payload(request.user, serializer.startup_companies(profile),
+                                                     payload["companies"])
+        from content_factory import website_research
+        if website_research.enabled():
+            payload["websiteResearchVersion"] = 1
+        from content_factory.startup_intake import capabilities
+        intake = capabilities()
+        if intake:
+            payload["startupIntake"] = intake
         response = Response(payload, status=200)
         from founder_tools.startup_team import enabled
         if (enabled() or any(row.get("accessPolicy") == "shared" for row in payload["companies"])) and response.status_code == 200 and isinstance(response.data, dict):
@@ -179,11 +196,16 @@ class ProfileView(MyStartupAccess, founder.FounderToolsProfileView):
 
 
 class CompaniesView(MyStartupAccess, founder.FounderToolsCompanyView):
+    passive_session_read = True
+    supports_intake = True
     requires_company = False
     account_scoped_reads = True
 
     def get(self, request):
         from founder_tools.serializers import FounderProfileSerializer
+        if request.query_params.get("attempt") == "1":
+            from founder_tools.startup_intake import attempt_response
+            return attempt_response(request)
 
         from .startup_dashboard import read_profile
 
@@ -206,13 +228,26 @@ class CompaniesView(MyStartupAccess, founder.FounderToolsCompanyView):
         if any(key in request.data for key in ("githubRepo", "github_repo", "articleDeliveryMode",
                 "article_delivery_mode", "dailyDiscoveryEnabled", "daily_discovery_enabled")):
             raise ValidationError("Manage GitHub in Connections and article preferences in Articles.")
+        if "researchVersion" in request.query_params:
+            raise ValidationError("Include the review version in the save request.")
+        if any(key in request.data for key in ("researchVersion", "siteRevision", "reviewVersion", "researchAction")):
+            from content_factory.website_research import save
+            return save(request, self.company)
         response = super().post(request)
         if response.status_code == 409 and isinstance(response.data, dict) and response.data.get('code') == 'company_domain_claimed':
             from founder_tools.services import claimed_organization
             from founder_tools.startup_team import claim_join_reference
             from founder_tools.one_field_start import one_field_create_requested, prepare_body
             body = prepare_body(request.data)[0] if one_field_create_requested(request.data) else request.data
-            organization = claimed_organization((body or {}).get('domain'))
+            domain = (body or {}).get('domain')
+            if request.data.get("intakeVersion") == 1:
+                from founder_tools.website_address import submitted
+                address = submitted(request.data)
+                domain = address.host if address else None
+            organization = claimed_organization(domain)
+            from founder_tools.startup_team import enabled
+            if not enabled() and request.data.get("intakeVersion") == 1:
+                return response
             nonce = claim_join_reference(user=request.user, organization=organization)
             if nonce:
                 response.data = {**response.data, 'joinReference': nonce}
@@ -220,14 +255,30 @@ class CompaniesView(MyStartupAccess, founder.FounderToolsCompanyView):
 
 
 class ActiveCompanyView(MyStartupAccess, founder.FounderToolsActiveCompanyView):
+    @transaction.atomic
     def post(self, request):
+        """A deliberate switch persists only the selection, never a new organisation."""
+        from founder_tools.models import VibeRaisingProfile
         from founder_tools.profile_fields import visible_companies
-        if not visible_companies(VibeRaisingCompany.objects.filter(pk=self.company.pk)).exists():
+        from founder_tools.serializers import FounderActiveCompanySerializer, FounderProfileSerializer
+
+        command = FounderActiveCompanySerializer(data=request.data)
+        command.is_valid(raise_exception=True)
+        company = membership.lock_company_edit(request.user, self.company)
+        if not visible_companies(membership.companies_for_user(request.user).filter(pk=company.pk)).exists():
             raise ValidationError("Save this startup before selecting it.")
-        return super().post(request)
+        if company.organization_id and not user_may_use_organization(request.user, company.organization):
+            raise NotFound("Startup not found.")
+        profile, _ = VibeRaisingProfile.objects.select_for_update().get_or_create(
+            user=request.user, defaults={"role": VibeRaisingProfile.ROLE_FOUNDER})
+        if profile.active_company_id != company.pk:
+            profile.active_company = company
+            profile.save(update_fields=["active_company", "updated_at"])
+        return Response(FounderProfileSerializer(profile, context={"startup_owner_only": True}).data)
 
 
 class BootstrapView(MyStartupAccess, marketing.VibeMarketingBootstrapView):
+    passive_session_read = True
     startup_read_bucket = "bootstrap"
 
     def get(self, request):
@@ -245,11 +296,28 @@ class SettingsView(MyStartupAccess, marketing.VibeMarketingSettingsView):
 
 
 class ResearchView(MyStartupAccess, marketing.VibeMarketingAutofillView):
+    passive_session_read = True
     allows_creation = True
+
+    def get(self, request):
+        from content_factory.startup_intake import review_response
+        from content_factory.website_research import read
+        query = request.query_params
+        if (query.getlist("review") != ["1"] or query.getlist("summary") not in ([], ["1"])
+                or query.getlist("researchVersion") not in ([], ["1"])):
+            raise ValidationError("Choose a supported website review.")
+        if "researchVersion" in query:
+            return read(request, self.company)
+        return review_response(request, self.company)
 
     def post(self, request):
         if not marketing._request_flag(request, "draft_only", "draftOnly"):
             raise ValidationError({"draftOnly": "Research must return suggestions for review."})
+        if "researchVersion" in request.query_params:
+            raise ValidationError("Include the review version in the command.")
+        if any(key in request.data for key in ("researchVersion", "siteRevision", "reviewVersion", "researchAction")):
+            from content_factory.website_research import action
+            return action(request, self.company)
         return super().post(request)
 
 

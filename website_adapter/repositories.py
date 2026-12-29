@@ -166,6 +166,11 @@ def take(config, user, repository: Mapping[str, Any], installation_id) -> None:
     with transaction.atomic():
         Organization.objects.select_for_update(no_key=True).only("pk").get(pk=config.organization_id)
         config.refresh_from_db()
+        # A founder can add a public project below the host root. Read the
+        # latest address under the lock without treating it as proof of access.
+        from founder_tools.website_address import public_url, website_revision
+        if website_revision(config.organization, config=config):
+            chosen.site_url = public_url(config.organization, config=config)
         known = config.website_connection
         if known and github.same_repository(known, repository):
             known.repository_id, known.github_repo = chosen.repository_id, chosen.github_repo

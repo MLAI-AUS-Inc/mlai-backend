@@ -119,12 +119,15 @@ class CommunityChatAccountAuthentication(BaseAuthentication):
         else:
             return None
         try:
+            # Only a server-designated view can opt out of the activity timestamp.
+            # Credentials, device ownership, revocation and admission are unchanged.
+            view = (getattr(request, "parser_context", None) or {}).get("view")
+            options = {}
+            if request.method in ("GET", "HEAD") and getattr(view, "passive_session_read", False) is True:
+                options["record_usage"] = False
             if cookie_authenticated and request.headers.get("X-MLAI-Public-Key") is not None:
-                session = authenticate_access_token(
-                    raw_token, required_public_key=request.headers.get("X-MLAI-Public-Key")
-                )
-            else:
-                session = authenticate_access_token(raw_token)
+                options["required_public_key"] = request.headers.get("X-MLAI-Public-Key")
+            session = authenticate_access_token(raw_token, **options)
         except InvalidBrowserAccountBinding as exc:
             raise AuthenticationFailed({
                 "error": "account_identity_mismatch",

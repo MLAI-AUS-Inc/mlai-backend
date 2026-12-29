@@ -354,7 +354,7 @@ def _audience_known(organization, config, facts) -> bool:
 
 
 def project_founder_journey(organization, *, user, company, now=None, run_id=None, include_setup=False,
-                            onboarding=False) -> dict:
+                            onboarding=False, passive=False) -> dict:
     """The IF-P1-03 journey body for this company, with its ``etag``.
 
     ``onboarding`` (the client sent ``?onboarding=3``) adds the v3 onboarding
@@ -369,6 +369,26 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
     from .activation import first_article_capability
     from .first_article_entitlement import entitlement_state
     company_id = str(getattr(company, "pk", "") or "")
+    if organization is None:
+        # Pre-organisation records have no stored work. A passive read must
+        # never create a tenant, even on released clients that omit dashboard=1.
+        from .founder_journey_contract import enrich_journey, validate_journey
+        from .founder_setup_state import decide_setup
+        payload = {
+            "version": VERSION, "companyId": company_id, "cohort": cohorts.NEW_JOURNEY,
+            **_decide("website", None, "website", next_kind="add_website"),
+            "etaSeconds": None, "queuePosition": None, "draftReadyNotifications": False,
+            "switchTopicAvailable": False, "githubReturn": None,
+            "website": {"hasWebsite": False, "domain": None, "platform": None, "blogUrl": None,
+                        "publishAutomatically": "unavailable"},
+            "firstArticle": first_article_capability(entitlement_state(None, user)),
+            "pollAfterMs": POLL_AFTER_MS[None], "supportCode": None, "emailable": False,
+        }
+        if include_setup:
+            payload["setup"] = decide_setup({"github": "no_website"})
+        payload = enrich_journey(payload, organization=None, company=company, config=None, user=user,
+                                 run=None, article=None)
+        return validate_journey(_with_etag(payload))
     config = cohorts._config_for(organization) or cohorts._EmptyConfig
     now = now or timezone.now()
     role = (p2.optional("founder_tools.startup_team", "viewer_role", user, organization)
@@ -376,11 +396,23 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
     marker = cohorts.read_marker(organization, config) or {}
     first_article = first_article_capability(entitlement_state(organization, user, config=config, now=now))
     notify = draft_ready_notifications(organization, user)
-    has_website = cohorts.organization_has_website(organization)
+    from founder_tools.profile_fields import PROFILE_KEY
+    from founder_tools.website_address import parse
+    from rest_framework.exceptions import ValidationError
+
+    domain = organization.domain if cohorts.organization_has_website(organization) else None
+    strategy = getattr(config, "pillar_strategy", None)
+    details = strategy.get(PROFILE_KEY) if isinstance(strategy, dict) else None
+    if isinstance(details, dict) and "publicUrl" in details:
+        try:
+            domain = parse(details["publicUrl"]).host if details.get("publicUrl") else None
+        except (ValueError, ValidationError):
+            domain = None
+    has_website = bool(domain)
     connection = _connection(organization)
     site = _site_profile(config)
     run = latest_article_run(organization) if run_id is None else _asked_for(organization, run_id)
-    run, article = saved_articles.shown(run, someone_waits=run_id is not None)
+    run, article = saved_articles.shown(run, someone_waits=run_id is not None and not passive)
     facts = {"etaSeconds": None, "queuePosition": None, "switchTopicAvailable": False}
     points = unwritten.points(run) if run is not None and article is None and unwritten.over(run) else None
     # The page of one article is about that article alone.
@@ -467,7 +499,7 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
         "switchTopicAvailable": facts["switchTopicAvailable"], "githubReturn": _github_return(marker, now),
         "website": {
             "hasWebsite": has_website,
-            "domain": organization.domain if has_website else None,
+            "domain": domain,
             "platform": str(site.get("platform") or "") or None,
             "blogUrl": _https_or_none(site.get("blogUrl")),
             # Publishing is a press on the article's own page. Released apps still ask for this word.

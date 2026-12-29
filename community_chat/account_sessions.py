@@ -106,7 +106,8 @@ def _validate_device_owner(session):
         raise InvalidAccountSession("invalid_session")
 
 
-def authenticate_access_token(raw_token, *, required_public_key=None):
+def authenticate_access_token(raw_token, *, required_public_key=None, record_usage=True):
+    """Check every session binding, including when serving a passive dashboard read."""
     if not str(raw_token).startswith(ACCESS_TOKEN_PREFIX):
         raise InvalidAccountSession("invalid_session")
     now = timezone.now()
@@ -119,8 +120,9 @@ def authenticate_access_token(raw_token, *, required_public_key=None):
         raise InvalidAccountSession("invalid_session")
     validate_browser_account_binding(session, required_public_key)
     _validate_device_owner(session)
-    CommunityChatAccountSession.objects.filter(id=session.id).update(last_used_at=now)
-    session.last_used_at = now
+    if record_usage:
+        CommunityChatAccountSession.objects.filter(id=session.id).update(last_used_at=now)
+        session.last_used_at = now
     return session
 
 

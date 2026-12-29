@@ -248,6 +248,7 @@ jobs:
       run: |
         python scripts/test_without_database.py \
           community_chat.tests.test_my_startup_facade_unit \
+          content_factory.tests_website_review \
           community_chat.tests.test_startup_dashboard \
           community_chat.tests.test_startup_throttles \
           content_factory.tests_baseline_ai_evidence_unit \
@@ -497,7 +498,7 @@ jobs:
           integrations.tests_slack_content
 
     - name: Run one-field start and first profile tests
-      run: python manage.py test content_factory.tests_founder_journey_bootstrap content_factory.tests_startup_first_profile founder_tools.tests_company_create_idempotency founder_tools.tests_website_leads founder_tools.tests_website_preflight founder_tools.tests_website_lead_reminders content_factory.tests_research_minimum_balance content_factory.tests_seed_backfill --noinput --verbosity 2
+      run: python manage.py test content_factory.tests_founder_journey_bootstrap content_factory.tests_startup_first_profile content_factory.tests_startup_intake_lookup founder_tools.tests_startup_intake community_chat.tests.test_startup_dashboard_integration founder_tools.tests_company_create_idempotency founder_tools.tests_website_leads founder_tools.tests_website_preflight founder_tools.tests_website_lead_reminders content_factory.tests_research_minimum_balance content_factory.tests_seed_backfill --noinput --verbosity 2
 
     - name: Run one-screen join and desktop sign-in tests
       run: python manage.py test community_chat.tests.test_device_auth_v2 community_chat.tests.test_invite_tokens community_chat.tests.test_one_step_join community_chat.tests.test_pending_member_access community_chat.tests.test_review_cleared_email community_chat.tests.test_channel_sections community_chat.tests.test_slack_channel_mirror --noinput --verbosity 2
@@ -1808,6 +1809,9 @@ jobs:
         COMMUNITY_CHAT_REVIEW_CLEARED_EMAIL_ENABLED: ${{ vars.COMMUNITY_CHAT_REVIEW_CLEARED_EMAIL_ENABLED || '' }}
         COMMUNITY_CHAT_DEVICE_AUTH_V2_ENABLED: ${{ vars.COMMUNITY_CHAT_DEVICE_AUTH_V2_ENABLED || '' }}
         MY_STARTUP_ONE_FIELD_START_ENABLED: ${{ vars.MY_STARTUP_ONE_FIELD_START_ENABLED || '' }}
+        MY_STARTUP_INTAKE_ENABLED: ${{ vars.MY_STARTUP_INTAKE_ENABLED || '' }}
+        MY_STARTUP_INTAKE_LOOKUP_ENABLED: ${{ vars.MY_STARTUP_INTAKE_LOOKUP_ENABLED || '' }}
+        MY_STARTUP_WEBSITE_RESEARCH_ENABLED: ${{ vars.MY_STARTUP_WEBSITE_RESEARCH_ENABLED || '' }}
         MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED: ${{ vars.MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED || '' }}
         MY_STARTUP_ONBOARDING_V3_ENABLED: ${{ vars.MY_STARTUP_ONBOARDING_V3_ENABLED || '' }}
         ARTICLES_FIRST_ARTICLE_CARD_ENABLED: ${{ vars.ARTICLES_FIRST_ARTICLE_CARD_ENABLED || '' }}
