@@ -363,36 +363,115 @@ def _auto_join(user, organization):
     return bool(owner and code_received_at(user, user.email) and mailbox_proven(owner, organization, host))
 
 
+def _referenced_organization(user, join_reference):
+    if not isinstance(join_reference, str) or not 16 <= len(join_reference) <= 128:
+        return None
+    reference = cache.get('startup_team:join-ref:' + hashlib.sha256(join_reference.encode()).hexdigest())
+    if not isinstance(reference, dict) or reference.get('user_id') != user.pk:
+        return None
+    return Organization.objects.filter(pk=reference.get('organization_id')).first()
+
+
+def _existing_join_result(user, organization, workspace, roster, now):
+    """Check live team policy and the caller's own membership or open request."""
+    if VibeRaisingCompany.objects.filter(organization=organization, email_invites_enabled=True).exists():
+        raise TeamError('invite_closed', 'Use an email invitation to join.', 409)
+    if not (workspace or enabled()):
+        raise TeamError('not_found', 'Not found.', 404)
+    owner = _owner(organization)
+    if roster.get('frozen') or owner is None:
+        raise TeamError('not_available', 'The team needs an ownership review.', 409)
+    if workspace:
+        if membership.has_membership(user, workspace):
+            return {'status': 'joined', 'companyId': str(workspace.pk)}
+    elif _member(roster, user) or owner == user.pk:
+        return {'status': 'joined'}
+    if any(row.get('user_id') == user.pk and row.get('state') == 'pending'
+           and (stamp(row.get('expires_at')) or now) > now for row in roster.get('requests', [])):
+        return {'status': 'already_requested'}
+    return None
+
+
+def _has_domain_history(user, domain):
+    # The response carries a query count in Server-Timing. Run the same check
+    # for unknown and unrelated domains before inspecting any team policy.
+    if membership.companies_for_user(user).filter(organization__domain=domain).exists():
+        return True
+    fields = OrganizationContentConfig.objects.filter(organization__domain=domain).values_list(
+        'pillar_strategy__startup_team__requests', 'pillar_strategy__startup_team__members',
+    ).first()
+    return bool(fields and any(
+        isinstance(row, dict) and row.get('user_id') == user.pk
+        for rows in fields if isinstance(rows, list) for row in rows
+    ))
+
+
+def join_request_status(*, user, domain=None, join_reference=None, now=None):
+    """Read one request without creating a startup, a roster or a team request.
+
+    Only a verified work domain or a previously issued reference can open a
+    fresh request. Returning applicants may still see their own live result
+    after losing the reference, including when using a personal email.
+    """
+    from .profile_fields import visible_companies
+    from .services import claimed_organization, normalize_company_domain
+    from .startup_team_domains import canonical_host, denied_domain, registrable_domain
+
+    if not _verified(user):
+        raise TeamError('email_unverified', 'Verify your email before joining the team.')
+    closed = {'status': 'closed'}
+    if domain is not None:
+        host = canonical_host(domain)
+        if join_reference is not None or not host:
+            raise TeamError('invalid_domain', 'Enter a single website domain.', 400)
+        normalized = normalize_company_domain(host)
+        email_host = canonical_host(user.email.rsplit('@', 1)[-1])
+        matching_domain = (not denied_domain(host) and not denied_domain(email_host)
+                           and normalized == registrable_domain(email_host))
+        if not matching_domain and not _has_domain_history(user, normalized):
+            return closed
+        organization = claimed_organization(host)
+    else:
+        organization = _referenced_organization(user, join_reference)
+        matching_domain = False
+    if organization is None:
+        return closed
+    if not visible_companies(VibeRaisingCompany.objects.filter(organization=organization, closed_at=None)).exists():
+        return closed
+    config = _config(organization)
+    roster = _roster(config)
+    if roster is None and KEY in mapping(getattr(config, 'pillar_strategy', {})):
+        return closed
+    roster = roster or {}
+    try:
+        result = _existing_join_result(
+            user, organization, membership.shared_workspace(organization), roster, now or timezone.now(),
+        )
+    except TeamError:
+        return closed
+    if result:
+        return result
+    if any(row.get('user_id') == user.pk for row in roster.get('requests', [])):
+        # A declined or expired request must never look like a fresh offer.
+        return closed
+    if matching_domain:
+        join_reference = issue_join_reference(user=user, organization=organization)
+    return {'status': 'available', 'joinReference': join_reference} if join_reference else closed
+
+
 def request_join(*, user, join_reference, now=None):
     """Request membership without revealing the tenant or the owner to a caller."""
     if not _verified(user):
         raise TeamError('email_unverified', 'Verify your email before joining the team.')
-    if not isinstance(join_reference, str) or not 16 <= len(join_reference) <= 128:
-        raise TeamError('not_allowed', 'This request is not available.')
-    reference = cache.get('startup_team:join-ref:' + hashlib.sha256(join_reference.encode()).hexdigest())
-    if not isinstance(reference, dict) or reference.get('user_id') != user.pk:
-        raise TeamError('not_allowed', 'This request is not available.')
-    organization = Organization.objects.filter(pk=reference.get('organization_id')).first()
+    organization = _referenced_organization(user, join_reference)
     if organization is None:
         raise TeamError('not_allowed', 'This request is not available.')
     now = now or timezone.now()
     with _locked(organization, create=True) as (config, roster):
         workspace = membership.shared_workspace(organization)
-        if VibeRaisingCompany.objects.filter(organization=organization, email_invites_enabled=True).exists():
-            raise TeamError('invite_closed', 'Use an email invitation to join.', 409)
-        if not (workspace or enabled()):
-            raise TeamError('not_found', 'Not found.', 404)
-        if roster.get('frozen') or _owner(organization) is None:
-            raise TeamError('not_available', 'The team needs an ownership review.', 409)
-        if workspace:
-            if membership.has_membership(user, workspace):
-                return {'status': 'joined', 'companyId': str(workspace.pk)}
-        elif _member(roster, user) or roster['owner_user_id'] == user.pk:
-            return {'status': 'joined'}
-        pending = next((row for row in roster['requests'] if row.get('user_id') == user.pk
-            and row.get('state') == 'pending' and (stamp(row.get('expires_at')) or now) > now), None)
-        if pending:
-            return {'status': 'already_requested'}
+        result = _existing_join_result(user, organization, workspace, roster, now)
+        if result:
+            return result
         _rate(user, organization, now=now)
         if sum(row.get('state') == 'pending' and (stamp(row.get('expires_at')) or now) > now for row in roster['requests']) >= 10:
             raise TeamError('rate_limited', 'Please try again later.', 429)

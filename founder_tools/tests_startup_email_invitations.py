@@ -97,6 +97,69 @@ class StartupEmailInvitationTests(TestCase):
         self.assertEqual(self.company.membership_events.filter(kind="joined", subject=recipient).count(), 1)
         self.assertEqual(invites.send_invitation(self.company, recipient, email="other@example.test")["status"], "queued")
 
+    @override_settings(COMMUNITY_CHAT_SIGNUP_ENABLED=True, COMMUNITY_CHAT_ALLOWED_ORIGINS=["mlaichat://callback"])
+    def test_preview_and_confirmation_independently_recheck_review_and_live_invitation(self):
+        from community_chat.models import CommunityMemberProfile
+        from community_chat.tests.test_account_profiles import credentials_for
+
+        recipient = person("new")
+        invitation = self.issue()
+        url = f"{BASE}invitations/{invitation.public_id}/accept/"
+        profile = CommunityMemberProfile.objects.create(user=recipient, status="pending_review")
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {credentials_for(recipient).access_token}")
+        with self.settings(MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED=False):
+            for result in (client.get(url), client.post(url)):
+                self.assertEqual(result.status_code, 403)
+                self.assertEqual(result.data["error"], "onboarding_required")
+                self.assertNotIn(self.company.name, str(result.data))
+        with self.settings(MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED=True):
+            preview = client.get(url)
+            self.assertEqual(preview.data["status"], "pending")
+            self.assertEqual(preview.data["accessPolicy"], "shared")
+            self.assertEqual(preview["Cache-Control"], "private, no-store")
+            self.assertFalse(membership.has_membership(recipient, self.company))
+            profile.status = "rejected"
+            profile.save(update_fields=["status"])
+            self.assertEqual(client.post(url).status_code, 403)
+            profile.status = "approved"
+            profile.save(update_fields=["status"])
+            self.assertEqual(client.get(url).data["status"], "pending")
+            invites.cancel(self.company, self.alice, invitation.pk)
+            self.assertEqual(client.post(url).status_code, 404)
+            self.assertFalse(membership.has_membership(recipient, self.company))
+
+    @override_settings(COMMUNITY_CHAT_SIGNUP_ENABLED=True, COMMUNITY_CHAT_ALLOWED_ORIGINS=["mlaichat://callback"],
+                       COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED=True, MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED=True)
+    def test_join_mlai_under_review_and_accept_once_without_changing_chat_admission(self):
+        from django.urls import reverse
+        from community_chat.models import CommunityMemberProfile
+        from community_chat.tests.test_account_profiles import credentials_for
+
+        recipient = person("new")
+        invitation = self.issue()
+        url = f"{BASE}invitations/{invitation.public_id}/accept/"
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {credentials_for(recipient).access_token}")
+        onboarding_url = reverse("community_chat_onboarding")
+        initial = client.get(onboarding_url).data["onboarding"]
+        self.assertIs(initial["can_access_my_startup"], False)
+        self.assertEqual(client.get(url).status_code, 403)
+        saved = client.put(onboarding_url, {
+            "step": "join", "first_name": "Admin", "adult_and_terms": True,
+            "policy_version": initial["policy_version"], "intent": "startup",
+        }, format="json")
+        self.assertEqual(saved.data["next"], "my_startup")
+        self.assertIs(saved.data["onboarding"]["can_access_my_startup"], True)
+        self.assertEqual(client.get(url).data["status"], "pending")
+        self.assertFalse(membership.has_membership(recipient, self.company))
+        for _ in range(2):
+            self.assertEqual(client.post(url).data, {"status": "joined", "companyId": str(self.company.pk)})
+        self.assertEqual(self.company.membership_events.filter(kind="joined", subject=recipient).count(), 1)
+        self.assertEqual(VibeRaisingCompany.objects.count(), 1)
+        self.assertEqual(CommunityMemberProfile.objects.get(user=recipient).status, "pending_review")
+        self.assertEqual(client.get(reverse("community_chat_session")).status_code, 403)
+
     def test_resend_retry_and_revocation(self):
         recipient = person("new")
         invitation = self.issue()

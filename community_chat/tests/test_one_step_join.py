@@ -15,7 +15,7 @@ from community_chat.models import (
 from community_chat.onboarding import has_community_access
 from community_chat.tests.test_account_profiles import credentials_for
 from content_factory.founder_journey_testing import ALL_P1_FLAGS_ON, make_named_legacy_org
-from founder_tools.models import VibeRaisingProfile
+from founder_tools.models import StartupMembership, VibeRaisingCompany, VibeRaisingProfile
 
 ORIGIN = "https://chat.mlai.au"
 BASE_SETTINGS = dict(
@@ -81,8 +81,11 @@ class OneStepJoinFlagOffTests(_JoinTestCase):
         self.assertEqual(self.complete().status_code, 400)
 
     def test_basics_then_complete_still_admits(self):
-        self.assertEqual(self.basics().status_code, 200)
-        self.assertEqual(self.complete().data["onboarding"]["status"], "approved")
+        self.assertIs(self.basics().data["onboarding"]["can_access_my_startup"], False)
+        complete = self.complete()
+        self.assertEqual(complete.data["onboarding"]["status"], "approved")
+        self.assertIs(complete.data["onboarding"]["can_access_my_startup"], True)
+        self.assertNotIn("next", complete.data)
 
 
 @override_settings(**ONE_STEP_ON)
@@ -101,6 +104,7 @@ class OneStepJoinTests(_JoinTestCase):
         self.assertEqual(response.data["next"], "my_startup")
         self.assertEqual(response.data["onboarding"]["status"], "approved")
         self.assertFalse(response.data["onboarding"]["required"])
+        self.assertIs(response.data["onboarding"]["can_access_my_startup"], True)
         self.assertTrue(has_community_access(self.user))
         profile = CommunityMemberProfile.objects.get(user=self.user)
         self.assertEqual(profile.interests, ["startups"])
@@ -149,12 +153,36 @@ class OneStepJoinTests(_JoinTestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(response.data["last_name"], ["Enter your surname."])
 
-    def test_flagged_name_is_pending_but_still_goes_to_my_startup(self):
+    @override_settings(MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED=False)
+    def test_flagged_name_returns_intent_even_when_startup_is_not_permitted(self):
         CommunityMemberReviewRule.objects.create(phrase="official", match="word", reason="Check affiliation")
         response = self.join(first_name="Official", last_name="Person")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["onboarding"]["status"], "pending_review")
         self.assertEqual(response.data["next"], "my_startup")
+        self.assertIs(response.data["onboarding"]["can_access_my_startup"], False)
+        self.assertFalse(has_community_access(self.user))
+
+    @override_settings(MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED=True)
+    def test_lost_join_response_is_recoverable_without_confirming_a_team_or_granting_consent(self):
+        with patch("content_factory.founder_funnel.emit_event") as event, self.captureOnCommitCallbacks(execute=True):
+            saved = self.join(first_name="MLAI", last_name="Support")
+        self.assertEqual(saved.data["next"], "my_startup")
+        self.assertEqual(saved.data["onboarding"]["status"], "pending_review")
+        self.assertIs(saved.data["onboarding"]["can_access_my_startup"], True)
+        self.assertEqual([(call.args[0], call.kwargs["source"]) for call in event.call_args_list],
+                         [("joined", "membership.submitted"), ("intent", "membership.startup_intent")])
+        read = self.client.get(self.url)
+        self.assertEqual(read.data["onboarding"], saved.data["onboarding"])
+        self.assertNotIn("next", read.data)
+        repeat = self.join(first_name="MLAI", last_name="Support")
+        self.assertEqual(repeat.data, saved.data)
+        self.assertEqual(CommunityMemberProfile.objects.filter(user=self.user).count(), 1)
+        self.assertEqual(CommunityMemberConsent.objects.filter(user=self.user).count(), 3)
+        self.assertIsNone(CommunityMemberProfile.objects.get(user=self.user).marketing_opt_in)
+        self.assertFalse(AiConsentRecord.objects.filter(user=self.user).exists())
+        self.assertFalse(VibeRaisingCompany.objects.exists())
+        self.assertFalse(StartupMembership.objects.filter(user=self.user).exists())
         self.assertFalse(has_community_access(self.user))
 
     def test_stale_policy_is_refused_with_current_version_for_join_and_basics(self):
@@ -199,6 +227,7 @@ class OneStepJoinTests(_JoinTestCase):
             onboarding = client.get(self.url).data["onboarding"]
         self.assertFalse(onboarding["required"])
         self.assertEqual(onboarding["status"], "approved")
+        self.assertIs(onboarding["can_access_my_startup"], True)
 
 
 @override_settings(**{**BASE_SETTINGS, **ALL_P1_FLAGS_ON})

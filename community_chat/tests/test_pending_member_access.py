@@ -11,7 +11,8 @@ from django.urls import URLPattern, URLResolver, get_resolver, resolve, reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from community_chat.models import CommunityChatDevice, CommunityMemberProfile
+from community_chat.models import AccountDeletionRequest, CommunityChatDevice, CommunityMemberProfile
+from community_chat.onboarding import onboarding_payload
 from community_chat.tests.test_account_profiles import credentials_for
 from content_factory.company_billing import CompanyBillingView
 from content_factory.founder_journey_testing import (
@@ -91,6 +92,64 @@ class PendingMemberAccessTests(TestCase):
     def call_guarded(self, client, path):
         method = "post" if path.endswith(("purchases/", "checkout/")) or "checkout" in path else "get"
         return getattr(client, method)(path, {}, format="json")
+
+    def test_account_and_onboarding_report_the_live_startup_gate_independently_of_join_flow(self):
+        _, client = self.member(CommunityMemberProfile.Status.PENDING)
+        for one_step in (False, True):
+            for permitted in (True, False):
+                with self.subTest(one_step=one_step, permitted=permitted), override_settings(
+                    COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED=one_step,
+                    MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED=permitted,
+                ):
+                    for route in ("community_chat_account", "community_chat_onboarding"):
+                        result = client.get(reverse(route))
+                        state = result.data["onboarding"]
+                        self.assertEqual(state["status"], "pending_review")
+                        self.assertTrue(state["required"])
+                        self.assertIs(state["can_access_my_startup"], permitted)
+                        self.assertNotIn("next", result.data)
+                        self.assertIn("no-store", result["Cache-Control"])
+                    self.assertEqual(self.read(client).status_code, 200 if permitted else 403)
+
+    @override_settings(**ON)
+    def test_decisions_override_signup_and_one_step_flags_on_the_same_session(self):
+        user, client = self.member(CommunityMemberProfile.Status.PENDING)
+        with override_settings(COMMUNITY_CHAT_SIGNUP_ENABLED=False):
+            for status in ("pending_review", "approved", "suspended", "rejected", "incomplete"):
+                with self.subTest(status=status):
+                    CommunityMemberProfile.objects.filter(user=user).update(status=status)
+                    state = client.get(reverse("community_chat_onboarding")).data["onboarding"]
+                    permitted = status in ("pending_review", "approved")
+                    self.assertIs(state["required"], status != "approved")
+                    self.assertIs(state["can_access_my_startup"], permitted)
+                    self.assertEqual(self.read(client).status_code, 200 if permitted else 403)
+                    if not permitted:
+                        for path in ("team/join/", "team/requests/", "team/requests/status/"):
+                            self.assertEqual(client.post(PREFIX + path, {}, format="json").status_code, 403)
+        CommunityMemberProfile.objects.filter(user=user).delete()
+        self.assertIs(onboarding_payload(user)["can_access_my_startup"], False)
+        with override_settings(COMMUNITY_CHAT_SIGNUP_ENABLED=False):
+            self.assertIs(onboarding_payload(user)["can_access_my_startup"], True)
+            self.assertEqual(self.read(client).status_code, 200)
+
+    @override_settings(**ON)
+    def test_pending_exception_cannot_override_a_deletion_request_or_disabled_account(self):
+        user, client = self.member(CommunityMemberProfile.Status.PENDING)
+        AccountDeletionRequest.objects.create(
+            user=user, scope=AccountDeletionRequest.Scope.CHAT, policy_version="test",
+        )
+        state = client.get(reverse("community_chat_onboarding")).data["onboarding"]
+        self.assertEqual(state["status"], "suspended")
+        self.assertTrue(state["deletion_pending"])
+        self.assertIs(state["can_access_my_startup"], False)
+        for result in (self.read(client), client.post(PREFIX + "team/requests/status/", {}, format="json")):
+            self.assertEqual(result.status_code, 403)
+            self.assertEqual(result.data["error"], "account_deletion_pending")
+        inactive, other = self.member(CommunityMemberProfile.Status.PENDING)
+        inactive.is_active = False
+        inactive.save(update_fields=["is_active"])
+        self.assertIs(onboarding_payload(inactive)["can_access_my_startup"], False)
+        self.assertEqual(self.read(other).status_code, 401)
 
     def test_routes_cover_the_billing_facade_and_all_three_purchase_views(self):
         resolved = set(guarded_my_startup_paths().values())

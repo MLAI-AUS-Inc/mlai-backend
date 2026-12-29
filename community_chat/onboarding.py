@@ -4,6 +4,7 @@ import logging
 import re
 import secrets
 import unicodedata
+from dataclasses import dataclass
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -41,6 +42,11 @@ logger = logging.getLogger(__name__)
 def one_step_join_enabled():
     """Whether new members join in one screen. Code default off."""
     return bool(getattr(settings, "COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED", False))
+
+
+def pending_member_access_enabled():
+    """Whether a member awaiting review may use My startup. Code default off."""
+    return bool(getattr(settings, "MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED", False))
 
 
 def name_is_complete(first_name, last_name):
@@ -86,15 +92,38 @@ def require_community_access(user):
         })
 
 
+@dataclass(frozen=True)
+class AccountAdmission:
+    """The same account decision for the signed-in projection and startup gate."""
+
+    profile: CommunityMemberProfile | None
+    deleting: bool
+    chat: bool
+    my_startup: bool
+
+
+def account_admission(user) -> AccountAdmission:
+    """A review exception never overrides account suspension or deletion."""
+    profile = CommunityMemberProfile.objects.filter(user=user).first()
+    deleting = deletion_pending(user.pk)
+    active = user.is_active and not deleting
+    chat = active and _admitted_to_chat(user, profile)
+    during_review = (
+        active and profile is not None and profile.status == CommunityMemberProfile.Status.PENDING
+        and pending_member_access_enabled()
+    )
+    return AccountAdmission(profile=profile, deleting=deleting, chat=chat, my_startup=chat or during_review)
+
+
 def onboarding_payload(user):
     """Project private answers only to their signed-in owner."""
-    profile = CommunityMemberProfile.objects.filter(user=user).first()
-    pending = deletion_pending(user.pk)
-    allowed = user.is_active and not pending and _admitted_to_chat(user, profile)
+    admission = account_admission(user)
+    profile, pending, allowed = admission.profile, admission.deleting, admission.chat
     one_step = one_step_join_enabled()
     payload = {
         "available": settings.COMMUNITY_CHAT_SIGNUP_ENABLED or profile is not None,
         "required": not allowed,
+        "can_access_my_startup": admission.my_startup,
         "status": CommunityMemberProfile.Status.SUSPENDED if pending else (
             profile.status if profile else ("approved" if allowed else "incomplete")
         ),

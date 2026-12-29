@@ -76,7 +76,7 @@ class MemberOnboardingTests(TestCase):
         for changes in ({"adult_confirmed": False}, {"adult_confirmed": "true"},
                         {"accept_rules": 1}, {"policy_version": "old"}, {"first_name": ""},
                         {"first_name": "bad\u0001name"}, {"last_name": ""}, {"last_name": "   "},
-                        {"status": "approved"}, {"user_id": self.user.pk}):
+                        {"status": "approved"}, {"user_id": self.user.pk}, {"can_access_my_startup": True}):
             with self.subTest(changes=changes):
                 self.assertEqual(self.basics(**changes).status_code, 400)
         self.assertFalse(CommunityMemberConsent.objects.exists())
@@ -195,15 +195,19 @@ class MemberOnboardingTests(TestCase):
         self.assertEqual(profile.reviewed_by, reviewer)
         self.assertTrue(LogEntry.objects.filter(user=reviewer, object_id=str(profile.pk)).exists())
 
+    @override_settings(MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED=True)
     def test_requested_correction_resumes_basics_without_erasing_consent_history(self):
         self.basics(first_name="MLAI", last_name="Support")
-        self.complete()
+        self.assertIs(self.complete().data["onboarding"]["can_access_my_startup"], True)
         reviewer = get_user_model().objects.create_superuser(email="correction@example.com", password="test-password")
         self.client.force_login(reviewer)
         profile = CommunityMemberProfile.objects.get(user=self.user)
         self.client.post(reverse("admin:community_chat_communitymemberprofile_changelist"),
             {"action": "request_correction", "_selected_action": [profile.pk]})
-        self.assertFalse(self.client.get(self.url).data["onboarding"]["basics_complete"])
+        corrected = self.client.get(self.url).data["onboarding"]
+        self.assertFalse(corrected["basics_complete"])
+        self.assertIs(corrected["can_access_my_startup"], False)
+        self.assertEqual(self.client.get("/api/v1/my-startup/founder-tools/companies/").status_code, 403)
         self.assertEqual(CommunityMemberConsent.objects.filter(user=self.user).count(), 3)
         self.assertEqual(self.complete().status_code, 400)
         self.assertFalse(has_community_access(self.user))
@@ -339,6 +343,7 @@ class MemberOnboardingTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["status"], "onboarding_required")
         self.assertEqual(response.data["bootstrap_token"], "")
+        self.assertIs(response.data["onboarding"]["can_access_my_startup"], False)
         user = get_user_model().objects.get(email="newsignup@example.com")
         self.assertIsNotNone(user.email_verified_at)
         self.assertFalse(user.has_usable_password())

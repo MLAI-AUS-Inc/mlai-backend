@@ -1123,12 +1123,18 @@ DJANGO_LOG_LEVEL = os.getenv('DJANGO_LOG_LEVEL', 'INFO')
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
+    'filters': {
+        'startup_team_request': {'()': 'core.middleware.StartupTeamRequestFilter'},
+    },
     'handlers': {
         'console': {
             'class': 'logging.StreamHandler',
         },
     },
     'loggers': {
+        'django.request': {
+            'filters': ['startup_team_request'],
+        },
         'mentoring.booking_timing': {
             'handlers': ['console'],
             'level': DJANGO_LOG_LEVEL,
