@@ -810,10 +810,6 @@ def video_link(row):
 
 
 def poster_bytes(row):
-    if maker.in_media_intel(row.poster):
-        poster, _, _ = maker.mi.download(maker.media_link(row, "poster"), max_bytes=MAX_POSTER_BYTES)
-        with poster:
-            return poster.read()
     return store.read(row.poster, MAX_POSTER_BYTES)
 
 

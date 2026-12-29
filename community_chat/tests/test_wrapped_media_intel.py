@@ -396,10 +396,6 @@ class WrappedMediaIntelTests(TestCase):
         cache.clear()
         self.assertEqual(self.client.get(base + "/video.mp4").status_code, 503)
 
-    def test_a_poster_read_fetches_media_intels_copy(self):
-        self.made()
-        self.assertEqual(wrapped.poster_bytes(self.row()), self.mi.files[f"show-{self.row().show_id}.jpg"][0])
-
     def test_without_the_character_consent_nothing_is_spent(self):
         self.to_queue()
         self.assertFalse(any("max_cost_usd" in args for _, args in self.mi.calls))

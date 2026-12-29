@@ -538,7 +538,7 @@ def _checked_files(view):
     fetches the rest from media-intel.
     """
     size = view.get("video_bytes")
-    if size is not None and (type(size) is not int or not 0 < size <= core.MAX_VIDEO_BYTES):
+    if type(size) is not int or not 0 < size <= core.MAX_VIDEO_BYTES:
         raise mi.ShowError("not_a_video", transient=False)
     if mi.peek(view.get("video_url"), 8)[4:8] != b"ftyp":
         raise mi.ShowError("not_a_video", transient=False)

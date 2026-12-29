@@ -104,10 +104,7 @@ def poster(request, code):
     if row.consent_version in wrapped.CAMERA_VERSIONS:
         data = wrapped_card.render(_first_name(row), row.year)
     else:
-        try:
-            data = wrapped.poster_bytes(row)
-        except media_intel_shows.ShowError as error:
-            return _unavailable(error)
+        data = wrapped.poster_bytes(row)
     response = HttpResponse(data, content_type="image/jpeg")
     return _harden(response)
 

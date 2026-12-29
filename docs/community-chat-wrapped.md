@@ -610,8 +610,8 @@ records only their type, size and the poster's dimensions. The show is not
 withdrawn: media-intel keeps its video and poster
 (`ws/{workspace}/wrapped-shows/{show}/` on its Sydney storage) until the show
 is withdrawn, and every read of a ready show gives fresh 60-second links
-(specs/036). Members, the share page and poster reads are sent to such a
-link on demand. The member's deletion, an operator's `failed`, account
+(specs/036). Members and the share page are sent to such a link on
+demand. The member's deletion, an operator's `failed`, account
 deletion and a failed delivery withdraw the show, which deletes both files.
 `withdraw_wrapped_show` must confirm the same show ID and deletion, or
 return the request reference and a count for cleanup after a lost start.

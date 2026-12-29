@@ -468,17 +468,16 @@ class FinishedFilesTests(FakeServiceMixin, SimpleTestCase):
         self.assertNotIn("http", json.dumps([video, poster]))
 
     def test_files_that_are_not_what_they_claim_are_refused_for_good(self):
-        for files, size in (({"video": b"<html>"}, None), ({"poster": b"<html>"}, None),
-                            ({}, wrapped.MAX_VIDEO_BYTES + 1), ({}, True), ({}, 0)):
+        missing = object()
+        for files, size in (({"video": b"<html>"}, missing), ({"poster": b"<html>"}, missing),
+                            ({}, wrapped.MAX_VIDEO_BYTES + 1), ({}, True), ({}, 0), ({}, None)):
             with self.subTest(files=list(files), size=size):
                 view = self.mi.view(self.ready(**files))
-                if size is not None:
+                if size is not missing:
                     view["video_bytes"] = size
                 with self.assertRaises(mi.ShowError) as error:
                     maker._checked_files(view)
                 self.assertFalse(error.exception.transient)
-        view = {**self.mi.view(self.ready()), "video_bytes": None}
-        self.assertIsNone(maker._checked_files(view)[0]["size_bytes"], "a size media-intel leaves out stays unknown")
 
     def test_a_link_is_fresh_checked_and_reused_only_briefly(self):
         show_id = self.ready()
