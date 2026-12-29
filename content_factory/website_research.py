@@ -56,6 +56,26 @@ def _base(company, config):
                 acceptedProfileRevision=None, fieldHashes={k: fingerprint(v) for k, v in saved.items()})
 
 
+def _sync_list_origins(review, saved, accepted=(), reconfirmed=()):
+    """Keep website provenance on surviving items across edits to a mixed list."""
+    derived = set(review.get("derivedFields", []))
+    origins = review.setdefault("derivedItems", {})
+    for field in LISTS:
+        present = {fingerprint(value) for value in saved[field]}
+        # Older records only marked the whole field. Preserve their conservative hold.
+        previous = origins.get(field, present if field in derived else ())
+        hashes = set(previous)
+        hashes.update(fingerprint(row["value"]) for row in accepted if row["field"] == field)
+        if field in reconfirmed:
+            hashes.update(review.get("heldItems", {}).get(field, []))
+        origins[field] = sorted(hashes & present)
+        if origins[field]:
+            derived.add(field)
+        else:
+            derived.discard(field)
+    review["derivedFields"] = sorted(derived)
+
+
 def _synchronize(review, saved, explicit=(), *, affirmed=(), force=False):
     """Detect even edits through older surfaces. A submitted empty field stays touched."""
     hashes = {k: fingerprint(v) for k, v in saved.items()}
@@ -73,8 +93,9 @@ def _synchronize(review, saved, explicit=(), *, affirmed=(), force=False):
         review["fieldHashes"] = hashes
         review["touchedFields"] = sorted(touched | explicit | changed)
         review["affirmed"] = sorted(facts)
-        for key in ("requiresConfirmation", "derivedFields"):
-            review[key] = sorted(set(review.get(key, [])) - changed)
+        review["requiresConfirmation"] = sorted(set(review.get("requiresConfirmation", [])) - changed)
+        review["derivedFields"] = sorted(set(review.get("derivedFields", [])) - (changed - LISTS))
+        _sync_list_origins(review, saved)
         for field, hashes in list(review.get("heldItems", {}).items()):
             remaining = [fingerprint(value) for value in saved[field] if fingerprint(value) in hashes]
             review["heldItems"][field] = remaining
@@ -157,10 +178,14 @@ def record_site(company, user, raw=None, *, creating=False, supplied=(), submiss
             # Legacy origin is unknown. Do not carry it as evidence for a new website.
             held |= {k for k, v in values(company, config).items() if v}
         prior = values(company, config)
-        held_items = {k: [fingerprint(v) for v in prior[k][:256]] for k in held & LISTS}
+        held_items = {}
+        for field in held & LISTS:
+            known = set(review.get("heldItems", {}).get(field, []))
+            known.update(review.get("derivedItems", {}).get(field, []))
+            held_items[field] = sorted(known) or [fingerprint(v) for v in prior[field][:256]]
         review.update(siteRevision=review["siteRevision"] + 1, domain=domain, publicUrl=address, heldItems=held_items,
                       profileRevision=review["profileRevision"] + 1, requiresConfirmation=sorted(held),
-                      derivedFields=[], ideaIntent=None,
+                      derivedFields=[], derivedItems={}, ideaIntent=None,
                       acceptedProfileRevision=None, affirmed=sorted(set(review.get("affirmed", [])) - held),
                       excludedCompetitors=[], ideaKey=None,
                       previousSite=review["publicUrl"], previousRevision=review.get("acceptedProfileRevision"))
@@ -228,21 +253,23 @@ def save_review(company, user, body):
     config.refresh_from_db()
     company.refresh_from_db()
     saved = values(company, config)
-    field_by_id = {row["id"]: row["field"] for row in review["suggestions"]}
-    from_site = {field_by_id[row["id"]] for row in body.get("decisions", []) if row["action"] == "accept"}
+    accepted_ids = {row["id"] for row in body.get("decisions", []) if row["action"] == "accept"}
+    accepted = [row for row in review["suggestions"] if row["id"] in accepted_ids]
+    from_site = {row["field"] for row in accepted}
     accepted_again = set(review.get("requiresConfirmation", [])) if body.get("reconfirmPrevious") is True else set()
     _synchronize(review, saved, patch, affirmed=set(patch) | accepted_again, force=True)
+    _sync_list_origins(review, saved, accepted, accepted_again)
     # Adding one new phrase must not reconfirm the whole old list. Preserve held
     # values in the editor, but pass only approved items to new requests.
     remaining = set(review.get("requiresConfirmation", [])) - accepted_again - patch.keys()
     for field, hashes in review.get("heldItems", {}).items():
-        renewed = {fingerprint(row["value"]) for row in review["suggestions"] if row["field"] == field
-                   and any(c["id"] == row["id"] and c["action"] == "accept" for c in body.get("decisions", []))}
+        renewed = {fingerprint(row["value"]) for row in accepted if row["field"] == field}
         review["heldItems"][field] = [] if field in accepted_again else [h for h in hashes if h not in renewed]
         if review["heldItems"][field]:
             remaining.add(field)
     review["requiresConfirmation"] = sorted(remaining)
-    review["derivedFields"] = sorted((set(review.get("derivedFields", [])) - patch.keys()) | from_site | accepted_again)
+    review["derivedFields"] = sorted((set(review["derivedFields"]) - (patch.keys() - LISTS))
+                                     | ((from_site | accepted_again) - LISTS))
     review.update(decisions=choices, excludedCompetitors=excluded, lastCompetitors=saved["competitors"][:64],
                   review="saved", acceptedProfileRevision=review["profileRevision"],
                   receipts=dict(list({**receipts, op: digest}.items())[-16:]))
@@ -280,12 +307,27 @@ def snapshot(org, config=None):
     return dict(accepted_profile_revision=review["profileRevision"], accepted_profile=context)
 
 
+def has_idea_inputs(terms, competitors, excluded):
+    """Unscoped discovery cannot regenerate a cleared list or use a dismissed competitor."""
+    if any(term.strip() for term in terms):
+        return True
+    blocked = {value.lower().removeprefix("www.") for value in excluded}
+    for value in competitors:
+        host = value.strip().lower().removeprefix("www.")
+        if host and not any(host == other or host.endswith("." + other) for other in blocked):
+            return True
+    return False
+
+
 def _can_request(company, user, config, review):
     import hashlib
     from .first_article_entitlement import topic_batch_free, topic_batch_quote_free
     from .research_workspace import research_paused
     if (review["review"] != "saved" or review["acceptedProfileRevision"] != review["profileRevision"]
             or not getattr(settings, "ARTICLES_FREE_SETUP_RESEARCH_ENABLED", False) or research_paused(config)):
+        return False
+    inputs = approved_values(review, values(company, config))
+    if not has_idea_inputs(inputs["seedKeywords"], inputs["competitors"], review.get("excludedCompetitors", [])):
         return False
     if not review.get("ideaKey"):
         return topic_batch_free(company.organization, user)

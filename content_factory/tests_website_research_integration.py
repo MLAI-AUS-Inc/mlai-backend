@@ -102,7 +102,8 @@ class ResearchIntegrationTests(_Base, TestCase):
             # A concurrent save can invalidate the review between quote and lock.
             with patch.object(research, "current", return_value={"acceptedProfileRevision": revision, "review": "saved"}):
                 with patch.object(research, "snapshot", return_value={
-                    "accepted_profile_revision": revision, "accepted_profile": {"public_url": self.body["publicUrl"]},
+                    "accepted_profile_revision": revision,
+                    "accepted_profile": {"public_url": self.body["publicUrl"], "seed_keywords": ["planters"]},
                 }):
                     response = request(revision)
                 self.assertEqual(response.status_code, 409, response.data)
@@ -110,6 +111,107 @@ class ResearchIntegrationTests(_Base, TestCase):
             grant.assert_not_called()
             charge.assert_not_called()
             dispatch.assert_not_called()
+
+    def test_pending_dispatch_binds_one_real_run_without_restarting(self):
+        company = self.create(dict(self.body, publicUrl=EXAMPLE["read"]["publicUrl"]))
+        org = company.organization
+        key = jobs._key(research.current(org))
+
+        def lost_response(*args):
+            run = self.run_for(company, research.current(org))
+            run.run_id, run.status, run.result = key, "blocked", {}
+            run.run_request["dispatch_pending_resolution"] = True
+            run.save()
+            return run
+
+        with (patch.object(jobs, "_dispatch", side_effect=lost_response) as send,
+              patch.object(views, "_content_factory_remote_config", return_value={"enabled": True}),
+              patch.object(views, "_lookup_content_factory_dispatch_by_key",
+                           side_effect=[("unknown", {}), ("started", {"run_id": "actual"})]) as lookup):
+            jobs.process(org.pk)
+            self.assertEqual(research.current(org)["phase"], "running")
+            jobs.process(org.pk)
+            self.assertEqual(research.current(org)["phase"], "running")
+            jobs.process(org.pk)
+            self.assertEqual(research.current(org)["runId"], "actual")
+            run = ContentFactoryRun.objects.get(organization=org)
+            self.assertEqual(run.run_id, "actual")
+            run.status, run.result = "completed", {"autofill": {"researchReview": EXAMPLE["read"]}}
+            run.save()
+            jobs.process(org.pk)
+            self.assertEqual(research.current(org)["phase"], "ready")
+            self.assertEqual([call.args[1] for call in lookup.call_args_list], [key, key])
+            send.assert_called_once()
+
+    def test_unknown_dispatch_times_out_without_an_automatic_second_attempt(self):
+        company = self.create()
+        org = company.organization
+        review = research.current(org)
+        run = self.run_for(company, review)
+        run.run_id, run.status, run.result = jobs._key(review), "blocked", {}
+        run.run_request["dispatch_pending_resolution"] = True
+        run.save()
+        state = jobs.first.read_state(org)
+        state[research.KEY]["sentAt"] = (jobs.timezone.now() - jobs.first.STALE_RUN_AFTER).isoformat()
+        jobs.first._write_state(jobs.first._locked_config(org), state)
+        with (patch.object(views, "_resolve_dispatch_token_run", return_value=None) as resolve,
+              patch.object(jobs, "_dispatch") as send):
+            jobs.process(org.pk)
+            jobs.process(org.pk)
+            result = research.current(org)
+            self.assertEqual((result["phase"], result["reason"], result["attempt"]), ("partial", "timeout", 0))
+            resolve.assert_called_once()
+            send.assert_not_called()
+
+    def save_choices(self, company, operation, **changes):
+        company.refresh_from_db()
+        before = research.read(company, self.user).data
+        body = dict(siteRevision=before["siteRevision"], expectedProfileRevision=before["profileRevision"],
+                    lookupId=before["lookupId"], reviewVersion=before["reviewVersion"],
+                    operationId=operation, **changes)
+        response = self.post(dict(companyId=str(company.pk), name=company.name, researchReview=body))
+        self.assertEqual(response.status_code, 200, response.data)
+        company.refresh_from_db()
+
+    def test_correction_holds_suggestions_after_a_second_save_but_keeps_manual_items(self):
+        company = self.create(dict(self.body, publicUrl=EXAMPLE["read"]["publicUrl"]))
+        self.run_for(company, research.current(company.organization))
+        jobs.process(company.organization_id)
+        self.save_choices(company, "first", decisions=[{"id": key, "action": "accept"} for key in ("c1", "term2")])
+        self.save_choices(company, "second", additions={"competitors": ["manual.example"], "seedKeywords": ["my topic"]})
+        response = self.post(dict(companyId=str(company.pk), name=company.name, domain="sunrooms.example",
+                                  publicUrl="https://sunrooms.example/Shop/", siteRevision=1))
+        self.assertEqual(response.status_code, 200, response.data)
+        company.refresh_from_db()
+        after = research.read(company, self.user).data
+        self.assertIn("citypots.example", after["savedValues"]["competitors"])
+        snapshot = research.snapshot(company.organization)["accepted_profile"]
+        self.assertEqual(snapshot["competitors"], ["manual.example"])
+        self.assertEqual(snapshot["seed_keywords"], ["my topic"])
+
+    @override_settings(ARTICLES_FREE_SETUP_RESEARCH_ENABLED=True)
+    def test_empty_inputs_do_not_offer_or_spend_an_idea_grant(self):
+        company = self.create(dict(self.body, publicUrl=EXAMPLE["read"]["publicUrl"]))
+        self.run_for(company, research.current(company.organization))
+        jobs.process(company.organization_id)
+        with (patch("content_factory.first_article_entitlement.topic_batch_free", return_value=True),
+              patch("content_factory.first_article_entitlement.topic_batch_quote_free", return_value=True),
+              patch("content_factory.first_article_entitlement.grant_topic_batch") as grant,
+              patch.object(views, "_queue_content_factory_run") as dispatch):
+            self.save_choices(company, "clear", additions={"competitors": [], "seedKeywords": []})
+            saved = research.read(company, self.user).data
+            self.assertNotIn("find_ideas", saved["allowedActions"])
+            request = dict(researchAction="find_ideas", draftMode=True, draftOnly=True, operationId="ideas",
+                           companyId=str(company.pk), profileRevision=saved["profileRevision"], siteRevision=1)
+            self.assertEqual(self.client.post(AUTOFILL_URL, request, format="json").status_code, 409)
+            result = views.start_article_research(user=self.user, context=get_founder_company_context(self.user, company.pk),
+                data={"expectedCostPoints": 0, "clientRequestId": "empty-terms"}, request_prefix="approved-ideas:",
+                required_revision=saved["profileRevision"])
+            self.assertEqual(result.data["code"], "review_required")
+            grant.assert_not_called()
+            dispatch.assert_not_called()
+            self.save_choices(company, "term", additions={"seedKeywords": ["balcony pots"]})
+            self.assertIn("find_ideas", research.read(company, self.user).data["allowedActions"])
 
     def test_no_site_then_attach(self):
         company = self.create(NO_WEBSITE)

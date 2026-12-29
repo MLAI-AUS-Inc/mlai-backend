@@ -197,7 +197,10 @@ body, a save command and the resulting profile.
   No billing transaction is created by a website read. Only an explicit,
   eligible idea request can use a four-topic grant for an enrolled startup.
   This action requires an accepted revision, respects paused research, and
-  cannot convert into paid work or order an article. Expired dispatch leases
+  cannot convert into paid work or order an article. For general discovery,
+  at least one approved search phrase or competitor must be usable. Clearing
+  both lists preserves the free offer. A custom topic supplies its own scope.
+  Expired dispatch leases
   use the original key on explicit retry. Approved context and exclusions
   accompany discovery and article work. Only affirmed statements are eligible
   for first-party evidence.
@@ -206,10 +209,14 @@ body, a save command and the resulting profile.
 
 No database migration or historical backfill. The startup's configuration keeps
 one bounded review under `founder_first_profile.websiteResearch`. Existing
-workflow runs remain authoritative for history. A bounded post-commit wake
+workflow runs remain authoritative for history. The review tracks individual
+website suggestions in mixed lists so a website correction can retain manual
+entries while holding older suggestions for reconfirmation. A bounded post-commit wake
 starts work, and the existing founder first-profile sweep picks up missing IDs
 and expired leases. Attempts are keyed by lookup and retry number. Reconcile
-ambiguous dispatch before retrying. Do not replay customer work to test this.
+ambiguous dispatch before retrying. A provisional blocked row with a pending
+dispatch token stays active until a lookup resolves it or the read times out.
+Do not replay customer work to test this.
 
 1. Ship compatible Content Factory task consumers first, then its API with
    the authenticated `/api/runs/website-research` route. Verify

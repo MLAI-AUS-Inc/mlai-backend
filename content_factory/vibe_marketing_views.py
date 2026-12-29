@@ -611,10 +611,14 @@ def _charge_roo_points_for_content_island_topic_generation(request, *, context, 
     if request_prefix == "approved-ideas:" and not free_batch:
         return None, None, Response({"code": "offer_unavailable"}, status=409)
     if free_batch and payload.get("accepted_profile"):
-        from .website_research import current
+        from .website_research import current, has_idea_inputs
         review = current(context.organization)
+        profile = payload["accepted_profile"]
+        scoped = content_island_slug or payload.get("custom_topic_keyword")
         if (review.get("acceptedProfileRevision") != payload["accepted_profile_revision"]
-                or review.get("review") != "saved"):
+                or review.get("review") != "saved"
+                or (not scoped and not has_idea_inputs(profile.get("seed_keywords", []),
+                        profile.get("competitors", []), profile.get("excluded_competitors", [])))):
             return None, None, Response({"code": "review_required"}, status=409)
     quote_error = _quoted_price_response(request, cost_points=0 if free_batch else cost_points)
     if quote_error is not None:

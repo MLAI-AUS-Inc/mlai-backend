@@ -3193,7 +3193,6 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
                 data["result"]["_pulse_execution"] = existing_run.result["_pulse_execution"]
         original_request = existing_run.run_request if isinstance(existing_run.run_request, dict) else {}
         if original_request.get("research_version") == 1:
-            from .editorial_run_state import EditorialRunConflict
             if (data["workflow"] != existing_run.workflow or data.get("domain") != existing_run.domain
                     or str(existing_run.organization_id) != str(original_request.get("organization_id"))):
                 raise EditorialRunConflict("Website research identity changed.")

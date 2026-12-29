@@ -21,7 +21,7 @@ class WebsiteReadLifecycle(TestCase):
     def setUp(self):
         self.r = deepcopy(EXAMPLE["read"])
         self.user = Row(pk=1)
-        self.org = Row(pk=42, domain=self.r["domain"])
+        self.org = Row(pk=42, domain=self.r["domain"], seed_keywords=["planters"], competitors=[])
         self.result = {"autofill": {"researchReview": {k: self.r[k] for k in ("schemaVersion", "sources", "suggestions")}}}
         self.run = Row(status="completed", result=self.result, run_id="worker", organization_id=42,
                        workflow=jobs.ACTION, domain=self.r["domain"])
@@ -130,12 +130,20 @@ class WebsiteReadLifecycle(TestCase):
         with (patch.object(research, "settings", Row(ARTICLES_FREE_SETUP_RESEARCH_ENABLED=True)),
               patch("content_factory.first_article_entitlement.topic_batch_free", return_value=True),
               patch("content_factory.research_workspace.research_paused", return_value=False)):
-            company = Row(organization=self.org)
+            company = Row(name="Sunroom", organization=self.org)
+            config = Row(company_context="")
             self.assertFalse(research._can_request(company, self.user, None, self.r))
             self.r.update(review="saved", acceptedProfileRevision=self.r["profileRevision"])
-            self.assertTrue(research._can_request(company, self.user, None, self.r))
+            self.assertTrue(research._can_request(company, self.user, config, self.r))
+            self.r.update(requiresConfirmation=["seedKeywords"])
+            self.assertFalse(research._can_request(company, self.user, config, self.r))
+            self.org.competitors = ["shop.other.example"]
+            self.assertTrue(research._can_request(company, self.user, config, self.r))
+            self.r["excludedCompetitors"] = ["other.example"]
+            self.assertFalse(research._can_request(company, self.user, config, self.r))
+            self.r["requiresConfirmation"] = []
             self.r["ideaKey"] = "first-ideas"
-            self.assertFalse(research._can_request(company, self.user, None, self.r))
+            self.assertFalse(research._can_request(company, self.user, config, self.r))
 
 
     def test_read_dispatch_review_save_and_second_device_without_a_database(self):
@@ -232,7 +240,8 @@ class WebsiteReadLifecycle(TestCase):
         self.assertEqual(saved["competitors"], ["old.example"])
 
     def test_recover_same_ideas_grant_only_at_expiry_and_for_original_user(self):
-        company = Row(pk=self.r["companyId"], organization=self.org)
+        company = Row(pk=self.r["companyId"], name="Sunroom", organization=self.org)
+        config = Row(company_context="")
         now = timezone.now()
         intent = dict(actor="1", until=(now + timedelta(seconds=20)).isoformat(), revision=self.r["profileRevision"])
         self.r.update(review="saved", acceptedProfileRevision=self.r["profileRevision"], ideaKey="approved:once",
@@ -240,10 +249,10 @@ class WebsiteReadLifecycle(TestCase):
         with (patch.object(research, "settings", Row(ARTICLES_FREE_SETUP_RESEARCH_ENABLED=True)),
               patch("content_factory.first_article_entitlement.topic_batch_quote_free", return_value=True) as quote,
               patch("content_factory.research_workspace.research_paused", return_value=False)):
-            self.assertFalse(research._can_request(company, self.user, None, self.r))
+            self.assertFalse(research._can_request(company, self.user, config, self.r))
             intent["until"] = (now - timedelta(seconds=1)).isoformat()
-            self.assertFalse(research._can_request(company, Row(pk=2), None, self.r))
-            self.assertTrue(research._can_request(company, self.user, None, self.r))
+            self.assertFalse(research._can_request(company, Row(pk=2), config, self.r))
+            self.assertTrue(research._can_request(company, self.user, config, self.r))
             self.assertEqual(quote.call_count, 1)
             self.assertTrue(quote.call_args.args[2].startswith("approved-ideas:"))
 
@@ -297,7 +306,8 @@ class WebsiteReadLifecycle(TestCase):
         from unittest.mock import Mock
         from founder_tools import membership, services
         from rest_framework.response import Response
-        company = Row(pk=self.r["companyId"], organization=self.org, organization_id=42, refresh_from_db=Mock())
+        company = Row(pk=self.r["companyId"], name="Sunroom", organization=self.org, organization_id=42,
+                      refresh_from_db=Mock())
         state = {research.KEY: self.r}
         request = Row(user=self.user, path="/api/v1/my-startup/vibe-marketing/autofill/", data={
             "companyId": company.pk, "draftOnly": True, "draftMode": True, "researchAction": "find_ideas",
@@ -308,7 +318,7 @@ class WebsiteReadLifecycle(TestCase):
               patch.object(membership, "lock_company_edit", return_value=company),
               patch.object(services, "user_may_use_organization", return_value=True),
               patch.object(services, "get_founder_company_context", return_value=Row(company=company)),
-              patch.object(research, "_lock", return_value=(Row(), state, self.r)),
+              patch.object(research, "_lock", return_value=(Row(company_context=""), state, self.r)),
               patch.object(research, "_write") as persist,
               patch.object(research, "read", return_value=Response({})),
               patch.object(first, "_update_state", side_effect=lambda org, fn: fn(state)),

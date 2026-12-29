@@ -280,18 +280,25 @@ def process(org_id):
         if claimed.get("runId"):
             return  # Never create another job because a recorded result is temporarily unavailable.
         run = _dispatch(org, user, claimed)
-    elif matches(org, claimed, run) and run.status in first._RUNNING:
+    elif matches(org, claimed, run) and run.status != "cancelled":
         if views._run_pending_remote_dispatch(run):
             run = views._resolve_dispatch_token_run(run) or run
-        else:
+        elif run.status in first._RUNNING:
             run = first._refresh_from_worker(run)
     if run is None or not matches(org, claimed, run):
         return
 
     def apply(review):
-        if (run.status in first._RUNNING and review.get("sentAt")
+        # A lost acknowledgement creates a provisional BLOCKED row. Its token
+        # must stay eligible for resolution, including on the first dispatch.
+        pending = run.status != "cancelled" and views._run_pending_remote_dispatch(run)
+        if ((pending or run.status in first._RUNNING) and review.get("sentAt")
                 and parse_datetime(review["sentAt"]) <= timezone.now() - first.STALE_RUN_AFTER):
             _end(review, "partial", "timeout")
+            return
+        if pending:
+            review["runId"] = str(run.run_id)
+            _end(review, "running")
             return
         finish(review, run)
         # A local rejection with no remote id and no pending dispatch proves no work.
