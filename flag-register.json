@@ -1329,12 +1329,6 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "MY_STARTUP_WEBSITE_RESEARCH_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -1655,6 +1649,12 @@
       "owner": "platform",
       "expiry": "permanent",
       "reason": "Provider-specific operational control for pausing private Pulse delivery while retaining profile access."
+    },
+    {
+      "name": "WEBSITE_GITHUB_CONNECTION_V1",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
     },
     {
       "name": "WEBSITE_ADAPTER_DAILY_USD",

@@ -164,13 +164,21 @@ def begin(company, *, user, created=False, research=False, refresh=False):
         prior = state.get("publicUrl")
         if prior:
             state["previousSite"] = prior
-            state["requiresConfirmation"] = sorted(
-                set(state.get("requiresConfirmation", [])) | set(state.get("acceptedOrigins", {})))
-        state.pop("excludedCompetitors", None)
+            from .website_review import LISTS, fingerprint
+            held = (set(state.get("requiresConfirmation", [])) | set(state.get("acceptedOrigins", {}))
+                    | set(state.get("derivedFields", [])))
+            fields = _fields(company, config)
+            held_items = state.setdefault("heldItems", {})
+            for field in held & LISTS:
+                existing = set(held_items.get(field, [])) | set(state.get("derivedItems", {}).get(field, []))
+                held_items[field] = sorted(existing) or [fingerprint(item) for item in fields[field]]
+            state["requiresConfirmation"] = sorted(held)
+        for key in ("acceptedOrigins", "derivedFields", "derivedItems", "excludedCompetitors", "topicBatchRunId"):
+            state.pop(key, None)
     # Keep confirmed founder values, receipts, authority and existing grants.
     # Nothing derived from the superseded address is installed on the profile.
     for key in ("homepageMeta", "siteProfile", "appliedRunId", "appliedAt", "runId", "startedAt",
-                "fallbackValues", "retryCount", "reviewedFields", "acceptedOrigins"):
+                "fallbackValues", "retryCount", "reviewedFields"):
         state.pop(key, None)
     eligible = url and lookup_available(research=research) and _owner(user, company)
     lookup = {"state": "not_applicable"}

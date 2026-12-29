@@ -1428,7 +1428,7 @@ ARTICLES_FOUNDER_ALERT_THREADS_ENABLED = _env_is_true('ARTICLES_FOUNDER_ALERT_TH
 ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED = _env_is_true('ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED', not _RUNNING_TESTS)
 # What connecting websites and checking articles may cost in one day, for all startups together, in US dollars. Over it
 # they wait until the next day and our staff hears about it. Publishing and taking things out go on.
-WEBSITE_GITHUB_CONNECTION_V1 = os.getenv('WEBSITE_GITHUB_CONNECTION_V1', '0').lower() in ('true', '1', 'yes')
+WEBSITE_GITHUB_CONNECTION_V1 = _env_is_true("WEBSITE_GITHUB_CONNECTION_V1", False)
 WEBSITE_ADAPTER_DAILY_USD = float(os.getenv('WEBSITE_ADAPTER_DAILY_USD', '100'))
 CONTENT_AUTOMATION_ACTION_MAX_AGE_SECONDS = int(
     os.getenv('CONTENT_AUTOMATION_ACTION_MAX_AGE_SECONDS', str(14 * 24 * 60 * 60))

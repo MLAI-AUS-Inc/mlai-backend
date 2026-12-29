@@ -257,6 +257,103 @@ class CombinedDashboardTests(IntakeCases, TestCase):
         self.assertEqual(ContentFactoryRun.objects.count(), 1)
         self.wake.assert_not_called()
 
+    @override_settings(ARTICLES_FREE_SETUP_RESEARCH_ENABLED=True, ARTICLES_FREE_FIRST_ARTICLE_ENABLED=True,
+                       MY_STARTUP_REVIEWED_ORDERS_ENABLED=True, MY_STARTUP_ARTICLE_BRIEFS_ENABLED=True,
+                       CONTENT_FACTORY_READ_ONLY=False)
+    def test_reviewed_intake_orders_one_free_batch_and_reopens_its_exact_ideas(self):
+        from content_factory import website_research
+        company = self.company()
+        self.post(self.edit(company, shortDescription="We plant native gardens.", confirmProfile=True), "basics", 200)
+        self.finish(company)
+        self.post(self.decisions(company, self.review(company)), "choose", 200)
+        review = self.review(company)
+        self.assertIn("find_ideas", review["allowedActions"])
+        self.assertIsNone(review["topicBatchRunId"])
+        self.assertEqual(review["approvedValues"]["seedKeywords"], ["indigenous plants"])
+        company.refresh_from_db()
+        snap = website_research.dispatch_snapshot(company.organization)
+        self.assertEqual(snap["accepted_profile"]["excluded_competitors"], ["neighbour.au"])
+
+        def deliver(**kwargs):
+            payload = kwargs["payload"]
+            self.assertEqual(payload["accepted_profile"], snap["accepted_profile"])
+            self.assertEqual(payload["requested_topic_count"], 4)
+            self.assertEqual(payload["roo_points_cost"], 0)
+            return ContentFactoryRun.objects.create(organization=company.organization, workflow="auto_discovery",
+                domain=company.organization.domain, run_id="first-four", run_request=payload, status="completed",
+                result={"options": [{"title": "School gardens", "keyword": "school gardens"}]})
+
+        cmd = dict(researchVersion=1, companyId=str(company.pk), draftOnly=True, draftMode=True,
+                   researchAction="find_ideas", operationId="ideas", siteRevision=review["siteRevision"],
+                   profileRevision=review["profileRevision"])
+        with (patch("content_factory.vibe_marketing_views._queue_content_factory_run", side_effect=deliver) as dispatch,
+              patch("content_factory.vibe_marketing_views.charge_content_factory_topic_generation_for_user") as charge):
+            for op in ("ideas", "ideas", "other-device"):
+                response = self.client.post(REVIEW, {**cmd, "operationId": op}, format="json")
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(response.data["topicBatchRunId"], "first-four")
+                self.assertNotIn("find_ideas", response.data["allowedActions"])
+            self.assertEqual(self.review(company)["topicBatchRunId"], "first-four")
+            url = ROOT + "article-research/first-four/"
+            receipt = self.get(url, company_id=str(company.pk))["research"]
+            self.assertEqual(receipt["results"][0]["title"], "School gardens")
+            self.assertTrue(receipt["results"][0]["selectableNow"])
+            self.assertEqual(self.other.get(url, {"company_id": str(company.pk)}).status_code, 404)
+            dispatch.assert_called_once()
+            charge.assert_not_called()
+
+    @override_settings(MY_STARTUP_REVIEWED_ORDERS_ENABLED=True, MY_STARTUP_ARTICLE_BRIEFS_ENABLED=True,
+                       MY_STARTUP_ARTICLE_ONLY_READER_ENABLED=True)
+    def test_path_change_holds_suggested_facts_and_preserves_private_brief(self):
+        from content_factory import website_research
+        from content_factory.tests_article_briefs_unit import ONCE
+
+        company = self.company()
+        self.post(self.edit(company, shortDescription="We plant native gardens.", confirmProfile=True), "basics", 200)
+        self.finish(company)
+        decisions = self.decisions(company, self.review(company))
+        decisions["researchReview"]["decisions"][1] = {"id": "keyword", "action": "accept"}
+        decisions["researchReview"]["additions"] = {"seedKeywords": ["manual topic"]}
+        self.post(decisions, "choose", 200)
+        before = self.review(company)
+        self.assertEqual(before["approvedValues"]["seedKeywords"], ["native garden", "manual topic"])
+        scope = {"company_id": str(company.pk)}
+        options = "application/json, application/vnd.mlai.article-options+json"
+        def workspace():
+            return self.client.get(ROOT + "article-workspace/", scope, HTTP_ACCEPT=options).data
+        opened = workspace()
+        self.assertEqual(opened["siteAddress"], before["publicUrl"])
+        request = {"version": 1, "changes": {**opened["defaults"], "reader": ONCE,
+                   "reviewTitle": "Garden ideas", "privateNotes": "Private reminder"}}
+        response = self.client.post(ROOT + f"article-briefs/?company_id={company.pk}", request, format="json",
+                                    HTTP_IDEMPOTENCY_KEY="my-brief")
+        self.assertEqual(response.status_code, 201, response.data)
+        brief = response.data["brief"]
+        self.post({"companyId": str(company.pk), "researchVersion": 1, "name": company.name,
+                   "publicUrl": "https://www.banksia.studio/New", "domain": "banksia.studio",
+                   "siteRevision": before["siteRevision"], "expectedProfileRevision": before["profileRevision"]},
+                  "move", 200)
+        after = self.review(company)
+        self.assertIsNone(after["topicBatchRunId"])
+        self.assertEqual(after["savedValues"]["seedKeywords"], ["native garden", "manual topic"])
+        self.assertEqual(after["approvedValues"]["seedKeywords"], ["manual topic"])
+        self.assertEqual(after["approvedValues"]["targetAudience"], "")
+        company.refresh_from_db()
+        approved = website_research.dispatch_snapshot(company.organization)["accepted_profile"]
+        self.assertEqual(approved["public_url"], after["publicUrl"])
+        self.assertEqual(approved["seed_keywords"], ["manual topic"])
+        updated = workspace()
+        self.assertTrue(updated["needsSiteReview"])
+        self.assertFalse(updated["canStartDraft"] or updated["canStartResearch"])
+        self.assertNotEqual(updated["defaults"]["siteRevision"], opened["defaults"]["siteRevision"])
+        url = ROOT + f"article-briefs/{brief['id']}/"
+        self.assertEqual(self.get(url, **scope)["brief"], brief)
+        quote = self.client.post(url + f"quote/?company_id={company.pk}",
+            {"version": 1, "product": "research", "scope": {"kind": "general", "requestedTopicCount": 4,
+             "market": {"country": "AU", "language": "en"}}, "expectedRevision": 1}, format="json")
+        self.assertEqual(quote.status_code, 409, quote.data)
+        self.assertEqual(quote.data["code"], "profile_changed")
+
     def test_path_only_edit_supersedes_old_callback_date_evidence_and_save(self):
         company = self.company()
         self.post(self.edit(company, shortDescription="We plant native gardens.", confirmProfile=True), "basics", 200)

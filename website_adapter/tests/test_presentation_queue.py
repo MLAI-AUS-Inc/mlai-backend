@@ -84,7 +84,7 @@ class Claims(Example):
         publish = self.job(self.first)
         self.claim(publish, capabilities=_FULL)
         self.connection.state, self.connection.organization = "connected", object()
-        held = SimpleNamespace(kind='publish', about=[], approved_layout=publish.request["approved_layout"], connection=self.connection, asked_by=object(),
+        held = SimpleNamespace(kind='publish', about=[], request=publish.request, approved_layout=publish.request["approved_layout"], connection=self.connection, asked_by=object(),
                                lease_until=publish.lease_until, stop="")
         WebsiteSetup.objects.filter.return_value.only.return_value.first.return_value = self.setup
         with patch.object(publishing, "connection_of", return_value=self.connection), patch.object(publishing, "may_publish", return_value=True):
@@ -359,7 +359,7 @@ class Claims(Example):
         claimed = self.job(self.first)
         self.claim(claimed, capable=True)
         self.connection.state, self.connection.organization = "connected", object()
-        job = SimpleNamespace(kind='publish', about=[], approved_layout=claimed.request["approved_layout"], connection=self.connection, asked_by=object(),
+        job = SimpleNamespace(kind='publish', about=[], request=claimed.request, approved_layout=claimed.request["approved_layout"], connection=self.connection, asked_by=object(),
                               lease_until=claimed.lease_until, stop="")
         WebsiteSetup.objects.filter.return_value.only.return_value.first.return_value = self.setup
         with patch.object(publishing, "connection_of", return_value=self.connection), patch.object(publishing, "may_publish", return_value=True) as may:

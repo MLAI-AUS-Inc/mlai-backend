@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from content_factory.startup_words import people
+from content_factory.run_billing_privacy import public_run_payload
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -136,6 +137,7 @@ class StartupProfileDraftUnitTests(unittest.TestCase):
             "_active_startup_autofill_run_for_domain": Mock(return_value=None),
             "_camel_list": lambda value: list(value or []),
             "people": people,
+            "public_run_payload": public_run_payload,
             "CONTENT_FACTORY_REQUEST_SOURCE": "founder_tools",
             "_mark_roo_points_gate_authorized": Mock(),
             "_record_free_setup_research": Mock(),

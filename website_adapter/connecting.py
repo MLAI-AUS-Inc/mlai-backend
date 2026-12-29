@@ -135,6 +135,11 @@ def start_over(connection, user, **said: Any) -> None:
     connection.configuration_version += 1
     authority.remember(connection)
     connection.save(update_fields=["configuration_version", "capabilities", "updated_at"])
+    if directory_jobs.is_design(said):
+        # Selecting a page or requesting a design change starts a new setup.
+        # Retain the reviewed source proposal but bind the new job to this generation.
+        plan = said["directory_v1"]
+        said["directory_v1"] = {**plan, "targetRevision": directory_jobs.target(connection)}
     _clear([job for job in jobs if job.kind != WebsiteJob.REMOVE], connection)          # What they asked to take off goes first.
     WebsiteSetup.objects.update_or_create(connection=connection, defaults={
         "facts": directory_jobs.restart(record, connection), "method": {}, "method_version": 0, "look": None, "notes": "", "prepared_commit": "", "prepared_at": None})

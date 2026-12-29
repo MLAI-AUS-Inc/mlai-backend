@@ -117,7 +117,11 @@ def press(organization, user, *, articles: Sequence[Mapping[str, str]], articles
             raise CantPublish("Your website changed. Review the article before publishing again.")
         if not may_publish(user, organization):
             raise CantPublish(shown.NOT_YOURS, 403)
-        if directory_jobs.protected(website.record) or body and any(k in body for k in ("intent", "previewId")):
+        directory_requested = body and (
+            "intent" in body or "previewId" in body
+            or ("directoryRevision" in body and not authority.protected(website.connection))
+        )
+        if directory_jobs.protected(website.record) or directory_requested:
             from . import directory
             if not company or not body or not body.get("directoryRevision"):
                 raise CantPublish(directory._UPDATE)
@@ -187,7 +191,7 @@ def progress(organization, article) -> Optional[Dict[str, str]]:
 
 def _ask(website: "Website", asked: Dict[str, Any], page: Dict[str, Any], pressed: Mapping[str, Any], user, *, plan=None, reviewed_page=None) -> None:
     for job in website.publishing():
-        if "directory_v1" in job.request:
+        if directory_jobs.is_design(job.request):
             raise CantPublish("Finish the current Articles release before requesting another one.")
         if found := asked.keys() & set(job.about):          # It is on its way already, in this very version.
             if plan and (job.request.get("directory_v1") != plan or job.request.get("reviewed_page") != reviewed_page
@@ -220,7 +224,7 @@ def _make_way(website: "Website", asked: Mapping[str, Any]) -> Dict[str, Any]:
     ids = set(map(queue.id_in, asked))
     needs_layout = any(package and "presentation" in package for package in asked.values())
     for job in website.publishing():
-        if "directory_v1" in job.request:
+        if directory_jobs.is_design(job.request):
             raise CantPublish("Finish the current Articles release before requesting another one.")
         older = [name for name in job.about if queue.id_in(name) in ids]
         if queue.THERE_AGAIN in job.about:

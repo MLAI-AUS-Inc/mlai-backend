@@ -280,11 +280,17 @@ def _decide(request, company, config, state, view):
         raise ValidationError({"researchReview": str(exc)}) from exc
     if "shortDescription" in patch and len(patch["shortDescription"]) < 3:
         raise ValidationError({"shortDescription": "Describe your startup in 3 to 280 characters."})
-    if "name" in patch:
+    changed = {key: value for key, value in patch.items() if view["savedValues"][key] != value}
+    if (not changed and view["review"] == "saved" and view["decisions"] == choices
+            and view["excludedCompetitors"] == excluded and not body.get("reconfirmPrevious")):
+        state["researchReceipts"] = receipts
+        first._write_state(config, state)
+        return
+    if "name" in changed:
         company.name = patch["name"]
         company.save(update_fields=["name", "updated_at"])
-    if patch:
-        apply_shared_startup_details(user=request.user, company=company, data=patch, bind=False)
+    if changed:
+        apply_shared_startup_details(user=request.user, company=company, data=changed, bind=False)
     config.refresh_from_db()
     company.refresh_from_db()
     state = first.read_state(company.organization, config)
@@ -293,10 +299,25 @@ def _decide(request, company, config, state, view):
     decided = {item["field"] for item in view["suggestions"] if item["id"] in decisions}
     accepted = {item["field"] for item in view["suggestions"] if decisions.get(item["id"]) == "accept"}
     state["reviewedFields"] = sorted(set(state.get("reviewedFields", [])) | decided | set(patch))
-    state["requiresConfirmation"] = ([] if body.get("reconfirmPrevious") is True else sorted(
-        set(state.get("requiresConfirmation", [])) - (patch.keys() - evidence.LISTS)))
     state.update(researchReceipts=receipts, excludedCompetitors=excluded)
     saved = intake._snapshot(company, config)
+    from .website_research import _sync_list_origins
+    # Keep manual list entries usable after an address change. A new phrase
+    # never re-approves a suggestion that came from the previous website.
+    selected = [item for item in view["suggestions"] if decisions.get(item["id"]) == "accept"]
+    held = set(state.get("requiresConfirmation", []))
+    confirmed = held.copy() if body.get("reconfirmPrevious") is True else set()
+    _sync_list_origins(state, saved["fields"], selected, confirmed)
+    held.difference_update(confirmed | (patch.keys() - evidence.LISTS))
+    for field, pending in state.get("heldItems", {}).items():
+        approved = {evidence.fingerprint(item["value"]) for item in selected if item["field"] == field}
+        retained = {evidence.fingerprint(value) for value in saved["fields"][field]}
+        remaining = [] if field in confirmed else sorted((set(pending) & retained) - approved)
+        state["heldItems"][field] = remaining
+        if not remaining:
+            held.discard(field)
+    state["requiresConfirmation"] = sorted(held)
+    state["lookup"].pop("ideaRequest", None)
     origins = state.setdefault("acceptedOrigins", {})
     for field in patch:
         origins.pop(field, None)

@@ -466,7 +466,9 @@ def publish(website, user, company, body, articles, page, day):
                          confirmed=full["comparison"]["confirmed"], reviewed=True, releaseId=release_id)
     if plan.get("githubV1"):
         from . import destination
-        plan["githubRevision"] = destination.revision(c, website.record, plan["targetRevision"])
+        github = destination.review(c, website.record, plan["targetRevision"])
+        plan["githubRevision"] = github["revision"]
+        plan["confirmed"] = bool(plan["confirmed"] or github["confirmed"])
     if articles:
         check = next((job for job in previews.checks(website, rev, names) if any(
             p["previewId"] == preview for p in previews.views(job, rev, real=True))), None)
