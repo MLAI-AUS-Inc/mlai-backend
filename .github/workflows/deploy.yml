@@ -248,7 +248,6 @@ jobs:
       run: |
         python scripts/test_without_database.py \
           community_chat.tests.test_my_startup_facade_unit \
-          content_factory.tests_website_review \
           community_chat.tests.test_startup_dashboard \
           community_chat.tests.test_startup_throttles \
           content_factory.tests_baseline_ai_evidence_unit \

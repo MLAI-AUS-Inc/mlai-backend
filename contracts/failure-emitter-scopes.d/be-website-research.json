@@ -2,10 +2,10 @@
   "nonfailure_sites": [
     {
       "path": "content_factory/vibe_marketing_views.py",
-      "function": "_charge_roo_points_for_content_island_topic_generation",
+      "function": "_admit_topic_charge",
       "field": "code",
       "expression": "'offer_unavailable'",
-      "site_sha256": "f9ba46651cdbd8a8b43ae8bcd820b50f80a5f92291c60796a5472c74c31d025a",
+      "site_sha256": "b2b4b0f7d0e27bfe19c0944f8d5616aebf5fbf4087bc266ca7e5b230149b0303",
       "adapter": "nonfailure_category",
       "owner": "backend.website_research",
       "allowed_codes_ref": "contracts/failure-codes.json#/codes",
@@ -14,10 +14,10 @@
     },
     {
       "path": "content_factory/vibe_marketing_views.py",
-      "function": "_charge_roo_points_for_content_island_topic_generation",
+      "function": "_admit_topic_charge",
       "field": "code",
       "expression": "'review_required'",
-      "site_sha256": "a98166630ead2b98459f138a69e7ed0edaabd84650e880276ca0d76d72bc1ff3",
+      "site_sha256": "6d3f8dd58c1e268e48e8735d5ff4ca79bb0b406a11de8764c294fe027e598c86",
       "adapter": "nonfailure_category",
       "owner": "backend.website_research",
       "allowed_codes_ref": "contracts/failure-codes.json#/codes",
@@ -26,10 +26,10 @@
     },
     {
       "path": "content_factory/vibe_marketing_views.py",
-      "function": "_charge_roo_points_for_content_island_topic_generation",
+      "function": "_admit_topic_charge",
       "field": "code",
       "expression": "'stale_save'",
-      "site_sha256": "e3eb2d45e0f109dcd0c661064f838485a7c7bca3f184d63445bfd3fbd9e7e1c0",
+      "site_sha256": "40eb9cae4d50560191fbbcebd67e4e539ccb12056873f736c8f3d1c63c802b68",
       "adapter": "nonfailure_category",
       "owner": "backend.website_research",
       "allowed_codes_ref": "contracts/failure-codes.json#/codes",
