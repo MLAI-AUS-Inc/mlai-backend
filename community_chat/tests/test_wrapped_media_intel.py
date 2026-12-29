@@ -604,13 +604,36 @@ class WrappedMediaIntelTests(TestCase):
         show_id = str(self.row().show_id)
         self.mi.down = True
         self.call(views.WrappedView, "delete", self.ada)
-        self.assertEqual(WrappedCleanup.objects.filter(prefix=show_cleanup(show_id)).count(), 1)
+        self.assertEqual(WrappedCleanup.objects.filter(prefix=show_cleanup(show_id) + "@" + mi.destination()).count(), 1)
         self.mi.down = False
         WrappedCleanup.objects.update(due=timezone.now())
         out = io.StringIO()
         call_command("process_wrapped", stdout=out)
         self.assertNotIn(show_id, self.mi.shows)
         self.assertEqual(WrappedCleanup.objects.count(), 0)
+
+    def test_job_and_pending_deletion_stay_bound_to_the_first_workspace(self):
+        self.to_queue()
+        show_id = str(self.row().show_id)
+        dest = mi.destination()
+        with self.settings(MEDIA_INTEL_WORKSPACE_ID="other", COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE="other"), \
+                patch.object(mi.requests, "post") as send:
+            self.assertTrue(mi.approved_deployment())
+            self.due()
+            wrapped.tick()
+            self.assertEqual(self.row().state, "queued")
+            self.call(views.WrappedView, "delete", self.ada)
+            self.assertIn(show_id, self.mi.shows)
+            cleanup = WrappedCleanup.objects.get()
+            self.assertEqual(cleanup.prefix, show_cleanup(show_id) + "@" + dest)
+            self.assertFalse(wrapped.purge(cleanup.prefix))
+            send.assert_not_called()
+        WrappedCleanup.objects.update(due=timezone.now())
+        with self.settings(COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED=False,
+                           COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED=False, COMMUNITY_CHAT_WRAPPED_AU_BUCKET=""):
+            wrapped.tick()
+        self.assertNotIn(show_id, self.mi.shows)
+        self.assertFalse(WrappedCleanup.objects.exists())
 
     def test_cleanup_targets_original_bucket_even_after_config_change(self):
         self.made()

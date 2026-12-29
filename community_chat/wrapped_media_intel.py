@@ -87,6 +87,12 @@ def enabled():
     return bool(getattr(settings, "COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED", False))
 
 
+def same_destination(row):
+    """Never follow or discard a pending job in a different workspace."""
+    expected = (row.show or {}).get("destination")
+    return not expected or expected == mi.destination()
+
+
 def is_media_intel(row):
     return row is not None and row.maker == MEDIA_INTEL
 
@@ -140,6 +146,8 @@ def _apply(row, view, now):
         row.sync_after = now + RETRY
         return None
     previous_state, previous_code = row.state, row.failure_code
+    if (row.show or {}).get("destination"):
+        shown["destination"] = row.show["destination"]
     row.show = shown
     row.state = MI_STATE[mi_state]
     reason = row.show["reason"]
@@ -258,6 +266,8 @@ def _protected(row, view, now):
         # Re-read the show before any further action. Once start was attempted
         # we will only follow the existing render, never submit another.
         row.show = {"approved": approved} if approved else {"selection_key": person}
+        if previous.get("destination"):
+            row.show["destination"] = previous["destination"]
         row.state, row.sync_after = State.MATCHING, now
         return None
     except (TypeError, ValueError, AttributeError, KeyError):
@@ -372,7 +382,7 @@ def begin(request_id, query):
             return
         now = timezone.now()
         try:
-            if not access.attendance(row.user, row.year):
+            if not same_destination(row) or not access.attendance(row.user, row.year):
                 raise mi.ShowError("attendance_changed", transient=False)
             if row.show_id:
                 view = mi.another_photo(row.show_id, query)
@@ -381,7 +391,7 @@ def begin(request_id, query):
             # Validate before accepting the provider's ID. A refused first
             # response must be cleaned up by our reference, never a foreign ID.
             show_id = _check_show(row, view)
-            row.show_id, row.show = show_id, None
+            row.show_id, row.show = show_id, {"destination": mi.destination()}
             if _protected(row, view, now) == "failed":
                 purges.append(_end_show(row, "failed"))
             row.save()
@@ -395,7 +405,7 @@ def _lost(row):
     core._event(row, "show_gone", state=row.state)
     if (row.show or {}).get(UNCONFIRMED_START):
         # Another show may have been started for this request without our hearing of it.
-        core._schedule(shows_cleanup(row.pk))
+        core._schedule(show_withdrawal(row))
     row.show_id, row.show, row.sync_after = None, None, None
     row.state, row.failure_code, row.failure_message = State.FAILED, "could_not_make", ""
 
@@ -439,6 +449,10 @@ def sync(request_id):
             pk=request_id, maker=MEDIA_INTEL), now).first()
         if row is None:
             return False
+        if not same_destination(row):
+            row.sync_after = now + RETRY
+            row.save(update_fields=["sync_after"])
+            return False
         try:
             view = mi.get_show(row.show_id)
         except mi.ShowError as error:
@@ -465,7 +479,7 @@ def deliver(request_id):
     """Copy a made show's video and poster into private storage and make the request ready."""
     row = WrappedRequest.objects.filter(pk=request_id, maker=MEDIA_INTEL, state=State.MAKING,
                                         show_id__isnull=False).first()
-    if row is None:
+    if row is None or not same_destination(row):
         return False
     show_id, folder = row.show_id, None
     try:
@@ -624,6 +638,9 @@ def worker_status():
 
 def withdraw_show(target):
     """For ``wrapped.purge``: withdraw one show in media-intel, or every show for a request (``SHOW_REF``)."""
+    target, _, destination = target.partition("@")
+    if destination and destination != mi.destination():
+        raise mi.ShowError("cleanup_destination_changed", transient=True)
     if target.startswith(SHOW_REF):
         mi.withdraw_shows_for(target[len(SHOW_REF):])
     else:

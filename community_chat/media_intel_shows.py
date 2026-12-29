@@ -17,10 +17,12 @@ token, the photo and every link stay out of logs and errors.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
 import re
+import secrets
 import tempfile
 from urllib.parse import urlsplit
 
@@ -82,6 +84,12 @@ def _origins():
     return [s.strip().rstrip("/") for s in settings.COMMUNITY_CHAT_WRAPPED_AU_ORIGINS.split(",")]
 
 
+def destination():
+    """Identify the original service and workspace across credential rotations."""
+    api, workspace, _ = _config()
+    return hashlib.sha256(json.dumps([api, workspace]).encode()).hexdigest()
+
+
 def approved_matcher():
     """Verify the service pins independently of the output bucket and rollout."""
     api, workspace, _ = _config()
@@ -110,15 +118,13 @@ def call(tool, arguments):
     # Switching off new requests must leave cleanup working. Once pinned,
     # never mistake a "not found" in a different workspace for deletion.
     if tool == "withdraw_wrapped_show":
-        workspace = settings.COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE
-        if ((uses_dedicated_connection() and not approved_matcher())
-                or (workspace and workspace != workspace_id)
-                or (settings.COMMUNITY_CHAT_WRAPPED_AU_ORIGINS and _origins()[1:2] != [base_url])):
+        if not approved_matcher():
             raise ShowError("cleanup_destination_changed", transient=True)
     elif not (approved_matcher() if tool == "find_person_by_photo" else approved_deployment()):
         raise ShowError("unapproved_deployment", transient=False)
     payload = {
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        # Correlate the first start response before we have a show ID.
+        "jsonrpc": "2.0", "id": secrets.randbits(52), "method": "tools/call",
         "params": {"name": tool, "arguments": {"workspace_id": workspace_id, **arguments}},
     }
     try:

@@ -377,6 +377,8 @@ def start(user, *, capture, photo, consent_version, photo_match, client_id="", p
     previous = current(user)
     _check_startable(previous)
     wrapped_capture.authorise_commit(user, previous, capture)
+    if previous and not maker.same_destination(previous):
+        raise _unavailable()
     if previous and previous.state != State.WITHDRAWN and maker._withdrawing(previous):
         raise WrappedError("restart_required", "Your earlier request is still being deleted.", 409)
     try:
@@ -406,7 +408,11 @@ def start(user, *, capture, photo, consent_version, photo_match, client_id="", p
         row.failure_code = row.failure_message = row.alert_due = ""
         # If the process stops after starting the show but before recording its
         # ID, the worker can still retire it using this request's reference.
-        row.show = None if row.show_id else {UNCONFIRMED_START: True}
+        if not maker.same_destination(row):
+            raise _unavailable()
+        row.show = {"destination": maker.mi.destination()}
+        if not row.show_id:
+            row.show[UNCONFIRMED_START] = True
         row.sync_after = now + maker.RETRY
         row.save()
         source = client_id or platform or "mlai_chat"

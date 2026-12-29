@@ -173,12 +173,12 @@ class FakeMediaIntel:
         try:
             content = getattr(self, "tool_" + params["name"])(**arguments)
         except Refused as refusal:
-            return FakeResponse(body={"jsonrpc": "2.0", "id": 1, "result": {
+            return FakeResponse(body={"jsonrpc": "2.0", "id": json["id"], "result": {
                 "content": [{"type": "text", "text": str(refusal)}], "isError": True}})
         if params["name"] in self.lose_answer:
             self.lose_answer.discard(params["name"])
             raise Timeout_()
-        return FakeResponse(body={"jsonrpc": "2.0", "id": 1, "result": {
+        return FakeResponse(body={"jsonrpc": "2.0", "id": json["id"], "result": {
             "content": [{"type": "text", "text": "{}"}], "structuredContent": content, "isError": False}})
 
     def put(self, url, data=None, headers=None, timeout=None, allow_redirects=True):

@@ -226,6 +226,7 @@ class MatcherConnectionTests(FakeServiceMixin, SimpleTestCase):
     def test_mcp_json_text_and_event_stream_keep_the_same_privacy_checks(self):
         grant = self.mi.tool_find_person_by_photo()
         result = {"content": [{"type": "text", "text": json.dumps(grant)}]}
+        self.enterContext(patch.object(mi.secrets, "randbits", return_value=1))
         message = {"jsonrpc": "2.0", "id": 1, "result": result}
         response = FakeResponse(body=message, content_type="text/event-stream")
         response.text = "event: message\ndata: " + json.dumps(message) + "\n\n"
@@ -237,6 +238,15 @@ class MatcherConnectionTests(FakeServiceMixin, SimpleTestCase):
                 with self.assertRaises(mi.ShowError):
                     mi.send_photo(photo(), "image/jpeg")
                 upload.assert_not_called()
+
+    def test_removing_the_pins_cannot_direct_cleanup_to_the_bulk_export_workspace(self):
+        with self.settings(COMMUNITY_CHAT_WRAPPED_AU_ORIGINS="", COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE=""):
+            self.assertTrue(media_intel.configured())
+            with self.assertRaises(mi.ShowError) as error:
+                mi.withdraw_show("old")
+            self.assertEqual(error.exception.code, "cleanup_destination_changed")
+            self.assertTrue(error.exception.transient)
+            self.assertFalse(self.mi.calls)
 
     def test_respects_media_intel_grant_limits_before_upload(self):
         for change in ({"accepts": ["image/png"]}, {"max_bytes": 1}, {"max_bytes": True},

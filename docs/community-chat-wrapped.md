@@ -544,7 +544,10 @@ Set all three together. A partial connection blocks requests and cleanup.
 When all three are empty, the existing shared `MEDIA_INTEL_*` settings are
 used. Setting the dedicated credentials leaves the admin stat sheet exporter
 unchanged. Preserve the workspace, origin and bucket until all existing jobs
-and cleanup tasks finish. Keep the old credentials valid through rotation.
+and cleanup tasks finish. New jobs and outstanding deletions keep a digest
+of the origin and workspace. A different workspace cannot acknowledge
+their removal. Restore the original destination if a job stops after a
+configuration change. The token can rotate independently.
 
 After the infrastructure review, pin the same service and workspace in
 `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` and `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE`.
