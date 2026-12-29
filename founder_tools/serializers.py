@@ -144,10 +144,11 @@ class FounderProfileSerializer(serializers.ModelSerializer):
         fields = ["role", "organizationName", "activeCompanyId", "companies"]
 
     def get_activeCompanyId(self, obj):
-        allowed = self._startup_companies(obj)
+        allowed = self.startup_companies(obj)
         return str(obj.active_company_id) if any(company.pk == obj.active_company_id for company in allowed) else None
 
-    def _startup_companies(self, obj):
+    def startup_companies(self, obj):
+        """Reuse the exact visible rows and prefetched facts for opt-in projections."""
         if not hasattr(self, "_startup_company_rows"):
             from .services import user_may_use_organization
 
@@ -159,7 +160,7 @@ class FounderProfileSerializer(serializers.ModelSerializer):
         return self._startup_company_rows
 
     def get_companies(self, obj):
-        return FounderCompanySerializer(self._startup_companies(obj), many=True).data
+        return FounderCompanySerializer(self.startup_companies(obj), many=True).data
 
 
 class FounderProfileUpsertSerializer(AliasInputSerializer):

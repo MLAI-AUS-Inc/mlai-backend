@@ -86,7 +86,10 @@ class BootstrapView(ChatStartupAccess, APIView):
     requires_company = False
 
     def get(self, request):
-        profile = get_or_create_founder_profile(request.user)
+        from community_chat.startup_dashboard import read_profile
+
+        profile = (read_profile(request.user) if request.query_params.get("dashboard") == "1"
+                   else get_or_create_founder_profile(request.user))
         from startup_updates.pulse_notifications import enabled as pulse_notices_enabled
         from founder_tools import update_viewers
         capabilities = {"manual": True, "generation": True, "community": True, "public": True,
@@ -142,8 +145,13 @@ class UpdatesView(ChatStartupAccess, founder.VibeRaisingMonthlyUpdateView):
         except (ValueError, TypeError, DjangoValidationError):
             raise ValidationError({"offset": "Use a nonnegative integer."})
         rows = list(drafts[offset:offset + 51])
-        return Response({"updates": [update_payload(row, user=request.user) for row in rows[:50]],
-            "nextOffset": offset + 50 if len(rows) > 50 else None})
+        payload = {"updates": [update_payload(row, user=request.user) for row in rows[:50]],
+                   "nextOffset": offset + 50 if len(rows) > 50 else None}
+        if request.query_params.get("dashboard") == "1" and offset == 0:
+            from community_chat.startup_dashboard import reporting_timezone
+            if zone := reporting_timezone(self.company.organization):
+                payload["reportingTimezone"] = zone
+        return Response(payload)
 
     def post(self, request):
         # Every save is a draft. Completion/rewards occur on exact-version approval.
