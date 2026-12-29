@@ -182,6 +182,8 @@ services:
       # Keep private review credentials out of scheduler and worker containers.
       - path: /etc/mlai/private-reviews/runtime.env
         required: false
+      - path: /etc/mlai/muse-review/runtime.env
+        required: false
       - path: /etc/mlai/chat-turnstile/runtime.env
         required: false
       - path: /etc/mlai/socials/runtime.env
@@ -226,6 +228,8 @@ services:
     env_file:
       - .env
       - path: /etc/mlai/private-reviews/runtime.env
+        required: false
+      - path: /etc/mlai/muse-review/runtime.env
         required: false
       - path: /etc/mlai/chat-turnstile/runtime.env
         required: false

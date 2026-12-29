@@ -172,6 +172,70 @@ last new entry. This path has no social credentials, media lookups, delivery
 worker or provider calls. A separate connection starts empty. Omitting
 Socials keeps the eight private draft tools alone.
 
+## Muse credential tests
+
+The [Muse portal client](https://platform.muse.ai/oauth/client-metadata.json)
+uses only `https://platform.muse.ai/oauth/credential-test/callback`. This is
+a **test environment** on `/mcp/mlai`. Its callback is separate from
+production client sign-in. Use the exact metadata URL as the public client ID
+or register a public client with this callback alone. MLAI never fetches
+arbitrary metadata URLs. The ordinary authorization endpoint validates the
+request, including OAuth state and PKCE S256. Only a valid test request opens
+the test sign-in form. It cannot be approved by a Chat session.
+
+Use either dedicated test login supplied privately through the portal and
+tick only the requested permissions. To try read-only access, select either
+or both read permissions without any edits or Socials. For all ten tools,
+choose both Pulse permissions, both article permissions and the test calendar.
+Check **Allow selected access**. No identity verification code, real membership
+or acceptance of Chat terms is involved.
+
+- Each authorization starts a separate fictional startup, an existing Pulse
+  draft for the previous Melbourne month, one editable article and an empty
+  test calendar. Use only fictional text. Nothing reaches a live startup,
+  Chat, a social provider, billing or a publication queue.
+- Test a Pulse edit and read its revision back. Read an article field,
+  replace its exact current text and read the article again. Check the test
+  calendar before and after a confirmed text-only simulation. Treat every
+  scheduling request as a sensitive write requiring fresh approval.
+- All results carry `simulation: true` and `willPublish: false`. There is no
+  live review link. Separate authorizations cannot see each other's edits.
+- Access tokens last up to one hour, refresh tokens rotate, and the whole
+  authorization expires after 24 hours. Revoke it through `/mcp/oauth/revoke`.
+  Reusing a spent refresh token revokes its family. Cached fixture records
+  expire within 24 hours of their last write. A fresh authorization starts over.
+- Up to 120 MCP requests per minute per IP. Sign-in limits per ten minutes
+  are five attempts per request, ten per test account and twenty per IP.
+  Respect HTTP 429 and `Retry-After`. A session can hold up to 50 simulated
+  posts and 50 saved draft changes. The test draft workspace is limited to
+  512 KiB.
+
+### Provisioning and rotation
+
+Maintain both test logins for the life of the listing, as required by the
+[Muse review guidelines](https://platform.muse.ai/docs). These are isolated
+identifiers outside the user database. They have no rights on any other route.
+The first and second passwords correspond to `reviewer-a@mlai.example` and
+`reviewer-b@mlai.example`. Keep them in a password manager and the designated
+reviewer credential fields only.
+
+1. Generate two different high-entropy passwords, each 24–128 printable ASCII
+   characters without spaces. On a secure machine with the backend's locked
+   Django dependency, run `python scripts/provision_muse_review.py --output /absolute/private/directory/runtime.env`.
+   Enter passwords at the hidden prompts. The optional `--stdin` mode accepts
+   two lines over a protected pipe. Never put passwords in arguments or logs.
+2. The script writes only the two salted Django password hashes, encoded
+   together for safe Compose loading, under `MLAI_MCP_MUSE_REVIEW_PASSWORDS`.
+   Treat this file as a secret. Install it outside the repository at
+   `/etc/mlai/muse-review/runtime.env` with owner root, mode 0600 and parent
+   directory mode 0700. Only the web and candidate containers load it.
+   Recreate both web slots through the standard release process.
+3. The feature is disabled with missing or invalid configuration. To revoke
+   access, remove the private file and recreate the web slots. To rotate,
+   re-provision with fresh passwords and replace the file. Refresh the
+   credentials in Muse securely and verify both logins. Replaced hashes
+   invalidate prior grants on the updated servers.
+
 ## Other clients
 
 If native channel discovery is unavailable, consent keeps Pulse and Articles
@@ -392,6 +456,8 @@ python scripts/test_without_database.py \
   community_chat.tests.test_startup_mcp \
   community_chat.tests.test_mlai_mcp \
   community_chat.tests.test_mlai_mcp_socials \
+  community_chat.tests.test_muse_review \
+  community_chat.tests.test_muse_fixtures \
   startup_updates.tests_mcp_articles_unit \
   content_factory.tests_mcp_operations_unit \
   content_factory.tests_research_dispatch_unit \

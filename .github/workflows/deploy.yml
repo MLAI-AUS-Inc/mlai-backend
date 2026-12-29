@@ -285,6 +285,8 @@ jobs:
           community_chat.tests.test_mlai_mcp \
           community_chat.tests.test_mlai_mcp_socials \
           community_chat.tests.test_review_calendar \
+          community_chat.tests.test_muse_review \
+          community_chat.tests.test_muse_fixtures \
           community_chat.tests.test_mlai_mcp_native_agents \
           community_chat.tests.test_relay_role_service_unit \
           startup_updates.tests_mcp_articles_unit \

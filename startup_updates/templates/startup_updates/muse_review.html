@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>MLAI | Muse credential test</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; color: #192344; background: #f3f6fa; font: 1rem/1.5 system-ui,sans-serif }
+    main { max-width: 34rem; margin: 3vh auto; padding: clamp(1rem,5vw,2.25rem); border: 1px solid #dde4ed; border-radius: 1.25rem; background: white }
+    h1 { margin: .2em 0; font-size: 1.6rem; line-height: 1.2 }
+    header { font-weight: 800; color: #4a3abc; letter-spacing: .06em }
+    p { margin: .7rem 0 }
+    .error { color: #a51b32; font-weight: 650 }
+    label { display: flex; gap: .65rem; align-items: baseline; padding: .4rem 0 }
+    .field { display: block; font-weight: 600 }
+    input,button { font: inherit }
+    .field input { display: block; width: 100%; padding: .65rem; margin-top: .25rem; border: 1px solid #8996b0; border-radius: .5rem }
+    fieldset { border: none; padding: 0; margin: 1rem 0 }
+    legend { font-weight: 700 }
+    input[type=checkbox] { margin: 0; accent-color: #4030b7; transform: scale(1.25) }
+    button { font-weight: 650; border: none; border-radius: .6rem; padding: .85rem 1rem; background: #4131b5; color: white; cursor: pointer }
+    button[value=deny] { color: #253660; background: white }
+  </style>
+</head>
+<body>
+<main>
+  <header>MLAI · TEST ENVIRONMENT</header>
+  <h1>Connect a test account to Muse</h1>
+  <p>Use only the credentials supplied for Muse review. Never enter a real MLAI password or personal data.</p>
+  <p>All data is fictional. Changes expire after 24 hours. Nothing can be published or sent to real accounts.</p>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  <form action="/mcp/oauth/muse-review" method="post" autocomplete="off">
+    {% csrf_token %}
+    <input type="hidden" name="request_id" value="{{ request_id }}">
+    <label class="field">Test email<input type="email" name="username" maxlength="128" required autocomplete="off"></label>
+    <label class="field">Test password<input type="password" name="password" maxlength="128" required autocomplete="off"></label>
+    <fieldset>
+      <legend>Choose what Muse can do in this test</legend>
+      {% for scope, title in options %}
+        <label><input type="checkbox" name="scope" value="{{ scope }}">{{ title }}</label>
+      {% endfor %}
+    </fieldset>
+    <button type="submit" name="action" value="approve">Allow selected access</button>
+    <button type="submit" name="action" value="deny" formnovalidate>Deny</button>
+  </form>
+</main>
+</body>
+</html>

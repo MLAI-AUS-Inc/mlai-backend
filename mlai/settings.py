@@ -2768,6 +2768,8 @@ COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED = os.environ.get("COMMUNITY_CHAT_STARTUP_
 # Valley private-draft remote MCP. Requires the existing shared Redis cache.
 # Unified server is independently opt-in; legacy Valley grants remain unchanged.
 MLAI_MCP_ENABLED = _env_is_true("MLAI_MCP_ENABLED", False)
+# Optional web-only password hashes. Empty or invalid disables Muse credential testing.
+MLAI_MCP_MUSE_REVIEW_PASSWORDS = os.getenv("MLAI_MCP_MUSE_REVIEW_PASSWORDS", "")
 try:
     MLAI_MCP_REVIEW_PROFILE_SHA256 = review_profile_sha256(os.getenv("MLAI_MCP_REVIEW_PROFILE_SHA256", ""))
 except ValueError as exc:

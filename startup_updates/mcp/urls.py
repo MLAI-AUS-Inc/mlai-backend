@@ -1,5 +1,5 @@
 from django.urls import path
-from . import views
+from . import muse_signin, views
 
 urlpatterns = [
     path(".well-known/openai-apps-challenge", views.DomainVerificationView.as_view(), name="valley_mcp_domain_verification"),
@@ -13,6 +13,7 @@ urlpatterns = [
     path(".well-known/oauth-authorization-server", views.AuthorizationMetadataView.as_view()),
     path("mcp/oauth/register", views.RegisterView.as_view()),
     path("mcp/oauth/authorize", views.AuthorizeView.as_view()),
+    path("mcp/oauth/muse-review", muse_signin.submit),
     path("mcp/oauth/token", views.TokenView.as_view()),
     path("mcp/oauth/revoke", views.RevokeView.as_view()),
 ]
