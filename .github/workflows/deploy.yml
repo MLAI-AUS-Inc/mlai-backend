@@ -987,7 +987,7 @@ jobs:
       run: python manage.py test startup_grants --noinput --verbosity 2
 
     - name: Verify the queue for work on founders' websites on PostgreSQL
-      run: python manage.py test website_adapter --noinput --verbosity 2
+      run: python manage.py test website_adapter integrations.tests_github_owner_requests.ConcurrentApprovals --noinput --verbosity 2
 
     - name: Verify Studio pooled payment locks and meeting persistence on PostgreSQL
       run: python manage.py test integrations.tests_studio_treasury --noinput --verbosity 2
