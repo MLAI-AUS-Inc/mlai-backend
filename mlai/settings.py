@@ -2973,6 +2973,13 @@ REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["community_chat_invite_resolve"] = COMM
 # in publishing.
 MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED = _env_is_true("MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED", False)
 
+# Private article brief API and worker admission roll out independently.
+MY_STARTUP_ARTICLE_BRIEFS_ENABLED = _env_is_true("MY_STARTUP_ARTICLE_BRIEFS_ENABLED", False)
+MY_STARTUP_ARTICLE_ONLY_READER_ENABLED = _env_is_true("MY_STARTUP_ARTICLE_ONLY_READER_ENABLED", False)
+MY_STARTUP_REVIEWED_ORDERS_ENABLED = _env_is_true("MY_STARTUP_REVIEWED_ORDERS_ENABLED", False)
+MY_STARTUP_REVIEWED_OPERATIONS = os.getenv("MY_STARTUP_REVIEWED_OPERATIONS", "research,article,switch")
+
+
 # Startup shared access and email invites (held until their security sign-off).
 MY_STARTUP_EMAIL_INVITES_ENABLED = _env_is_true("MY_STARTUP_EMAIL_INVITES_ENABLED", False)
 

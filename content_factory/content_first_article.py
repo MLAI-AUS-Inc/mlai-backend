@@ -565,6 +565,18 @@ def card_payload(context, user, config=None, *, include_profile_intake=False) ->
         # "See progress" opens the article that is being written. A founder who
         # had the free one is on a later article by now.
         first_article["runId"] = running.run_id
+        # The ranked pool can move during writing, or omit a custom title.
+        # The confirmation must always name the actual original being stopped.
+        from django.utils import timezone
+        from .founder_journey import switch_topic_admissible, writing_facts
+        if (is_first_article_request(running, company)
+                and writing_facts(running, None, now=timezone.now())["slow"]
+                and switch_topic_admissible(organization, user=user, company=company, run=running, config=config)):
+            original = _clean(_mapping(running.run_request).get("topic"), 1000)
+            if original:
+                same = next((t for t in topics if normalise_title(t["title"]) == normalise_title(original)), None)
+                current = {**(same or {"id": "current:" + str(running.pk), "source": "description"}), "title": original}
+                topics = [current, *(t for t in topics if t is not same)]
     from .article_profile_intake import intake_hint
     intake = intake_hint(config, facts) if include_profile_intake and _first_article_write_allowed(user, organization, config) else {}
     return project_first_article({
@@ -1089,6 +1101,7 @@ def _passthrough(response) -> bool:
         return True
     marker = str(_mapping(getattr(response, "data", None)).get("code") or "")
     return response.status_code == 409 and marker in {"roo_points_quote_changed", "roo_points_billing_required",
+                                                       "company_billing_insufficient_points",
                                                        "INSUFFICIENT_ROO_POINTS"}
 
 
@@ -1223,12 +1236,13 @@ def switch_topic(context, user, data, *, idempotency_key=None):
     """
     from content_factory.service_capabilities import require_writable
     require_writable()
-    require_website(_config(context.organization))        # Before the article that is being written is stopped.
+    require_connected_website(context.organization)  # Check both gates before stopping the first article.
     if idempotency_key is not None and applies(context.organization):
         from .first_article_switch_commands import switch_topic_command
         return switch_topic_command(context, user, data, idempotency_key)
     from workflow_runs.models import ContentFactoryRun
-    from .article_publication_evidence import cancellation_receipt
+    from .article_publication_evidence import cancellation_receipt, expected_article_cancellation, publication_state, run_binding
+    from .first_article_switch_commands import check_replacement, safe_to_supersede
     from .first_article_entitlement import entitlement_state, release_entitlement
     from .founder_journey import project_founder_journey
     from .run_cancellation import cancellation_request_fields
@@ -1251,27 +1265,32 @@ def switch_topic(context, user, data, *, idempotency_key=None):
         config = _config(organization)
         prepared = _prepare(context, press, config, audience_override={**press, "audienceId": None,
                                                                          "audienceDescription": None})
+        check_replacement(run, prepared["topic"]["title"])
+        binding = run_binding(run)
+        if not binding:
+            raise FirstArticleRefusal(409, DETAIL_SWITCH_UNAVAILABLE, "not_available")
         brief = _approve(context, user, config, prepared)
 
-        remote = views._call_content_factory_run_action(run_id=run.run_id, action="cancel",
-                                                        payload=cancellation_request_fields("superseded", "system"),
-                                                        workflow=run.workflow)
+        remote = views._call_content_factory_run_action(
+            run_id=run.run_id, action="cancel", workflow=run.workflow,
+            payload={**cancellation_request_fields("superseded", "system"),
+                     "expected_cancellation_v1": expected_article_cancellation(run)})
         remote = remote if isinstance(remote, dict) else {}
-        # Without a clean stop the worker may still be writing: never start a
-        # second free article on top of it.
-        if (remote.get("error") or int(remote.get("content_factory_status_code") or 0) == 409
-                or views._article_cancel_receipt_conflict(run, remote)):
-            raise FirstArticleRefusal(409, DETAIL_SWITCH_UNAVAILABLE, "not_available")
-        try:
-            receipt = cancellation_receipt(run, remote)
-        except (ValueError, TypeError):
-            receipt = None
-        if receipt and receipt.get("delivered_value") is True:
-            # The draft arrived as the founder pressed: the delivery settles the
-            # run and the journey shows it. Never record it as superseded.
-            logger.info("first_article_switch_after_delivery org=%s run=%s", organization.pk, run.run_id)
-            raise FirstArticleRefusal(409, DETAIL_SWITCH_UNAVAILABLE, "not_available")
+        # A status alone cannot release an attempt. A draft may also have
+        # arrived between the founder pressing Switch and the worker replying.
         with transaction.atomic():
+            run = ContentFactoryRun.objects.select_for_update().filter(pk=run.pk, organization=organization).first()
+            if run is None or run_binding(run) != binding or not safe_to_supersede(run):
+                raise FirstArticleRefusal(409, DETAIL_SWITCH_UNAVAILABLE, "not_available")
+            try:
+                receipt = cancellation_receipt(run, remote)
+                status = int(remote.get("content_factory_status_code") or 0)
+            except (ValueError, TypeError, OverflowError):
+                raise FirstArticleRefusal(409, DETAIL_SWITCH_UNAVAILABLE, "not_available")
+            if (remote.get("error") or status >= 400 or not receipt or receipt.get("delivered_value") is not False
+                    or receipt.get("outcome") != "no_article_effect"
+                    or publication_state(run, result=remote) not in {"none", "setup_only"}):
+                raise FirstArticleRefusal(409, DETAIL_SWITCH_UNAVAILABLE, "not_available")
             release_entitlement(organization=organization, run=run, reason="superseded")
             try:
                 views._cancel_local_article_run(run=run, organization=organization, remote_data=remote,

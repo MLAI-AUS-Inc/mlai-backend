@@ -224,3 +224,59 @@ class BillingActorWithoutSlackTests(SimpleTestCase):
     def test_no_user_has_no_billing_actor(self):
         from integrations.services.notification_adapters import automation_billing_actor_slack_id
         self.assertEqual(automation_billing_actor_slack_id(self.automation(channel_user=None, owner=None)), "")
+
+
+class OneOffResearchScheduleTests(SimpleTestCase):
+    """Manual feedback can update engagement without clearing or enabling any schedule."""
+
+    def test_decline_and_undo_preserve_active_and_paused_schedules(self):
+        from . import models, topic_feedback
+        from integrations.services import daily_research_policy as policy
+
+        for reason in ("three_unanswered_days", "insufficient_points", "user_paused", None):
+            with self.subTest(reason=reason), ExitStack() as stack:
+                before = {"paused_at": "2026-11-01", "pause_reason": reason, "points_required": 10} if reason else {}
+                status = "paused" if reason else "active"
+                automation = Obj(status=status, metadata={"daily_research": dict(before)},
+                                 next_run="2026-12-30", save=Mock())
+                stack.enter_context(patch.object(policy.transaction, "atomic", return_value=nullcontext()))
+                automations = stack.enter_context(patch.object(models.ResearchAutomation, "objects"))
+                automations.select_for_update.return_value.filter.return_value = [automation]
+                settings = stack.enter_context(patch.object(models.OrganizationContentConfig, "objects"))
+                slots = stack.enter_context(patch.object(models.AutomationRun, "objects"))
+                feedback = stack.enter_context(patch.object(models.TopicFeedback, "objects"))
+                feedback.filter.return_value.first.return_value = None
+                feedback.create.return_value = Obj(restored_at=None, save=Mock())
+                saved, _ = topic_feedback.record_topic_feedback.__wrapped__(Obj(pk=9), keyword="An idea")
+                topic_feedback.restore_topic_feedback.__wrapped__(saved)
+                memory = dict(automation.metadata["daily_research"])
+                self.assertTrue(memory.pop("last_engaged_at"))
+                self.assertEqual((memory, automation.status, automation.next_run), (before, status, "2026-12-30"))
+                settings.filter.assert_not_called()
+                slots.filter.assert_not_called()
+
+    def test_free_adoption_records_a_preference_without_resuming_automation(self):
+        from . import island_research, island_selection, models, research_workspace
+        from workflow_runs.models import ContentFactoryRun
+        from organizations.models import Organization
+
+        run = Obj(pk=91, run_id="theme-search", result={}, save=Mock())
+        org = Obj(pk=9)
+        proposal = {"id": "one", "pillar_keyword": "shade loving herbs", "proposal_ids": ["one"],
+                    "keywords": [{"keyword": "shade loving herbs"}]}
+        with ExitStack() as stack:
+            stack.enter_context(patch("django.db.transaction.atomic", return_value=nullcontext()))
+            stack.enter_context(patch.object(Organization, "objects"))
+            stack.enter_context(patch.object(ContentFactoryRun, "objects")).select_for_update.return_value.get.return_value = run
+            stack.enter_context(patch.object(research_workspace, "require_current_research"))
+            stack.enter_context(patch.object(island_selection, "selected_proposals", return_value=[proposal]))
+            stack.enter_context(patch.object(island_selection, "selection_runs"))
+            stack.enter_context(patch.object(island_selection, "group_proposals", return_value=[[proposal]]))
+            stack.enter_context(patch.object(island_selection, "combine_proposals", return_value=proposal))
+            stack.enter_context(patch.object(models.ContentIsland, "objects")).filter.return_value.first.return_value = None
+            stack.enter_context(patch.object(island_research, "adopt_researched_island",
+                                             return_value=(Obj(slug="herbs", origin="manual"), True)))
+            engagement = stack.enter_context(patch("integrations.services.daily_research_policy.record_engagement"))
+            island_selection.adopt_selection(org, run, ["one"])
+            self.assertEqual(run.result[island_selection.STATE_KEY]["selected_ids"], ["one"])
+            engagement.assert_called_once_with(org, resume=False)

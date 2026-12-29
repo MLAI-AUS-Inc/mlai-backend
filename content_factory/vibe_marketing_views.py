@@ -18,6 +18,7 @@ import time
 from contextlib import nullcontext
 
 from .website_contract import WebsiteAuthorityError
+from .run_billing_privacy import public_run_payload
 from .run_cancellation import (
     DRAFT_DELETE_KEEPS_STATUSES,
     DRAFT_DELETED_AT_KEY,
@@ -531,7 +532,7 @@ def _charge_roo_points_for_article(request, *, context, payload: dict):
                     action=CONTENT_FACTORY_ACTION_ARTICLE_GENERATION,
                     cost_points=charge_amount,
                     required_points=charge_amount,
-                    current_balance=_roo_points_balance_for_user(charged_user),
+                    current_balance=_roo_points_balance_for_user(charged_user) if charged_user.pk == request.user.pk else None,
                     billing_status="charged" if charge_amount > 0 else "free",
                     ledger_id=getattr(charge_ledger, "id", None),
                 )
@@ -552,6 +553,12 @@ def _charge_roo_points_for_article(request, *, context, payload: dict):
         # paid for and that is not the free one either.
         return None, None, None, _quoted_price_response(request, cost_points=article_price, ask_again=True)
     except InsufficientRooPointsError as exc:
+        # Older apps treat any 402 as a reason to top up the current account.
+        # Check the server's original payer stamp, even on a legacy exception.
+        if (article_request.get("roo_points_billing_user_id", request.user.pk) != request.user.pk
+                or exc.payload.get("code") == "company_billing_insufficient_points"):
+            from .billing import company_points_refusal
+            return None, None, None, Response(company_points_refusal(), status=status.HTTP_409_CONFLICT)
         return None, None, None, Response(
             getattr(exc, "payload", None) or build_roo_points_payload(
                 domain=domain,
@@ -581,9 +588,6 @@ def _charge_roo_points_for_content_island_topic_generation(request, *, context, 
     """
     from content_factory.service_capabilities import require_writable
     require_writable()
-    from . import first_article_entitlement as first_article
-    domain = context.organization.domain
-    cost_points = get_content_factory_research_cost_points(domain, payload.get("requested_topic_count", 4))
     content_island_slug = str(payload.get("content_island_slug") or "").strip()
     # Bound the slug embedded in the generated id: it lands in Ledger.reference_id AND
     # ContentFactoryJob.client_request_id, both CharField(max_length=100). A long island
@@ -601,6 +605,21 @@ def _charge_roo_points_for_content_island_topic_generation(request, *, context, 
     if scope_request_id:
         client_request_id = request_prefix + hashlib.sha256(
             f"{request.user.pk}:{context.company.pk}:{client_request_id}".encode()).hexdigest()
+    def charge(http_proof):
+        return _admit_topic_charge(request, context=context, payload=payload, first_topic_batch=first_topic_batch,
+                                   client_request_id=client_request_id, http_proof=http_proof)
+
+    if not payload.get("mcp_request_hash") and (first_topic_batch or payload.get("island_research_brief")):
+        from .research_http_commands import admit_http
+        return admit_http(request, context, payload, client_request_id, charge=charge)
+    return charge(None)
+
+
+def _admit_topic_charge(request, *, context, payload, first_topic_batch, client_request_id, http_proof):
+    from . import first_article_entitlement as first_article
+    domain = context.organization.domain
+    cost_points = get_content_factory_research_cost_points(domain, payload.get("requested_topic_count", 4))
+    content_island_slug = str(payload.get("content_island_slug") or "").strip()
     try:
         within_free_batch = int(payload.get("requested_topic_count", 4)) <= first_article.FREE_TOPIC_BATCH_MAX
     except (TypeError, ValueError):
@@ -620,10 +639,9 @@ def _charge_roo_points_for_content_island_topic_generation(request, *, context, 
         "user_last_name": getattr(request.user, "last_name", ""),
         "user_avatar_url": getattr(request.user, "avatar_url", ""),
     }
-    # MCP research has a durable original-input receipt before a worker call.
-    # Existing HTTP clients retain their contract; only explicitly marked MCP
-    # requests enlist the existing outbox in the same Roo spend transaction.
-    durable = bool(payload.get("mcp_request_hash"))
+    # Legacy searches keep their existing settlement policy. Reserve a durable
+    # retry in the same transaction as the grant or charge before dispatch.
+    durable = bool(payload.get("mcp_request_hash")) or http_proof is not None
     # The free grant rolls back with its outbox row, like a spend.
     with transaction.atomic() if durable or free_batch else nullcontext():
         grant = None
@@ -683,9 +701,16 @@ def _charge_roo_points_for_content_island_topic_generation(request, *, context, 
             payload.update(dispatch_outbox_reserved=True,
                 roo_points_requested_by_user_id=request.user.pk,
                 roo_points_billing_user_id=charged_user.pk)
-            reserve_dispatch(organization=context.organization, payload=payload,
-                endpoint="discovery", workflow="auto_discovery",
+            if not payload.get("mcp_request_hash"):
+                payload["mcp_company_id"] = str(context.company.pk)
+            exploration = bool(payload.get("island_research_brief"))
+            row = reserve_dispatch(organization=context.organization, payload=payload,
+                endpoint="island-research" if exploration else "discovery",
+                workflow="island_refresh" if exploration else "auto_discovery",
                 billing_user_id=charged_user.pk, actor_id=actor_id)
+            if http_proof is not None:
+                from .research_http_commands import bind_receipt
+                bind_receipt(row, http_proof)
     return charged_user, article_request, None
 
 
@@ -3304,7 +3329,7 @@ def _merge_django_owned_article_result(local_result, remote_result):
     from .p2_foundation import P2_BACKEND_RESULT_KEYS
     local = _run_mapping(local_result)
     # A status poll of a failed run must not erase, or invent, its refund work.
-    backend_keys = SETTLEMENT_RESULT_KEYS | P2_BACKEND_RESULT_KEYS
+    backend_keys = SETTLEMENT_RESULT_KEYS | P2_BACKEND_RESULT_KEYS | {"research_delivery_v1", "reviewed_settlement_v1"}
     merged = {key: value for key, value in _run_mapping(remote_result).items() if key not in backend_keys or key in local}
     for key, value in local.items():
         if key in backend_keys:
@@ -3746,7 +3771,7 @@ def _serialize_run(run, *, context=None, mode="full"):
     blocking_detail = _run_blocking_detail(result)
     humanized_failure_message = _humanized_run_failure_message(run, result)
     content_island = _run_content_island_payload(run)
-    return {
+    return public_run_payload({
         "runId": run.run_id,
         **({"copyId": copy_id} if copy_id else {}),
         **billing_receipt,
@@ -3788,7 +3813,7 @@ def _serialize_run(run, *, context=None, mode="full"):
                                    approval_state=run.approval_state),
         **entitlement_payload(run),
         **cancellation_payload(run.result),
-    }
+    })
 
 
 DAILY_RESEARCH_NEEDS = {
@@ -3826,7 +3851,8 @@ def _daily_research_check(organization, config):
     }
 
 
-_BOOTSTRAP_CACHE_PREFIX = "vibe_bootstrap"
+# Never serve cached run diagnostics from before wallet fields were removed.
+_BOOTSTRAP_CACHE_PREFIX = "vibe_bootstrap:private-billing-v1"
 # Relevant writes change the state fingerprint (including each run's status,
 # approval and delivery phase), so this only bounds the long tail, such as
 # semantic clusters. At 20 s nearly every page open missed and paid the 7-8 s
@@ -5347,6 +5373,11 @@ def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, 
                 # call. Retain the established grace/lookup refund discipline.
                 dispatch_unresolved = True
 
+        from .research_http_commands import receipt_matches
+        if recovered_by_key is not None and not receipt_matches(
+                context.organization, endpoint, workflow, payload, recovered_by_key):
+            recovered_by_key = None
+            dispatch_unresolved = True
         if editorial_rejection is not None and recovered_by_key is None:
             remote_data = _blocked_worker_payload(
                 workflow=workflow,
@@ -5383,6 +5414,8 @@ def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, 
             except (TypeError, ValueError):
                 accepted_payload = {}
             remote_data = accepted_payload if isinstance(accepted_payload, dict) else {}
+            if not receipt_matches(context.organization, endpoint, workflow, payload, remote_data):
+                remote_data = {}
             run_id = str(remote_data.get("run_id") or remote_data.get("job_id") or remote_data.get("task_id") or "").strip()
             remote_run_id = run_id
             logger.info(
@@ -5400,8 +5433,9 @@ def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, 
                 outcome, lookup_payload = _lookup_content_factory_dispatch_by_key(remote_config, dispatch_key)
                 expected_receipt = {"client_request_id": dispatch_key, "domain": context.organization.domain,
                     "workflow": workflow, "endpoint": endpoint}
-                if any(lookup_payload.get(field) is not None and lookup_payload[field] != expected
-                        for field, expected in expected_receipt.items()):
+                if (not receipt_matches(context.organization, endpoint, workflow, payload, lookup_payload)
+                        or any(lookup_payload.get(field) is not None and lookup_payload[field] != expected
+                               for field, expected in expected_receipt.items())):
                     outcome = "unknown"
                 if outcome == "started":
                     observed_id = str(lookup_payload["run_id"]).strip()
@@ -5658,7 +5692,7 @@ def _run_start_payload(run):
         payload["retryable"] = bool(result.get("retryable"))
     if isinstance(result.get("diagnostics"), dict):
         payload["diagnostics"] = result["diagnostics"]
-    return payload
+    return public_run_payload(payload)
 
 
 def _autofill_start_payload(run):
@@ -5668,7 +5702,7 @@ def _autofill_start_payload(run):
     errors = [str(item) for item in raw_errors if item] if isinstance(raw_errors, list) else []
     if error and error not in errors:
         errors.insert(0, error)
-    return {
+    return public_run_payload({
         "run_id": run.run_id,
         "runId": run.run_id,
         "status": run.status,
@@ -5676,7 +5710,7 @@ def _autofill_start_payload(run):
         "errors": errors,
         "costPoints": 0,
         "charged": False,
-    }
+    })
 
 
 def _autofill_start_response(run, *, reused_active_run=False, research_company_id=None):
@@ -7323,7 +7357,7 @@ def start_article_research(*, user, context, data, request_hash=None, request_pr
     )
     if payload.get("custom_topic_keyword") and run.status not in {"failed", "blocked", "cancelled"}:
         from integrations.services.daily_research_policy import record_engagement
-        record_engagement(context.organization, resume=True)
+        record_engagement(context.organization, resume=False)
     response_payload = _run_start_payload(run)
     response_status = status.HTTP_503_SERVICE_UNAVAILABLE if run.status == ContentFactoryRunStatus.BLOCKED else status.HTTP_202_ACCEPTED
     return Response(response_payload, status=response_status)
@@ -7881,7 +7915,7 @@ class VibeMarketingRunView(APIView):
                 run.run_id,
                 run.workflow,
                 run.status,
-                remote_data.get("error"),
+                public_run_payload(remote_data.get("error"), diagnostic=True),
             )
         elif remote_data:
             max_attempts = 3 if connection.vendor == "sqlite" else 1
@@ -7931,7 +7965,7 @@ def cancel_run(*, user, context, run, data):
     remote_data = _call_content_factory_run_action(run_id=run.run_id, action="cancel", payload=payload, workflow=run.workflow)
     if int(remote_data.get("content_factory_status_code") or 0) == 409 or _article_cancel_receipt_conflict(run, remote_data):
         detail = remote_data.get("error") or "Content Factory rejected cancellation for this run."
-        return Response({"detail": detail}, status=status.HTTP_409_CONFLICT)
+        return Response(public_run_payload({"detail": detail}), status=status.HTTP_409_CONFLICT)
     try:
         _cancel_local_article_run(run=run, organization=context.organization, remote_data=remote_data,
             cancellation_reason="owner_cancelled", cancelled_by="owner")

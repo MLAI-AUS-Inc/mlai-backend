@@ -96,7 +96,7 @@ class MyStartupViewMixin(StartupThrottleMixin):
             company_id = str(UUID(str(company_id))) if company_id else ""
         except ValueError:
             company_id = ""
-        if hasattr(response, "data"):
+        if hasattr(response, "data") and getattr(self, "rewrite_startup_links", True):
             response.data = rewrite_payload(response.data, company_id=company_id)
         response["Cache-Control"] = "private, no-store"
         response["Referrer-Policy"] = "no-referrer"

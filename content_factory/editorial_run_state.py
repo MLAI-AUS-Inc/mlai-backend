@@ -68,6 +68,10 @@ def merge_editorial_run_snapshot(existing, incoming, *, drift=None):
     result = deepcopy(incoming)
     old_request = _request(existing.get("run_request"))
     new_request = _request(incoming.get("run_request"))
+    instructions = old_request.get("reviewed_instructions")
+    if isinstance(instructions, dict) and instructions.get("article_only_reader") is not None:
+        if any(new_request.get(key) is not None for key in (*BRIEF_KEYS, "editorial_admission")):
+            raise EditorialRunConflict("A one-off reader cannot be replaced with a catalogue decision")
     old_brief = _brief(old_request, stored=True)
     if drift is not None and old_brief is not None:
         from .snapshot_meaning import same_meaning

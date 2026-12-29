@@ -14,6 +14,43 @@ Shared companies and team responses include `accessPolicy: "shared"`. Team respo
 
 New saved startups are always enrolled in shared access. Inspect an existing startup with `manage.py migrate_startup_membership --company <uuid>`. An authorized `--apply` cutover admits confirmed teammates, preserves company and member UUIDs, and revokes outstanding legacy invites. Pending requests still require approval. Frozen or ambiguous cases require review.
 
+## Company billing privacy
+
+For `GET` and `POST` on `/api/v1/my-startup/vibe-marketing/company-billing/`
+and its `/api/v1/vibe-marketing/company-billing/` alias, clients that support
+a private balance send `?company_id=<uuid>&billing_privacy=1`. Use the flag
+exactly once. It selects a response format and grants no additional access.
+The existing `opt_in` write applies only to the caller’s own account.
+Responses use `Cache-Control: private, no-store`.
+
+| Who would pay | `companyBilling` response |
+| --- | --- |
+| Caller | `billingFounderIsYou: true`, integer `balance` and the caller’s masked account in both account fields. This shape works with or without the flag. |
+| Another founder, including when the caller owns the startup | With the flag, `billingFounderIsYou: false`, `companyBillingEnabled: true`, `billingAccount: "Company points"`, `balance: null` and `otherFounderHasPoints: false`. Only the caller’s own masked account appears in `signedInAccount`. |
+| Another founder, client without the flag | HTTP 409 `company_billing_private` with no summary. Older readers require an integer or interpret null as zero. |
+
+Use `articlePoints` and `canGenerate` for the current price and affordability.
+Starting the article checks the current payer and cost again. A selected payer who
+loses access returns HTTP 409 `company_billing_founder_unavailable`. A missing or
+malformed required balance returns HTTP 503. Discard stale summaries on errors
+and account or company changes. Do not infer a price, switch to personal billing
+or offer a personal top-up for another payer.
+
+Legacy article and first-article starts return HTTP 409
+`company_billing_insufficient_points` when a different payer lacks points.
+The first-article card’s `balancePoints` belongs to the caller. Personal
+article and discovery shortfalls retain HTTP 402. Reviewed quotes keep their
+existing payer labels and optional availability. Shared run, bootstrap and
+cancellation responses omit wallet fields from worker diagnostics. Internal
+ledger references and stored worker evidence stay private.
+
+## Private working briefs and saved searches
+
+The [research and drafting API](research-and-drafting.md) is a separate,
+disabled-by-default Chat surface. A shared startup does not confer access to
+another member’s working briefs. The author must still have startup access.
+Never include those briefs in a shared startup response or tool result.
+
 ## Additional endpoints
 
 ### Request budgets

@@ -44,7 +44,7 @@ class ActivationAdmissionTests(SimpleTestCase):
             request = SimpleNamespace(headers={}, data=data, user=self.user)
             run = SimpleNamespace(run_id="research-1", status="queued")
             with self.subTest(data=data), \
-                 patch("integrations.services.daily_research_policy.record_engagement"), \
+                 patch("integrations.services.daily_research_policy.record_engagement") as engagement, \
                  patch.object(views, "_resolve_context_or_response", return_value=(self.context, None)), \
                  patch.object(views, "_get_config", return_value=cfg), \
                  patch.object(views, "founder_actor_id_for_user", return_value="founder-1"), \
@@ -58,6 +58,8 @@ class ActivationAdmissionTests(SimpleTestCase):
                 charge.assert_called_once()
                 self.assertEqual(charge.call_args.kwargs["payload"]["requested_topic_count"], 4)
                 self.assertIsNotNone(queue.call_args.kwargs["billing_refund_context"])
+                if data.get("customTopicTitle"):
+                    engagement.assert_called_once_with(self.context.organization, resume=False)
 
     def test_changed_quote_is_rejected_before_charge(self):
         request = SimpleNamespace(headers={}, data={"expectedCostPoints": 1}, user=self.user)

@@ -30,6 +30,7 @@ REASON_COPY = {
     "refunded": ("That article stopped", "Its points are back. Press again to start a new one.", "Try again"),
 }
 COMMAND_COPY = {
+    "company_billing_insufficient_points": ("Check company points", "Ask a founder to check company points before starting this article.", None),
     "article_admission_required": ("Check your startup account", "This account can't write articles for this startup. Ask somebody on its team to invite you.", None),
     "editorial_brief_required": ("Say who this article is for", "Describe your audience in one sentence, then press again.", "Review audience"),
     "roo_points_quote_changed": ("Check the updated price", "The price changed before your article started. Refresh the details before continuing.", "Refresh details"),

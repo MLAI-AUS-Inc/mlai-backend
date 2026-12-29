@@ -2,6 +2,8 @@
 from django.urls import path
 from . import my_startup_journey_views as journey
 from . import my_startup_views as views
+from . import my_startup_research_views as research
+from . import my_startup_reviewed_views as reviewed
 
 ROUTES = (
     ("auth/me", views.AccountView),
@@ -31,6 +33,16 @@ ROUTES = (
     ("vibe-marketing/runs/<str:run_id>/cancel", views.CancelRunView),
     # The founder's home page and the first article's card.
     ("journey", journey.FounderJourneyView),
+    ("article-workspace", reviewed.ReviewedWorkspaceView),
+    ("article-library", reviewed.ReviewedLibraryView),
+    ("article-briefs/<uuid:brief_id>/quote", reviewed.ReviewedQuoteView),
+    ("article-briefs/<uuid:brief_id>/order", reviewed.ReviewedOrderView),
+    ("article-requests/<str:request_id>", reviewed.ReviewedReceiptView),
+    ("article-requests/<str:request_id>/control", reviewed.ReviewedControlView),
+    ("article-research/<str:run_id>/feedback", reviewed.ReviewedFeedbackView),
+    ("article-briefs", research.ArticleBriefsView),
+    ("article-briefs/<uuid:brief_id>", research.ArticleBriefView),
+    ("article-research/<str:run_id>", research.ArticleResearchView),
     ("first-article", journey.FirstArticleCardView),
     ("first-article/start", journey.FirstArticleStartView),
     ("first-article/profile-intake", journey.FirstArticleProfileIntakeView),

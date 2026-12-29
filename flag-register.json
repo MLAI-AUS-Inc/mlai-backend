@@ -1146,7 +1146,31 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "MY_STARTUP_ARTICLE_BRIEFS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "MY_STARTUP_ARTICLE_ONLY_READER_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "MY_STARTUP_REVIEWED_OPERATIONS",
+      "default": "research,article,switch",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "MY_STARTUP_REVIEWED_ORDERS_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"

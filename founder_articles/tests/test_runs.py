@@ -206,6 +206,25 @@ class KeepingTests(_OnNewPath):
         self.assertEqual((package["article_id"], user), (str(kept.pk), self.user))
         self.assertEqual((self.adapter.start_check.call_count, self.adapter.renew_look.call_count), (1, 1))
 
+    def test_late_collection_keeps_the_edited_draft_and_starts_one_check(self):
+        _connect(self.organization, self.made.config, repo="example/website")
+        run = self.run_()
+        first = runs.fetch(run, someone_waits=True)
+        runs.store.edit(first.pk, [{"do": "words", "part": "title", "html": "Founder correction"}],
+                        number=0, press="edited-after-first", user=self.user)
+        late = runs._keep(run, article(title="Outdated delivery"))
+        self.assertEqual((late.pk, late.number, late.document["title"]), (first.pk, 1, "Founder correction"))
+        self.assertEqual(self.adapter.start_check.call_count, 1)
+
+    def test_a_stop_or_final_no_draft_decision_wins_over_an_earlier_fetch(self):
+        for state, result in (("cancelled", {"cancellation_reason": "superseded"}),
+                              ("failed", {"article_terminal_refund": {"settlement_reason": unwritten.REASON}})):
+            run = self.run_(status="failed")
+            ContentFactoryRun.objects.filter(pk=run.pk).update(status=state, result=result)
+            self.assertIsNone(runs._keep(run, article()))
+        self.assertFalse(Article.objects.exists())
+        self.adapter.start_check.assert_not_called()
+
     def test_a_website_that_fails_does_not_keep_a_draft_from_the_founder(self):
         _connect(self.organization, self.made.config, repo="example/website")
         self.adapter = adapter()

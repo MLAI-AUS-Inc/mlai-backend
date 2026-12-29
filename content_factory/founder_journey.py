@@ -688,7 +688,10 @@ def _first_article_decision(*, organization, company, config, user, first_articl
                            topic=topic["title"])
         return _decide("first_article", None, "first_free", next_kind="write_first_article")
     price, balance = article_price_and_balance(organization, user)
-    if balance >= price:
+    # This balance belongs to the viewer. When another account is selected,
+    # let the review check company affordability instead of asking this
+    # person to top up or revealing the other account's shortfall.
+    if balance >= price or getattr(organization, "billing_user_id", None) not in (None, user.pk):
         return _decide("first_article", None, "first_paid", next_kind="write_article", price=price)
     return {**_decide("first_article", "your_turn", "buy_points", action="buy_points", price=price, balance=balance,
                       shortfall=max(1, price - balance)), "copyId": "ask_buy_points"}

@@ -21,6 +21,23 @@ from .services.island_refresh_scheduler import dispatch_island_refresh
 
 
 class FounderFeedbackFenceTests(SimpleTestCase):
+    def test_retired_paid_search_has_an_explanation_and_no_selectable_result(self):
+        from . import research_history as history
+        context = SimpleNamespace(organization=SimpleNamespace(pk=7, domain="retired.example"))
+        run = SimpleNamespace(run_id="old-run", pk=27)
+        with patch.object(history, "research_config", return_value=None), \
+             patch.object(history, "_runs") as runs, \
+             patch.object(history, "_run_results") as project:
+            rows = runs.return_value.filter.return_value
+            rows.first.return_value = run
+            rows.exists.return_value = False
+            opened = history.research_run(context, "old-run")
+            self.assertEqual((opened["state"], opened["results"]), ("retired", []))
+            self.assertIsNone(history.resolve_selection(context, {
+                "runId": "old-run", "candidateId": "one", "resultRevision": 1,
+            }))
+            project.assert_not_called()
+
     def test_retired_feedback_stops_before_engagement_or_persistence(self):
         from .vibe_marketing_views import VibeMarketingTopicFeedbackView
         organization = SimpleNamespace(pk=7)

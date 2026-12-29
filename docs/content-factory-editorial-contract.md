@@ -7,6 +7,17 @@ research, the choice of the model and the writing. How a finished article is edi
 and published is in [A founder's article](founder-articles.md) and
 [A founder's website](website-adapter.md).
 
+## Reviewed articles
+
+The [private working brief](research-and-drafting.md) can be saved without
+changing the catalogue, requesting a draft or giving permission to publish.
+The existing approved-audience contract below still applies to existing clients.
+For a reviewed article the backend resolves the exact saved revision and maps
+approved audience and offer references through the same catalogue. A separately
+enabled article-only reader requires fresh permission and carries no offer.
+The writer receives the reviewed instructions separately from company facts.
+Never send scratch notes or the saved brief object to the writer.
+
 ## What the writer reads about a startup
 
 `GET /api/content-factory/org/config/?domain=…`, with the service key, read afresh for

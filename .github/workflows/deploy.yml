@@ -491,6 +491,11 @@ jobs:
           content_analytics.tests_article_health_evidence_unit \
           content_factory.tests_baseline_metrics_unit \
           content_factory.tests_topic_metrics_unit \
+          content_factory.tests_article_briefs_unit \
+          content_factory.tests_research_delivery_unit \
+          content_factory.tests_reviewed_orders_unit \
+          content_factory.tests_reviewed_lifecycle_unit \
+          content_factory.tests_reviewed_article_unit \
           integrations.tests_slack_content
 
     - name: Run one-field start and first profile tests
@@ -1299,8 +1304,8 @@ jobs:
     - name: Verify retired blog archive guard and table removal on PostgreSQL
       run: python manage.py test content_factory.tests_hosting_retirement_database --noinput --verbosity 2
 
-    - name: Verify the company-scoped research reset and callback fences
-      run: python manage.py test content_factory.tests_research_workspace_database --noinput --verbosity 2
+    - name: Verify private briefs, research reset and callback fences
+      run: python manage.py test content_factory.tests_research_workspace_database content_factory.tests_article_briefs content_factory.tests_research_flow content_factory.tests_reviewed_api content_factory.tests_reviewed_orders content_factory.tests_reviewed_lifecycle content_factory.tests_reviewed_concurrency content_factory.tests_company_billing_privacy --noinput --verbosity 2
 
     - name: Run bootstrap-budget PostgreSQL tests
       run: python manage.py test tests.test_articles_bootstrap_endpoint_budget --verbosity 2
