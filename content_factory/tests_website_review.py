@@ -62,6 +62,34 @@ class WebsiteReviewTests(unittest.TestCase):
         self.assertEqual(excluded, [])
         self.assertNotIn("metric", choices[1])
 
+    def test_edit_replaces_a_saved_choice_and_preserves_unrelated_manual_entries(self):
+        self.saved.update(seedKeywords=["balcony herb garden", "manual phrase"],
+                          competitors=["manual.example", "edited.example"])
+        self.review.update(decisions=[dict(id="term1", action="accept"),
+                                      dict(id="c1", action="edit", value="edited.example")],
+                           excludedCompetitors=["citypots.example"])
+        changes = dict(operationId="change", decisions=[dict(id="term1", action="edit", value="new phrase"),
+                                                        dict(id="c1", action="edit", value="new.example")],
+                       additions={"seedKeywords": ["NEW PHRASE"], "competitors": ["www.new.example"]})
+        patch, decisions, excluded = merge(self.review, self.saved, changes)
+        self.assertEqual(patch, {"seedKeywords": ["manual phrase", "new phrase"],
+                                 "competitors": ["manual.example", "new.example"]})
+        self.assertEqual(excluded, ["citypots.example", "edited.example"])
+        self.review.update(decisions=decisions, excludedCompetitors=excluded)
+        self.assertEqual(merge(self.review, patch, changes), (patch, decisions, excluded))
+        restored, _, blocked = merge(self.review, patch, dict(operationId="restore", decisions=[
+            dict(id="c1", action="accept"), dict(id="term1", action="clear")]))
+        self.assertEqual(restored, {"competitors": ["manual.example", "citypots.example"],
+                                    "seedKeywords": ["manual phrase"]})
+        self.assertEqual(blocked, ["edited.example", "new.example"])
+
+    def test_editing_an_unsaved_guess_does_not_remove_an_independent_manual_value(self):
+        self.saved["competitors"] = ["citypots.example"]
+        patch, _, excluded = merge(self.review, self.saved, dict(operationId="change", decisions=[
+            dict(id="c1", action="edit", value="new.example")]))
+        self.assertEqual(patch["competitors"], ["citypots.example", "new.example"])
+        self.assertEqual(excluded, [])
+
     def test_refuse_null_invalid_and_duplicate_without_mutation(self):
         before = deepcopy(self.saved)
         for body in ({"decisions": [dict(id="wrong", action="accept")]}, {"decisions": None},

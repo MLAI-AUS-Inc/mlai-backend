@@ -213,6 +213,8 @@ class WebsiteReadLifecycle(TestCase):
             after = research.read(company, self.user).data
             self.assertEqual(after["review"], "saved")
             self.assertEqual(after["acceptedProfileRevision"], after["profileRevision"])
+            self.assertIsNone(after["topicBatchRunId"])
+            self.assertEqual(after["approvedValues"], after["savedValues"])
             for field in ("competitors", "companyContext", "targetAudience", "seedKeywords"):
                 self.assertEqual(after["savedValues"][field], EXAMPLE["afterSave"][field])
             snapshot = research.snapshot(org, config)["accepted_profile"]
@@ -223,6 +225,8 @@ class WebsiteReadLifecycle(TestCase):
             self.assertEqual(config.pillar_strategy["other"], "kept")
             with self.assertRaises(research.Conflict):
                 research.save_review(company, self.user, dict(body, operationId="different"))
+            research.save_review(company, self.user, dict(self.body_for(after), operationId="same-approval"))
+            self.assertEqual(research.read(company, self.user).data, after)
             self.assertEqual((queue.call_count, writes.call_count), (1, 1))
 
     @staticmethod
@@ -255,6 +259,35 @@ class WebsiteReadLifecycle(TestCase):
             self.assertTrue(research._can_request(company, self.user, config, self.r))
             self.assertEqual(quote.call_count, 1)
             self.assertTrue(quote.call_args.args[2].startswith("approved-ideas:"))
+
+    def test_dispatch_recovery_uses_only_the_original_scoped_key(self):
+        from workflow_runs.models import ContentFactoryRun
+        revision = self.r["profileRevision"]
+        self.r.update(acceptedProfileRevision=revision, ideaKey="original",
+                      ideaIntent={"revision": revision, "actor": "1"})
+        config = Row(pillar_strategy={})
+        with patch.object(ContentFactoryRun.objects, "filter") as runs:
+            runs.return_value.exclude.return_value.values_list.return_value.first.return_value = "resolved-ideas"
+            self.assertEqual(research._topic_batch(self.org, config, {}, self.r), "resolved-ideas")
+            self.assertEqual(runs.call_args.kwargs["run_request__client_request_id"], research._dispatch_key(self.r))
+            self.assertEqual(runs.call_args.kwargs["organization"], self.org)
+            self.assertEqual(runs.call_args.kwargs["run_request__accepted_profile__public_url"], self.r["publicUrl"])
+            self.assertEqual(runs.call_args.kwargs["run_request__accepted_profile_revision"], revision)
+            self.r["profileRevision"] += 1
+            self.assertIsNone(research._topic_batch(self.org, config, {}, self.r))
+            runs.assert_called_once()
+
+    def test_paused_or_moved_site_cannot_route_to_a_previous_batch(self):
+        from workflow_runs.models import ContentFactoryRun
+        self.r["acceptedProfileRevision"] = self.r["profileRevision"]
+        config = Row(pillar_strategy={})
+        state = {"topicBatchRunId": "previous"}
+        with patch.object(ContentFactoryRun.objects, "filter") as runs:
+            with patch("content_factory.research_workspace.research_paused", return_value=True):
+                self.assertIsNone(research._topic_batch(self.org, config, state, self.r))
+            self.org.domain = "other.example"
+            self.assertIsNone(research._topic_batch(self.org, config, state, self.r))
+            runs.assert_not_called()
 
     def test_partial_reasons_do_not_claim_success(self):
         for reason, display in (("unreachable", "unreachable"), ("unsupported_redirect", "unsupported_redirect"),
@@ -306,9 +339,13 @@ class WebsiteReadLifecycle(TestCase):
         from unittest.mock import Mock
         from founder_tools import membership, services
         from rest_framework.response import Response
+        from workflow_runs.models import ContentFactoryRun
+        from .models import OrganizationContentConfig
         company = Row(pk=self.r["companyId"], name="Sunroom", organization=self.org, organization_id=42,
                       refresh_from_db=Mock())
         state = {research.KEY: self.r}
+        config = Row(organization_id=42, company_context="", pillar_strategy={first.FIRST_PROFILE_KEY: state})
+        self.r["fieldHashes"] = {k: research.fingerprint(v) for k, v in research.values(company, config).items()}
         request = Row(user=self.user, path="/api/v1/my-startup/vibe-marketing/autofill/", data={
             "companyId": company.pk, "draftOnly": True, "draftMode": True, "researchAction": "find_ideas",
             "siteRevision": self.r["siteRevision"], "profileRevision": self.r["profileRevision"], "operationId": "op-a"})
@@ -318,25 +355,112 @@ class WebsiteReadLifecycle(TestCase):
               patch.object(membership, "lock_company_edit", return_value=company),
               patch.object(services, "user_may_use_organization", return_value=True),
               patch.object(services, "get_founder_company_context", return_value=Row(company=company)),
-              patch.object(research, "_lock", return_value=(Row(company_context=""), state, self.r)),
+              patch.object(research, "_lock", return_value=(config, state, self.r)),
               patch.object(research, "_write") as persist,
-              patch.object(research, "read", return_value=Response({})),
+              patch.object(services, "organization_owner_user_id", return_value=1),
+              patch.object(OrganizationContentConfig.objects, "filter") as configs,
+              patch.object(ContentFactoryRun.objects, "filter") as runs,
               patch.object(first, "_update_state", side_effect=lambda org, fn: fn(state)),
               patch.object(research, "settings", Row(ARTICLES_FREE_SETUP_RESEARCH_ENABLED=True)),
               patch("content_factory.first_article_entitlement.topic_batch_free", return_value=True),
               patch("content_factory.research_workspace.research_paused", return_value=False),
               patch.object(views, "start_article_research", return_value=Response({"runId": "ideas"}, status=202)) as start):
             companies.return_value.filter.return_value.first.return_value = company
+            configs.return_value.first.return_value = config
+            runs.return_value.exclude.return_value.values_list.return_value.first.return_value = "ideas"
             with self.assertRaises(research.Conflict):
                 research.route_action(request, company.pk)
             start.assert_not_called()
             self.r.update(phase="ready", review="saved", acceptedProfileRevision=self.r["profileRevision"])
-            for _ in range(2):
-                self.assertEqual(research.route_action(request, company.pk).status_code, 200)
+            for op in ("op-a", "op-a", "second-device"):
+                request.data["operationId"] = op
+                response = research.route_action(request, company.pk)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data["topicBatchRunId"], "ideas")
+                self.assertNotIn("find_ideas", response.data["allowedActions"])
+            self.assertEqual(research.read(company, self.user).data["topicBatchRunId"], "ideas")
+            self.assertEqual(runs.call_args.kwargs, dict(
+                organization=self.org, domain=self.r["domain"], workflow="auto_discovery", run_id="ideas",
+                run_request__accepted_profile_revision=self.r["profileRevision"],
+                run_request__accepted_profile__public_url=self.r["publicUrl"], run_request__accepted_profile__org_id="42"))
+            self.r["profileRevision"] += 1
+            with self.assertRaises(research.Conflict):
+                research.route_action(request, company.pk)
+            self.assertIsNone(research.read(company, self.user).data["topicBatchRunId"])
             start.assert_called_once()
             persist.assert_called_once()
             self.assertFalse(persist.call_args.kwargs["wake"])
             self.assertEqual(start.call_args.kwargs["data"]["expectedCostPoints"], 0)
             self.assertEqual(start.call_args.kwargs["data"]["requestedTopicCount"], 4)
-            self.assertEqual(start.call_args.kwargs["required_revision"], self.r["profileRevision"])
+            self.assertEqual(start.call_args.kwargs["required_revision"], request.data["profileRevision"])
             self.assertEqual(state["topicBatchRunId"], "ideas")
+
+    def test_corrected_site_uses_only_current_inputs_for_search_and_article(self):
+        from unittest.mock import Mock
+        from founder_tools import services
+        from rest_framework.response import Response
+        from . import content_first_article as cards, editorial_default_brief as defaults
+        from .models import OrganizationContentConfig
+
+        profile = Row(short_description="Old shop.", target_audience="Old readers", problem_solved="Old problem")
+        self.org.startup_profile = profile
+        self.org.founder_companies = Mock()
+        self.org.competitors = ["site.example", "manual.example", "shop.blocked.example"]
+        self.org.seed_keywords = ["website term", "manual term"]
+        company = Row(pk=self.r["companyId"], name="Sunroom", organization=self.org, organization_id=42,
+                      refresh_from_db=Mock(), closed_at=None)
+        self.org.founder_companies.filter.return_value.first.return_value = company
+        config = Row(organization_id=42, company_context="Old overview", save=Mock(), refresh_from_db=Mock())
+        self.r.update(derivedFields=["targetAudience", "problemSolved", "companyContext", "shortDescription",
+                                     "competitors", "seedKeywords"],
+                      derivedItems={"competitors": [research.fingerprint("site.example")],
+                                    "seedKeywords": [research.fingerprint("website term")]},
+                      affirmed=["shortDescription", "targetAudience", "problemSolved"],
+                      excludedCompetitors=["blocked.example"], acceptedProfileRevision=self.r["profileRevision"])
+        self.r["fieldHashes"] = {k: research.fingerprint(v) for k, v in research.values(company, config).items()}
+        config.pillar_strategy = {first.FIRST_PROFILE_KEY: {research.KEY: self.r, "topicBatchRunId": "old-ideas"}}
+        old = {"id": "old", "status": "approved", "description": "Old readers"}
+        context = Row(company=company, organization=self.org)
+        with (patch.object(research, "enabled", return_value=True),
+              patch.object(first, "_locked_config", return_value=config),
+              patch.object(OrganizationContentConfig.objects, "filter") as configs,
+              patch.object(jobs, "wake_after_commit"), patch.object(services, "guard_research_correction"),
+              patch.object(services, "organization_owner_user_id", return_value=1),
+              patch.object(cards, "_catalog", return_value={"audience_options": [old]}),
+              patch.object(defaults, "catalog_payload", return_value={"audience_options": [old]}),
+              patch.object(views, "_get_config", return_value=config),
+              patch.object(views, "founder_actor_id_for_user", return_value="test-account"),
+              patch.object(views, "_charge_roo_points_for_content_island_topic_generation",
+                           return_value=(None, None, Response(status=409))) as before_billing):
+            configs.return_value.first.return_value = config
+            research.record_site(company, self.user, "https://sunroom.example/new")
+            reviewed = research.read(company, self.user).data
+            self.assertIsNone(reviewed["topicBatchRunId"])
+            self.assertEqual(reviewed["savedValues"]["targetAudience"], "Old readers")
+            self.assertEqual(reviewed["approvedValues"], {
+                "name": "Sunroom", "targetAudience": "", "problemSolved": "", "shortDescription": "",
+                "companyContext": "", "competitors": ["manual.example"], "seedKeywords": ["manual term"]})
+            self.assertEqual(cards.own_words(self.org, config), {})
+            facts = cards.profile_facts(company, self.org, config)
+            self.assertIsNone(cards.audience_for(self.org, config, facts))
+            self.assertEqual(defaults.start_brief({"editorial_catalog": {}}, {}, country="AU",
+                startup_name="Sunroom", reviewed_reader="").state, "ask")
+            existing = {"editorial_brief": {"audience_id": "old", "audience_version": 1}}
+            self.assertIs(cards.with_current_plan(context, self.user, config, existing), existing)
+            views.start_article_research(user=self.user, context=context, data={})
+            approved = before_billing.call_args.kwargs["payload"]["accepted_profile"]
+            self.assertEqual(approved["public_url"], "https://sunroom.example/new")
+            self.assertEqual(approved["competitors"], ["manual.example"])
+            self.assertEqual(approved["seed_keywords"], ["manual term"])
+            self.assertEqual(approved["excluded_competitors"], ["blocked.example"])
+            self.assertEqual(approved["company_context"], "")
+            self.assertEqual(approved["target_audience"], "")
+            self.assertNotIn("target_audience", approved["affirmed_fields"])
+            profile.target_audience = "Families growing food on shared rooftops"
+            facts = cards.profile_facts(company, self.org, config)
+            self.assertEqual(cards.audience_for(self.org, config, facts)["description"], profile.target_audience)
+            self.org.domain = "different.example"
+            self.assertEqual(cards.own_words(self.org, config), {})
+            with self.assertRaises(research.Conflict):
+                views.start_article_research(user=self.user, context=context, data={})
+            before_billing.assert_called_once()

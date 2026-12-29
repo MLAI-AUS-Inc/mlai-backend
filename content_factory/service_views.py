@@ -320,8 +320,8 @@ class ContentFactoryOrgConfigView(APIView):
         from .content_first_article import own_words
         from .editorial_first_audience import market
         from .website_contract import safe_template_seed
-        from .website_research import snapshot
-        reviewed = snapshot(org, config)
+        from .website_research import dispatch_snapshot
+        reviewed = dispatch_snapshot(org, config)
         approved = reviewed.get("accepted_profile", {})
         response_data = {
             **reviewed,

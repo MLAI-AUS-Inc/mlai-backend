@@ -5294,8 +5294,8 @@ def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, 
     require_writable()
     require_unlocked_remote_call()
     if endpoint in ("article", "discovery") and "accepted_profile" not in payload:
-        from .website_research import snapshot
-        payload.update(snapshot(context.organization, config))
+        from .website_research import dispatch_snapshot
+        payload.update(dispatch_snapshot(context.organization, config))
     from .p2_foundation import stamp_run_request
     stamp_run_request(payload, organization=context.organization)
     actor_id = founder_actor_id_for_user(context.profile.user)
@@ -7385,8 +7385,8 @@ def start_article_research(*, user, context, data, request_hash=None, request_pr
     if request_hash:
         payload["mcp_request_hash"] = request_hash
         payload["mcp_company_id"] = str(context.company.pk)
-    from .website_research import snapshot
-    payload.update(snapshot(context.organization, config))
+    from .website_research import dispatch_snapshot
+    payload.update(dispatch_snapshot(context.organization, config))
     if required_revision is not None and payload.get("accepted_profile_revision") != required_revision:
         return Response({"code": "stale_save"}, status=409)
     charged_user, article_request, billing_error = _charge_roo_points_for_content_island_topic_generation(
@@ -7843,9 +7843,12 @@ def start_article_generation(*, user, context, data, request_hash=None, notifica
     # "configured catalog requires a brief" refusal. An explicit brief is
     # validated exactly as before.
     from .editorial_default_brief import start_brief, startup_country_and_name
+    from .website_research import dispatch_snapshot
+    payload.update(dispatch_snapshot(context.organization, config))
     try:
         country, startup_name = startup_country_and_name(context)
-        start = start_brief(config.pillar_strategy, command.data, country=country, startup_name=startup_name)
+        start = start_brief(config.pillar_strategy, command.data, country=country, startup_name=startup_name,
+                            reviewed_reader=payload.get("accepted_profile", {}).get("target_audience"))
     except ValueError as exc:
         return Response({"detail": str(exc), "reason": "plan_changed", "field": "editorialBrief"},
                         status=status.HTTP_400_BAD_REQUEST)
@@ -7876,8 +7879,6 @@ def start_article_generation(*, user, context, data, request_hash=None, notifica
     if _request_value(command.data, "image_source", default=None) == "stock":
         # Started from an AI app that forbids AI images (Claude): stock photos only.
         payload["image_source"] = "stock"
-    from .website_research import snapshot
-    payload.update(snapshot(context.organization, config))
     charged_user, _charge_ledger, article_request, billing_error = _charge_roo_points_for_article(
         command, context=context, payload=payload)
     if billing_error is not None:
