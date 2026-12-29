@@ -354,7 +354,7 @@ def _audience_known(organization, config, facts) -> bool:
 
 
 def project_founder_journey(organization, *, user, company, now=None, run_id=None, include_setup=False,
-                            onboarding=False, passive=False) -> dict:
+                            onboarding=False, passive=False, include_directory=False) -> dict:
     """The IF-P1-03 journey body for this company, with its ``etag``.
 
     ``onboarding`` (the client sent ``?onboarding=3``) adds the v3 onboarding
@@ -542,6 +542,13 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
     from .founder_journey_contract import enrich_journey, validate_journey
     payload = enrich_journey(payload, organization=organization, company=company, config=config, user=user, run=run,
                              article=article)
+    # Keep signed pages, reviewer credentials and commands off the shared dashboard poll.
+    # The optional summary participates in the ETag just like the onboarding projection.
+    if include_directory:
+        from website_adapter.directory import summary_for
+        directory = summary_for(organization, user=user, company=company)
+        if directory is not None:
+            payload["directory"] = directory
     return validate_journey(_with_etag(payload))
 
 

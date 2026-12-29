@@ -1146,6 +1146,103 @@
         "setup": {
           "$ref": "#/$defs/FounderSetupState"
         },
+        "directory": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "revision": {
+              "type": "string",
+              "maxLength": 160
+            },
+            "kind": {
+              "type": "string",
+              "maxLength": 160
+            },
+            "review": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "maxLength": 160
+                }
+              },
+              "required": [
+                "state"
+              ]
+            },
+            "release": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "maxLength": 160
+                }
+              },
+              "required": [
+                "state"
+              ]
+            },
+            "progress": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "phase": {
+                  "type": "string",
+                  "maxLength": 160
+                },
+                "actor": {
+                  "type": "string",
+                  "maxLength": 160
+                }
+              },
+              "required": [
+                "phase",
+                "actor"
+              ]
+            },
+            "comparison": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "maxLength": 160
+                }
+              },
+              "required": [
+                "state"
+              ]
+            },
+            "destination": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "list": {
+                  "type": "string",
+                  "maxLength": 4096
+                }
+              },
+              "required": [
+                "list"
+              ]
+            }
+          },
+          "required": [
+            "version",
+            "revision",
+            "kind",
+            "review",
+            "release",
+            "progress",
+            "comparison",
+            "destination"
+          ]
+        },
         "onboarding": {
           "type": "object",
           "additionalProperties": false,

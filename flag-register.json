@@ -153,6 +153,34 @@
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
     },
     {
+      "name": "ARTICLES_DIRECTORY_EMPTY_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31",
+      "reason": "Offer publishing a new page without articles only after a separate empty-page preview."
+    },
+    {
+      "name": "ARTICLES_DIRECTORY_ORGANIZATIONS",
+      "default": "",
+      "owner": "platform",
+      "expiry": "2027-03-31",
+      "reason": "Enrol selected organisations in private Articles page review before the wider rollout."
+    },
+    {
+      "name": "ARTICLES_DIRECTORY_V1_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31",
+      "reason": "Enable private Articles page review for all websites once compatible workers and clients are ready."
+    },
+    {
+      "name": "ARTICLES_DIRECTORY_WRITES_PAUSED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31",
+      "reason": "Pause public website changes during rollout while preserving drafts, private reads and visitor checks."
+    },
+    {
       "name": "ARTICLES_DISPATCH_RELIABILITY_ENABLED",
       "default": "false",
       "owner": "platform",

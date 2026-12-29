@@ -26,8 +26,9 @@ from django.utils.dateparse import parse_datetime
 
 from content_factory.website_models import WebsiteConnection
 
-from . import changes as list_of_changes, ending, older, presentation, registry
+from . import changes as list_of_changes, directory_jobs, ending, older, presentation, registry
 from .changes import NotAllowed
+from .directory_contract import CAPABILITY, PRIVATE
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .words import PROBLEMS
 
@@ -127,8 +128,28 @@ def ask(connection, kind: str, *, request: Optional[Mapping[str, Any]] = None, a
     others = unfinished(connection, locked=True)
     if kind != WebsiteJob.DISCONNECT and any(job.kind == WebsiteJob.DISCONNECT for job in others):
         raise Leaving
+    request = dict(request or {})
+    if kind == WebsiteJob.CHECK and CAPABILITY not in request:
+        record = WebsiteSetup.objects.filter(pk=connection.pk).only("facts").first()
+        if directory_jobs.protected(record):
+            data = directory_jobs.state(record)
+            request[CAPABILITY] = directory_jobs.envelope(connection, data.get("revision", directory_jobs.target(connection)), "inspect")
     for job in others:
-        if job.kind == kind and not is_ending(job) and set(about) <= set(job.about):
+        if job.kind != kind or is_ending(job):
+            continue
+        if CAPABILITY in request or CAPABILITY in job.request:
+            if kind == WebsiteJob.PUBLISH:
+                if (request.get(PRIVATE) and request[PRIVATE] == job.request.get(PRIVATE)
+                        and job.asked_by_id == getattr(user, "pk", None) and sorted(about) == sorted(job.about)):
+                    return job
+                raise NotAllowed("An exact website release is already pending")
+            if kind == WebsiteJob.CONNECT:
+                return job
+            if set(about) == set(job.about):
+                if request.get(CAPABILITY) == job.request.get(CAPABILITY) and request.get("articles") == job.request.get("articles"):
+                    return job
+                stop(job)
+        elif set(about) <= set(job.about):
             return job
     if kind == WebsiteJob.DISCONNECT:
         for job in others:
@@ -144,6 +165,13 @@ def again(job: WebsiteJob, *, request: Optional[Mapping[str, Any]] = None, user=
     job = _as_it_is(job)
     if job.state in ENDED or job.state == WebsiteJob.WORKING and not job.problem:
         return
+    if job.kind == WebsiteJob.PUBLISH and CAPABILITY in job.request:
+        if request or user and user.pk != job.asked_by_id:
+            return
+        setup = WebsiteSetup.objects.filter(pk=job.connection_id).defer("look").first()
+        rows = WebsiteChange.objects.filter(connection_id=job.connection_id).defer("contents", "checked")
+        if not directory_jobs.allowed(job, job.connection, setup, list(rows)):
+            return
     job.request = {**job.request, **(request or {})}
     if job.state == WebsiteJob.WORKING:
         job.stop = job.stop or _ONCE_MORE
@@ -217,6 +245,8 @@ def _seen_at_once(*, quiet: int):
 def claim(worker: str, kinds: Sequence[str], *, capabilities: Sequence[str] = ()) -> Optional[Dict[str, Any]]:
     """The next job, with everything the worker needs to know. None when there is nothing to do."""
     may = Q(kind__in=list(kinds))
+    if CAPABILITY not in capabilities:
+        may &= ~Q(request__has_key=CAPABILITY)
     if money_is_spent():
         may &= ~Q(kind__in=WAITS_FOR_MONEY) | reduce(or_, (Q(about__contains=[name]) for name in BY_ITSELF))
     # A worker that can't carry an article leaves its lease, attempts and queue
@@ -237,8 +267,39 @@ def claim(worker: str, kinds: Sequence[str], *, capabilities: Sequence[str] = ()
                 connection = WebsiteConnection.objects.select_related("organization").get(pk=job.connection_id)
                 setup = WebsiteSetup.objects.filter(pk=connection.pk).defer("look").first()
                 rows = list(WebsiteChange.objects.filter(connection=connection).order_by("number"))
+                if directory_jobs.blocked(setup, job.kind) or CAPABILITY in job.request:
+                    # A concurrent founder holds the website before its jobs.
+                    # Never wait for that parent lock while holding a job.
+                    connection = WebsiteConnection.objects.select_related("organization").select_for_update(
+                        skip_locked=True, of=("self",), no_key=True).filter(pk=job.connection_id).first()
+                    if not connection:
+                        skipped.append(job.pk)
+                        continue
+                    if CAPABILITY not in capabilities:
+                        skipped.append(job.pk)
+                        continue
+                    # A publisher may be paused just after sending the request. A
+                    # worker can still reconcile that exact PR with read access.
+                    permitted = directory_jobs.allowed(job, connection, setup, rows)
+                    reconcile = not permitted and directory_jobs.can_reconcile(job, connection, setup)
+                    if reconcile != bool(job.request.get("reconcileOnly")):
+                        if reconcile:
+                            job.request["reconcileOnly"] = True
+                        else:
+                            job.request.pop("reconcileOnly", None)
+                        job.save(update_fields=["request"])
+                    if not permitted and not reconcile:
+                        if settings.ARTICLES_DIRECTORY_WRITES_PAUSED and job.kind == WebsiteJob.PUBLISH and THERE_AGAIN not in job.about:
+                            skipped.append(job.pk)
+                            continue
+                        _hold_directory(job, rows)
+                        retries += 1
+                        continue
                 live = list_of_changes.what_is_on(rows)
-                request = {**job.request, **_as_live(job, live)}
+                if job.kind == WebsiteJob.PUBLISH and CAPABILITY in job.request:
+                    request = dict(job.request)  # Resume the previous live package exactly, even after a merge.
+                else:
+                    request = {**job.request, **_as_live(job, live)}
                 taking_out = (job.kind == WebsiteJob.REMOVE and job.request.get("all")) or (job.kind == WebsiteJob.DISCONNECT and KEEP not in job.about)
                 pending = [row for row in rows if row.state in (WebsiteChange.WAITING, WebsiteChange.PUBLISHING)]
                 uses_method = job.kind in (WebsiteJob.CONNECT, WebsiteJob.CHECK, WebsiteJob.PUBLISH)
@@ -250,7 +311,7 @@ def claim(worker: str, kinds: Sequence[str], *, capabilities: Sequence[str] = ()
                     if not set(required).issubset(capabilities):
                         skipped.append(job.pk)
                         continue
-                    if (job.kind in (WebsiteJob.CHECK, WebsiteJob.PUBLISH) and THERE_AGAIN not in job.about
+                    if (job.kind in (WebsiteJob.CHECK, WebsiteJob.PUBLISH) and THERE_AGAIN not in job.about and not request.get("reconcileOnly")
                             and not presentation.current(request, connection, setup, live)):
                         _layout_changed(job, rows)
                         retries += 1
@@ -278,7 +339,7 @@ def claim(worker: str, kinds: Sequence[str], *, capabilities: Sequence[str] = ()
                     request = dict(job.request)
                     fields.append("request")
                 # The lease and replay evidence belongs only to this backend.
-                for field in ("approved_layout", "requires_article_components", "requires_article_native", "offered_article_native"):
+                for field in (PRIVATE, "approved_layout", "requires_article_components", "requires_article_native", "offered_article_native"):
                     request.pop(field, None)
                 job.save(update_fields=fields)
                 return _with_its_website(job, connection, setup, rows, request)
@@ -306,6 +367,19 @@ def _offer_binding(job: WebsiteJob, connection, capabilities: Sequence[str]) -> 
         return False
     job.request = request
     return True
+
+
+def _hold_directory(job, rows):
+    """Keep a possibly opened PR for manual resolution instead of broadening or replaying it."""
+    if job.kind == WebsiteJob.PUBLISH and (job.saved or job.step or any(row.state == WebsiteChange.PUBLISHING for row in rows)):
+        job.state, job.problem, job.not_before = WebsiteJob.NEEDS_US, "needs_a_person", None
+        job.problem_words = "The directory approval or publisher changed. Check the existing release before resuming."
+    else:
+        _end(job, WebsiteJob.CANCELLED)
+        job.result = {"look_again": True}
+    _save(job)
+    if job.kind == WebsiteJob.PUBLISH and CAPABILITY in job.request:
+        directory_jobs.observed(job)
 
 
 def _layout_changed(job: WebsiteJob, rows: Sequence[WebsiteChange]) -> None:
@@ -371,7 +445,9 @@ def take(job_id, worker: str) -> bool:
                 if job.state == WebsiteJob.WORKING and (job.lease_until > now or job.pk != job_id and not _is_over(job)):
                     return False
             job = next((job for job in jobs if job.pk == job_id), None)
-            if job is None:
+            if job is None or CAPABILITY in job.request:
+                return False
+            if directory_jobs.blocked(WebsiteSetup.objects.filter(pk=website).only("facts").first(), job.kind):
                 return False
             job.state, job.worker, job.stop, job.lease_until = WebsiteJob.WORKING, worker, "", now + LEASE
             job.save(update_fields=["state", "worker", "stop", "lease_until", "updated_at"])
@@ -418,6 +494,8 @@ def _is_over(job: WebsiteJob) -> bool:
 
 
 def _held(job_id, worker: str) -> WebsiteJob:
+    if (website := WebsiteJob.objects.filter(pk=job_id).values_list("connection_id", flat=True).first()):
+        lock(website)               # The founder may be changing the same at this moment.
     job = WebsiteJob.objects.select_for_update().defer(*_LARGE).filter(pk=job_id).first()
     if job is None or job.state != WebsiteJob.WORKING or job.worker != worker:
         raise Lost
@@ -437,6 +515,19 @@ def held(job_id, worker: str, *, write: bool = False) -> WebsiteJob:
 
 def may_write(job: WebsiteJob) -> bool:
     """Revalidate enhanced publication as the worker asks for a write token, without fetching the whole package."""
+    if getattr(job, "kind", None) in (WebsiteJob.CONNECT, WebsiteJob.CHECK, WebsiteJob.PUBLISH):
+        if THERE_AGAIN in job.about:
+            return False
+        setup = WebsiteSetup.objects.filter(pk=job.connection_id).defer("look").first()
+        if CAPABILITY in job.request or directory_jobs.blocked(setup, job.kind):
+            if (job.kind != WebsiteJob.PUBLISH or job.stop or not job.lease_until or job.lease_until <= timezone.now()
+                    or job.state != WebsiteJob.WORKING or job.request.get("reconcileOnly") or job.request.get(CAPABILITY, {}).get("verifyOnly")
+                    or directory_jobs.state(setup).get("release", {}).get("landed")):
+                return False
+            rows = list(WebsiteChange.objects.filter(connection_id=job.connection_id).defer("contents", "checked"))
+            if not directory_jobs.allowed(job, job.connection, setup, rows):
+                return False
+            return not job.approved_layout or presentation.stamp(job.connection, setup) == job.approved_layout
     if not job.approved_layout:
         return True
     from .publishing import connection_of, may_publish
@@ -453,9 +544,13 @@ def may_write(job: WebsiteJob) -> bool:
 def beat(job_id, worker: str, *, step: str = "", saved: Optional[Mapping[str, Any]] = None, changes: Sequence[Mapping[str, Any]] = (),
          setup: Optional[Mapping[str, Any]] = None) -> bool:
     """The worker is still there. False when somebody asked it to stop."""
-    if setup and (website := WebsiteJob.objects.filter(pk=job_id).values_list("connection_id", flat=True).first()):
-        lock(website)               # The founder may be changing the same at this moment.
     job = _held(job_id, worker)
+    if changes and job.request.get(CAPABILITY, {}).get("verifyOnly"):
+        raise NotAllowed("Visitor checks cannot change the branch ledger.")
+    if not _valid_callback(job, setup):
+        if job.kind == WebsiteJob.PUBLISH:
+            _save_landed(job, changes)
+        return False
     job.lease_until, job.step = timezone.now() + LEASE, step[:200] or job.step
     fields = ["lease_until", "step", "updated_at"]
     if saved is not None:
@@ -466,9 +561,13 @@ def beat(job_id, worker: str, *, step: str = "", saved: Optional[Mapping[str, An
         fields.append("stop")
     job.save(update_fields=fields)
     if not _is_unwanted(job):
-        if changes:
-            list_of_changes.save(job.connection_id, changes, packages=job.request.get("articles") or (),
+        if changes and job.request.get("reconcileOnly"):
+            _save_landed(job, changes)
+        elif changes:
+            list_of_changes.save(job.connection_id, changes, directory=CAPABILITY in job.request, packages=job.request.get("articles") or (),
                                  native=job.request.get("requires_article_native") is True)
+            if job.kind == WebsiteJob.REMOVE or any(change.get("state") == WebsiteChange.TAKEN_BACK for change in changes):
+                directory_jobs.withdrawn(job.connection_id)
         if setup:
             _save_setup(job.connection_id, setup, native=_native_reader(job))
         if any((change.get("landed") or {}).get("seen_live_at") == "" for change in changes):
@@ -491,10 +590,30 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
         raise Lost
     if job.state != WebsiteJob.WORKING:
         return
-    if _is_unwanted(job):
+    if answer.get("changes") and job.request.get(CAPABILITY, {}).get("verifyOnly"):
+        raise NotAllowed("Visitor checks cannot change the branch ledger.")
+    stale = not _valid_callback(job, answer.get("setup"))
+    directory_result = (answer.get("result") or {}).get("directory")
+    if (not stale and CAPABILITY in job.request and directory_result
+            and (not isinstance(directory_result, dict) or directory_result.get("attempt") != job.attempts
+                 or not directory_jobs.matches_job(job, directory_result))):
+        raise NotAllowed("This result is for a different website or worker attempt.")
+    if stale:
+        # An already merged external effect must survive a concurrent access loss.
+        if kind == WebsiteJob.PUBLISH:
+            _save_landed(job, answer.get("changes") or ())
+        link = (job.link or directory_jobs.sent(job).get("link", "")) if kind == WebsiteJob.PUBLISH else ""
+        answer = {"state": WebsiteJob.CANCELLED, "result": {"look_again": True}, "link": link, "usd": answer.get("usd")}
+    elif job.request.get("reconcileOnly"):
+        _save_landed(job, answer.get("changes") or ())
+        answer = {**answer, "changes": []}
+    elif _is_unwanted(job):
         answer = {"state": WebsiteJob.CANCELLED, "usd": answer.get("usd")}
-    list_of_changes.save(job.connection_id, answer.get("changes") or (), packages=job.request.get("articles") or (),
+    list_of_changes.save(job.connection_id, answer.get("changes") or (), directory=CAPABILITY in job.request,
+                         packages=job.request.get("articles") or (),
                          native=job.request.get("requires_article_native") is True)
+    if kind == WebsiteJob.REMOVE or any(change.get("state") == WebsiteChange.TAKEN_BACK for change in answer.get("changes") or ()):
+        directory_jobs.withdrawn(website)
     connected = kind == WebsiteJob.CONNECT and answer.get("state") == WebsiteJob.DONE and job.request.get("quick_answers") is True
     _save_setup(job.connection_id, answer.get("setup"), connected=connected, components=connected and job.request.get("article_components") is True,
                 native=_native_reader(job))
@@ -516,6 +635,11 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
     if job.state in ENDED:
         _end(job, job.state)
     _save(job)
+    if CAPABILITY in job.request:
+        if kind == WebsiteJob.CONNECT and not stale:
+            directory_jobs.prepared(job)
+        elif kind == WebsiteJob.PUBLISH:
+            directory_jobs.observed(job)
     transaction.on_commit(partial(registry.follow, website))
     if job.state in ENDED:
         older.follow(job)
@@ -525,6 +649,33 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
         _go_on_with_the_others(job)
         if kind == WebsiteJob.DISCONNECT:
             ending.end(job)
+
+
+def _save_landed(job, changes):
+    """On a stale release, preserve only branch evidence for entries on its original request."""
+    ids = {str(row.pk) for row in WebsiteChange.objects.filter(connection_id=job.connection_id).only("pk", "article_id", "article_version")
+           if of_setup(row.pk) in job.about or of_article(row.article_id, row.article_version) in job.about}
+    if plan := job.request.get(CAPABILITY):
+        ids.intersection_update({plan.get("articlesPage"), (plan.get("checked") or {}).get("entry")})
+    landed = [{"id": item["id"], "state": WebsiteChange.LIVE, "landed": item["landed"]} for item in changes
+              if item.get("id") in ids and item.get("state") == WebsiteChange.LIVE and (item.get("landed") or {}).get("commit")]
+    list_of_changes.save(job.connection_id, landed, directory=True)
+
+
+def _valid_callback(job, update):
+    if CAPABILITY not in job.request:
+        if job.kind in (WebsiteJob.CONNECT, WebsiteJob.CHECK, WebsiteJob.PUBLISH):
+            record = WebsiteSetup.objects.filter(pk=job.connection_id).only("facts").first()
+            return not directory_jobs.protected(record)
+        return True
+    if not job.lease_until or job.lease_until <= timezone.now():
+        raise Lost
+    if update and update.get("branch"):
+        raise NotAllowed("Choose the branch of this website before preparing it.")
+    if update and (job.request.get("reconcileOnly") or job.request[CAPABILITY].get("verifyOnly")):
+        raise NotAllowed("Read-only verification cannot change website settings.")
+    setup = WebsiteSetup.objects.filter(pk=job.connection_id).only("facts").first()
+    return directory_jobs.valid_target(job, job.connection, setup) and not is_ending(job)
 
 
 def _what_came_back(connection_id) -> None:
@@ -542,6 +693,8 @@ def _is_unwanted(job: WebsiteJob) -> bool:
 def _go_on_with_the_others(job: WebsiteJob) -> None:
     """Several articles were asked for, and some could not go in with the rest. Each of those stays asked for, as a job of
     its own: there it can be mended without holding anything up. One that was alone already needs a person."""
+    if CAPABILITY in job.request:
+        return
     packages = _packages(job.request)
     why = {str(each.get("article_id")): str(each.get("why") or "") for each in job.result.get("left_out") or ()}
     how = {} if len(packages) > 1 else {"state": WebsiteJob.NEEDS_US, "problem": "needs_a_person"}
@@ -622,7 +775,7 @@ def _save_setup(connection_id, setup: Optional[Mapping[str, Any]], *, connected:
             continue
         value = setup[name]
         if name == "facts":
-            value = {**row.facts, **{k: v for k, v in (value or {}).items() if k != "requires_article_native"}}
+            value = {**row.facts, **{k: v for k, v in (value or {}).items() if k not in ("requires_article_native", PRIVATE)}}
         elif name == "method":
             # An in-flight two-capability lease may finish its ordinary catalogue trial,
             # but cannot retrospectively acquire the right to register a native design.
@@ -651,8 +804,10 @@ def _save_setup(connection_id, setup: Optional[Mapping[str, Any]], *, connected:
 # --- what the worker gets -----------------------------------------------------------------------------------------
 
 def _with_its_website(job: WebsiteJob, connection, setup, rows, request) -> Dict[str, Any]:
-    # The exact packages checked before leasing, including the live version being replaced.
-    request = {**request, **older.look_back(job, connection, setup, rows)}
+    # Directory checks and releases use the exact request checked before leasing.
+    # Legacy discovery belongs on connection, never on a reviewed article check.
+    if CAPABILITY not in request or job.kind not in (WebsiteJob.CHECK, WebsiteJob.PUBLISH):
+        request = {**request, **older.look_back(job, connection, setup, rows)}
     return {"id": str(job.pk), "kind": job.kind, "request": request, "saved": job.saved, "attempts": job.attempts, "problem": job.problem,
             "website": about(connection, setup), "setup": _setup(setup), "author": author(job, connection),
             "changes": [list_of_changes.sent(row, contents=row.state in (WebsiteChange.WAITING, WebsiteChange.PUBLISHING)) for row in rows],
@@ -693,7 +848,7 @@ def address_of(connection, setup: Optional[WebsiteSetup]) -> str:
 def _setup(setup: Optional[WebsiteSetup]) -> Optional[Dict[str, Any]]:
     if setup is None:
         return None
-    facts = {key: value for key, value in setup.facts.items() if key != "requires_article_native"}
+    facts = {key: value for key, value in setup.facts.items() if key not in ("requires_article_native", PRIVATE)}
     return {"facts": facts, "method": setup.method, "method_version": setup.method_version, "notes": setup.notes,
             "prepared_commit": setup.prepared_commit, "prepared_at": setup.prepared_at.isoformat() if setup.prepared_at else None}
 

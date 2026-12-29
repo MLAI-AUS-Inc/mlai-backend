@@ -120,6 +120,9 @@ class TokenView(_Worker):
             key = access.key_for(job.connection, write=write, workflows=older.may_have_checks(job))
         except access.NoAccess as why:
             return Response({"problem": "reconnect_github", "words": str(why), "link": ""})
+        # Access can change while waiting for GitHub to issue the credential.
+        if write and "directory_v1" in job.request and not queue.may_write(queue.held(job_id, self.worker, write=True)):
+            return Response({"problem": "needs_a_person", "words": "Review this website and your publishing access again."})
         return Response({"token": key.token, "seconds": key.seconds, "workflows": key.workflows})
 
 

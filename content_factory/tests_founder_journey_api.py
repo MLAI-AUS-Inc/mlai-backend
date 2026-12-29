@@ -95,6 +95,31 @@ class JourneyEndpointTests(ApiFixture, TestCase):
         self.assertEqual(self.call(journey_views.FounderJourneyView, stranger.owner, built.company).status_code, 404)
 
     @override_settings(**FLAGS)
+    def test_directory_summary_is_opt_in_and_invalidates_the_journey_etag(self):
+        built = make_new_journey_org()
+        summary = {"version": 1, "revision": "d7", "kind": "new", "review": {"state": "awaiting_review"},
+                   "release": {"state": "none"}, "progress": {"phase": "prepared", "actor": "manager"},
+                   "comparison": {"state": "match"}, "destination": {"list": "https://example.org/studio/news/"}}
+
+        def read(tag):
+            return self.call(journey_views.FounderJourneyView, built.owner, built.company,
+                             data={"company_id": str(built.company.pk), "directory": "1"},
+                             headers={"HTTP_IF_NONE_MATCH": tag})
+
+        with patch("website_adapter.directory.summary_for", return_value=summary) as lookup:
+            old = self.get_journey(built)
+            self.assertNotIn("directory", old.data)
+            lookup.assert_not_called()
+            first = read(old["ETag"])
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(first.data["directory"], summary)
+            lookup.assert_called_once_with(built.organization, user=built.owner, company=built.company)
+            self.assertEqual(read(first["ETag"]).status_code, 304)
+            lookup.return_value = {**summary, "review": {"state": "accepted"}}
+            self.assertEqual(read(first["ETag"]).status_code, 200)
+            self.assertNotIn("directory", self.get_journey(built, HTTP_IF_NONE_MATCH=first["ETag"]).data)
+
+    @override_settings(**FLAGS)
     def test_etag_is_stable_and_if_none_match_gives_an_empty_304(self):
         built = make_new_journey_org()
         first, second = self.get_journey(built), self.get_journey(built)

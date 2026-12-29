@@ -44,7 +44,8 @@ class FounderJourneyView(MyStartupAccess, APIView):
         payload = journeys.project_founder_journey(company.organization, user=request.user, company=company,
             run_id=request.query_params.get("runId"), include_setup=requested(request.query_params.get("setup")),
             onboarding=request.query_params.get("onboarding") == "3",
-            passive=request.query_params.get("dashboard") == "1")
+            passive=request.query_params.get("dashboard") == "1",
+            include_directory=request.query_params.get("directory") == "1")
         etag = payload["etag"]
         if journeys.matches_if_none_match(request.headers.get("If-None-Match"), etag):
             response = HttpResponseNotModified()

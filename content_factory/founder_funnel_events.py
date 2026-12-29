@@ -132,12 +132,19 @@ def website_ready(sender, instance, raw=False, using='default', update_fields=No
             or not (update_fields is None or 'ended_at' in update_fields)):
         return
     connection_id, at = instance.connection_id, instance.ended_at
+    directory = 'directory_v1' in instance.request
 
     def emit():
         from .website_models import WebsiteConnection
         org_id = WebsiteConnection.objects.using(using).filter(pk=connection_id).values_list(
             'organization_id', flat=True).first()
         if org_id:
-            for stage in ('scan_complete', 'articles_page_verified', 'github_upgraded'):
+            for stage in (('scan_complete', 'github_upgraded') if directory else ('scan_complete', 'articles_page_verified', 'github_upgraded')):
                 emit_for_organization(stage, org_id, at=at, source='website.connect_job_done', using=using)
     after_commit(emit, using=using)
+
+
+def directory_event(organization_id, stage, *, using="default"):
+    """A private review and a verified public directory are independent milestones."""
+    at = timezone.now()
+    after_commit(lambda: emit_for_organization(stage, organization_id, at=at, source="website.directory_v1", using=using), using=using)

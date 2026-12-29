@@ -10,7 +10,7 @@ from rest_framework.views import APIView
 
 from community_chat.my_startup_views import MyStartupAccess
 
-from . import access, connecting, leaving, publishing, repositories, shown_website, trips
+from . import access, connecting, directory, leaving, publishing, repositories, shown_website, trips
 
 
 class _Founder(MyStartupAccess, APIView):
@@ -20,6 +20,25 @@ class _Founder(MyStartupAccess, APIView):
         if self.company.organization is None:
             raise NotFound("Startup not found.")
         return self.company.organization
+
+    def _with_directory(self, answer, *, only=None):
+        if (self.request.query_params.get("directory") == "1" or isinstance(self, DirectoryView)
+                or self.request.method == "POST" and "directoryRevision" in self.request.data):
+            value = directory.read(self._organization(), self.request.user, self.company, only=only)
+            if value is not None:
+                answer["directory"] = value
+        return answer
+
+
+class DirectoryView(_Founder):
+    """Private website decisions. Visitor-only verification is available to current publishers."""
+
+    def post(self, request):
+        try:
+            receipt = directory.decide(self._organization(), request.user, self.company, request.data)
+        except (publishing.CantPublish, connecting.CantConnect) as why:
+            return Response(self._with_directory({"detail": why.words}), status=why.status)
+        return Response(self._with_directory({"receipt": receipt}), status=receipt["status"])
 
 
 class WebsiteView(_Founder):
@@ -31,6 +50,8 @@ class WebsiteView(_Founder):
         return Response(self._read())
 
     def post(self, request):
+        if any(key in request.data for key in ("action", "intent", "directoryRevision", "previewId", "requestId")):
+            raise ValidationError({"detail": "Choose a supported website action."})
         said = {name: request.data[name] for name in ("repository", "folder", "branch", "address", "note") if request.data.get(name) is not None}
         if not all(isinstance(each, str) for each in said.values()):
             raise ValidationError({"detail": "Write it as text."})
@@ -46,7 +67,8 @@ class WebsiteView(_Founder):
 
     def _read(self) -> Dict[str, Any]:
         """Somebody of the team who isn't its owner sees all of it, and changes nothing."""
-        return shown_website.read(self._organization(), self.request.user, may=getattr(self, "startup_context", None) is None, company_id=self.company.pk)
+        answer = shown_website.read(self._organization(), self.request.user, may=getattr(self, "startup_context", None) is None, company_id=self.company.pk)
+        return self._with_directory(answer)
 
 
 class RepositoriesView(_Founder):
@@ -88,18 +110,24 @@ class PublishingView(_Founder):
         return Response(self._read([_article(each) for each in named if each] if named else None))
 
     def post(self, request):
+        if "directoryRevision" in request.data and (not isinstance(request.data.get("articles"), list)
+                or not isinstance(request.data.get("articlesPage", ""), str) or not isinstance(request.data.get("day", ""), str)):
+            raise ValidationError({"detail": "Review exactly which pages to publish."})
         articles, page = _versions(request.data.get("articles")), request.data.get("articlesPage") or ""
         if not isinstance(page, str) or not articles and not page:
             raise ValidationError({"detail": "Say what to publish."})
         names, day = [each["id"] for each in articles], request.data.get("day")
         try:
-            publishing.press(self._organization(), request.user, articles=articles, articles_page=page, day=day if isinstance(day, str) else "")
+            receipt = publishing.press(self._organization(), request.user, articles=articles, articles_page=page,
+                                        day=day if isinstance(day, str) else "", company=self.company, body=request.data)
         except publishing.CantPublish as why:
             return Response({**self._read(names), "detail": why.words}, status=why.status)
-        return Response(self._read(names), status=202)
+        return Response({**self._read(names), **({"receipt": receipt} if receipt else {})}, status=202)
 
     def _read(self, only) -> Dict[str, Any]:
-        return publishing.read(self._organization(), self.request.user, only=only)
+        answer = publishing.read(self._organization(), self.request.user, only=only, directory=(
+            self.request.query_params.get("directory") == "1" or "directoryRevision" in self.request.data))
+        return self._with_directory(answer, only=only)
 
 
 class LeavingView(_Founder):

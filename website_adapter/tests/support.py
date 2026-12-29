@@ -225,6 +225,12 @@ class Written:
 
 
 class _Rows(list):
+    def order_by(self, *args):
+        return self
+
+    def select_for_update(self, **kwargs):
+        return self
+
     def filter(self, pk__in):
         return [article for article in self if str(article.pk) in pk__in]
 

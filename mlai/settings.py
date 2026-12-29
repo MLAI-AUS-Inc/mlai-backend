@@ -2958,6 +2958,10 @@ MY_STARTUP_ONBOARDING_V3_ENABLED = _env_is_true("MY_STARTUP_ONBOARDING_V3_ENABLE
 # Startups created at or after this ISO time (with an offset) are asked to
 # confirm their details; older ones only when they have no one-liner.
 MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT = os.getenv("MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT", "").strip()
+ARTICLES_DIRECTORY_ORGANIZATIONS = article_organization_ids(os.getenv("ARTICLES_DIRECTORY_ORGANIZATIONS", ""))
+ARTICLES_DIRECTORY_V1_ENABLED = _env_is_true("ARTICLES_DIRECTORY_V1_ENABLED", False)
+ARTICLES_DIRECTORY_EMPTY_ENABLED = _env_is_true("ARTICLES_DIRECTORY_EMPTY_ENABLED", False)
+ARTICLES_DIRECTORY_WRITES_PAUSED = _env_is_true("ARTICLES_DIRECTORY_WRITES_PAUSED", False)
 ARTICLES_FIRST_ARTICLE_CARD_ENABLED = _env_is_true("ARTICLES_FIRST_ARTICLE_CARD_ENABLED", False)
 # Guided GitHub-first onboarding: a startup writes its first article only once its
 # website is connected through GitHub.

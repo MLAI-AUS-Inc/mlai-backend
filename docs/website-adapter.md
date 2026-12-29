@@ -432,3 +432,147 @@ existing bindings readable.
 To stop new enrolments set the catalogue release variable to `disabled` and deploy. Keep all three capabilities available for existing
 reviews, retries, live checks and removals. If an enhanced job stays queued, check the worker capabilities
 before investigating the lease. Do not clear evidence or change saved versions.
+
+## Private Articles directory review (v1)
+
+This opt-in contract starts after website selection. The older behaviour above
+continues for unenrolled websites. No new model or migration is required.
+
+Enable compatible Content Factory workers first with
+`CONTENT_FACTORY_DIRECTORY_V1_ENABLED=1`. Confirm they advertise `directory_v1`
+and can still process pre-existing work. Drain legacy publications first. Check
+unfinished jobs, outstanding changes, open GitHub proposals and host status.
+Reconcile any external effects before enrolling that site. For a pilot, leave
+global enrolment off and set `ARTICLES_DIRECTORY_ORGANIZATIONS` to the
+comma-separated numeric organization IDs. Use `disabled` to stop new pilot
+admissions. Legacy leases have no review authority on a protected site.
+A job that may have opened a proposal is held for staff, and any confirmed
+branch changes remain recorded for reconciliation. There is no automatic
+conversion to an accepted design or retry under a different actor.
+Turn on `ARTICLES_DIRECTORY_V1_ENABLED`
+only after those workers and both clients are ready. An existing connection
+without matching evidence needs a fresh private check. A ready method, imported
+article or prior branch change cannot grant acceptance. The independent
+`ARTICLES_DIRECTORY_EMPTY_ENABLED` permits a new empty page only after its
+own preview. Both switches default off. To pause public writes, set
+`ARTICLES_DIRECTORY_WRITES_PAUSED=true` on all API instances. This preserves
+evidence, drafts, private reads and visitor checks. Turning off enrolment
+cannot downgrade an enrolled website. Reconcile open changes before resuming.
+
+### Interrupted releases and changed access
+
+The server checks the accepting manager, the manager who confirmed an
+uncertain destination, and the current publisher before authorising new
+writes. If a manager leaves, another current manager can review the same
+private evidence. Reconnects and transfers require a fresh destination check.
+Existing drafts and the branch ledger stay intact. Withdrawal of the reviewed
+page or article retires that release. Historical observations alone cannot
+promote the current destination to verified.
+
+An interrupted delivery can leave a submitted change at GitHub. If writing
+is paused or access to publish has changed, a compatible worker can receive
+the same sealed release with top-level `reconcileOnly: true` and its saved
+provider checkpoint. This requires the same connected repository and target.
+The lease remains read-only even when the pause ends. An open request keeps
+its GitHub link, and records already merged can be reconciled on the original
+rows. No other branch record or website configuration can change on this
+lease. If the installation itself is unavailable, restore access and review
+the old request before proceeding. A visitor-only retry never edits branch
+records or repeats delivery. A feed or sitemap must advertise the real
+article for an article release, or the listing for an empty launch.
+
+### Client contract
+
+Under `/api/v1/my-startup/`, request `?directory=1` on `website/`,
+`publishing/` and `journey/`. Old reads retain their original shape. A
+directory appears only for a selected, protected website. A journey returns
+its unsigned summary and a distinct ETag. Website and Publishing include
+the current selection, comparison, candidate IDs, status, changes, review,
+private previews, public observations and a list of allowed actions.
+Publishing's existing article filter scopes its real previews. Fetch again
+on account changes, return from background, refusals and completed actions.
+
+Website and Publishing include `directory.access`. The role flags
+`canManage` and `canPublish` reflect the current user's grants even when
+work is paused. The optional explanation in `blocker` is an empty string,
+`preparing`, `needs_us`, `disconnecting`, `removing`, `disconnected`, `publishing`, `verification`,
+`paused` or `checking`. For example, `checking` can prevent another
+article preview while a publisher can still publish a different approved
+version. Use these fields to explain missing actions. Only `actions` can
+offer an operation. A missing action alone never proves a lack of permission.
+When `progress.phase=needs_founder`, show the website question and available
+choices even if the design is still being prepared.
+The unsigned journey summary includes no role flags, preview links or titles.
+
+Use the server's offered action. `correct_source` is navigation only.
+`preview_article` uses the existing article built-page POST. The
+`current`, `sample`, `empty` and `real` variants each have their own
+`previewId`, `revision`, `expiresAt` and per-target views at 390 and 1280.
+Each available view can supply a signed image `url`, a built `page`, or
+both. A new read renews the two-hour links. An expired, revoked or
+superseded link returns 410. Use only a real preview for the saved version
+and date when publishing an article.
+
+The private viewer sends `{source: "mlai-built", v: 1, ready: true}` to
+the parent frame or the native `mlaiBuilt` handler when the page script
+runs. A load event by itself can also indicate an expired link. If HTML is
+unavailable, use the successfully loaded image of the same page and width.
+
+Real preview and release `articles[]` include a `title` when the retained
+package matches that article ID, version and day. A newer draft cannot
+rename an earlier release. Keep the title out of POST bodies. A partial
+release can have an individually proven target with `state=verified`.
+An unsupported positive observation is shown as `unknown`. Check the
+matching role, address and article version before labelling that page
+public. The complete release still requires every expected target.
+
+When removing or disconnecting, show the server's current choices and
+affected pages, including the title from the published version when known.
+Keeping public pages stops future updates, while removal without disconnect
+keeps the website connected. Both leave saved writing in MLAI. Send the
+affected page count back with the chosen action so a change can be caught
+before it takes effect.
+
+Every decision and release requires `company_id`, `directoryRevision`
+and `requestId`. Reuse the exact body after a transport failure. A saved
+private decision returns 200, queued work returns 202, and conflicts return
+409 with a fresh read and explanation. Access checks precede receipt replay.
+
+* Website managers POST `website/directory/` with `action` set to
+  `select` and an offered `candidateId`, `feedback` and a `note` up to
+  1,000 characters, `retry_preview`, `recheck`, `confirm_destination`, or
+  `accept` and the current sample `previewId`. A different site requires
+  correction. An unknown site requires a recheck and exact deployment
+  evidence before a manager can confirm it. Every newly connected design,
+  including reuse, needs a private acceptance. This never publishes.
+* Publishers POST `publishing/` with `intent`, `previewId` and `articles`.
+  Use `with_article` plus `articlesPage` for pending setup and one article,
+  `article` without a page ID for an established list, or explicit `empty`
+  plus `articlesPage` and an empty article array for a new page alone.
+  Include article ID, version, separate editor review where applicable,
+  and the real preview's top-level `day`. A different request cannot add
+  to or replace an existing release.
+* A current publisher can POST `website/directory/` with `action=verify`
+  and the offered `releaseId` to check already landed pages. A missing or
+  partial observation is never a public success. Verification alone does
+  not request a repository token or repeat publication.
+
+### Queue and evidence
+
+The private `WebsiteSetup.facts._directory_v1` key belongs to the server.
+It stores proposal and release references, bounded receipts and the private
+decision. Worker submissions and claims exclude it. The queue binds
+`request.directory_v1` to the connection generation, exact selection and
+server design revision. Any changed authority, scope or unsupported lease
+fails closed. The worker returns `result.directory` on connect and check,
+and `result.directory.release` with visitor observations on publication.
+The release carries its exact intent and target evidence. The server
+checks both ordinary and cache-bypassed views, the list, the article
+version or empty state, and promised navigation and discovery before
+promoting visitor evidence to the article registry. Branch presence alone
+remains the removal ledger's separate `live` state.
+
+Run `website_adapter.tests.test_directory`, `website_adapter.tests.test_directory_recovery`, the website adapter suite,
+and `content_factory.tests_founder_journey_api` against an approved
+disposable PostgreSQL database before rollout. These checks use simulated
+provider and worker replies and do not prove a real host deployment.

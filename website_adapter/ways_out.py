@@ -112,10 +112,49 @@ def everything(website: "Website", titles: Mapping[str, str]) -> List[Dict[str, 
 
 
 def _way(website: "Website", does: str, title: str, words: str, text: str, what: Going, titles: Mapping[str, str]) -> Dict[str, Any]:
+    from .directory_jobs import protected
+
     rows = [{"title": titles.get(row.article_id) or _named_by(website.address(row)), "link": website.to_open(row)} for row in what.articles]
     if what.page:
-        rows.append({"title": "Your articles page", "link": website.to_open(what.page)})
+        rows.append({"title": titles.get("") or "Your articles page", "link": website.to_open(what.page)})
+    if protected(website.record):
+        title, words, text = _directory_choice(website, does, what)
     return {"does": does, "title": title, "words": words, "pages": what.pages, "list": rows, "button": text}
+
+
+def _directory_choice(website: "Website", does: str, what: Going) -> Tuple[str, str, str]:
+    """Explain the public effect separately from saved writing and future updates."""
+    if does == KEEP:
+        kept = going(website, disconnects=True)
+        title = "Disconnect and keep pages" if kept.pages else "Disconnect website"
+        words = "Your website stays as it is. MLAI will stop updating it. Your saved writing stays in MLAI."
+        if any(row.imported for row in kept.articles):
+            words += " " + _PICTURES
+        return title, words, title
+    if not what.pages:
+        return ("Disconnect and remove the setup", "No pages will disappear. MLAI will remove its setup and stop updating your website. "
+                "Your saved writing stays in MLAI.", "Remove setup and disconnect")
+    count = len(what.articles)
+    subject = "article" if count == 1 else f"{count} articles"
+    if what.page:
+        subject = f"{subject} and page" if count else "articles page"
+    title = f"Remove {subject}"
+    effect = f"{_so_many(what)}."
+    if what.page:
+        effect += " We'll keep your articles page if it contains your own content."
+    elif does == REMOVE_ARTICLE:
+        effect += " Other pages stay on your website."
+    elif website.lists_its_own:
+        effect += " Your existing articles page and other posts stay on your website."
+    if does == TAKE_OUT:
+        title = f"Remove {subject} and disconnect"
+        effect += " MLAI will remove its setup and stop updating your website."
+    else:
+        effect += " Your website stays connected."
+    effect += " Your saved writing stays in MLAI."
+    if any(row.imported for row in what.articles):
+        effect += " Older articles are kept in GitHub history."
+    return title, effect, title
 
 
 def _named_by(address: str) -> str:

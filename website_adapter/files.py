@@ -3,6 +3,7 @@ built with it. All of it is private, and kept beside the job. It goes when the f
 from __future__ import annotations
 
 from datetime import timedelta
+from hashlib import sha256
 import gzip
 import io
 import logging
@@ -29,6 +30,8 @@ def keep(job, name: str, *, jpeg: str = "", page: str = "") -> Dict[str, str]:
     data = read_bytes(page or jpeg, most=MOST_PAGE if page else MOST_BYTES)
     if not _NAME.fullmatch(str(name)) or not (_unpacked(data).startswith("<") if page else data.startswith(b"\xff\xd8")):
         raise NotAllowed("A picture is a JPEG, and a page is packed HTML. Each has a plain name")
+    if name.startswith("d-") and "directory_v1" in job.request and not name.endswith("-" + sha256(data).hexdigest()[:14]):
+        raise NotAllowed("The directory asset does not match its checksum")
     address = f"{folder_of(job)}{name}.{'html.gz' if page else 'jpg'}"
     from core.firebase_utils import get_storage_bucket
 
@@ -61,6 +64,8 @@ def forget_all(connection_id) -> None:
 def without(found: Mapping[str, Any], folder: str) -> Dict[str, Any]:
     """What a check or a connect said, less what was kept in this folder."""
     left = dict(found)
+    if "directory" in found:
+        left["directory"] = {**found["directory"], "previews": []}
     for name in KEPT:
         there = found.get(name) or ()
         rest = [each for each in there if not str(each.get("address")).startswith(folder)]

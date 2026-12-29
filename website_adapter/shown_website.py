@@ -31,7 +31,7 @@ _TITLES = {NOT_CONNECTED: "Connect your website", GETTING_READY: "We are getting
            LEAVING: "Your website is being disconnected"}
 CONNECT = "Connect GitHub, and we get your website ready for articles. Nothing on it changes before you publish."
 OWNER = "An owner of your GitHub organisation has to approve this first. Once they do, we carry on by ourselves."
-WHICH = "Where is your website's code on GitHub? Choose it, and we get your website ready for articles. Nothing on it changes before you publish."
+WHICH = "Where is your website's code on GitHub? If you're unsure, ask the person who manages your website. We'll prepare a private preview."
 _IN_LINE = "We are getting other websites ready right now, and begin with yours in about {minutes} minutes."
 _TOMORROW = "We got as many websites ready today as we can in one day, and begin with yours in about {hours}."
 _WORKING = "We find the right place for your articles and try it on a copy of your website. Most websites take up to half an hour, a large one up to an hour and a half."
@@ -49,13 +49,13 @@ _SAMPLES = ("The pictures show sample articles of ours, which never go online. A
             "your keys stay with you.")
 _NOT_OPENED = "We couldn't open your website at {address}, so we went by its code alone."
 _NO_ADDRESS = "We don't know the address of your website yet, so we went by its code alone."
-_SEVERAL = "There is more than one website in this code. Choose the one your articles belong to."
-_CHOOSE_AGAIN = "Choose where your website's code is, and we carry on."
+_SEVERAL = "We found more than one website. Choose where you'd like your articles to appear."
+_CHOOSE_AGAIN = "Choose the website you'd like to use."
 _NOT_YOURS = "Ask the owner of your startup to do this."
-_TRY_AGAIN, _REPOSITORY, _GITHUB = button("Try again", "try_again"), button("Choose your website's code", "choose_repository"), button("Connect GitHub", "connect")
+_TRY_AGAIN, _REPOSITORY, _GITHUB = button("Try again", "try_again"), button("Choose your website", "choose_repository"), button("Connect GitHub", "connect")
 #: Signing in on GitHub is enough where MLAI is installed already. GitHub's page for that sends nobody back to us.
 _CHECK, _GIVE = button("Check access", "sign_in"), button("Give access", "connect")
-_ON_GITHUB = "Finish on GitHub, and we carry on here. Does GitHub say that MLAI is installed already? Then press Check access."
+_ON_GITHUB = "Finish connecting on GitHub. If MLAI is installed already, choose Check access."
 
 
 class _Shown(NamedTuple):
@@ -79,7 +79,16 @@ def read(organization, user, *, may: bool, company_id="") -> Dict[str, Any]:
         first, other = (each if each and (each["busy"] or each["does"] == "articles") else None for each in (shown.button, shown.other))
         shown = shown._replace(words=_NOT_YOURS if state in (NOT_CONNECTED, NEEDS_YOU, CANNOT) else shown.words, button=first, other=other)
     there = connection is not None and connection.state != WebsiteConnection.State.DISCONNECTED
-    found = _found(website, user, company_id) if state == READY else None
+    from .directory_jobs import protected
+    guarded = protected(website.record)
+    found = _found(website, user, company_id) if state == READY and not guarded else None
+    if guarded and state == READY:
+        # Only the scoped directory can say whether a review is needed or a
+        # page is live. Settings and older clients get a neutral heading.
+        shown = shown._replace(title="Articles page", words="")
+    if guarded and state == GETTING_READY:
+        shown = shown._replace(title="Preparing your preview", words=shown.words if shown.words not in (_WORKING, _LONGER) else "",
+                               page="You can keep writing and come back here to check progress.")
     words = " ".join(filter(None, (shown.words, shown.page, _SAMPLES if found and found["pictures"] else "")))
     return {"newPath": True, "state": state, "title": shown.title, "words": words, "button": shown.button, "other": shown.other,
             "choices": _choices(job) if may and state == NEEDS_YOU else [], "website": _about(website) if there else None,
