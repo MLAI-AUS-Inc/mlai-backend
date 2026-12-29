@@ -149,7 +149,8 @@ class FakeMediaIntel:
     A tool named in ``lose_answer`` does its work and then times out, as when
     media-intel acts on a call but its answer never arrives. Links live
     ``LINK_SECONDS`` on the fake's own clock, ``now``; downloading a video
-    moves the clock on by ``video_seconds``.
+    moves the clock on by ``video_seconds``. Every file read is kept in
+    ``reads`` as (key, "range" or "whole").
     """
 
     LINK_SECONDS = 60
@@ -159,6 +160,7 @@ class FakeMediaIntel:
         self.outcome, self.down, self.counter = "confirm", False, 0
         self.queue_position = 2
         self.lose_answer, self.now, self.video_seconds = set(), 0.0, 0.0
+        self.reads = []
 
     # --- what the client sees
     def post(self, url, json=None, headers=None, timeout=None, allow_redirects=True):
@@ -190,7 +192,7 @@ class FakeMediaIntel:
         self.queries[query_id] = "matched"
         return FakeResponse(200, {"camera_data_discarded": True, "query_id": query_id})
 
-    def get(self, url, stream=False, timeout=None, allow_redirects=True):
+    def get(self, url, stream=False, timeout=None, allow_redirects=True, headers=None):
         assert allow_redirects is False
         key, _, query = url.partition("?")
         key = key.removeprefix(MI_FILES + "/")
@@ -198,6 +200,11 @@ class FakeMediaIntel:
         if key not in self.files or self.now - issued > self.LINK_SECONDS:
             return FakeResponse(403, {"error": "expired"})
         data, content_type = self.files[key]
+        if headers and "Range" in headers:
+            last = int(headers["Range"].removeprefix("bytes=0-"))
+            self.reads.append((key, "range"))
+            return FakeResponse(206, content=data[:last + 1], content_type=content_type)
+        self.reads.append((key, "whole"))
         if content_type == "video/mp4":
             self.now += self.video_seconds
         return FakeResponse(200, content=data, content_type=content_type)
@@ -328,7 +335,7 @@ class FakeMediaIntel:
         elif state == "ready":
             view.update(video_url=self._link(f"show-{show_id}.mp4", show.get("video", MP4), "video/mp4"),
                         poster_url=self._link(f"show-{show_id}.jpg", show.get("poster", poster())),
-                        duration_ms=48000, video_bytes=len(MP4))
+                        duration_ms=48000, video_bytes=len(show.get("video", MP4)))
         elif state == "failed":
             view["reason"] = show.get("reason", "render_failed")
         return view

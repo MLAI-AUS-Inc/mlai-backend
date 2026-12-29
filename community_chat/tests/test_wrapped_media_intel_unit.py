@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone as tz
 from unittest.mock import patch
 
 import requests
+from django.core import signing
 from django.core.cache import cache
 from django.core.management import CommandError, call_command
 from django.test import SimpleTestCase, override_settings
@@ -28,7 +29,7 @@ from community_chat.wrapped_models import (
 )
 
 from .wrapped_fixtures import (
-    ASSETS, MI_BASE, MI_SETTINGS, PERSON_A, PERSON_B, FakeMediaIntel, FakeResponse, Refused, photo,
+    ASSETS, MI_BASE, MI_FILES, MI_SETTINGS, MP4, PERSON_A, PERSON_B, FakeMediaIntel, FakeResponse, Refused, photo,
 )
 
 NOW = datetime(2026, 12, 27, 1, tzinfo=tz.utc)
@@ -112,11 +113,11 @@ class ShowClientTests(FakeServiceMixin, SimpleTestCase):
         self.assertEqual(self.mi.calls, [])
 
     def test_unapproved_origins_and_unknown_privacy_terms_block_the_upload(self):
-        self.assertTrue(mi._checked_link(f"{MI_BASE}/api/mcp/face-queries/x?t=1"))
+        self.assertTrue(mi.checked_link(f"{MI_BASE}/api/mcp/face-queries/x?t=1"))
         for url in ("https://files.example.test/a", "http://169.254.169.254/latest", "file:///etc/passwd",
                     "https://user:pw@files.test/a", "", None):
             with self.subTest(url=url), self.assertRaises(mi.ShowError):
-                mi._checked_link(url)
+                mi.checked_link(url)
         with self.settings(COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE="other"), self.assertRaises(mi.ShowError):
             mi.send_photo(photo(), "image/jpeg")
         self.assertEqual(self.mi.calls, [])
@@ -187,6 +188,20 @@ class ShowClientTests(FakeServiceMixin, SimpleTestCase):
                 "refused", "Cannot confirm no such show exists", transient=False)):
             with self.assertRaises(mi.ShowError):
                 mi.withdraw_show("a")
+
+    def test_a_peek_reads_only_the_first_bytes_from_an_approved_origin(self):
+        url = self.mi._link("show.mp4", b"0123456789" * 100, "video/mp4")
+        self.assertEqual(mi.peek(url, 8), b"01234567")
+        self.assertEqual(self.mi.reads, [("show.mp4", "range")])
+        with patch.object(mi.requests, "get", return_value=FakeResponse(200, content=b"abc" * 10)):
+            self.assertEqual(mi.peek(url, 4), b"abca", "a server that ignores the range still gives only the head")
+        for refused in ("https://elsewhere.test/show.mp4", None):
+            with self.subTest(url=refused), self.assertRaises(mi.ShowError) as error:
+                mi.peek(refused, 8)
+            self.assertFalse(error.exception.transient)
+        with self.assertRaises(mi.ShowError) as expired:
+            mi.peek(url.replace("show.mp4", "gone.mp4"), 8)
+        self.assertTrue(expired.exception.transient)
 
     def test_downloads_stop_at_their_limit(self):
         url = self.mi._link("big", b"x" * 2048)
@@ -265,14 +280,12 @@ class MatcherConnectionTests(FakeServiceMixin, SimpleTestCase):
     def check(self, *, probe=True, succeeds=True):
         out = io.StringIO()
         with patch("community_chat.wrapped_capture.os.access", return_value=True), \
-                patch("community_chat.wrapped_storage.approved_bucket", return_value=True) as bucket:
+                patch("community_chat.wrapped_storage.get_storage_bucket", side_effect=AssertionError("no bucket")):
             if succeeds:
                 call_command("check_wrapped_matcher", probe=probe, stdout=out)
             else:
                 with self.assertRaises(CommandError):
                     call_command("check_wrapped_matcher", probe=probe, stdout=out)
-            if not probe:
-                bucket.assert_not_called()
         for private in (MI_BASE, MI_SETTINGS["MEDIA_INTEL_ACCESS_TOKEN"], MI_SETTINGS["MEDIA_INTEL_WORKSPACE_ID"],
                         "private-data", "ticket", *self.mi.queries):
             self.assertNotIn(private, out.getvalue())
@@ -294,18 +307,24 @@ class MatcherConnectionTests(FakeServiceMixin, SimpleTestCase):
             self.assertEqual(self.mi.calls, [("find_person_by_photo", {})])
             self.assertFalse(self.mi.shows)
 
-    def test_blank_probe_can_check_the_matcher_while_capture_is_blocked_by_missing_storage(self):
+    def test_no_bucket_is_needed_for_the_check_or_for_shows(self):
         with self.settings(COMMUNITY_CHAT_WRAPPED_AU_BUCKET=""):
-            self.assertFalse(mi.approved_deployment())
-            report = self.check(succeeds=False)
-            self.assertEqual(report["bucket"], "unset")
+            self.assertTrue(mi.approved_matcher())
+            report = self.check()
+            self.assertNotIn("bucket", report)
             self.assertEqual(report["matcher"], "disposal_acknowledged")
-            self.assertFalse(self.mi.shows)
-            with self.assertRaises(mi.ShowError):
-                mi.start_show("unusable", **maker.show_request(request_row()))
-            with self.assertRaises(mi.ShowError):
-                mi.send_photo(photo(), "image/jpeg")
-            self.assertEqual(self.mi.calls, [("find_person_by_photo", {})])
+            self.assertEqual(self.started()["state"], "confirm")
+
+    def test_without_the_pins_no_photo_or_show_reaches_media_intel(self):
+        with self.settings(COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE="another"):
+            self.assertFalse(mi.approved_matcher())
+            self.assertEqual(mi.file_origins(), [])
+            for attempt in (lambda: mi.start_show("unusable", **maker.show_request(request_row())),
+                            lambda: mi.send_photo(photo(), "image/jpeg"), lambda: mi.get_show(uuid.uuid4())):
+                with self.assertRaises(mi.ShowError) as error:
+                    attempt()
+                self.assertEqual((error.exception.code, error.exception.transient), ("unapproved_deployment", False))
+        self.assertEqual(self.mi.calls, [])
 
     def test_probe_distinguishes_missing_access_old_service_and_missing_receipt(self):
         with self.settings(COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE="another"):
@@ -425,6 +444,120 @@ class ApplyTests(FakeServiceMixin, SimpleTestCase):
         self.assertEqual((row.state, row.show, row.sync_after), (State.QUEUED, shown, NOW + maker.RETRY))
 
 
+class FinishedFilesTests(FakeServiceMixin, SimpleTestCase):
+    """A ready show's video and poster stay in media-intel; the backend checks them and links to them."""
+
+    def ready(self, **files):
+        show_id = self.started()["show_id"]
+        self.mi.advance(show_id, "ready", **files)
+        self.mi.calls.clear()
+        return show_id
+
+    def row(self, ready_show, **fields):
+        video = {"source": MEDIA_INTEL, "content_type": wrapped.VIDEO_TYPE, "size_bytes": len(MP4)}
+        poster = {"source": MEDIA_INTEL, "content_type": wrapped.POSTER_TYPE, "size_bytes": 10}
+        return request_row(**{"state": State.READY, "show_id": uuid.UUID(ready_show), "video": video,
+                              "poster": poster, **fields})
+
+    def test_the_check_reads_the_video_head_and_poster_and_keeps_no_link(self):
+        show_id = self.ready()
+        video, poster = maker._checked_files(self.mi.view(show_id))
+        self.assertEqual(video, {"source": MEDIA_INTEL, "content_type": "video/mp4", "size_bytes": len(MP4)})
+        self.assertEqual((poster["source"], poster["width"], poster["height"]), (MEDIA_INTEL, 1200, 630))
+        self.assertEqual(self.mi.reads, [(f"show-{show_id}.mp4", "range"), (f"show-{show_id}.jpg", "whole")])
+        self.assertNotIn("http", json.dumps([video, poster]))
+
+    def test_files_that_are_not_what_they_claim_are_refused_for_good(self):
+        for files, size in (({"video": b"<html>"}, None), ({"poster": b"<html>"}, None),
+                            ({}, wrapped.MAX_VIDEO_BYTES + 1), ({}, True), ({}, 0)):
+            with self.subTest(files=list(files), size=size):
+                view = self.mi.view(self.ready(**files))
+                if size is not None:
+                    view["video_bytes"] = size
+                with self.assertRaises(mi.ShowError) as error:
+                    maker._checked_files(view)
+                self.assertFalse(error.exception.transient)
+        view = {**self.mi.view(self.ready()), "video_bytes": None}
+        self.assertIsNone(maker._checked_files(view)[0]["size_bytes"], "a size media-intel leaves out stays unknown")
+
+    def test_a_link_is_fresh_checked_and_reused_only_briefly(self):
+        show_id = self.ready()
+        row = self.row(show_id)
+        link = maker.media_link(row, "video")
+        self.assertTrue(link.startswith(f"{MI_FILES}/show-{show_id}.mp4?"))
+        self.assertEqual(maker.media_link(row, "video"), link)
+        self.assertEqual([name for name, _ in self.mi.calls], ["get_wrapped_show"])
+        self.assertTrue(maker.media_link(row, "poster").startswith(f"{MI_FILES}/show-{show_id}.jpg?"))
+        cache.clear()
+        self.mi.now += 30
+        self.assertNotEqual(maker.media_link(row, "video"), link)
+        self.assertEqual(maker.LINK_REUSE, 20, "well inside media-intel's 60 seconds")
+        with patch.object(maker.cache, "get", side_effect=ConnectionError("cache down")), \
+                patch.object(maker.cache, "set", side_effect=ConnectionError("cache down")):
+            self.assertTrue(maker.media_link(row, "video").startswith(MI_FILES), "a cache outage only costs a read")
+
+    def test_a_link_elsewhere_or_from_another_show_is_never_given(self):
+        show_id = self.ready()
+        row = self.row(show_id)
+        view = self.mi.view(show_id)
+        for change in ({"video_url": "https://elsewhere.test/show.mp4"}, {"show_id": PERSON_B},
+                       {"character": {"source": "drawn"}}, {"state": "making"}):
+            with self.subTest(change=list(change)), \
+                    patch.object(mi, "get_show", return_value={**view, **change}), self.assertRaises(mi.ShowError):
+                maker.media_link(row, "video")
+        self.assertIsNone(cache.get(f"wrapped:media-link:{row.pk}:{row.show_id}:video"))
+
+    def test_no_link_for_a_request_it_does_not_serve(self):
+        show_id = self.ready()
+        stored = {"key": "wrapped/x/show/a/video.mp4", "generation": "1"}
+        for row, kind in ((self.row(show_id, state=State.MAKING), "video"), (self.row(show_id, video=stored), "video"),
+                          (self.row(show_id, show_id=None), "video"), (self.row(show_id), "selfie"),
+                          (self.row(show_id, show={"destination": "elsewhere"}), "video")):
+            with self.subTest(state=row.state, kind=kind), self.assertRaises(mi.ShowError):
+                maker.media_link(row, kind)
+        self.assertEqual(self.mi.calls, [])
+
+    def test_a_show_gone_from_media_intel_fails_the_request(self):
+        show_id = self.ready()
+        del self.mi.shows[show_id]
+        with patch.object(maker, "_gone_after_ready") as gone, self.assertRaises(mi.ShowError) as error:
+            maker.media_link(self.row(show_id), "video")
+        self.assertTrue(error.exception.gone)
+        gone.assert_called_once_with(self.row(show_id).pk, uuid.UUID(show_id))
+        self.mi.down = True
+        with patch.object(maker, "_gone_after_ready") as gone, self.assertRaises(mi.ShowError) as error:
+            maker.media_link(self.row(show_id), "video")
+        self.assertTrue(error.exception.transient)
+        gone.assert_not_called()
+
+    def test_the_member_is_given_the_backends_own_links_naming_the_request(self):
+        show_id = self.ready()
+        row = self.row(show_id)
+        video = wrapped._video(row)
+        self.assertEqual(video["download_url"], video["url"])
+        self.assertTrue(video["url"].startswith("https://api.example.test/wrapped/media/"))
+        self.assertTrue(video["poster_url"].endswith("/poster.jpg"))
+        self.assertNotIn(MI_FILES, json.dumps(video, default=str))
+        self.assertEqual(self.mi.calls, [], "the status asks media-intel nothing")
+        token = video["url"].split("/media/")[1].split("/")[0]
+        self.assertEqual(signing.loads(token, salt=wrapped.MEDIA_SALT),
+                         [str(row.pk), wrapped._show_mark(row.show_id), "video"])
+        self.assertNotIn(show_id, json.dumps(signing.loads(token, salt=wrapped.MEDIA_SALT)),
+                         "media-intel's show ID stays out of the member's link")
+        self.assertIsNone(wrapped._video(self.row(show_id, show_id=None)))
+        self.assertIsNone(wrapped.linked(token + "x", "video"))
+
+    def test_the_share_page_policy_allows_media_intels_files_only_when_pinned(self):
+        from community_chat import wrapped_public
+
+        response = wrapped_public._harden(wrapped_public.HttpResponse())
+        self.assertIn(f"media-src 'self' https://storage.googleapis.com {MI_BASE} {MI_FILES}",
+                      response["Content-Security-Policy"])
+        with self.settings(COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE="another"):
+            response = wrapped_public._harden(wrapped_public.HttpResponse())
+        self.assertNotIn(MI_FILES, response["Content-Security-Policy"])
+
+
 class MemberViewTests(SimpleTestCase):
     def test_the_confirm_steps_queue_and_stage_show_in_the_status(self):
         people = request_row(state=State.CONFIRM, show={"state": "confirm", "candidates": [
@@ -504,8 +637,9 @@ class DeployedSettingsTests(SimpleTestCase):
 
     Each case validates the release exactly as deploy.sh does, then starts the
     real settings module from those values and reads the backend's own gates:
-    automatic shows, the approved deployment, and the camera-capture gate that
+    automatic shows, the approved matcher, and the camera-capture gate that
     every grant and ``wrapped.start`` require (``wrapped_capture.enabled``).
+    None of them needs a bucket: finished videos stay in media-intel.
     """
 
     TOKEN = "mi_pat_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v"
@@ -516,7 +650,6 @@ class DeployedSettingsTests(SimpleTestCase):
         "MEDIA_INTEL_ACCESS_TOKEN": TOKEN,
         "COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE": MI_SETTINGS["MEDIA_INTEL_WORKSPACE_ID"],
         "COMMUNITY_CHAT_WRAPPED_AU_ORIGINS": MI_SETTINGS["COMMUNITY_CHAT_WRAPPED_AU_ORIGINS"],
-        "COMMUNITY_CHAT_WRAPPED_AU_BUCKET": MI_SETTINGS["COMMUNITY_CHAT_WRAPPED_AU_BUCKET"],
     }
     # Every switch a member-facing launch needs, each set explicitly.
     LAUNCH = {**SHOWS, "COMMUNITY_CHAT_WRAPPED_ENABLED": "true", "COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED": "true"}
@@ -536,8 +669,8 @@ with patch('dotenv.load_dotenv', return_value=False), patch('socket.socket.conne
     # The verifier executable is installed only in the production image.
     with patch.object(wrapped_capture.os, 'access',
                       side_effect=lambda path, mode: path == wrapped_capture.VERIFIER or real_access(path, mode)):
-        print(json.dumps({'shows': wrapped_capture.wrapped.maker.enabled(), 'deployment': mi.approved_deployment(),
-                          'matcher': mi.approved_matcher(), 'capture': wrapped_capture.enabled()}))
+        print(json.dumps({'shows': wrapped_capture.wrapped.maker.enabled(), 'matcher': mi.approved_matcher(),
+                          'capture': wrapped_capture.enabled()}))
 """
         root = Path(__file__).resolve().parents[2]
         result = subprocess.run(
@@ -550,21 +683,21 @@ with patch('dotenv.load_dotenv', return_value=False), patch('socket.socket.conne
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout.strip().splitlines()[-1])
 
-    def test_a_validated_release_turns_shows_on_and_approves_the_deployment(self):
+    def test_a_validated_release_turns_shows_on_and_approves_the_matcher(self):
         gates = self.gates(self.SHOWS)
         self.assertTrue(gates["shows"])
-        self.assertTrue(gates["deployment"])
+        self.assertTrue(gates["matcher"])
 
-    def test_the_full_launch_release_opens_the_camera_capture_gate(self):
-        self.assertEqual(self.gates(self.LAUNCH),
-                         {"shows": True, "deployment": True, "matcher": True, "capture": True})
+    def test_the_full_launch_release_opens_the_camera_capture_gate_without_a_bucket(self):
+        self.assertNotIn("COMMUNITY_CHAT_WRAPPED_AU_BUCKET", self.LAUNCH)
+        self.assertEqual(self.gates(self.LAUNCH), {"shows": True, "matcher": True, "capture": True})
 
     def test_capture_stays_closed_until_its_own_switches_are_released(self):
-        # Shows alone, the reported gap: an approved deployment, but no camera grants or starts.
+        # Shows alone, the reported gap: an approved matcher, but no camera grants or starts.
         for missing in ("COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED", "COMMUNITY_CHAT_WRAPPED_ENABLED"):
             with self.subTest(missing=missing):
                 gates = self.gates({k: v for k, v in self.LAUNCH.items() if k != missing})
-                self.assertTrue(gates["deployment"])
+                self.assertTrue(gates["matcher"])
                 self.assertFalse(gates["capture"])
 
     def test_a_dedicated_host_connection_is_the_one_the_pins_must_approve(self):
@@ -580,5 +713,4 @@ with patch('dotenv.load_dotenv', return_value=False), patch('socket.socket.conne
         }
         release = {**self.LAUNCH, "COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE": workspace,
                    "COMMUNITY_CHAT_WRAPPED_AU_ORIGINS": f"{MI_SETTINGS['DEFAULT_BACKEND_URL']},{dedicated_base}"}
-        self.assertEqual(self.gates(release, host),
-                         {"shows": True, "deployment": True, "matcher": True, "capture": True})
+        self.assertEqual(self.gates(release, host), {"shows": True, "matcher": True, "capture": True})

@@ -3,16 +3,18 @@
 The matcher must confirm disposal of its input before returning a match
 reference. Only that reference reaches the show. Never persist a capture for
 a retry. If a start is lost, retire it by request id. Only a single strong
-match and checked-in event photos can reach the private video. Completed
-renders are copied to the private bucket, then the processing copy is retired.
+match and checked-in event photos can reach the private video. A finished
+show's video and poster stay in media-intel, in Australia, until the show is
+withdrawn: the backend checks them once and keeps no copy. Members follow a
+fresh media-intel link to them each time (``media_link``), never a stored one.
 
 The show is told the member's display name, their stats and shareable badges,
 the year and the request id (as ``external_ref``), never their account or
 contact details. The character is always stock.
 
 Calls to media-intel run while the request row is locked, so the member, the
-worker and an operator never act on one show at once. File copies run outside
-any transaction.
+worker and an operator never act on one show at once. Reading the finished
+files runs outside any transaction.
 """
 
 from __future__ import annotations
@@ -20,17 +22,16 @@ from __future__ import annotations
 import io
 import logging
 import re
-import secrets
 from datetime import timedelta
 
 from django.conf import settings
+from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
 
 from . import media_intel_shows as mi
 from . import wrapped as core
-from . import wrapped_storage as store
 from . import wrapped_attendance as access
 from .wrapped_models import (
     MEDIA_INTEL, SHOW_CLEANUP, SHOW_REF, UNCONFIRMED_START, WrappedCleanup, WrappedRequest, show_withdrawal,
@@ -41,7 +42,7 @@ from .wrapped_stats import COLUMNS, FALLBACK_NAME
 logger = logging.getLogger(__name__)
 State = WrappedRequest.State
 
-# media-intel's show state -> the request's state. A ready show stays "making" until its files are copied.
+# media-intel's show state -> the request's state. A ready show stays "making" until its files are checked.
 MI_STATE = {
     "needs_photo": State.NEEDS_PHOTO,
     "needs_admin": State.NEEDS_ATTENTION,
@@ -57,9 +58,11 @@ READ_EVERY = {
     State.MAKING: timedelta(seconds=30),
 }
 RETRY = timedelta(minutes=2)
-# Held while the video is being copied, so a second worker pass does not copy it again.
+# Held while the finished files are checked, so a second worker pass does not check them again.
 DELIVERY_LEASE = timedelta(minutes=15)
 PER_TICK = 10
+# How long one fresh media-intel file link is handed out again. Its 60 seconds leave a visitor the rest.
+LINK_REUSE = 20
 UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 # Stats that travel as the level-up scene rather than as stat slides, with media-intel's length limits.
 LEVEL_UP = {"Level": ("level", 12), "Rank": ("rank", 40)}
@@ -476,12 +479,16 @@ def sync(request_id):
 
 
 def deliver(request_id):
-    """Copy a made show's video and poster into private storage and make the request ready."""
+    """Check a made show's video and poster where media-intel keeps them, and make the request ready.
+
+    The show is not withdrawn: its files are the member's video from now on, until the member, an operator or
+    account deletion withdraws it.
+    """
     row = WrappedRequest.objects.filter(pk=request_id, maker=MEDIA_INTEL, state=State.MAKING,
                                         show_id__isnull=False).first()
     if row is None or not same_destination(row):
         return False
-    show_id, folder = row.show_id, None
+    show_id = row.show_id
     try:
         view = mi.get_show(show_id)
         _check_show(row, view)
@@ -490,10 +497,7 @@ def deliver(request_id):
             return False
         if not _still_allowed(row, (row.show or {}).get("approved")):
             return _undeliverable(request_id, show_id, "no_photos")
-        if not store.approved_bucket():
-            raise mi.ShowError("unapproved_storage", transient=True)
-        video, poster = _copy(row, view)
-        folder = core._folder(video)
+        video, poster = _checked_files(view)
     except mi.ShowError as error:
         if error.transient:
             WrappedRequest.objects.filter(pk=request_id, show_id=show_id).update(
@@ -501,69 +505,110 @@ def deliver(request_id):
             return False
         return _undeliverable(request_id, show_id, error.code)
     except Exception as error:
-        logger.warning("Wrapped %s: copying the finished video failed (%s)", request_id, type(error).__name__)
+        logger.warning("Wrapped %s: checking the finished video failed (%s)", request_id, type(error).__name__)
         WrappedRequest.objects.filter(pk=request_id, show_id=show_id).update(sync_after=timezone.now() + RETRY)
         return False
     purges, delivered = [], False
     with transaction.atomic():
         row = WrappedRequest.objects.select_for_update().filter(pk=request_id).first()
         current = row is not None and row.state == State.MAKING and row.show_id == show_id
-        # Registration may have been removed during the two downloads and uploads.
-        if not current or not _still_allowed(row, (row.show or {}).get("approved")):
-            core._schedule(folder)
-            purges.append(folder)
-            if current:
-                purges.append(_fail_delivery(row, "no_photos"))
-        else:
-            if row.video:
-                core._schedule(core._folder(row.video), core.REPLACED_DELAY)
+        # Registration may have been removed while the files were read; a withdrawal has already ended the show.
+        if current and not _still_allowed(row, (row.show or {}).get("approved")):
+            purges.append(_fail_delivery(row, "no_photos"))
+        elif current:
+            if core._stored_folder(row.video):
+                core._schedule(core._stored_folder(row.video), core.REPLACED_DELAY)
             purges.append(_drop_photo(row, "video_ready"))
-            purges.append(_end_show(row, "delivered"))
             row.video, row.poster = video, poster
             row.state, row.ready_at, row.sync_after = State.READY, timezone.now(), None
             row.failure_code = row.failure_message = ""
             row.save()
-            WrappedCleanup.objects.filter(prefix=folder).delete()
             core._event(row, "video_ready", size_bytes=video["size_bytes"], maker=MEDIA_INTEL)
             delivered = True
     _after(request_id, purges)
     if delivered:
-        logger.info("Wrapped %s: media-intel's video copied", request_id)
+        logger.info("Wrapped %s: media-intel's video is ready", request_id)
     return delivered
 
 
-def _copy(row, view):
-    """Download both files and store them under a new show folder. Returns their storage references.
+def _checked_files(view):
+    """Check the finished video and poster behind the show's links. Returns what the request keeps of them.
 
-    The links live 60 seconds and a large video can take longer than that to download, so the show is read
-    again for a fresh poster link once the video is in.
+    What they are and how big, never a link. Only the video's first bytes are read: the member's player
+    fetches the rest from media-intel.
     """
-    video_file, video_size, _ = mi.download(view.get("video_url"), max_bytes=core.MAX_VIDEO_BYTES)
-    with video_file:
-        if video_file.read(8)[4:8] != b"ftyp":
-            raise mi.ShowError("not_a_video", transient=False)
-        fresh = mi.get_show(row.show_id)
-        _check_show(row, fresh)
-        if fresh.get("state") != "ready":
-            raise mi.ShowError("not_ready", transient=True)
-        poster_file, poster_size, _ = mi.download(fresh.get("poster_url"), max_bytes=core.MAX_POSTER_BYTES)
-        with poster_file:
-            poster_data = poster_file.read()
-        if not poster_data.startswith(b"\xff\xd8\xff"):
-            raise mi.ShowError("not_a_poster", transient=False)
-        poster = {"content_type": core.POSTER_TYPE, "size_bytes": poster_size, **_size(poster_data)}
-        folder = f"{store.live_prefix(row.pk)}show/{secrets.token_hex(8)}/"
-        core._schedule(folder, core.ORPHAN_DELAY)
-        video_file.seek(0)
-        try:
-            video = store.put(folder + "video.mp4", video_file, core.VIDEO_TYPE)
-            poster.update(store.put(folder + "poster.jpg", io.BytesIO(poster_data), core.POSTER_TYPE))
-        except Exception:
-            # A write may have succeeded even if the response was lost.
-            core.purge(folder)
-            raise
-    video.update(content_type=core.VIDEO_TYPE, size_bytes=video_size)
+    size = view.get("video_bytes")
+    if size is not None and (type(size) is not int or not 0 < size <= core.MAX_VIDEO_BYTES):
+        raise mi.ShowError("not_a_video", transient=False)
+    if mi.peek(view.get("video_url"), 8)[4:8] != b"ftyp":
+        raise mi.ShowError("not_a_video", transient=False)
+    poster_file, poster_size, _ = mi.download(view.get("poster_url"), max_bytes=core.MAX_POSTER_BYTES)
+    with poster_file:
+        poster_data = poster_file.read()
+    if not poster_data.startswith(b"\xff\xd8\xff"):
+        raise mi.ShowError("not_a_poster", transient=False)
+    video = {"source": MEDIA_INTEL, "content_type": core.VIDEO_TYPE, "size_bytes": size}
+    poster = {"source": MEDIA_INTEL, "content_type": core.POSTER_TYPE, "size_bytes": poster_size, **_size(poster_data)}
     return video, poster
+
+
+def in_media_intel(ref):
+    """Whether a stored video or poster reference points at a show's file in media-intel."""
+    return isinstance(ref, dict) and ref.get("source") == MEDIA_INTEL
+
+
+def media_link(row, kind):
+    """A fresh media-intel link to a ready show's ``video`` or ``poster``, for a member or visitor to follow now.
+
+    Raises ``ShowError``. A show withdrawn in media-intel (by an owner there) fails the request, which then has
+    no video to offer. One link is handed out again for ``LINK_REUSE`` seconds, so a busy share page asks
+    media-intel at most that often; it is never kept longer or written anywhere else.
+    """
+    if kind not in ("video", "poster") or not in_media_intel(getattr(row, kind, None)):
+        raise mi.ShowError("not_in_media_intel", transient=False)
+    if row.state != State.READY or not row.show_id or not same_destination(row):
+        raise mi.ShowError("not_ready", transient=False)
+    key = f"wrapped:media-link:{row.pk}:{row.show_id}:{kind}"
+    link = _reused(key)
+    if link:
+        return link
+    try:
+        view = mi.get_show(row.show_id)
+        _check_show(row, view)
+        if view.get("state") != "ready":
+            raise mi.ShowError("not_ready", transient=True)
+        link = mi.checked_link(view.get(f"{kind}_url"))
+    except mi.ShowError as error:
+        if error.gone:
+            _gone_after_ready(row.pk, row.show_id)
+        else:
+            logger.warning("Wrapped %s: media-intel gave no %s link (%s)", row.pk, kind, error.code)
+        raise
+    try:
+        cache.set(key, link, LINK_REUSE)
+    except Exception:
+        logger.warning("Wrapped %s: a %s link could not be kept for reuse", row.pk, kind)
+    return link
+
+
+def _reused(key):
+    """A link handed out in the last ``LINK_REUSE`` seconds, or None, also when the cache is unreachable."""
+    try:
+        return cache.get(key)
+    except Exception:
+        return None
+
+
+def _gone_after_ready(request_id, show_id):
+    """The ready show was withdrawn in media-intel: its video is gone, so the request fails and stops sharing."""
+    with transaction.atomic():
+        row = WrappedRequest.objects.select_for_update().filter(
+            pk=request_id, show_id=show_id, state=State.READY).first()
+        if row is None:
+            return
+        _lost(row)
+        row.video = row.poster = row.share_code = row.shared_at = row.ready_at = None
+        row.save()
 
 
 def _size(jpeg):

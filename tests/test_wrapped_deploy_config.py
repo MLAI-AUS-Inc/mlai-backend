@@ -30,8 +30,8 @@ CONNECTION = {
     ACCESS_TOKEN: TOKEN,
 }
 # The settings community_chat.media_intel_shows.call needed before this deploy
-# carried the Australian origins and bucket.
-WITHOUT_AU_PINS = {k: v for k, v in CONNECTION.items() if k not in (AU_ORIGINS, AU_BUCKET)}
+# carried the Australian origins.
+WITHOUT_AU_PINS = {k: v for k, v in CONNECTION.items() if k != AU_ORIGINS}
 HOST = ("REDIS_URL=redis://synthetic\n"
         f"{SWITCH}=false\n"
         f"{BASE_URL}=https://host.example.test\n"
@@ -47,8 +47,7 @@ HOST = ("REDIS_URL=redis://synthetic\n"
 DEDICATED_BASE = "https://wrapped-a.example.test"
 DEDICATED_WORKSPACE = "workspace-a"
 DEDICATED_TOKEN = "mi_pat_" + "dedicatedDEDICATEDdedicatedDEDICATEDded"
-DEDICATED_PINS = {AU_WORKSPACE: DEDICATED_WORKSPACE, AU_ORIGINS: f"{BACKEND},{DEDICATED_BASE}",
-                  AU_BUCKET: "wrapped-au.example.test"}
+DEDICATED_PINS = {AU_WORKSPACE: DEDICATED_WORKSPACE, AU_ORIGINS: f"{BACKEND},{DEDICATED_BASE}"}
 DEDICATED_HOST = ("REDIS_URL=redis://synthetic\n"
                   f"COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_BASE_URL={DEDICATED_BASE}\n"
                   f"COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_WORKSPACE_ID={DEDICATED_WORKSPACE}\n"
@@ -78,7 +77,7 @@ class WrappedDeployValidationTests(unittest.TestCase):
     def test_switch_on_needs_the_connection_and_pins_in_the_same_release(self):
         # Each pin is dropped with the value it must match, so only the switch rule can fail.
         paired = {WORKSPACE: (WORKSPACE, AU_WORKSPACE), BASE_URL: (BASE_URL, AU_ORIGINS)}
-        for missing in (BASE_URL, WORKSPACE, ACCESS_TOKEN, AU_BUCKET):
+        for missing in (BASE_URL, WORKSPACE, ACCESS_TOKEN):
             dropped = paired.get(missing, (missing,))
             release = {SWITCH: "true", **{k: v for k, v in CONNECTION.items() if k not in dropped}}
             with self.subTest(missing=missing), self.assertRaises(ValueError) as caught:
@@ -93,11 +92,15 @@ class WrappedDeployValidationTests(unittest.TestCase):
             self.assertNotIn("ws-", str(caught.exception))
         validate({WORKSPACE: "ws-a", AU_WORKSPACE: "ws-a"})
 
-    def test_switch_on_without_the_australian_origins_or_bucket_is_refused(self):
-        for release in (WITHOUT_AU_PINS, {**CONNECTION, AU_BUCKET: ""}):
-            with self.subTest(keys=sorted(release)), self.assertRaises(ValueError) as caught:
-                validate({SWITCH: "true", **release})
-            self.assertNotIn(TOKEN, str(caught.exception))
+    def test_switch_on_without_the_australian_origins_is_refused(self):
+        with self.assertRaises(ValueError) as caught:
+            validate({SWITCH: "true", **WITHOUT_AU_PINS})
+        self.assertNotIn(TOKEN, str(caught.exception))
+
+    def test_switch_on_needs_no_bucket(self):
+        # Finished videos stay in media-intel; the bucket is carried only for copies an earlier release made.
+        validate({SWITCH: "true", **{k: v for k, v in CONNECTION.items() if k != AU_BUCKET}})
+        validate({SWITCH: "true", **CONNECTION, AU_BUCKET: ""})
 
     def test_the_matcher_origin_travels_with_and_equals_the_connection_origin(self):
         base, origins = CONNECTION[BASE_URL], CONNECTION[AU_ORIGINS]
@@ -186,6 +189,7 @@ class DedicatedConnectionValidationTests(unittest.TestCase):
         validate(DEDICATED_PINS, {**DEDICATED, HOST_DEDICATED_BASE_URL: f' "{DEDICATED_BASE}/" '})
 
     def test_switch_on_needs_every_dedicated_pin_in_the_same_release(self):
+        validate({SWITCH: "true", **DEDICATED_PINS, AU_BUCKET: ""}, DEDICATED)
         for missing in DEDICATED_PINS:
             release = {SWITCH: "true", **{k: v for k, v in DEDICATED_PINS.items() if k != missing}}
             with self.subTest(missing=missing), self.assertRaises(ValueError) as caught:

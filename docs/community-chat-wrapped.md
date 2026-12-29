@@ -39,7 +39,7 @@ as described under Rollout.
 | `needs_photo` | The photo could not be used. The member can repeat the camera check. | Set by an operator, or when a photo passes its deletion deadline before the video is made | No usable match or no eligible photos |
 | `confirm` | Legacy requests only. The member can delete and restart. | Not used | No automatic conversion of past consent |
 | `queued` | Accepted and waiting to be made. | The state after a successful start | After the automatic attendance and plan checks; `queue` says where it is |
-| `making` | The video is being made. | Set by an operator | Being rendered or stored, then copied to the backend |
+| `making` | The video is being made. | Set by an operator | Being rendered or stored by media-intel, then checked by the backend |
 | `ready` | The video can be watched and shared. | Used | Used |
 | `needs_attention` | An admin has to look before it can continue. | Set by an operator | A weak match, a claimed person, or media-intel refusing to start |
 | `failed` | It could not be made. The member can start again. | Set by an operator | media-intel could not make it |
@@ -135,9 +135,9 @@ last year's back into reach.
   "confirm_step": null,
   "queue": null,
   "video": {
-    "url": "https://storage.googleapis.com/...",
-    "download_url": "https://storage.googleapis.com/...",
-    "poster_url": "https://storage.googleapis.com/...",
+    "url": "https://api.mlai.au/wrapped/media/.../video.mp4",
+    "download_url": "https://api.mlai.au/wrapped/media/.../video.mp4",
+    "poster_url": "https://api.mlai.au/wrapped/media/.../poster.jpg",
     "content_type": "video/mp4",
     "size_bytes": 14200311,
     "filename": "mlai-wrapped-2026.mp4",
@@ -172,7 +172,7 @@ last year's back into reach.
 | `confirm_step` | Always null |
 | `candidates`, `photos`, `excluded_photos` | Always empty. No gallery or individual photos are returned to the member. |
 | `queue` | media-intel requests in `queued` (and in `making` while a retry waits its turn): `{"position", "ahead", "estimated_start_seconds", "estimated_ready_seconds"}`. `position` 1 is next; videos are made one at a time across MLAI. The estimates are media-intel's own, from how long recent videos took; any may be `null`. `progress_label` then says the place and the wait in minutes. Otherwise `null`. |
-| `video` | Only when `state` is `ready`, otherwise `null`. The links are signed and expire at `expires_at` (15 minutes); fetch the status again for fresh ones. `download_url` is the same file served as an attachment named `filename`. |
+| `video` | Only when `state` is `ready`, otherwise `null`. The links are signed and expire at `expires_at` (15 minutes); fetch the status again for fresh ones. For a video media-intel made, each link is the backend's own (`/wrapped/media/…`): following it answers `302` to a fresh media-intel link that works for 60 seconds, so open or fetch it when the member acts, not ahead of time. `download_url` is then the same as `url`, with no attachment header: save the file under `filename` in the client. A `503` with `Retry-After` means media-intel is briefly unavailable; `404` means the link expired or the video is gone (fetch the status again). For an operator's historical upload the links are Google Cloud Storage links and `download_url` is served as an attachment named `filename`. |
 | `share.public` | Whether anyone with the link can watch. |
 | `share.url` | The public share page, or `null` while sharing is off. |
 | `share.caption` | Suggested post text for share buttons. |
@@ -251,8 +251,11 @@ accepts one. File sharing, copying the suggested caption, downloading or
 saving to Photos never publishes a link. The member chooses a destination.
 On the web, check file support with the browser and allow a second tap
 if the download outlasts the browser’s sharing permission. Otherwise show
-the download and caption actions. Test CORS with the signed object and
-the actual web app origin before rollout.
+the download and caption actions. Test CORS with the actual web app origin
+before rollout: a media-intel video is fetched from media-intel's file origin
+(the last `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` origin) after the backend's
+redirect, and the client's own content policy must allow that origin for
+media and images.
 
 **Public link** is separate and off by default. Enabling it allows anyone
 with that URL to watch, including social previews. Chat offers link copying,
@@ -279,6 +282,8 @@ Revoke pending camera access, clear the show, snapshot and public link,
 withdraw consent, and schedule the show, video, poster and any historical
 selfie for removal. The backend attempts cleanup after commit and retries
 failures in the worker. The response is 200 with `withdrawn` or `none`.
+For a video media-intel made, withdrawing the show in media-intel is what
+deletes the video and poster: the backend holds no copy.
 This works after viewing or downloading, outside the rollout and for the
 reachable previous year. A member can start again.
 
@@ -289,7 +294,9 @@ is restored. It cannot count a different, empty bucket as a successful
 delete. The renderer must return the matching show ID with `withdrawn: true`
 or the external reference with a non-negative integer count. A documented
 “no such show” response also counts. Check the processor’s actual removal
-of generated files separately. Previously issued signed links
+of generated files separately. The member's own links to a media-intel
+video stop at once; a media-intel link already handed out works for at most
+60 seconds. Previously issued Google storage links to a historical upload
 may work for up to 15 minutes. Deletion leaves the original event photos,
 copies already downloaded or posted, and non-image audit and cleanup
 records. Do not promise that every storage system has acknowledged deletion
@@ -339,14 +346,27 @@ headers through, because the page sets its own content security policy.
 | --- | --- |
 | `GET /wrapped/<code>` (with or without a trailing slash) | The share page |
 | `GET /wrapped/<code>/poster.jpg` | The poster image |
-| `GET /wrapped/<code>/video.mp4` | `302` to a signed link to the video that lasts 15 minutes |
+| `GET /wrapped/<code>/video.mp4` | `302` to the video: a fresh media-intel link that lasts 60 seconds for a video media-intel made, or a signed storage link that lasts 15 minutes for a historical upload. `503` while media-intel is briefly unavailable |
 | `GET /wrapped/<code>/embed` | A bare player, used by X's player card |
 | `GET /wrapped/<code>/make` | Counts the press, then `302` to `COMMUNITY_CHAT_WRAPPED_INVITE_URL` |
 | `GET`, `POST /wrapped/<code>/report` | "Report this video" confirmation; the admin view counts submitted reports |
 | `GET /wrapped/share.css` | The page's stylesheet |
 
 Every route answers `404` unless the request is `ready` and the member has
-sharing on. The page is marked `noindex`.
+sharing on. The page is marked `noindex`. Its content policy allows video
+from Google storage and from the pinned media-intel origins.
+
+The backend also serves the member's own media links at
+`GET /wrapped/media/<token>/video.mp4` and `GET /wrapped/media/<token>/poster.jpg`
+(see the status object's `video`). They need no sign-in or share link: the
+token is signed, names one request, one file and (by a keyed fingerprint,
+never media-intel's ID) its show, and lasts 15 minutes. Each answers `302` to a fresh media-intel link with
+`Cache-Control: no-store`, `404` once the token expired or the request is no
+longer `ready`, and `503` while media-intel is briefly unavailable. One
+media-intel link is handed out again for up to 20 seconds, so a busy share
+page asks media-intel at most that often; no link is ever written to the
+database. If media-intel says the show no longer exists (an owner withdrew it
+there), the request fails with `could_not_make` and its public link stops.
 
 For live camera requests, `poster.jpg` renders the first name, year and
 Roo into a 1200 × 630 JPEG on demand. Only generic artwork is cached.
@@ -391,8 +411,9 @@ Every action is written to the request's event history.
 
 While a media-intel show is live for a request, operators leave it to
 media-intel: `upload/` and every `state/` except `failed` answer
-`409 made_by_media_intel`. `failed` stops it: the show is withdrawn in
-media-intel and the request fails. New camera checks have no portrait for an
+`409 made_by_media_intel` (`409 automated_request` once its video is ready).
+`failed` stops it: the show is withdrawn in media-intel, which deletes its
+video and poster, and the request fails. New camera checks have no portrait for an
 operator to download. After a refused automatic start an operator can
 ask the member to repeat the check.
 
@@ -508,9 +529,9 @@ To remove a reported shared video an operator can mark it failed.
 | `COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED` | `false` | Send X's player card tags instead of the large image card |
 | `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | `false` | Enable automatic shows with the configured media-intel connection. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 | `COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED` | `false` | Enable guided capture and automatic matching. Requires both switches above, eligible attendance, a working verifier and the Australian processing configuration. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
-| `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` | empty | Comma-separated HTTPS origins in order. Camera API, media-intel, optional download origin. Uploads must use the media-intel origin. No redirects. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
+| `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` | empty | Comma-separated HTTPS origins in order. Camera API, media-intel, optional file origin (where media-intel's links to a finished video and poster point). Uploads must use the media-intel origin. The backend follows no redirects; members' players and the share page are sent to the media-intel and file origins. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 | `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` | empty | Approved Australian workspace. Must match the selected connection. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
-| `COMMUNITY_CHAT_WRAPPED_AU_BUCKET` | empty | Dedicated private bucket, distinct from the Firebase default. Requires metadata read permission, enforced public access prevention, uniform bucket-level access, Australian region, no default hold, soft deletion, retention period or versioning. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
+| `COMMUNITY_CHAT_WRAPPED_AU_BUCKET` | empty | Not needed: videos media-intel makes stay in media-intel, and nothing gates on this. Only a host that holds copies an earlier release made in a dedicated Australian bucket keeps the name here, so those copies stay readable and deletable. Production may carry it through the deploy (see [Production deploy](#production-deploy)) |
 
 Do not move `COMMUNITY_CHAT_WRAPPED_YEAR` from `2026` until year rollover has
 been designed. After it moves, a member who kept an earlier year's Wrapped
@@ -543,8 +564,10 @@ not need the permission to upload a bulk stat sheet.
 Set all three together. A partial connection blocks requests and cleanup.
 When all three are empty, the existing shared `MEDIA_INTEL_*` settings are
 used. Setting the dedicated credentials leaves the admin stat sheet exporter
-unchanged. Preserve the workspace, origin and bucket until all existing jobs
-and cleanup tasks finish. New jobs and outstanding deletions keep a digest
+unchanged. Preserve the workspace and origin while any show exists there,
+ready videos included: a ready video is played from its show, and its
+deletion withdraws that show. Keep any earlier bucket name until its copies
+are gone. New jobs and outstanding deletions keep a digest
 of the origin and workspace. A different workspace cannot acknowledge
 their removal. Restore the original destination if a job stops after a
 configuration change. The token can rotate independently.
@@ -559,13 +582,11 @@ python manage.py check_wrapped_matcher --probe
 ```
 
 The first command reads configuration and checks for the verifier executable.
-The second checks storage metadata and opens one empty query with
-`find_person_by_photo`. It sends a generated grey JPEG only if the grant
+The second opens one empty query with `find_person_by_photo`. It sends a generated grey JPEG only if the grant
 accepts JPEG and declares the required privacy contract. It never looks up
 members, reads an existing image, invokes a render or changes a switch.
-It can test the service before the bucket is configured. Both commands
-exit nonzero for missing prerequisites. A failed bucket check is reported
-separately from the matcher result.
+Neither checks a bucket: finished videos stay in media-intel. Both commands
+exit nonzero for missing prerequisites.
 
 | Matcher result | Interpretation |
 | --- | --- |
@@ -581,6 +602,17 @@ workspace. `start_wrapped_show` takes a disposable query reference.
 photos, then starts the verified plan with stock artwork. `get_wrapped_show`
 must return the same show ID for every read, including fresh poster links.
 The backend checks attendance again before making a video available.
+
+**Where the finished video lives.** The backend keeps no copy. Once a show is
+`ready`, the worker reads its first video bytes and the poster through the
+show's links, checks they are an MP4 and a JPEG within the size limits, and
+records only their type, size and the poster's dimensions. The show is not
+withdrawn: media-intel keeps its video and poster
+(`ws/{workspace}/wrapped-shows/{show}/` on its Sydney storage) until the show
+is withdrawn, and every read of a ready show gives fresh 60-second links
+(specs/036). Members, the share page and poster reads are sent to such a
+link on demand. The member's deletion, an operator's `failed`, account
+deletion and a failed delivery withdraw the show, which deletes both files.
 `withdraw_wrapped_show` must confirm the same show ID and deletion, or
 return the request reference and a count for cleanup after a lost start.
 Check that no orphan queries or render copies remain. The three legacy
@@ -602,7 +634,7 @@ service and the Wrapped worker both read:
 | `MEDIA_INTEL_WORKSPACE_ID` | Repository variable | With the shared connection, must be set together with `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` |
 | `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` | Repository variable | Must equal the workspace of the connection Wrapped uses |
 | `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` | Repository variable | 2 or 3 comma-separated lowercase HTTPS origins, with no paths or spaces. The first must equal `https://api.mlai.au`, the `DEFAULT_BACKEND_URL` the deploy sets on the host. The second must equal the origin of the connection Wrapped uses |
-| `COMMUNITY_CHAT_WRAPPED_AU_BUCKET` | Repository variable | A GCS bucket name of 3 to 63 lowercase letters, digits, dots and hyphens |
+| `COMMUNITY_CHAT_WRAPPED_AU_BUCKET` | Repository variable | Optional, and not needed for automatic shows. A GCS bucket name of 3 to 63 lowercase letters, digits, dots and hyphens, carried only to keep the name of a bucket that holds an earlier release's copies |
 | `MEDIA_INTEL_ACCESS_TOKEN` | Repository secret | A media-intel personal access token (`mi_pat_…`) |
 
 `deploy.sh` checks these rules with `scripts/validate_wrapped_deploy_config.py`
@@ -617,7 +649,7 @@ variable keeps whatever value the host already has.
 #### Turning the member flow on
 
 Members can start a camera check only when every gate below is open. The
-deploy carries the first six. The checks after the table are not
+deploy carries the first five. The checks after the table are not
 configuration, and the deploy cannot make them pass.
 
 | Gate | Set by |
@@ -627,10 +659,9 @@ configuration, and the deploy cannot make them pass.
 | `COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED=true` | Repository variable. Turn it on only after the camera consent and retention review |
 | The media-intel connection | The shared `MEDIA_INTEL_*` variables and secret, or a dedicated connection on the host |
 | `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` and `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS`, matching that connection | Repository variables |
-| `COMMUNITY_CHAT_WRAPPED_AU_BUCKET` | Repository variable |
 
-The verifier at `/opt/wrapped/bin/python` must exist in the deployed image.
-The bucket must pass the checks in the requirements below. Each member must
+No bucket is a gate: finished videos stay in media-intel. The verifier at
+`/opt/wrapped/bin/python` must exist in the deployed image. Each member must
 also have eligible attendance. Run `python manage.py check_wrapped_matcher
 --probe` in the deployed web and worker containers before announcing the
 flow.
@@ -649,8 +680,8 @@ pins must then describe it. Moving to a new media-intel origin means changing
 `MEDIA_INTEL_BASE_URL` and `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` in the same
 release. A release that changes one without the other stops before it
 writes anything. `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED=true` needs the
-shared variables, the secret and all three Australian pins in the same
-release.
+shared variables, the secret and both Australian pins (workspace and
+origins) in the same release.
 
 When any dedicated setting is set on the host, Wrapped uses the dedicated
 connection, and the shared one serves only the admin stat sheet exporter
@@ -662,8 +693,8 @@ describe the dedicated connection:
 
 - The second `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` origin must equal its origin.
 - `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` must equal its workspace.
-- `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED=true` needs all three
-  Australian pins in the same release, but not the shared variables.
+- `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED=true` needs both Australian
+  pins in the same release, but not the shared variables.
 - The shared variables may change on their own, to move the exporter.
 - A dedicated connection that is only partly set blocks shows. A release
   that sets the pins or turns shows on stops until the host has a complete
@@ -676,7 +707,8 @@ instead.
 
 A changed origin or workspace also changes the show destination. Withdraw
 pending shows before the move, because cleanup only reaches the pinned
-destination.
+destination. Ready videos live in their shows too: after a move they cannot
+be played until the original destination is restored.
 
 ### Australian processing and disposal requirements
 
@@ -687,18 +719,13 @@ setting the pins, verify the actual infrastructure and provider behaviour.
 1. Confirm the camera API, ingress and TLS termination, matcher, queues,
    caches, event processing, rendering, storage and backups are in Australia.
    Disable request-body logging, disk buffering, telemetry with payloads,
-   trace locals and third-party forwarding. Use a private bucket in
-   `AUSTRALIA-SOUTHEAST1` or `AUSTRALIA-SOUTHEAST2`. Check storage policies
-   before rollout. Do not weaken retention protections for unrelated data.
-   Use a separate bucket and keep its configured name stable through cleanup.
-   Verify bucket and inherited IAM grants, service account access, Firebase
-   rules, object holds, lifecycle, replication, access logs and backup
-   locations. Require a least-privilege access review. Google’s
-   [public access prevention](https://docs.cloud.google.com/storage/docs/public-access-prevention)
-   does not revoke signed links or exclude authorised providers. Also check
-   [uniform bucket-level access](https://docs.cloud.google.com/storage/docs/uniform-bucket-level-access)
-   and the [soft delete policy](https://docs.cloud.google.com/storage/docs/soft-delete).
-   Exclude camera and public link paths from proxy logs. The Django request
+   trace locals and third-party forwarding. Finished videos and posters
+   stay in media-intel's own storage, so check that storage's region,
+   access, lifecycle, replication, access logs and backups, and that its
+   links expire after 60 seconds. The backend copies nothing into Google
+   storage. A host that still holds an earlier release's copies in a
+   dedicated bucket keeps that bucket's name until they are gone.
+   Exclude camera, public link and `/wrapped/media/` paths from proxy logs. The Django request
    logger redacts the public share path and the app filters Wrapped routes
    and worker loggers out of Sentry. Check other log sinks separately.
    Test the new workflow with request and file access logs under controlled
@@ -738,8 +765,10 @@ setting the pins, verify the actual infrastructure and provider behaviour.
 
 `python manage.py process_wrapped` runs one pass. The service
 `wrapped-worker` runs every 30 seconds under the `wrapped` Compose profile.
-The worker reads shows, copies finished videos and posters into checked
-private storage, withdraws completed shows and retries outstanding cleanup.
+The worker reads shows, checks each finished video and poster where
+media-intel keeps them, makes the request ready (the show stays in
+media-intel as the member's video), withdraws failed shows and retries
+outstanding cleanup. A ready show is never read by the worker again.
 It never resends camera images. It also maintains legacy deadlines,
 snapshots and outstanding historical alerts. Inspect the admin queue for
 `needs_attention` and reports on new requests.
@@ -753,9 +782,12 @@ Keep the approved credentials available until cleanup has succeeded.
 `deploy.sh` starts the worker when `COMMUNITY_CHAT_WRAPPED_ENABLED` or
 `COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED` is true. After switching Wrapped
 off, keep `COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED=true` until
-`process_wrapped --status` shows `holding_media`, `photos_past_deadline`,
-`shows_live` and `cleanup_pending` at zero. `cleanup_due` alone omits
-pending retries. Confirm removal in both storage and the provider.
+`process_wrapped --status` shows `photos_past_deadline`, `photos_to_send`,
+`shows_due`, `shows_to_withdraw` and `cleanup_pending` at zero, and
+`holding_media` and `shows_live` count only ready videos (the `ready` state
+count). Ready videos stay in media-intel and need no worker until they are
+deleted. `cleanup_due` alone omits pending retries. Confirm removal in both
+storage and the provider.
 
 For the same member totals as the admin list, `process_wrapped --status`
 reports `generated_members_by_year`, for example `{"2025": 41, "2026": 13}`.

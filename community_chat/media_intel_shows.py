@@ -10,9 +10,11 @@ The camera path requires the Australian, single-use match contract documented
 in docs/community-chat-wrapped.md. A legacy upload URL alone is insufficient.
 Only a transient match result can be consumed by start_wrapped_show.
 
-media-intel's links (the photo upload, sample faces, planned photos, the
-finished video and poster) are fetched here and never handed to a client. The
-token, the photo and every link stay out of logs and errors.
+media-intel's links (the photo upload, sample faces and planned photos) are
+fetched here and never handed to a client. The one exception is a finished
+show's video and poster, which stay in media-intel: a member is sent to a fresh
+link for them on demand (``wrapped_media_intel.media_link``), never to a stored
+one. The token, the photo and every link stay out of logs and errors.
 """
 
 from __future__ import annotations
@@ -91,7 +93,10 @@ def destination():
 
 
 def approved_matcher():
-    """Verify the service pins independently of the output bucket and rollout."""
+    """Verify the service pins independently of the rollout.
+
+    Every show call needs only this: a finished show's files stay in media-intel, so no bucket is involved.
+    """
     api, workspace, _ = _config()
     origins = _origins()
     return bool(configured()
@@ -101,9 +106,9 @@ def approved_matcher():
                 and settings.COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE == workspace)
 
 
-def approved_deployment():
-    """Member capture also requires the private video destination."""
-    return approved_matcher() and bool(settings.COMMUNITY_CHAT_WRAPPED_AU_BUCKET)
+def file_origins():
+    """Where a finished show's files are served from, for the share page's content policy."""
+    return _origins()[1:] if approved_matcher() else []
 
 
 def _timeout():
@@ -117,10 +122,9 @@ def call(tool, arguments):
         raise ShowError("not_connected", "media-intel isn't connected.", transient=True)
     # Switching off new requests must leave cleanup working. Once pinned,
     # never mistake a "not found" in a different workspace for deletion.
-    if tool == "withdraw_wrapped_show":
-        if not approved_matcher():
+    if not approved_matcher():
+        if tool == "withdraw_wrapped_show":
             raise ShowError("cleanup_destination_changed", transient=True)
-    elif not (approved_matcher() if tool == "find_person_by_photo" else approved_deployment()):
         raise ShowError("unapproved_deployment", transient=False)
     payload = {
         # Correlate the first start response before we have a show ID.
@@ -179,15 +183,14 @@ def _refused(message):
     return ShowError("refused", message, transient=False)
 
 
-def _checked_link(url, *, upload=False):
-    """Only use the reviewed matcher origin for uploads. Never follow a redirect."""
+def checked_link(url, *, upload=False):
+    """Only use the reviewed matcher origin for uploads, and the pinned origins for files. Never follow a redirect."""
     try:
         parts = urlsplit(url if isinstance(url, str) else "")
     except ValueError:
         raise ShowError("unreadable", transient=True) from None
     allowed = _origins()[1:2] if upload else _origins()[1:]
-    approved = approved_matcher() if upload else approved_deployment()
-    if (not approved or f"{parts.scheme}://{parts.netloc}" not in allowed
+    if (not approved_matcher() or f"{parts.scheme}://{parts.netloc}" not in allowed
             or parts.fragment or any(ord(c) < 32 or c == chr(92) for c in url)):
         raise ShowError("unapproved_destination", transient=False)
     return url
@@ -207,12 +210,12 @@ def _open_query():
     if (not isinstance(accepts, list) or "image/jpeg" not in accepts
             or (limit is not None and (type(limit) is not int or limit < 1))):
         raise ShowError("incompatible_upload", transient=False)
-    return query_id, _checked_link(opened.get("upload_url"), upload=True), limit
+    return query_id, checked_link(opened.get("upload_url"), upload=True), limit
 
 
 def send_photo(data, content_type):
     """Release one frame only to a matcher that explicitly supports immediate disposal."""
-    if not approved_deployment():
+    if not approved_matcher():
         raise ShowError("unapproved_deployment", transient=False)
     if content_type != "image/jpeg" or not data:
         raise ShowError("incompatible_upload", transient=False)
@@ -220,7 +223,7 @@ def send_photo(data, content_type):
 
 
 def probe_disposal():
-    """Test a pinned matcher before storage setup, with no user-provided inputs."""
+    """Test a pinned matcher before the rollout, with no user-provided inputs."""
     data = io.BytesIO()
     Image.new("RGB", (320, 240), "#808080").save(data, format="JPEG")
     _send_jpeg(data.getvalue())
@@ -305,10 +308,33 @@ def withdraw_shows_for(external_ref):
             raise
 
 
+def peek(url, length):
+    """The first ``length`` bytes behind one 60-second link, without fetching the rest."""
+    try:
+        response = requests.get(checked_link(url), headers={"Range": f"bytes=0-{length - 1}"}, stream=True,
+                                timeout=_timeout(), allow_redirects=False)
+    except requests.RequestException as error:
+        logger.warning("media-intel file read failed: %s", type(error).__name__)
+        raise ShowError("unavailable", transient=True) from None
+    with response:
+        if response.status_code not in (200, 206):
+            logger.warning("media-intel file read answered HTTP %s", response.status_code)
+            raise ShowError("unavailable", transient=True)
+        data = b""
+        try:
+            for chunk in response.iter_content(length):
+                data += chunk
+                if len(data) >= length:
+                    break
+        except requests.RequestException:
+            raise ShowError("unavailable", transient=True) from None
+    return data[:length]
+
+
 def download(url, *, max_bytes):
     """Fetch one 60-second link. Returns (a file positioned at its start, size, content type)."""
     try:
-        response = requests.get(_checked_link(url), stream=True, timeout=_timeout(), allow_redirects=False)
+        response = requests.get(checked_link(url), stream=True, timeout=_timeout(), allow_redirects=False)
     except requests.RequestException as error:
         logger.warning("media-intel file download failed: %s", type(error).__name__)
         raise ShowError("unavailable", transient=True) from None

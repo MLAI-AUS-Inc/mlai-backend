@@ -1,7 +1,8 @@
 """MLAI Wrapped made by media-intel, end to end through the member and admin endpoints.
 
 media-intel is ``FakeMediaIntel``, a labelled stand-in for its show tools; no
-test reaches a real media-intel. Storage is the in-memory ``FakeBucket``.
+test reaches a real media-intel. Storage is the in-memory ``FakeBucket``: a
+finished show's files stay in media-intel, so new requests never write to it.
 """
 
 import io
@@ -29,7 +30,9 @@ from community_chat.wrapped_models import MEDIA_INTEL, WrappedCleanup, WrappedRe
 from core.models import User
 from roo.models import PointsAdmin
 
-from .wrapped_fixtures import ASSETS, MI_SETTINGS, MP4, PERSON_A, PERSON_B, FakeBucket, FakeMediaIntel, photo
+from .wrapped_fixtures import (
+    ASSETS, MI_FILES, MI_SETTINGS, MP4, PERSON_A, PERSON_B, FakeBucket, FakeMediaIntel, photo, poster,
+)
 
 STATS = {"year": 2026, "as_of": "2026-12-23T01:00:00+00:00",
          "columns": {"Roo points earned": "120", "Level": "7", "Rank": "Prompt Heckler"}}
@@ -203,6 +206,12 @@ class WrappedMediaIntelTests(TestCase):
         self.due()
         return wrapped.tick()
 
+    def follow(self, url):
+        """Follow a member's media link as their app would, from the backend's own origin."""
+        prefix = "https://api.example.test"
+        self.assertTrue(url.startswith(prefix + "/wrapped/media/"), url)
+        return self.client.get(url.removeprefix(prefix))
+
     # ------------------------------------------------------------ the flag
 
     def test_no_operator_fallback_when_the_flag_is_off(self):
@@ -212,22 +221,19 @@ class WrappedMediaIntelTests(TestCase):
         self.assertFalse(self.bucket.counter)
         self.assertEqual(self.mi.calls, [])
 
-    def test_unapproved_storage_blocks_processing_before_matching(self):
-        for attr, value in (("name", "other"), ("location", "EU"), ("versioning_enabled", True),
-                            ("default_event_based_hold", True), ("iam_configuration", None),
-                            ("iam_configuration", SimpleNamespace(public_access_prevention="inherited",
-                                                                  uniform_bucket_level_access_enabled=True)),
-                            ("iam_configuration", SimpleNamespace(public_access_prevention="enforced",
-                                                                  uniform_bucket_level_access_enabled=False)),
-                            ("retention_period", 30), ("soft_delete_policy", SimpleNamespace(retention_duration_seconds=30))):
-            with patch.object(self.bucket, attr, value):
-                self.assertEqual(self.start().status_code, 404)
-        self.assertFalse(self.mi.calls)
-        self.assertIsNone(self.row())
+    def test_no_bucket_is_needed_from_the_camera_to_the_finished_video(self):
+        no_bucket = AssertionError("no Google storage for a media-intel video")
+        with self.settings(COMMUNITY_CHAT_WRAPPED_AU_BUCKET=""), \
+                patch.object(wrapped_storage, "get_storage_bucket", side_effect=no_bucket):
+            self.made()
+            status = self.status()
+        self.assertEqual(status["state"], "ready")
+        self.assertEqual(self.follow(status["video"]["url"]).status_code, 302)
+        self.assertEqual((self.bucket.counter, self.legacy.counter), (0, 0))
 
-    def test_default_bucket_cannot_be_reused_for_live_capture(self):
-        with self.settings(COMMUNITY_CHAT_WRAPPED_AU_BUCKET=self.legacy.name):
-            self.assertFalse(wrapped_storage.approved_bucket())
+    def test_an_earlier_copy_never_reaches_the_default_bucket(self):
+        with self.settings(COMMUNITY_CHAT_WRAPPED_AU_BUCKET=self.legacy.name), self.assertRaises(OSError):
+            wrapped_storage._bucket(f"wrapped/au/{self.legacy.name}/x/show/a/video.mp4")
         self.assertFalse(self.legacy.counter)
 
     def test_the_camera_image_never_enters_storage_or_a_worker_queue(self):
@@ -280,13 +286,23 @@ class WrappedMediaIntelTests(TestCase):
         ready = self.status()
         self.assertEqual(ready["state"], "ready")
         self.assertFalse(ready["share"]["public"])
-        self.assertTrue(ready["video"]["url"].startswith("https://storage.example.test/wrapped/"))
-        stored = self.bucket.names()
-        self.assertEqual([name.rsplit("/", 1)[1] for name in stored], ["poster.jpg", "video.mp4"])
-        self.assertEqual(self.bucket.objects[stored[1]].data, MP4)
+        video = ready["video"]
+        self.assertEqual(video["download_url"], video["url"])
+        self.assertEqual((video["size_bytes"], video["filename"]), (len(MP4), "mlai-wrapped-2026.mp4"))
+        self.assertEqual(self.bucket.names(), [], "media-intel keeps the files; nothing is copied")
+        self.assertEqual(self.mi.reads, [(f"show-{show_id}.mp4", "range"), (f"show-{show_id}.jpg", "whole")])
+        self.assertIn(show_id, self.mi.shows, "the show stays in media-intel as the member's video")
         row = self.row()
+        self.assertEqual(str(row.show_id), show_id)
         self.assertEqual((row.poster["width"], row.poster["height"]), (1200, 630))
+        self.assertNotIn(MI_FILES, json.dumps([row.video, row.poster, row.show]))
         self.assertEqual((row.sync_after, WrappedCleanup.objects.count()), (None, 0))
+        followed = self.follow(video["url"])
+        self.assertEqual(followed.status_code, 302)
+        self.assertTrue(followed["Location"].startswith(f"{MI_FILES}/show-{show_id}.mp4?"))
+        self.assertEqual(followed["Cache-Control"], "no-store")
+        cover = self.follow(video["poster_url"])
+        self.assertTrue(cover["Location"].startswith(f"{MI_FILES}/show-{show_id}.jpg?"))
         self.assertEqual(self.call(views.WrappedShareView, "post", self.ada, {"public": True}).status_code, 200)
 
     def test_shared_cover_is_branded_and_revocable_without_exposing_event_stills(self):
@@ -302,20 +318,87 @@ class WrappedMediaIntelTests(TestCase):
         self.assertEqual(poster.status_code, 200)
         self.assertEqual(poster["Cache-Control"], "no-store")
         self.assertEqual(maker._size(poster.content), {"width": 1200, "height": 630})
-        self.assertEqual(len(self.bucket.names()), 2)
+        self.assertEqual(self.bucket.names(), [])
         self.call(views.WrappedShareView, "post", self.ada, {"public": False})
         self.assertEqual(self.client.get(base + "/poster.jpg").status_code, 404)
 
-    def test_delivery_retires_the_processor_copy_before_member_deletion(self):
+    def test_the_show_stays_in_media_intel_until_the_member_deletes_it(self):
         self.made()
-        self.assertEqual(self.mi.shows, {})
-        self.assertFalse(self.row().show or self.row().show_id)
-        self.assertEqual(len(self.bucket.names()), 2)
+        show_id = str(self.row().show_id)
+        self.assertEqual(list(self.mi.shows), [show_id])
+        self.assertFalse(self.row().events.filter(kind="show_withdrawn").exists())
         self.assertTrue(self.status()["seasonal"])
         self.call(views.WrappedShareView, "post", self.ada, {"public": True})
+        links = self.status()["video"]
         self.call(views.WrappedView, "delete", self.ada)
         self.assertFalse(self.row().video or self.row().poster or self.row().share_code or self.row().show)
-        self.assertEqual(self.bucket.names(), [])
+        self.assertEqual((self.mi.shows, self.bucket.names()), ({}, []))
+        for url in (links["url"], links["poster_url"]):
+            self.assertEqual(self.follow(url).status_code, 404, "a member link dies with the request")
+
+    def test_member_links_lead_to_a_fresh_media_intel_link_for_fifteen_minutes(self):
+        self.made()
+        links = self.status()["video"]
+        reads = self.tools().count("get_wrapped_show")
+        first = self.follow(links["url"])["Location"]
+        self.assertEqual(self.follow(links["url"])["Location"], first, "one link is handed out again briefly")
+        self.assertEqual(self.tools().count("get_wrapped_show"), reads + 1)
+        cache.clear()
+        self.mi.now += 30
+        self.assertNotEqual(self.follow(links["url"])["Location"], first, "never a stored link")
+        token = links["url"].split("/media/")[1].split("/")[0]
+        self.assertEqual(self.client.get(f"/wrapped/media/{token}/poster.jpg").status_code, 404, "one file a link")
+        self.assertEqual(self.client.get(f"/wrapped/media/{token[:-2]}xx/video.mp4").status_code, 404)
+        later = timezone.now() + wrapped.MEDIA_LINK + timedelta(seconds=5)
+        with patch("django.core.signing.time", SimpleNamespace(time=lambda: later.timestamp())):
+            self.assertEqual(self.follow(links["url"]).status_code, 404)
+
+    def test_media_intel_unavailable_asks_the_member_to_try_again(self):
+        self.made()
+        links = self.status()["video"]
+        self.mi.down = True
+        answer = self.follow(links["url"])
+        self.assertEqual((answer.status_code, answer["Retry-After"]), (503, "30"))
+        self.mi.down = False
+        self.assertEqual(self.row().state, "ready")
+        self.assertEqual(self.follow(links["url"]).status_code, 302)
+
+    def test_a_ready_show_withdrawn_in_media_intel_fails_the_request(self):
+        self.made()
+        self.call(views.WrappedShareView, "post", self.ada, {"public": True})
+        code, links = self.row().share_code, self.status()["video"]
+        del self.mi.shows[str(self.row().show_id)]
+        self.assertEqual(self.follow(links["url"]).status_code, 404)
+        row = self.row()
+        self.assertEqual((row.state, row.failure_code, row.show_id), ("failed", "could_not_make", None))
+        self.assertFalse(row.video or row.poster or row.share_code)
+        self.assertEqual(self.client.get(f"/wrapped/{code}/video.mp4").status_code, 404)
+        self.assertEqual(self.start().data["state"], "queued", "the member can make another")
+
+    def test_a_media_link_from_another_show_is_never_followed(self):
+        self.made()
+        links = self.status()["video"]
+        foreign = {**self.mi.view(str(self.row().show_id)), "show_id": PERSON_B}
+        with patch.object(mi, "get_show", return_value=foreign):
+            self.assertEqual(self.follow(links["url"]).status_code, 404)
+
+    def test_the_share_page_plays_media_intels_copy(self):
+        self.made()
+        self.call(views.WrappedShareView, "post", self.ada, {"public": True})
+        base = f"/wrapped/{self.row().share_code}"
+        page = self.client.get(base)
+        self.assertIn(MI_FILES, page["Content-Security-Policy"].split("media-src")[1])
+        video = self.client.get(base + "/video.mp4")
+        self.assertEqual(video.status_code, 302)
+        self.assertTrue(video["Location"].startswith(f"{MI_FILES}/show-{self.row().show_id}.mp4?"))
+        self.assertIn(MI_FILES, video["Content-Security-Policy"])
+        self.mi.down = True
+        cache.clear()
+        self.assertEqual(self.client.get(base + "/video.mp4").status_code, 503)
+
+    def test_a_poster_read_fetches_media_intels_copy(self):
+        self.made()
+        self.assertEqual(wrapped.poster_bytes(self.row()), self.mi.files[f"show-{self.row().show_id}.jpg"][0])
 
     def test_without_the_character_consent_nothing_is_spent(self):
         self.to_queue()
@@ -509,10 +592,22 @@ class WrappedMediaIntelTests(TestCase):
         self.assertNotEqual(str(self.row().show_id), first)
 
     def test_files_that_are_not_a_video_fail_the_request(self):
-        self.made(video=b"<html>error page</html>")
-        row = self.row()
-        self.assertEqual((row.state, row.video, row.show_id), ("failed", None, None))
-        self.assertEqual(self.bucket.names(), [])
+        for files in ({"video": b"<html>error page</html>"}, {"poster": b"<html>error page</html>"}):
+            with self.subTest(files=list(files)):
+                self.made(**files)
+                row = self.row()
+                self.assertEqual((row.state, row.video, row.show_id), ("failed", None, None))
+                self.assertEqual((self.mi.shows, self.bucket.names()), ({}, []))
+
+    def test_an_oversized_video_fails_the_request_without_reading_it(self):
+        self.to_queue()
+        show_id = str(self.row().show_id)
+        self.mi.advance(show_id, "ready")
+        ready = {**self.mi.view(show_id), "video_bytes": wrapped.MAX_VIDEO_BYTES + 1}
+        self.due()
+        with patch.object(mi, "get_show", return_value=ready):
+            wrapped.tick()
+        self.assertEqual((self.row().state, self.mi.reads), ("failed", []))
 
     def test_first_response_with_a_different_reference_never_claims_or_withdraws_that_show_id(self):
         start = self.mi.tool_start_wrapped_show
@@ -536,52 +631,37 @@ class WrappedMediaIntelTests(TestCase):
                 self.assertFalse(any(args.get("start") for _, args in self.mi.calls))
                 self.assertFalse(self.mi.shows)
 
-    def test_each_media_link_must_come_from_the_expected_show(self):
-        for link, valid_reads in (("video", 1), ("poster", 2)):
-            with self.subTest(link=link):
-                self.to_queue()
-                show_id = str(self.row().show_id)
-                self.mi.advance(show_id, "ready")
-                ready = self.mi.view(show_id)
-                replies = [ready] * valid_reads + [{**ready, "show_id": PERSON_B}]
-                self.due()
-                with patch.object(mi, "get_show", side_effect=replies), patch.object(
-                    mi, "download", wraps=mi.download,
-                ) as download:
-                    wrapped.tick()
-                self.assertEqual(download.call_count, valid_reads - 1)
-                self.assertEqual(self.row().state, "failed")
-                self.assertFalse(self.mi.shows or self.bucket.names())
-                self.assertFalse(self.row().events.filter(kind="video_ready").exists())
+    def test_the_delivery_read_must_come_from_the_expected_show(self):
+        self.to_queue()
+        show_id = str(self.row().show_id)
+        self.mi.advance(show_id, "ready")
+        ready = self.mi.view(show_id)
+        self.due()
+        with patch.object(mi, "get_show", side_effect=[ready, {**ready, "show_id": PERSON_B}]):
+            wrapped.tick()
+        self.assertEqual(self.mi.reads, [], "no file of another show is read")
+        self.assertEqual(self.row().state, "failed")
+        self.assertFalse(self.mi.shows or self.bucket.names())
+        self.assertFalse(self.row().events.filter(kind="video_ready").exists())
 
-    def test_attendance_lost_during_copy_retires_both_copies_without_delivery(self):
-        copy = maker._copy
+    def test_attendance_lost_while_the_files_are_checked_withdraws_the_show(self):
+        check = maker._checked_files
 
-        def revoke_after_copy(row, view):
-            files = copy(row, view)
+        def revoke_after_check(view):
+            files = check(view)
             self.attendance.return_value = set()
             return files
 
-        with patch.object(maker, "_copy", side_effect=revoke_after_copy):
+        with patch.object(maker, "_checked_files", side_effect=revoke_after_check):
             self.made()
         row = self.row()
-        self.assertEqual(self.bucket.counter, 2)
         self.assertEqual((row.state, row.video, row.poster), ("failed", None, None))
         self.assertFalse(row.events.filter(kind="video_ready").exists())
-        self.assertFalse(self.mi.shows or self.bucket.names())
+        self.assertFalse(self.mi.shows or self.bucket.counter)
 
-    def test_lost_poster_write_response_purges_the_attempt_and_allows_a_retry(self):
-        put = wrapped_storage.put
-
-        def lose_response(key, data, content_type):
-            result = put(key, data, content_type)
-            if content_type == wrapped.POSTER_TYPE:
-                raise OSError("lost response")
-            return result
-
-        with patch.object(wrapped_storage, "put", side_effect=lose_response):
+    def test_media_intel_unavailable_while_the_files_are_checked_is_retried(self):
+        with patch.object(mi, "download", side_effect=mi.ShowError("unavailable", transient=True)):
             self.made()
-        self.assertEqual((self.bucket.counter, self.bucket.names()), (2, []))
         self.assertEqual(self.row().state, "making")
         self.due()
         wrapped.tick()
@@ -618,7 +698,7 @@ class WrappedMediaIntelTests(TestCase):
         dest = mi.destination()
         with self.settings(MEDIA_INTEL_WORKSPACE_ID="other", COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE="other"), \
                 patch.object(mi.requests, "post") as send:
-            self.assertTrue(mi.approved_deployment())
+            self.assertTrue(mi.approved_matcher())
             self.due()
             wrapped.tick()
             self.assertEqual(self.row().state, "queued")
@@ -635,8 +715,29 @@ class WrappedMediaIntelTests(TestCase):
         self.assertNotIn(show_id, self.mi.shows)
         self.assertFalse(WrappedCleanup.objects.exists())
 
-    def test_cleanup_targets_original_bucket_even_after_config_change(self):
+    def earlier_copy(self):
+        """A ready request whose files an earlier release copied into the Australian bucket."""
         self.made()
+        row = self.row()
+        folder = f"wrapped/au/wrapped.test/{row.pk}/show/0123456789abcdef/"
+        refs = []
+        for name, data, kind in (("video.mp4", MP4, wrapped.VIDEO_TYPE), ("poster.jpg", poster(), wrapped.POSTER_TYPE)):
+            ref = wrapped_storage.put(folder + name, io.BytesIO(data), kind)
+            refs.append({**ref, "content_type": kind, "size_bytes": len(data)})
+        maker.mi.withdraw_show(row.show_id)
+        WrappedRequest.objects.filter(pk=row.pk).update(video=refs[0], poster=refs[1], show_id=None, show=None)
+        return self.row()
+
+    def test_an_earlier_copy_is_still_served_from_its_bucket(self):
+        row = self.earlier_copy()
+        self.assertTrue(self.status()["video"]["url"].startswith("https://storage.example.test/wrapped/au/"))
+        self.call(views.WrappedShareView, "post", self.ada, {"public": True})
+        video = self.client.get(f"/wrapped/{self.row().share_code}/video.mp4")
+        self.assertTrue(video["Location"].startswith("https://storage.example.test/wrapped/au/"))
+        self.assertEqual(wrapped.poster_bytes(row)[:3], b"\xff\xd8\xff")
+
+    def test_cleanup_targets_original_bucket_even_after_config_change(self):
+        self.earlier_copy()
         self.assertEqual(len(self.bucket.names("wrapped/au/wrapped.test/")), 2)
         self.assertFalse(self.legacy.counter)
         self.call(views.WrappedShareView, "post", self.ada, {"public": True})
@@ -652,11 +753,13 @@ class WrappedMediaIntelTests(TestCase):
         self.assertFalse(self.bucket.names())
         self.assertFalse(WrappedCleanup.objects.exists())
 
-    def test_account_deletion_removes_ready_private_files(self):
+    def test_account_deletion_removes_the_ready_video_in_media_intel(self):
         self.made()
+        show_id = str(self.row().show_id)
         self.assertEqual(wrapped.admin_list()["generated_members"], 1)
         with self.captureOnCommitCallbacks(execute=True):
             self.ada.delete()
+        self.assertNotIn(show_id, self.mi.shows)
         self.assertFalse(self.bucket.names())
         self.assertFalse(WrappedCleanup.objects.exists())
         self.assertEqual(wrapped.admin_list()["generated_members"], 0)
@@ -706,33 +809,29 @@ class WrappedMediaIntelTests(TestCase):
         self.assertEqual(self.start().data["state"], "queued")
         self.assertNotEqual(str(self.row().show_id), old)
 
-    def test_a_video_slower_to_download_than_its_links_live_still_gets_its_poster(self):
+    def test_delivery_never_downloads_the_whole_video(self):
+        self.mi.video_seconds = self.mi.LINK_SECONDS + 10
+        self.made()
+        self.assertEqual(self.status()["state"], "ready")
+        self.assertNotIn("whole", [how for key, how in self.mi.reads if key.endswith(".mp4")])
+
+    def test_a_withdrawal_while_the_files_are_checked_keeps_nothing(self):
         self.to_queue()
         show_id = str(self.row().show_id)
         self.mi.advance(show_id, "ready")
-        first = self.mi.view(show_id)
-        self.mi.video_seconds = self.mi.LINK_SECONDS + 10
-        self.due()
-        wrapped.tick()
-        self.assertEqual(self.status()["state"], "ready")
-        # The poster link that came with the video link had expired by the time the video was in.
-        with self.assertRaises(mi.ShowError):
-            mi.download(first["poster_url"], max_bytes=wrapped.MAX_POSTER_BYTES)
+        real = maker._checked_files
 
-    def test_a_withdrawal_while_the_video_is_copied_keeps_nothing(self):
-        self.to_queue()
-        self.mi.advance(str(self.row().show_id), "ready")
-        real = maker._copy
-
-        def copy_then_withdraw(row, view):
-            refs = real(row, view)
+        def check_then_withdraw(view):
+            refs = real(view)
             self.call(views.WrappedView, "delete", self.ada)
             return refs
 
         self.due()
-        with patch.object(maker, "_copy", side_effect=copy_then_withdraw):
+        with patch.object(maker, "_checked_files", side_effect=check_then_withdraw):
             wrapped.tick()
-        self.assertEqual(self.row().state, "withdrawn")
+        row = self.row()
+        self.assertEqual((row.state, row.video, row.show_id), ("withdrawn", None, None))
+        self.assertNotIn(show_id, self.mi.shows)
         self.assertEqual(self.bucket.names(), [])
 
     # ------------------------------------------------------------ operators and the worker
@@ -753,6 +852,22 @@ class WrappedMediaIntelTests(TestCase):
         self.assertEqual(stopped.status_code, 200, stopped.data)
         self.assertNotIn(show_id, self.mi.shows)
 
+    def test_operators_can_take_a_ready_video_down_and_nothing_else(self):
+        self.made()
+        pk, show_id = self.row().pk, str(self.row().show_id)
+        upload = self.call(views.AdminWrappedUploadView, "post", self.operator, {
+            "video": {"size_bytes": 10, "content_type": "video/mp4"},
+            "poster": {"size_bytes": 10, "content_type": "image/jpeg"}}, request_id=pk)
+        self.assertEqual((upload.status_code, upload.data["error"]), (409, "automated_request"))
+        links = self.status()["video"]
+        stopped = self.call(views.AdminWrappedStateView, "post", self.operator, {"state": "failed"}, request_id=pk)
+        self.assertEqual(stopped.status_code, 200, stopped.data)
+        row = self.row()
+        self.assertEqual((row.state, row.video, row.poster, row.show_id), ("failed", None, None, None))
+        self.assertNotIn(show_id, self.mi.shows)
+        self.assertEqual((self.bucket.names(), WrappedCleanup.objects.count()), ([], 0))
+        self.assertEqual(self.follow(links["url"]).status_code, 404)
+
     def test_turning_the_flag_off_still_follows_shows_already_under_way(self):
         self.to_queue()
         with self.settings(COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED=False):
@@ -765,3 +880,12 @@ class WrappedMediaIntelTests(TestCase):
         self.to_queue()
         status = wrapped.worker_status()
         self.assertEqual((status["shows_live"], status["photos_to_send"], status["shows_to_withdraw"]), (1, 0, 0))
+
+    def test_a_ready_show_is_live_but_never_read_by_the_worker(self):
+        self.made()
+        status = wrapped.worker_status()
+        self.assertEqual((status["shows_live"], status["shows_due"], status["holding_media"]), (1, 0, 1))
+        reads = self.tools().count("get_wrapped_show")
+        WrappedRequest.objects.update(sync_after=timezone.now())
+        self.assertEqual(wrapped.tick()["shows_read"], 0)
+        self.assertEqual(self.tools().count("get_wrapped_show"), reads)
