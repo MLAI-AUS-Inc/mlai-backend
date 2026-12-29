@@ -506,10 +506,10 @@ To remove a reported shared video an operator can mark it failed.
 | `COMMUNITY_CHAT_WRAPPED_SHARE_BASE_URL` | `COMMUNITY_CHAT_FRONTEND_URL` | Public origin of the share page |
 | `COMMUNITY_CHAT_WRAPPED_INVITE_URL` | `https://mlai.au/community` | Where "Make your own" goes |
 | `COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED` | `false` | Send X's player card tags instead of the large image card |
-| `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | `false` | Enable automatic shows with configured MEDIA_INTEL_* credentials |
+| `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | `false` | Enable automatic shows with the configured media-intel connection |
 | `COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED` | `false` | Enable guided capture and automatic matching. Requires both switches above, eligible attendance, a working verifier and the Australian processing configuration |
 | `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` | empty | Comma-separated HTTPS origins in order. Camera API, media-intel, optional download origin. Uploads must use the media-intel origin. No redirects |
-| `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` | empty | Approved Australian workspace. Must equal `MEDIA_INTEL_WORKSPACE_ID` |
+| `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` | empty | Approved Australian workspace. Must match the selected connection |
 | `COMMUNITY_CHAT_WRAPPED_AU_BUCKET` | empty | Dedicated private bucket, distinct from the Firebase default. Requires metadata read permission, enforced public access prevention, uniform bucket-level access, Australian region, no default hold, soft deletion, retention period or versioning |
 
 Do not move `COMMUNITY_CHAT_WRAPPED_YEAR` from `2026` until year rollover has
@@ -525,6 +525,64 @@ access to it (status, sharing and withdrawal) when the audience narrows.
 
 Review the new camera consent and retention policy before enabling live capture.
 Change the wording version whenever the policy changes.
+
+### Connect media-intel
+
+Configure the same deployment on the web service and the Wrapped worker.
+Keep live capture and automatic shows disabled during setup. Request a
+workspace-scoped credential through the deployment secret store. The
+dedicated connection needs only the five show tools listed below. It does
+not need the permission to upload a bulk stat sheet.
+
+| Setting | Value |
+| --- | --- |
+| `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_BASE_URL` | Reviewed HTTPS service origin, without `/api/mcp` |
+| `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_WORKSPACE_ID` | Workspace with the 2026 show pack and approved event folders |
+| `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ACCESS_TOKEN` | Secret bearer token for this workspace |
+
+Set all three together. A partial connection blocks requests and cleanup.
+When all three are empty, the existing shared `MEDIA_INTEL_*` settings are
+used. Setting the dedicated credentials leaves the admin stat sheet exporter
+unchanged. Preserve the workspace, origin and bucket until all existing jobs
+and cleanup tasks finish. Keep the old credentials valid through rotation.
+
+After the infrastructure review, pin the same service and workspace in
+`COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` and `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE`.
+Run these checks inside the deployed web and worker containers.
+
+```sh
+python manage.py check_wrapped_matcher
+python manage.py check_wrapped_matcher --probe
+```
+
+The first command reads configuration and checks for the verifier executable.
+The second checks storage metadata and opens one empty query with
+`find_person_by_photo`. It sends a generated grey JPEG only if the grant
+accepts JPEG and declares the required privacy contract. It never looks up
+members, reads an existing image, invokes a render or changes a switch.
+It can test the service before the bucket is configured. Both commands
+exit nonzero for missing prerequisites. A failed bucket check is reported
+separately from the matcher result.
+
+| Matcher result | Interpretation |
+| --- | --- |
+| `unchecked` | No probe requested or the service pins did not match |
+| `unauthorised` | Check the credential and workspace grant |
+| `private_match_unavailable`, `incompatible_upload` or `unapproved_destination` | The query did not offer a usable private upload. No JPEG was sent |
+| `missing_disposal_receipt` | No valid acknowledgement for this query. Keep capture disabled |
+| `disposal_acknowledged` | The service acknowledged the test image. Actual disposal, location and rendering still require independent checks |
+
+Verify the service's `specs/036-wrapped-show-job` contract in a controlled
+workspace. `start_wrapped_show` takes a disposable query reference.
+`confirm_wrapped_show` selects one strong candidate, removes ineligible
+photos, then starts the verified plan with stock artwork. `get_wrapped_show`
+must return the same show ID for every read, including fresh poster links.
+The backend checks attendance again before making a video available.
+`withdraw_wrapped_show` must confirm the same show ID and deletion, or
+return the request reference and a count for cleanup after a lost start.
+Check that no orphan queries or render copies remain. The three legacy
+steps of uploading a saved portrait, selecting photos manually and drawing
+a character from the portrait are unavailable for new requests.
 
 ### Australian processing and disposal requirements
 

@@ -816,8 +816,11 @@ COMMUNITY_CHAT_WRAPPED_SHARE_BASE_URL = os.getenv('COMMUNITY_CHAT_WRAPPED_SHARE_
 COMMUNITY_CHAT_WRAPPED_INVITE_URL = os.getenv('COMMUNITY_CHAT_WRAPPED_INVITE_URL', 'https://mlai.au/community').strip()
 # X shows a player card only for sites it has approved; leave off until it has.
 COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED = _env_is_true('COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED', False)
-# New requests are made by media-intel's Wrapped show tools instead of the operator's queue.
-# A request keeps the maker it started with when this changes. Needs MEDIA_INTEL_* above.
+# A dedicated show connection avoids granting bulk stats export access.
+# Never mix a partial override with the shared admin connection.
+COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_BASE_URL = os.getenv('COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_BASE_URL', '').strip().rstrip('/')
+COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_WORKSPACE_ID = os.getenv('COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_WORKSPACE_ID', '').strip()
+COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ACCESS_TOKEN = os.getenv('COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ACCESS_TOKEN', '').strip()
 # Empty until the deployment, private storage and the matcher have been verified together.
 COMMUNITY_CHAT_WRAPPED_AU_ORIGINS = os.getenv('COMMUNITY_CHAT_WRAPPED_AU_ORIGINS', '').strip()
 COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE = os.getenv('COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE', '').strip()

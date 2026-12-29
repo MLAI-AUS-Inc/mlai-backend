@@ -74,6 +74,7 @@ PHOTO_PROBLEMS = {
 }
 # Why a show waits for an admin; the member's words are ``wrapped.FAILURE_MESSAGES``.
 ATTENTION = ("weak_match", "claimed", "could_not_start")
+REASON_CODES = frozenset((*PHOTO_PROBLEMS, *ATTENTION, "no_photos", "render_failed"))
 NO_PHOTOS = "None of your event photos can be used for a video right now."
 STAGES = {
     "character": "Preparing your video…",
@@ -107,7 +108,8 @@ def _count(value):
 def view_slice(view):
     """Keep only progress metadata. Never save a gallery, face IDs or provider URLs."""
     state = view.get("state")
-    out = {"state": state, "reason": _text(view.get("reason"), 40)}
+    reason = view.get("reason")
+    out = {"state": state, "reason": reason if isinstance(reason, str) and reason in REASON_CODES else ""}
     if state == "needs_photo":
         out["photos_left"] = _count(view.get("photos_left"))
     if state in ("queued", "making") and isinstance(view.get("queue"), dict):
@@ -118,7 +120,7 @@ def view_slice(view):
             "estimated_start_seconds": _count(queue.get("estimated_start_secs")),
             "estimated_ready_seconds": _count(queue.get("estimated_ready_secs")),
         }
-    if state == "making" and view.get("stage") in STAGES:
+    if state == "making" and isinstance(view.get("stage"), str) and view["stage"] in STAGES:
         out["stage"] = view["stage"]
     return out
 
@@ -127,8 +129,8 @@ def _apply(row, view, now):
     """Set the request from the show's answer. Returns media-intel's state, or None for a state it does not
     know or an answer it cannot read (the request is left as it was and read again later). The caller saves."""
     mi_state = view.get("state")
-    if mi_state not in MI_STATE:
-        logger.warning("Wrapped %s: media-intel's show is in a state we don't know (%.40r)", row.pk, mi_state)
+    if not isinstance(mi_state, str) or mi_state not in MI_STATE:
+        logger.warning("Wrapped %s: media-intel returned an unknown show state", row.pk)
         row.sync_after = now + RETRY
         return None
     try:
@@ -168,6 +170,22 @@ def _apply(row, view, now):
     return mi_state
 
 
+def _check_show(row, view):
+    """Bind each reply to this request before using its plan, media links or status."""
+    show_id = _id(view.get("show_id"))
+    if (not show_id or (row.show_id and show_id != str(row.show_id))
+            or ("external_ref" in view and view["external_ref"] != str(row.pk))):
+        raise mi.ShowError("unexpected_show", transient=False)
+    if view.get("photo_consent", False) is not False:
+        raise mi.ShowError("unexpected_character", transient=False)
+    character = view.get("character")
+    if character is not None:
+        allowed = ("stock",) if view.get("state") == "ready" else ("stock", "pending")
+        if not isinstance(character, dict) or character.get("source") not in allowed:
+            raise mi.ShowError("unexpected_character", transient=False)
+    return show_id
+
+
 def _selection(row, people):
     """Bind the automatic match to just this show, without retaining a reusable person ID."""
     if not isinstance(people, list) or len(people) != 1 or not _id(people[0]):
@@ -177,8 +195,8 @@ def _selection(row, people):
 
 def _eligible_plan(row, view, person):
     """Only the one strong match may supply photos, including after a retry."""
-    if (view.get("state") != "review" or not person or _selection(row, view.get("people")) != person
-            or str(view.get("show_id", row.show_id)) != str(row.show_id)):
+    _check_show(row, view)
+    if view.get("state") != "review" or not person or _selection(row, view.get("people")) != person:
         raise ValueError("Unexpected match")
     return access.plan(view, access.attendance(row.user, row.year), _id)
 
@@ -187,7 +205,7 @@ def _checked_events(row, view, person):
     """Exclude unrelated photos first. Verify the exact remaining set before starting."""
     selected, denied = _eligible_plan(row, view, person)
     if denied:
-        mi.confirm_show(row.show_id, remove_asset_ids=denied)
+        _check_show(row, mi.confirm_show(row.show_id, remove_asset_ids=denied))
     current, remaining = _eligible_plan(row, mi.get_show(row.show_id), person)
     if remaining or current != selected:
         raise ValueError("Photo plan changed")
@@ -206,8 +224,7 @@ def _protected(row, view, now):
     approved = previous.get("approved")
     try:
         state = view.get("state")
-        if str(view.get("show_id", row.show_id)) != str(row.show_id):
-            raise ValueError("Unexpected show")
+        _check_show(row, view)
         if state in ("confirm", "review"):
             # No previous consent, administrator decision or stale provider reply can
             # authorise another render. Older versions required manual selection.
@@ -221,17 +238,17 @@ def _protected(row, view, now):
                     return _apply(row, {"state": "needs_admin", "reason": "weak_match"}, now)
                 person = selected
                 view = mi.confirm_show(row.show_id, person_ids=strong)
+                _check_show(row, view)
                 if view.get("state") == "confirm":
                     return _apply(row, {"state": "needs_admin", "reason": "weak_match"}, now)
             if view.get("state") == "review":
                 approved = _checked_events(row, view, person)
                 view = mi.confirm_show(row.show_id, start=True, stock_character=True)
+                _check_show(row, view)
                 if view.get("state") not in ("queued", "making", "ready"):
                     raise ValueError("The provider did not accept the checked set")
         elif row.consent_version not in core.CAMERA_VERSIONS:
             raise ValueError("No camera check")
-        if str(view.get("show_id", row.show_id)) != str(row.show_id):
-            raise ValueError("Unexpected show")
         rendering = view.get("state") in ("queued", "making", "ready")
         if rendering and not _still_allowed(row, approved):
             raise ValueError("Unverified render")
@@ -361,9 +378,9 @@ def begin(request_id, query):
                 view = mi.another_photo(row.show_id, query)
             else:
                 view = mi.start_show(query, **show_request(row))
-            show_id = _id(view.get("show_id"))
-            if not show_id or (row.show_id and str(row.show_id) != show_id):
-                raise mi.ShowError("unreadable", transient=True)
+            # Validate before accepting the provider's ID. A refused first
+            # response must be cleaned up by our reference, never a foreign ID.
+            show_id = _check_show(row, view)
             row.show_id, row.show = show_id, None
             if _protected(row, view, now) == "failed":
                 purges.append(_end_show(row, "failed"))
@@ -453,6 +470,7 @@ def deliver(request_id):
     show_id, folder = row.show_id, None
     try:
         view = mi.get_show(show_id)
+        _check_show(row, view)
         if view.get("state") != "ready":
             WrappedRequest.objects.filter(pk=request_id, show_id=show_id).update(sync_after=timezone.now())
             return False
@@ -468,17 +486,20 @@ def deliver(request_id):
                 sync_after=timezone.now() + RETRY)
             return False
         return _undeliverable(request_id, show_id, error.code)
-    except Exception:
-        logger.exception("Wrapped %s: copying the finished video failed", request_id)
+    except Exception as error:
+        logger.warning("Wrapped %s: copying the finished video failed (%s)", request_id, type(error).__name__)
         WrappedRequest.objects.filter(pk=request_id, show_id=show_id).update(sync_after=timezone.now() + RETRY)
         return False
-    purges = []
+    purges, delivered = [], False
     with transaction.atomic():
         row = WrappedRequest.objects.select_for_update().filter(pk=request_id).first()
-        if row is None or row.state != State.MAKING or row.show_id != show_id:
-            # Withdrawn or moved on while copying: the copy goes with its scheduled cleanup.
+        current = row is not None and row.state == State.MAKING and row.show_id == show_id
+        # Registration may have been removed during the two downloads and uploads.
+        if not current or not _still_allowed(row, (row.show or {}).get("approved")):
             core._schedule(folder)
             purges.append(folder)
+            if current:
+                purges.append(_fail_delivery(row, "no_photos"))
         else:
             if row.video:
                 core._schedule(core._folder(row.video), core.REPLACED_DELAY)
@@ -490,9 +511,11 @@ def deliver(request_id):
             row.save()
             WrappedCleanup.objects.filter(prefix=folder).delete()
             core._event(row, "video_ready", size_bytes=video["size_bytes"], maker=MEDIA_INTEL)
+            delivered = True
     _after(request_id, purges)
-    logger.info("Wrapped %s: media-intel's video copied", request_id)
-    return True
+    if delivered:
+        logger.info("Wrapped %s: media-intel's video copied", request_id)
+    return delivered
 
 
 def _copy(row, view):
@@ -506,6 +529,7 @@ def _copy(row, view):
         if video_file.read(8)[4:8] != b"ftyp":
             raise mi.ShowError("not_a_video", transient=False)
         fresh = mi.get_show(row.show_id)
+        _check_show(row, fresh)
         if fresh.get("state") != "ready":
             raise mi.ShowError("not_ready", transient=True)
         poster_file, poster_size, _ = mi.download(fresh.get("poster_url"), max_bytes=core.MAX_POSTER_BYTES)
@@ -517,9 +541,14 @@ def _copy(row, view):
         folder = f"{store.live_prefix(row.pk)}show/{secrets.token_hex(8)}/"
         core._schedule(folder, core.ORPHAN_DELAY)
         video_file.seek(0)
-        video = store.put(folder + "video.mp4", video_file, core.VIDEO_TYPE)
+        try:
+            video = store.put(folder + "video.mp4", video_file, core.VIDEO_TYPE)
+            poster.update(store.put(folder + "poster.jpg", io.BytesIO(poster_data), core.POSTER_TYPE))
+        except Exception:
+            # A write may have succeeded even if the response was lost.
+            core.purge(folder)
+            raise
     video.update(content_type=core.VIDEO_TYPE, size_bytes=video_size)
-    poster.update(store.put(folder + "poster.jpg", io.BytesIO(poster_data), core.POSTER_TYPE))
     return video, poster
 
 
@@ -534,19 +563,23 @@ def _size(jpeg):
     return {"width": width, "height": height} if 0 < width <= core.MAX_SIDE and 0 < height <= core.MAX_SIDE else {}
 
 
+def _fail_delivery(row, code):
+    """Fail a locked request and schedule the processor copy for removal after commit."""
+    logger.warning("Wrapped %s: media-intel's files could not be kept (%s)", row.pk, code)
+    cleanup = _end_show(row, code)
+    row.state, row.failure_code, row.failure_message = State.FAILED, "could_not_make", ""
+    core._event(row, "maker_state", state=row.state, previous=State.MAKING, show_state="ready", reason=code)
+    row.save()
+    return cleanup
+
+
 def _undeliverable(request_id, show_id, code):
-    """media-intel's files were not a video and poster we can keep: fail and withdraw the show."""
-    logger.warning("Wrapped %s: media-intel's files could not be kept (%s)", request_id, code)
-    purges = []
     with transaction.atomic():
         row = WrappedRequest.objects.select_for_update().filter(pk=request_id, show_id=show_id).first()
         if row is None or row.state != State.MAKING:
             return False
-        purges.append(_end_show(row, code))
-        row.state, row.failure_code, row.failure_message = State.FAILED, "could_not_make", ""
-        core._event(row, "maker_state", state=row.state, previous=State.MAKING, show_state="ready", reason=code)
-        row.save()
-    _after(request_id, purges)
+        cleanup = _fail_delivery(row, code)
+    _after(request_id, [cleanup])
     return False
 
 

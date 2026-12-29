@@ -12,10 +12,12 @@ from unittest.mock import patch
 
 import requests
 from django.core.cache import cache
+from django.core.management import CommandError, call_command
 from django.test import SimpleTestCase, override_settings
+from PIL import Image
 from rest_framework.test import APIRequestFactory, force_authenticate
 
-from community_chat import media_intel_shows as mi
+from community_chat import media_intel, media_intel_shows as mi
 from community_chat import wrapped, wrapped_media_intel as maker, wrapped_views as views
 from community_chat.wrapped_models import (
     MEDIA_INTEL, SHOW_CLEANUP, UNCONFIRMED_START, WrappedRequest, show_cleanup, show_withdrawal, shows_cleanup,
@@ -192,6 +194,120 @@ class ShowClientTests(FakeServiceMixin, SimpleTestCase):
         with self.assertRaises(mi.ShowError) as expired:
             mi.download(url.replace("big", "gone"), max_bytes=4096)
         self.assertTrue(expired.exception.transient)
+
+
+class MatcherConnectionTests(FakeServiceMixin, SimpleTestCase):
+    dedicated = {
+        "COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_" + key: MI_SETTINGS["MEDIA_INTEL_" + key]
+        for key in ("BASE_URL", "WORKSPACE_ID", "ACCESS_TOKEN")
+    }
+
+    def test_dedicated_workspace_is_isolated_from_the_admin_export(self):
+        with self.settings(**self.dedicated, MEDIA_INTEL_ACCESS_TOKEN="", MEDIA_INTEL_BASE_URL="",
+                           MEDIA_INTEL_WORKSPACE_ID=""):
+            self.assertTrue(mi.configured())
+            self.assertFalse(media_intel.configured())
+            show = self.started()
+            self.assertEqual(mi.get_show(show["show_id"])["state"], "confirm")
+            mi.withdraw_show(show["show_id"])
+            self.assertEqual(self.mi.shows, {})
+
+    def test_an_incomplete_override_never_inherits_the_other_workspace(self):
+        for field in self.dedicated:
+            with self.subTest(field=field), self.settings(**{**self.dedicated, field: ""}):
+                self.assertFalse(mi.configured())
+                self.assertTrue(media_intel.configured())
+                with self.assertRaises(mi.ShowError):
+                    mi.send_photo(photo(), "image/jpeg")
+                with self.assertRaises(mi.ShowError):
+                    mi.withdraw_show("old")
+        self.assertEqual(self.mi.calls, [])
+
+    def test_mcp_json_text_and_event_stream_keep_the_same_privacy_checks(self):
+        grant = self.mi.tool_find_person_by_photo()
+        result = {"content": [{"type": "text", "text": json.dumps(grant)}]}
+        message = {"jsonrpc": "2.0", "id": 1, "result": result}
+        response = FakeResponse(body=message, content_type="text/event-stream")
+        response.text = "event: message\ndata: " + json.dumps(message) + "\n\n"
+        with patch.object(mi.requests, "post", return_value=response):
+            self.assertEqual(mi.send_photo(photo(), "image/jpeg"), grant["query_id"])
+        for change in ({"id": 2}, {"result": {**result, "structuredContent": []}}, {"id": True}):
+            with self.subTest(change=list(change)), patch.object(mi.requests, "post", return_value=FakeResponse(
+                    body={**message, **change})), patch.object(mi.requests, "put") as upload:
+                with self.assertRaises(mi.ShowError):
+                    mi.send_photo(photo(), "image/jpeg")
+                upload.assert_not_called()
+
+    def test_respects_media_intel_grant_limits_before_upload(self):
+        for change in ({"accepts": ["image/png"]}, {"max_bytes": 1}, {"max_bytes": True},
+                       {"query_id": " "}, {"privacy": None}):
+            answer = {**self.mi.tool_find_person_by_photo(), **change}
+            with self.subTest(change=change), patch.object(mi, "call", return_value=answer), \
+                    patch.object(mi.requests, "put") as upload:
+                with self.assertRaises(mi.ShowError):
+                    mi.send_photo(photo(), "image/jpeg")
+                upload.assert_not_called()
+
+    def check(self, *, probe=True, succeeds=True):
+        out = io.StringIO()
+        with patch("community_chat.wrapped_capture.os.access", return_value=True), \
+                patch("community_chat.wrapped_storage.approved_bucket", return_value=True) as bucket:
+            if succeeds:
+                call_command("check_wrapped_matcher", probe=probe, stdout=out)
+            else:
+                with self.assertRaises(CommandError):
+                    call_command("check_wrapped_matcher", probe=probe, stdout=out)
+            if not probe:
+                bucket.assert_not_called()
+        for private in (MI_BASE, MI_SETTINGS["MEDIA_INTEL_ACCESS_TOKEN"], MI_SETTINGS["MEDIA_INTEL_WORKSPACE_ID"],
+                        "private-data", "ticket", *self.mi.queries):
+            self.assertNotIn(private, out.getvalue())
+        return json.loads(out.getvalue())
+
+    def test_preflight_is_offline_by_default_and_a_probe_uses_only_a_blank_jpeg(self):
+        with self.settings(**self.dedicated, COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED=False,
+                           COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED=False):
+            self.assertEqual(self.check(probe=False)["matcher"], "unchecked")
+            self.assertEqual(self.mi.calls, [])
+            with patch.object(mi.requests, "put", wraps=self.mi.put) as upload:
+                result = self.check()
+            received = Image.open(io.BytesIO(upload.call_args.kwargs["data"]))
+            self.assertEqual(received.format, "JPEG")
+            self.assertEqual(received.getextrema(), ((128, 128),) * 3)
+            self.assertEqual(result["matcher"], "disposal_acknowledged")
+            self.assertEqual(result["connection"], "dedicated")
+            self.assertFalse(result["rollout"]["capture"])
+            self.assertEqual(self.mi.calls, [("find_person_by_photo", {})])
+            self.assertFalse(self.mi.shows)
+
+    def test_blank_probe_can_check_the_matcher_while_capture_is_blocked_by_missing_storage(self):
+        with self.settings(COMMUNITY_CHAT_WRAPPED_AU_BUCKET=""):
+            self.assertFalse(mi.approved_deployment())
+            report = self.check(succeeds=False)
+            self.assertEqual(report["bucket"], "unset")
+            self.assertEqual(report["matcher"], "disposal_acknowledged")
+            self.assertFalse(self.mi.shows)
+            with self.assertRaises(mi.ShowError):
+                mi.start_show("unusable", **maker.show_request(request_row()))
+            with self.assertRaises(mi.ShowError):
+                mi.send_photo(photo(), "image/jpeg")
+            self.assertEqual(self.mi.calls, [("find_person_by_photo", {})])
+
+    def test_probe_distinguishes_missing_access_old_service_and_missing_receipt(self):
+        with self.settings(COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE="another"):
+            self.assertEqual(self.check(succeeds=False)["matcher"], "unchecked")
+            self.assertFalse(self.mi.calls)
+        legacy = self.mi.tool_find_person_by_photo()
+        del legacy["privacy"]
+        with patch.object(self.mi, "tool_find_person_by_photo", return_value=legacy), \
+                patch.object(mi.requests, "put") as upload:
+            self.assertEqual(self.check(succeeds=False)["matcher"], "private_match_unavailable")
+            upload.assert_not_called()
+        with patch.object(mi.requests, "put", return_value=FakeResponse(200, {"state": "received"})):
+            self.assertEqual(self.check(succeeds=False)["matcher"], "missing_disposal_receipt")
+        with patch.object(self.mi, "tool_find_person_by_photo", side_effect=Refused("private-data")):
+            self.assertEqual(self.check(succeeds=False)["matcher"], "refused")
+        self.assertFalse(self.mi.shows)
 
 
 class ShowRequestTests(SimpleTestCase):
