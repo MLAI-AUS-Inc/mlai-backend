@@ -370,6 +370,25 @@ provider backoff or live leases. No schema migration is required.
 
 ## Delivery guarantees
 
+`GET /api/v1/community-chat/slack/delivery/?channel_id=<uuid>&buzz_event_id=<64 lowercase hex>`
+checks one public Chat post or thread reply. Use the account session for the
+verified key that signed the message. The response is private and uncached.
+This read has an independent account limit of 240 requests per minute by
+default (`COMMUNITY_CHAT_SLACK_DELIVERY_RATE`). It never contacts Slack, queues
+a retry or returns message text or provider errors.
+
+| Status | Meaning |
+| --- | --- |
+| `pending` | Queued, waiting for a parent, processing or retryable. Poll with backoff. |
+| `delivered` | A completed create, live message link and verified provider acknowledgement agree. `slack_url` opens the exact Slack timestamp. |
+| `rejected` | A terminal failure without evidence of a possibly accepted write. The bounded `reason` is `device`, `ai_sharing`, `slack_connection` or `other`. |
+| `unknown` | No conclusive result. This includes requests arriving before ingestion, uncertain acknowledgements, removed copies, private rooms, other senders and stale mappings. |
+
+Treat timeouts, throttling, unknown results and stale device snapshots as
+unconfirmed. Do not resend automatically. Device verification and AI consent
+changes apply to future sends and eligible retries. They do not replay a
+rejected post. Existing operator recovery requires a separate investigation.
+
 Slack progress and read snapshots use a separate polling budget: 120 requests
 per minute per authenticated device, plus a 600-per-minute account ceiling.
 Legacy account sessions without a verified device binding share the device
@@ -868,6 +887,62 @@ UUID `client_msg_id`. Discovery and history maintenance run independently from
 the delivery retry loop. Adapter provisioning occurs for discovery, explicit
 start, or participant changes rather than as a fleet-wide periodic refresh.
 
+### Deleting a channel post or reply
+
+An [authorised admin or committee member](community-chat-administration.md#channel-message-deletion)
+can call `POST /api/v1/community-chat/messages/moderate-delete/` with their
+account session on a verified device. Supply exactly `channel_id` (Chat room
+UUID), `buzz_event_id` (64 hex characters) and `idempotency_key` (UUID).
+Keep the key for retries of the same operation. The server resolves the Slack
+workspace, channel and exact message timestamp from the stored mapping in
+either direction. It never substitutes a thread timestamp for a reply.
+Private Slack conversations, held or disabled mappings and stale Members
+audiences are excluded.
+
+* For an unmapped native message or a provably unsent Community or Members post the
+  response is 200 with `status=local_only` and `origin=native`. A missing
+  link in a mapped room normally returns 409 `slack_mirror_pending`. Both
+  deletion and the sender receipt require evidence of a terminal create
+  with no dispatch or a matching `not_sent` attempt. An ambiguous attempt,
+  conflicting evidence or a changed mapping cannot authorize local deletion.
+* For a linked message the service requires a positive Slack response with
+  the same channel and timestamp. Success returns 200 with `request_id`,
+  `origin` and `status=succeeded` or `already_deleted`. A 202
+  `processing` response gives no permission to remove the Chat copy yet.
+* For `origin=slack` the service queues bridge removal. For `origin=native`
+  the client submits one signed kind 9005 for the same room and event. If
+  Chat removal fails after Slack succeeds, retry with the same account.
+  The stored provider receipt lets the second step resume without another
+  Slack delete. A timeout or `message_not_found` alone cannot prove success.
+* A device or role denial returns 403. Handle `slack_reauthorization_required`
+  by reconnecting Slack. A Slack refusal or unverified link leaves Chat
+  unchanged. A 503 `slack_mirror_delete_pending` means Slack succeeded and the
+  service needs a retry to queue Chat removal.
+
+By default the service uses the acting member's Slack user grant with
+`channels:read`, `chat:write` and permission to delete the target in Slack.
+On `slack_reauthorization_required`, open the supplied `connect_url` and
+ask the member to retry the deletion after returning. This signed handoff
+requests only those two user scopes in the configured workspace. It rechecks
+the originating Chat session, verified installation, current role and Slack
+account ownership. It neither imports private history nor retries the delete.
+Where there is no bridge identity, only this dedicated grant can establish
+the acting Slack account. An ordinary connector token cannot replace it.
+A revoked or conflicting identity blocks this recovery. Each attempt checks
+the live Slack identity and public channel before deleting.
+
+To delegate that action in specific public channels, configure
+`SLACK_CHAT_MODERATION_CHANNEL_IDS` (comma-separated channel IDs),
+`SLACK_CHAT_MODERATION_USER_ID`, `SLACK_CHAT_MODERATION_APP_ID` and the
+secret `SLACK_CHAT_MODERATION_USER_TOKEN` for an approved Slack workspace
+administrator. The deployment installs these only for the web API. Clearing
+the allowlist removes the delegated grant. Check the existing workspace
+binding, live public channel and user identity before enabling any room.
+The service records the acting MLAI account and Slack actor using the
+existing deletion audit model. There is no schema change.
+
+### Public channel mappings
+
 Public MLAI Chat mappings are created and maintained by authorized member
 inventory, channel lifecycle events and the member-sync refresh queue. The
 fifteen existing Community rooms retain their registered IDs and audience;
@@ -920,6 +995,35 @@ Never use timestamp refresh for an ambiguous timeout or after a destination
 link exists; normal retries retain the original timestamp and signed event ID.
 
 ## Chat import API and rollout
+
+Public channel history, private import and permission to send public content
+to Slack are separate. `GET /api/v1/community-chat/slack/` returns
+`device_verified` for the current account key even with no private grant.
+`identity.authenticated_device_matches` compares with the preferred Slack
+identity key. A different verified device can still post. Check the actual
+delivery receipt before telling someone that Slack rejected a post.
+
+The Chat import ticket binds the initiating account, its Chat session when
+present, the history window and the separate inventory choice. A different
+website login in the browser cannot replace the ticket owner. The OAuth
+callback checks the configured `MESSAGE_SYNC_SLACK_BOT_WORKSPACE_ID`, user
+scopes and conflicting account or grant ownership before saving the user
+credential. An email match never transfers Slack ownership. Generic and
+message-deletion OAuth returns cannot initiate private history import. Open
+a fresh connection from Chat if a pre-upgrade import link has expired.
+
+A successful import redirects to `/home?slack=connected` with the selected
+history options. Failure returns `/home?slack=error&slack_error=<code>`.
+The app that opened the browser can poll the nullable `activation_error`
+field for up to ten minutes. It can be `device`, `identity_conflict`,
+`permissions` or `other`. Starting a new attempt, successful activation and
+disconnect clear it. The diagnostic is a cache hint only. A stored credential
+(`connected`) can exist without an active mirror (`enabled`) and discovery
+can still be pending after activation. A failed direct activation returns
+HTTP 409 with `error=slack_activation_failed`, `activation_error` and a safe
+`detail`. Review the signed-in accounts before retrying a conflict. Use
+`refresh_permissions: true` to reopen Slack authorization. Never disconnect
+a member automatically.
 
 The existing authenticated `GET /api/v1/community-chat/slack/` response adds
 `discovery_pending`, `private_channels_enabled`, and `channel_catalog` entries

@@ -20,7 +20,7 @@ from integrations.services.external_connectors import (
 )
 from integrations import http_client as requests
 from integrations.services.chat_oauth_return import oauth_return_redirect
-from integrations.services import connector_returns
+from integrations.services import connector_returns, slack_chat_setup
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
@@ -46,12 +46,13 @@ def mint_google_connect_ticket(user) -> str:
     return signing.dumps({"uid": user.pk}, salt=GOOGLE_CONNECT_TICKET_SALT, compress=True)
 
 
-def mint_connector_connect_ticket(user, provider: str) -> str:
+def mint_connector_connect_ticket(user, provider: str, *, next_url="", session_id="") -> str:
     """Mint a short-lived, provider-bound ticket for a top-level OAuth navigation."""
     from django.core import signing
 
     return signing.dumps(
-        {"uid": user.pk, "provider": normalize_provider(provider)},
+        {"uid": user.pk, "provider": normalize_provider(provider),
+         "next": next_url, "slack_session_id": session_id},
         salt=CONNECTOR_TICKET_SALT,
         compress=True,
     )
@@ -75,7 +76,7 @@ def _user_from_connect_ticket(ticket: Optional[str]):
     return get_user_model().objects.filter(pk=payload.get("uid"), is_active=True).first()
 
 
-def _user_from_connector_ticket(ticket: Optional[str], provider: str):
+def _user_from_connector_ticket(ticket: Optional[str], provider: str, *, request):
     if not ticket:
         return None
     from django.core import signing
@@ -90,6 +91,15 @@ def _user_from_connector_ticket(ticket: Optional[str], provider: str):
         return None
     if payload.get("provider") != normalize_provider(provider):
         return None
+    if provider == "slack":
+        destination = payload.get("next")
+        if (set(request.GET) != {"ticket", "next"} or not slack_chat_setup.import_options(destination)
+                or destination != request.GET.get("next")):
+            return None
+        request.chat_oauth_context = {
+            "flow": slack_chat_setup.FLOW,
+            "slack_session_id": payload.get("slack_session_id"),
+        }
     from django.contrib.auth import get_user_model
 
     return get_user_model().objects.filter(pk=payload.get("uid"), is_active=True).first()
@@ -452,20 +462,34 @@ def connector_connect(request, provider):
     if normalized_provider == "gmail":
         return google_connect(request)
 
-    user = _resolve_google_oauth_user(request)
-    if user is None:
-        user = _user_from_connector_ticket(request.GET.get("ticket"), normalized_provider)
-        if user is not None:
-            request.user = user
-    if user is None:
-        return redirect(_vibe_raising_login_url(request.GET.get("next")))
-
-    _ensure_django_session_for_user(request, user)
+    ticket = request.GET.get("ticket")
+    chat_import = normalized_provider == "slack" and (
+        "ticket" in request.GET or slack_chat_setup.import_options(request.GET.get("next"))
+    )
+    # This handoff may open in a different browser. Never use the ambient
+    # website login for a Chat import or replace it with the ticket owner.
+    if chat_import:
+        user = _user_from_connector_ticket(ticket, normalized_provider, request=request)
+        if user is None:
+            return oauth_return_redirect(slack_chat_setup.error_url("other"))
+        request.user = user
+    else:
+        user = _resolve_google_oauth_user(request)
+        if user is None:
+            user = _user_from_connector_ticket(ticket, normalized_provider, request=request)
+            if user is not None:
+                request.user = user
+        if user is None:
+            return redirect(_vibe_raising_login_url(request.GET.get("next")))
+        _ensure_django_session_for_user(request, user)
 
     chat_started = bool(getattr(request, "chat_oauth_context", None))
     try:
         return redirect(build_authorization_url(request, normalized_provider))
     except (ConnectorConfigurationError, ConnectorOAuthError, requests.RequestException) as exc:
+        if chat_import:
+            slack_chat_setup.record_result(user.pk, "other")
+            return oauth_return_redirect(slack_chat_setup.error_url("other"))
         if chat_started:
             return connector_returns.chat_error_redirect(request.GET.get("next"),
                 connector_returns.reason_for_exception(exc, at_start=True), provider=normalized_provider, exc=exc)
@@ -499,12 +523,15 @@ def connector_callback(request, provider):
         return connector_returns.chat_error_redirect(chat_state.get("next"),
             connector_returns.provider_error_reason(request.GET.get("error")), provider=normalized_provider)
 
-    user = _resolve_google_oauth_user(request)
+    chat_import = normalized_provider == "slack" and slack_chat_setup.import_state(request.GET.get("state"))
+    user = None if chat_import else _resolve_google_oauth_user(request)
     user_id = connector_oauth_state_user_id(provider=normalized_provider, state=str(request.GET.get("state") or ""))
     if user_id is not None and str(getattr(user, "pk", "")) != str(user_id):
         from django.contrib.auth import get_user_model
         user = get_user_model().objects.filter(pk=user_id, is_active=True).first()
     if user is None:
+        if chat_import:
+            return oauth_return_redirect(slack_chat_setup.error_url("other"))
         if chat_state is not None:
             return connector_returns.chat_error_redirect(chat_state.get("next"), connector_returns.EXPIRED,
                 provider=normalized_provider)
@@ -513,8 +540,18 @@ def connector_callback(request, provider):
     request.user = user
 
     try:
+        if chat_import and request.GET.get("error"):
+            # Consume a refused signed state too. Do not reflect an arbitrary
+            # provider error description or continue with a supplied code.
+            _consume_state(request, normalized_provider, str(request.GET.get("state") or ""))
+            slack_chat_setup.record_result(user.pk, "other")
+            return oauth_return_redirect(slack_chat_setup.error_url("other"))
         return oauth_return_redirect(complete_oauth_callback(request, normalized_provider))
     except (ConnectorOAuthError, ConnectorConfigurationError) as exc:
+        if chat_import:
+            reason = getattr(exc, "activation_error", "other")
+            slack_chat_setup.record_result(user.pk, reason)
+            return oauth_return_redirect(slack_chat_setup.error_url(reason))
         if chat_state is not None:
             return connector_returns.chat_error_redirect(chat_state.get("next"),
                 connector_returns.reason_for_exception(exc), provider=normalized_provider, exc=exc)

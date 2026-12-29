@@ -2,20 +2,15 @@
 
 from uuid import UUID
 
-from django.conf import settings
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.permissions import IsAuthenticated
 
 from community_chat.account_sessions import ACCESS_TOKEN_PREFIX
 from community_chat.authentication import CommunityChatAccountAuthentication
+from community_chat.onboarding import pending_member_access_enabled
 from community_chat.throttles import StartupThrottleMixin
 
 from .links import rewrite_payload
-
-
-def pending_member_access_enabled():
-    """Whether a member awaiting review may use My startup. Code default off."""
-    return bool(getattr(settings, "MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED", False))
 
 
 def require_my_startup_access(user):
@@ -26,17 +21,9 @@ def require_my_startup_access(user):
     is on. Incomplete, rejected and suspended members are refused exactly as
     ``require_community_access`` does.
     """
-    from community_chat.models import CommunityMemberProfile
-    from community_chat.onboarding import has_community_access, require_community_access
+    from community_chat.onboarding import account_admission, require_community_access
 
-    if not pending_member_access_enabled():
-        require_community_access(user)
-        return
-    if has_community_access(user):
-        return
-    if CommunityMemberProfile.objects.filter(
-        user=user, status=CommunityMemberProfile.Status.PENDING,
-    ).exists():
+    if user and pending_member_access_enabled() and account_admission(user).my_startup:
         return
     require_community_access(user)
 

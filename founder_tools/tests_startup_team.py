@@ -10,9 +10,9 @@ from uuid import uuid4
 
 from django.core.cache import cache
 from django.db import close_old_connections, connection
-from django.test import TransactionTestCase, SimpleTestCase, override_settings
+from django.test import TestCase, TransactionTestCase, SimpleTestCase, override_settings
 from django.utils import timezone
-from rest_framework.test import APIRequestFactory, force_authenticate
+from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 
 from core.models import User
 from content_factory.models import OrganizationContentConfig
@@ -21,6 +21,105 @@ from . import startup_team as teams
 from .models import VibeRaisingCompany
 from .services import get_founder_company_context, organization_owner_user_id
 from .startup_team_domains import registrable_domain, denied_domain
+
+
+@override_settings(MY_STARTUP_TEAM_ENABLED=True, MY_STARTUP_TEAM_DOMAIN_AUTO_JOIN_ENABLED=False,
+                   MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=False)
+class JoinRequestStatusTests(TestCase):
+    base = '/api/v1/my-startup/team/requests/'
+
+    def setUp(self):
+        cache.clear()
+        self.fixture = make_p2_org('startup-example.com')
+        self.org = self.fixture.organization
+        self.user = User.objects.create_user(email='person@accounts.startup-example.com',
+                                             email_verified_at=timezone.now())
+        self.other = User.objects.create_user(email='other@example.net', email_verified_at=timezone.now())
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    def check(self, data, expected=200):
+        response = self.client.post(self.base + 'status/', data, format='json')
+        self.assertEqual(response.status_code, expected, response.data)
+        self.assertEqual(response['Cache-Control'], 'private, no-store')
+        return response.data
+
+    def test_matching_work_email_offers_a_bound_request_without_a_company_or_roster_write(self):
+        available = self.check({'domain': 'WWW.Startup-Example.COM'})
+        self.assertEqual(set(available), {'status', 'joinReference'})
+        self.assertEqual(available['status'], 'available')
+        body = {'joinReference': available['joinReference']}
+        self.assertEqual(self.check(body), available)
+        self.fixture.config.refresh_from_db()
+        self.assertNotIn('startup_team', self.fixture.config.pillar_strategy)
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.check(body), {'status': 'closed'})
+        self.assertEqual(self.client.post(self.base, body, format='json').status_code, 403)
+        self.client.force_authenticate(self.user)
+        self.assertEqual(self.client.post(self.base, {'domain': self.org.domain}, format='json').status_code, 403)
+        self.assertEqual(self.client.post(self.base, body, format='json').data, {'status': 'requested'})
+        for lookup in (body, {'domain': self.org.domain}):
+            self.assertEqual(self.check(lookup), {'status': 'already_requested'})
+        self.assertEqual(self.client.post(self.base, body, format='json').data, {'status': 'already_requested'})
+        self.assertEqual(teams.pending_request_count(self.org), 1)
+        self.assertEqual(VibeRaisingCompany.objects.count(), 1)
+        self.assertIsNone(teams.viewer_role(self.user, self.org))
+
+    def test_previously_bound_request_can_be_checked_after_return_without_domain_discovery(self):
+        self.client.force_authenticate(self.other)
+        with self.assertNumQueries(2):
+            self.assertEqual(teams.join_request_status(user=self.other, domain=self.org.domain), {'status': 'closed'})
+        with self.assertNumQueries(2):
+            self.assertEqual(teams.join_request_status(user=self.other, domain='missing.example.net'), {'status': 'closed'})
+        ref = teams.issue_join_reference(user=self.other, organization=self.org)
+        self.assertEqual(self.check({'joinReference': ref}), {'status': 'available', 'joinReference': ref})
+        teams.request_join(user=self.other, join_reference=ref)
+        cache.clear()
+        self.assertEqual(self.check({'joinReference': ref}), {'status': 'closed'})
+        self.assertEqual(self.check({'domain': self.org.domain}), {'status': 'already_requested'})
+        teams.decide_request(organization=self.org, user=self.fixture.owner,
+                             request_id=teams.pending_request_ids(self.org)[0], decision='approve')
+        self.assertEqual(self.check({'domain': self.org.domain}), {'status': 'joined'})
+        self.assertEqual(teams.viewer_role(self.other, self.org), 'member')
+
+    def test_closed_responses_do_not_disclose_denial_expiry_or_invitation_policy(self):
+        lookup = {'domain': self.org.domain}
+        with override_settings(MY_STARTUP_TEAM_ENABLED=False):
+            self.assertEqual(self.check(lookup), {'status': 'closed'})
+        with override_settings(MY_STARTUP_TEAM_DOMAIN_DENYLIST=self.org.domain):
+            self.assertEqual(self.check(lookup), {'status': 'closed'})
+        ref = self.check(lookup)['joinReference']
+        teams.request_join(user=self.user, join_reference=ref)
+        future = timezone.now() + timedelta(days=8)
+        self.assertEqual(teams.join_request_status(user=self.user, domain=self.org.domain, now=future),
+                         {'status': 'closed'})
+        teams.decide_request(organization=self.org, user=self.fixture.owner,
+                             request_id=teams.pending_request_ids(self.org)[0], decision='decline')
+        self.assertEqual(self.check(lookup), {'status': 'closed'})
+        VibeRaisingCompany.objects.filter(organization=self.org).update(email_invites_enabled=True)
+        self.assertEqual(self.check({'joinReference': ref}), {'status': 'closed'})
+        response = self.client.post(self.base, {'joinReference': ref}, format='json')
+        self.assertEqual((response.status_code, response.data['reason']), (409, 'invite_closed'))
+
+    def test_unsaved_research_workspace_never_offers_a_join_reference(self):
+        config = self.fixture.config
+        config.pillar_strategy['startup_profile_details'] = {'researchDraft': True}
+        config.save(update_fields=['pillar_strategy'])
+        self.assertEqual(self.check({'domain': self.org.domain}), {'status': 'closed'})
+
+    def test_invalid_input_unverified_identity_and_throttling_never_issue_references(self):
+        from community_chat.throttles import StartupScopedThrottle
+        for data in ([], {}, {'domain': None}, {'domain': 'https://example.com'},
+                     {'domain': self.org.domain, 'joinReference': 'mixed'}, {'token': 'wrong-kind'}):
+            self.check(data, 400)
+        self.user.email_verified_at = None
+        self.check({'domain': self.org.domain}, 403)
+        self.user.email_verified_at = timezone.now()
+        cache.clear()
+        with patch.dict(StartupScopedThrottle.THROTTLE_RATES, my_startup_write='1/minute'):
+            self.check({'domain': 'missing.example.net'})
+            self.check({'domain': self.org.domain}, 429)
+        self.assertEqual(teams.pending_request_count(self.org), 0)
 
 
 @override_settings(**{**ALL_FLAGS_ON, 'MY_STARTUP_TEAM_DOMAIN_AUTO_JOIN_ENABLED': False,
@@ -207,6 +306,18 @@ class TeamTests(TransactionTestCase):
         teams.invite_link(organization=self.org, user=self.owner, action='revoke')
         with self.assertRaises(teams.TeamError):
             teams.join_invite(user=self.member, token=renewed)
+
+    def test_private_invite_needs_post_and_repeating_a_confirmation_consumes_one_use(self):
+        from .startup_team_views import InviteJoinView
+        token = teams.invite_link(organization=self.org, user=self.owner, action='create')['url'].split('#')[1]
+        self.assertEqual(self.call(InviteJoinView, user=self.member, company=False).status_code, 405)
+        self.assertEqual(self.roster()['invite']['uses'], 0)
+        for _ in range(2):
+            response = self.call(InviteJoinView, user=self.member, company=False, method='post', data={'token': token})
+            self.assertEqual((response.status_code, response.data), (202, {'status': 'joined'}))
+        self.assertEqual(self.roster()['invite']['uses'], 1)
+        self.assertEqual(len(self.roster()['members']), 1)
+        self.notify.assert_called_once()
 
     def test_T8_expired_invite_and_unverified_join_refused(self):
         token = teams.invite_link(organization=self.org, user=self.owner, action='create')['url'].split('#')[1]

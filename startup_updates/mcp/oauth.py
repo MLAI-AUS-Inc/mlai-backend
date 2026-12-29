@@ -178,6 +178,9 @@ def register_client(data):
 
 
 def client_for(client_id):
+    from . import muse_review
+    if client_id == muse_review.CLIENT_ID:
+        return muse_review.client_metadata()
     static = getattr(settings, "VALLEY_MCP_OAUTH_CLIENTS", {})
     client = static.get(client_id) if isinstance(static, dict) else None
     client = client or cache.get(key("client", client_id))
@@ -270,7 +273,12 @@ def create_intent(query):
     # resource does not offer; a request with nothing supported still fails.
     scopes = set(str(query.get("scope") or " ".join(sorted(supported))).split()) & supported
     private = resource == mlai_url() and _private_client(client.get("client_name"), callback_origin(callback))
-    if private:
+    from . import muse_review
+    testing = callback == muse_review.CALLBACK
+    if testing:
+        muse_review.require_client(client_id, resource)
+        scopes &= muse_review.SCOPES
+    if private or testing:
         scopes = _directory_scopes(scopes)
     if not getattr(settings, "MLAI_MCP_CATCH_UP_ENABLED", False):
         scopes.discard("community:read-state")
@@ -287,13 +295,15 @@ def create_intent(query):
     # a refresh or a change in how a registered client is classified.
     if private and SOCIALS_SCOPE in scopes:
         value["directorySocials"] = True
-    cache.set(key("intent", request_id), value, timeout=INTENT_TTL)
+    # Portal test requests cannot be looked up or approved by a Chat session.
+    cache.set(key("muse-intent" if testing else "intent", request_id), value, timeout=INTENT_TTL)
     return value
 
 
 def intent_for(request_id, *, user=None):
+    from . import muse_review
     value = cache.get(key("intent", request_id))
-    if not value or value.get("expiresAt", 0) <= time.time():
+    if not value or value.get("expiresAt", 0) <= time.time() or value.get("redirect_uri") == muse_review.CALLBACK:
         raise ValidationError("This agent connection expired. Start again in your agent.")
     if is_mlai_resource(value.get("resource")) and not availability(value["resource"])[0]:
         raise ValidationError("MLAI agent connections are not enabled yet.")
@@ -563,6 +573,15 @@ def issue_tokens(grant_id, principal=None):
         "refresh_token": refresh, "scope": " ".join(principal.grant["scopes"])}
 
 
+def verify_pkce(data, challenge):
+    verifier = str(data.get("code_verifier") or "")
+    if not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier):
+        raise OAuthError("invalid_grant")
+    expected = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    if not hmac.compare_digest(expected, challenge):
+        raise OAuthError("invalid_grant")
+
+
 def token_exchange(data):
     if not isinstance(data, dict) and not hasattr(data, "get"):
         raise OAuthError("invalid_request", "Token requests must contain named fields.")
@@ -579,12 +598,7 @@ def token_exchange(data):
             record = cache.get(key("code", code))
             if not record or record["client_id"] != client_id or record["redirect_uri"] != data.get("redirect_uri") or record["resource"] != (resource or record["resource"]):
                 raise OAuthError("invalid_grant")
-            verifier = str(data.get("code_verifier") or "")
-            if not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier):
-                raise OAuthError("invalid_grant")
-            expected = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-            if not hmac.compare_digest(expected, record["code_challenge"]):
-                raise OAuthError("invalid_grant")
+            verify_pkce(data, record["code_challenge"])
             cache.delete(key("code", code))
             return issue_tokens(record["grant_id"])
     if data.get("grant_type") == "refresh_token":

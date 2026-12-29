@@ -157,6 +157,20 @@ class RequestLoggingMiddlewareTests(SimpleTestCase):
     def setUp(self):
         self.factory = RequestFactory()
 
+    def test_team_reference_and_query_are_absent_from_request_and_django_error_logs(self):
+        from django.utils.log import log_response
+
+        middleware = RequestLoggingMiddleware(lambda request: HttpResponse(status=403))
+        for path in ("invitations/example-ref/accept/", "requests/example-ref/decision/", "requests/status/"):
+            request = self.factory.post("/api/v1/my-startup/team/" + path + "?joinReference=example-query")
+            with self.assertLogs("core.middleware") as access, self.assertLogs("django.request") as errors:
+                response = middleware(request)
+                log_response("Forbidden: %s", request.path, response=response, request=request)
+            for line in access.output + errors.output:
+                self.assertIn("/api/v1/my-startup/team/", line)
+                self.assertNotIn("example-ref", line)
+                self.assertNotIn("example-query", line)
+
     @patch("core.middleware.logger")
     def test_request_logging_logs_start_and_finish_with_same_request_id(self, mock_logger):
         middleware = RequestLoggingMiddleware(lambda request: HttpResponse("ok"))

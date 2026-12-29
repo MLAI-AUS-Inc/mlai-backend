@@ -16,6 +16,8 @@ from .authentication import CommunityChatAccountAuthentication
 from .models import ChatRole, CommunityChatDevice, DeviceBindingStatus, Moderator
 from .permissions import (
     account_chat_role,
+    can_delete_channel_messages,
+    has_verified_installation,
     chat_role,
     device_chat_role,
     device_protection_role,
@@ -37,15 +39,13 @@ class ChatPermissionsView(APIView):
 
     def get(self, request):
         public_key = request.community_chat_public_key
+        verified = has_verified_installation(
+            request.user, public_key, request.community_chat_installation_id,
+        )
         response = Response(
             {
-                **role_capabilities(
-                    account_chat_role(
-                        request.user,
-                        public_key,
-                        request.community_chat_installation_id,
-                    )
-                ),
+                **role_capabilities(chat_role(request.user) if verified else "member"),
+                "can_delete_channel_messages": verified and can_delete_channel_messages(request.user),
                 "public_key": public_key,
                 "relay_url": settings.COMMUNITY_CHAT_RELAY_URL,
             }
@@ -297,7 +297,8 @@ class RelayChatRoleView(APIView):
     With ``?include=progress`` the response also carries ``level`` and
     ``badges``: the key's v6 level and badge ids, sent only to the trusted
     relay and only when it asks. Without ``include`` the response is the
-    four role keys and nothing else.
+    four role keys and nothing else. The message_delete variant checks one
+    specific event without making any writes.
     """
 
     authentication_classes = ()
@@ -310,7 +311,7 @@ class RelayChatRoleView(APIView):
         if not re.fullmatch(r"[0-9a-f]{64}", public_key):
             return Response({"error": "invalid_public_key"}, status=400)
         include = request.query_params.get("include")
-        if include not in (None, "progress"):
+        if include not in (None, "progress", "message_delete"):
             return Response({"error": "invalid_include"}, status=400)
         payload = {
             "public_key": public_key,
@@ -322,6 +323,13 @@ class RelayChatRoleView(APIView):
             from .volunteer.gates import relay_progress
 
             payload.update(relay_progress(verified_device_user(public_key)))
+        elif include == "message_delete":
+            from .message_deletion import relay_delete_decision
+
+            decision = relay_delete_decision(public_key, request.query_params)
+            if decision is None:
+                return Response({"error": "invalid_delete_target"}, status=400)
+            payload.update(decision)
         response = Response(payload)
         response["Cache-Control"] = "no-store"
         return response

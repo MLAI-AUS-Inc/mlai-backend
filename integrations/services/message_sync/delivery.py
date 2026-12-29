@@ -135,6 +135,33 @@ def recover_public_leases():
     )
 
 
+def _slack_delete_already_handled(row):
+    """Settle echoes by exact link, including callbacks with no previous author."""
+    from integrations.services.community_bridge.member_delivery import MEMBER_STAMP
+
+    payload = row.payload or {}
+    if (row.canonical_envelope or payload.get("_buzz_envelope_v1") or payload.get(MEMBER_STAMP)
+            or (payload.get("metadata") or {}).get("destination_message_id_override")):
+        # Frozen adapter attempts and explicit duplicate repairs own their targets.
+        return False
+    direct = CommunityBridgeMessageLink.objects.filter(
+        channel_id=row.channel_id, source_platform="slack", destination_platform="buzz",
+        source_channel_id=row.source_channel_id, source_message_id=row.source_message_id,
+    ).only("destination_channel_id", "destination_deleted_at").first()
+    if direct is not None:
+        # The Slack-side acknowledgement precedes the actual mirror removal.
+        # A callback must still be able to finish it if the outbox was delayed.
+        return (direct.destination_channel_id == row.target_channel_id
+                and direct.destination_deleted_at is not None)
+    # A native post has no bridge-authored Chat copy. The signed native delete
+    # is independent and must never be inferred from this Slack callback.
+    return CommunityBridgeMessageLink.objects.filter(
+        channel_id=row.channel_id, source_platform="buzz", destination_platform="slack",
+        source_channel_id=row.target_channel_id, destination_channel_id=row.source_channel_id,
+        destination_message_id=row.source_message_id, destination_deleted_at__isnull=False,
+    ).exists()
+
+
 @transaction.atomic
 def supersede_stale_mutation(delivery_id):
     """Order edits by revision while keeping message deletion irreversible."""
@@ -144,6 +171,25 @@ def supersede_stale_mutation(delivery_id):
     from integrations.services.community_bridge.store import complete_delivery
     row = CommunityBridgeDelivery.objects.select_for_update().get(pk=delivery_id)
     guard_delivery(row)
+    # A moderator can also be the native author. Their signed relay delete can
+    # arrive after the broker has already removed this exact Slack copy. Don't
+    # dispatch a second chat.delete (or a late edit) using the original poster.
+    if row.source_platform == "buzz" and row.target_platform == "slack" and row.delivery_type in {"edit", "delete"}:
+        removed = CommunityBridgeMessageLink.objects.filter(
+            channel_id=row.channel_id, source_platform="buzz", destination_platform="slack",
+            source_channel_id=row.source_channel_id, source_message_id=row.source_message_id,
+            destination_channel_id=row.target_channel_id, destination_deleted_at__isnull=False,
+        )
+        if removed.exists():
+            if row.delivery_type == "delete":
+                now = timezone.now()
+                removed.filter(source_deleted_at__isnull=True).update(source_deleted_at=now, updated_at=now)
+            complete_delivery(delivery_id=row.pk)
+            return True
+    if (row.source_platform == "slack" and row.delivery_type == "delete"
+            and getattr(row, "target_platform", None) == "buzz" and _slack_delete_already_handled(row)):
+        complete_delivery(delivery_id=row.pk)
+        return True
     if row.source_platform != "slack" or row.delivery_type not in {"edit", "reaction_add", "reaction_remove"}:
         return False
     if row.delivery_type == "edit" and CommunityBridgeMessageLink.objects.filter(
