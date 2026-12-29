@@ -118,7 +118,7 @@ class PrivateStrategyKeyTests(SimpleTestCase):
 
     def test_result_and_request_keys(self):
         self.assertEqual(p2_foundation.P2_BACKEND_RESULT_KEYS, frozenset(RECEIPT_BUILDERS))
-        self.assertEqual(p2_foundation.P2_BACKEND_REQUEST_KEYS, frozenset({"self_heal_policy_v1", "merge_policy", "saved_article"}))
+        self.assertEqual(p2_foundation.P2_BACKEND_REQUEST_KEYS, frozenset({"self_heal_policy_v1", "merge_policy", "saved_article", "startup_website_scope"}))
 
     def test_a_snapshot_cannot_introduce_remove_or_change_the_receipts(self):
         from .service_views import _merge_django_owned_run_result

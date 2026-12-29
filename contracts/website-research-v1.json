@@ -1,0 +1,247 @@
+{
+  "phase": [
+    "skipped",
+    "queued",
+    "running",
+    "partial",
+    "ready",
+    "blocked",
+    "failed",
+    "cancelled"
+  ],
+  "review": [
+    "none",
+    "pending",
+    "saved",
+    "outdated"
+  ],
+  "origin": [
+    "captured",
+    "inferred",
+    "fallback",
+    "founder",
+    "previously_saved"
+  ],
+  "decision": [
+    "accept",
+    "edit",
+    "dismiss",
+    "unsure",
+    "clear"
+  ],
+  "example": {
+    "start": {
+      "companyId": "b62863ba-2530-4b4e-8199-8c67e5507a01",
+      "draftOnly": true,
+      "draftMode": true,
+      "siteRevision": 4,
+      "researchVersion": 1,
+      "researchAction": "refresh",
+      "profileRevision": 11,
+      "operationId": "refresh-4-01"
+    },
+    "read": {
+      "schemaVersion": 1,
+      "companyId": "b62863ba-2530-4b4e-8199-8c67e5507a01",
+      "domain": "sunroom.example",
+      "publicUrl": "https://sunroom.example/shop/",
+      "siteRevision": 4,
+      "profileRevision": 12,
+      "lookupId": "read-r4-01",
+      "runId": "attempt-01",
+      "reviewVersion": 2,
+      "phase": "ready",
+      "review": "pending",
+      "reason": null,
+      "checkedAt": "2026-12-29T01:24:00Z",
+      "pollAfterMs": null,
+      "retryAt": null,
+      "allowedActions": [
+        "save",
+        "leave",
+        "correct_address",
+        "refresh"
+      ],
+      "costPoints": 0,
+      "sources": [
+        {
+          "id": "home",
+          "url": "https://sunroom.example/shop/",
+          "title": "Sunroom shop",
+          "readAt": "2026-12-29T01:23:01Z",
+          "passage": "Self-watering planters for small balconies."
+        }
+      ],
+      "suggestions": [
+        {
+          "id": "line",
+          "field": "shortDescription",
+          "value": "Self-watering planters for small balconies.",
+          "origin": "captured",
+          "sourceIds": [
+            "home"
+          ],
+          "metric": null
+        },
+        {
+          "id": "customer",
+          "field": "targetAudience",
+          "value": "Renters growing herbs on small balconies",
+          "origin": "inferred",
+          "sourceIds": [
+            "home"
+          ],
+          "metric": null
+        },
+        {
+          "id": "problem",
+          "field": "problemSolved",
+          "value": "Keeping herbs watered on small balconies",
+          "origin": "inferred",
+          "sourceIds": [
+            "home"
+          ],
+          "metric": null
+        },
+        {
+          "id": "about",
+          "field": "companyContext",
+          "value": "Sunroom makes compact planters with a reservoir.",
+          "origin": "inferred",
+          "sourceIds": [
+            "home"
+          ],
+          "metric": null
+        },
+        {
+          "id": "term1",
+          "field": "seedKeywords",
+          "value": "balcony herb garden",
+          "origin": "inferred",
+          "sourceIds": [
+            "home"
+          ],
+          "metric": null
+        },
+        {
+          "id": "term2",
+          "field": "seedKeywords",
+          "value": "self-watering planter",
+          "origin": "inferred",
+          "sourceIds": [
+            "home"
+          ],
+          "metric": null
+        },
+        {
+          "id": "c1",
+          "field": "competitors",
+          "value": "citypots.example",
+          "origin": "inferred",
+          "sourceIds": [],
+          "metric": null
+        },
+        {
+          "id": "c2",
+          "field": "competitors",
+          "value": "opengarden.example",
+          "origin": "inferred",
+          "sourceIds": [],
+          "metric": null
+        }
+      ],
+      "decisions": [],
+      "excludedCompetitors": [],
+      "touchedFields": [
+        "name"
+      ],
+      "acceptedProfileRevision": null,
+      "savedValues": {
+        "name": "Sunroom",
+        "shortDescription": "",
+        "companyContext": "",
+        "problemSolved": "",
+        "targetAudience": "",
+        "seedKeywords": [],
+        "competitors": []
+      },
+      "confirmed": true,
+      "exempt": false,
+      "canConfirm": true,
+      "hasSuggestions": true
+    },
+    "save": {
+      "companyId": "b62863ba-2530-4b4e-8199-8c67e5507a01",
+      "name": "Sunroom",
+      "researchReview": {
+        "siteRevision": 4,
+        "expectedProfileRevision": 12,
+        "lookupId": "read-r4-01",
+        "reviewVersion": 2,
+        "operationId": "save-4-01",
+        "decisions": [
+          {
+            "id": "line",
+            "action": "accept"
+          },
+          {
+            "id": "customer",
+            "action": "edit",
+            "value": "Apartment gardeners in Melbourne"
+          },
+          {
+            "id": "problem",
+            "action": "accept"
+          },
+          {
+            "id": "about",
+            "action": "accept"
+          },
+          {
+            "id": "term1",
+            "action": "dismiss"
+          },
+          {
+            "id": "term2",
+            "action": "accept"
+          },
+          {
+            "id": "c1",
+            "action": "accept"
+          },
+          {
+            "id": "c2",
+            "action": "dismiss"
+          }
+        ],
+        "additions": {
+          "seedKeywords": [
+            "planters for renters"
+          ]
+        }
+      },
+      "researchVersion": 1
+    },
+    "afterSave": {
+      "profileRevision": 13,
+      "review": "saved",
+      "seedKeywords": [
+        "self-watering planter",
+        "planters for renters"
+      ],
+      "targetAudience": "Apartment gardeners in Melbourne",
+      "companyContext": "Sunroom makes compact planters with a reservoir.",
+      "competitors": [
+        "citypots.example"
+      ],
+      "excludedCompetitors": [
+        "opengarden.example"
+      ],
+      "automaticTopicJobs": 0,
+      "articleJobs": 0,
+      "debitedPoints": 0,
+      "githubWrites": 0
+    }
+  },
+  "schemaVersion": 1
+}

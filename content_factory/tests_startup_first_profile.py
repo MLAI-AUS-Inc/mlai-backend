@@ -666,9 +666,20 @@ class TopicsAgainTests(_Base, TestCase):
         ContentFactoryRun.objects.filter(workflow="auto_discovery").update(
             status="failed", result={"error_code": "DATAFORSEO_UNAVAILABLE"})
         repeat = first_profile._repeat_topic_batch
-        with patch.object(first_profile, "_repeat_topic_batch", side_effect=[RuntimeError("the first one"), repeat(other.company)]), \
+        attempts = []
+
+        def fail_first(company):
+            # Defer the second dispatch until tick() has installed its fake
+            # queue. Eager evaluation here would call the real transport.
+            attempts.append(company.pk)
+            if len(attempts) == 1:
+                raise RuntimeError("the first one")
+            return repeat(company)
+
+        with patch.object(first_profile, "_repeat_topic_batch", side_effect=fail_first), \
                 self.assertLogs(first_profile.logger, "WARNING"):
             self.assertEqual(self.tick(hours=5), 1)
+        self.assertCountEqual(attempts, [self.company.pk, other.company.pk])
 
 
 class GateTests(_Base, TestCase):

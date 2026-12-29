@@ -12,10 +12,16 @@ Use `GET founder-tools/profile/?dashboard=1` to include a private `dashboard` ob
 Version 1 returns `termsReviewRequired`, `communityAvailable` and `companies` indexed
 by the same authorised company IDs as the profile. Each entry has
 `securityAvailable`, `canLeave` (a shared member with a remaining teammate),
-optional actionable `pendingRequests` and the saved `reportingTimezone` when
-available to a Community member. Unavailable facts are omitted. A company
+the saved `publicUrl` and `websiteRevision`, `canConfirmWebsite` and optional actionable
+`pendingRequests` and the saved `reportingTimezone` when available to a
+Community member. For a nonempty request set, `pendingRequestsVersion` is
+an opaque account-scoped identifier. Replacing an applicant at the same
+count creates a new version. Never use raw team identities in task keys. Unavailable facts are omitted. A company
 hint cannot enlarge this account-scoped projection. These are navigation hints.
 Recheck access at each destination. No scan workspace is created or reactivated.
+`canConfirmWebsite` mirrors current website ownership, independently of team
+management. Require the relevant intake or research capability too. Shared
+non-owners can inspect research but cannot correct the site or save choices.
 
 The profile, Chat Pulse bootstrap and companion `founder-tools/companies/` GETs with `dashboard=1`
 avoid first-use profile creation and Slack reconciliation. Member-only descriptors
@@ -32,7 +38,193 @@ This projection only returns the scoped company ID, one topic-selection
 run and its first candidate ID when available, and the domain, collection
 date and freshness of the most recent website baseline. The final two
 fields are nullable. It never creates a marketing configuration or opens
-a connector. With an older profile, use the existing journey alone.
+a connector. A saved integer `websiteRevision` appears at the top level,
+even when both results are empty. Match it to the profile before using either
+result. For a versioned website, only results tied to the saved address and
+revision by a local dispatch receipt can appear.
+
+Only an explicit `POST founder-tools/active-company/` persists a selection
+from the authorised owner and shared rows of `profile.companies`. It never
+creates a tenant. A shared row has `accessPolicy: "shared"` and retains
+team management even when the legacy team flag is off. A legacy member
+descriptor from `founder-tools/companies/?dashboard=1` has `role: "member"`.
+Keep that choice local. A member can read the library and names-only team
+view, including during an ownership freeze. Their publish and startup
+spend grants are independent. Neither grants billing authority over another
+person’s account. Chat Pulse requires Community admission and current
+owner or shared access.
+
+## Adding a startup, version 1
+
+These additions use the existing Chat session and company access checks. The
+examples below are relative to `/api/v1/my-startup/`. They require no new
+database tables. Keep the existing paths and journey v3 shape for older clients.
+
+### Availability
+
+`GET founder-tools/profile/` offers `startupIntake` with `version: 1`,
+`review: true` and a boolean `lookup` when all three settings are enabled
+
+- `MY_STARTUP_ONE_FIELD_START_ENABLED`
+- `MY_STARTUP_ONBOARDING_V3_ENABLED`
+- `MY_STARTUP_INTAKE_ENABLED` (default off)
+
+`MY_STARTUP_INTAKE_LOOKUP_ENABLED` defaults off independently. Before enabling
+it, install the Content Factory worker that accepts the full public address
+and enable `CONTENT_FACTORY_FIRST_PROFILE_RESEARCH_ENABLED` there. Existing
+free setup eligibility and caps apply. Website preflight is a separate check.
+An unavailable lookup must leave manual confirmation usable.
+
+### Create or recover
+
+Send one account-scoped `Idempotency-Key` header per frozen JSON body to
+`POST founder-tools/companies/`. Use 1–128 letters, digits, underscores or
+hyphens. Omit existing company selectors, including query parameters.
+
+```json
+{"intakeVersion":1,"createNew":true,"firstProfile":true,"name":"Gum Studio","shortDescription":"We design gardens for schools.","timezone":"Australia/Melbourne"}
+```
+
+```json
+{"intakeVersion":1,"createNew":true,"firstProfile":true,"domain":"banksia.studio","publicUrl":"https://www.banksia.studio/Project"}
+```
+
+Manual creation confirms a trimmed name of 1–255 characters and a description
+of 3–280 characters after whitespace is collapsed. Website creation commits
+the record and any eligible pending lookup together. The server initiates
+research after commit. A client must never start another read on success.
+Check the returned ID against the refreshed company list before using it.
+
+HTTP 201 means created. HTTP 200 with the same key and body returns the
+current accessible company. A changed body with that key gives HTTP 409
+`idempotency_conflict`. If the result was lost, send the same header to
+`GET founder-tools/companies/?attempt=1`. The response contains `status`
+of `created` with `companyId`, `in_progress`, `unknown` or `expired`.
+The create window is 24 hours. Recheck the list after expiry. Inaccessible
+records yield no identity. Respect retry guidance on busy or throttled calls.
+
+Only an authorised name match may offer `notDuplicate: true` on a new key.
+An exact accessible site opens the existing company. An external claim
+can supply an opaque `joinReference` only for a verified requester with
+teams enabled, one open eligible workspace, an active owner and a roster
+that is not frozen. A company's email-only invitation policy still applies
+when email delivery is paused. Recheck policy on `POST team/requests/`.
+`GET team/requests/` lists only the requester's latest status per team.
+Only `joined` with verified access provides a company ID. A missing
+reference leads back to invitation instructions.
+
+### Read, edit and recover a review
+
+`GET vibe-marketing/autofill/?review=1&companyId=<id>` is read-only. It
+returns persisted `fields`, `publicUrl`, `profileRevision`, `websiteRevision`,
+`confirmed`, `canConfirm`, `exempt`, `lookupId` and `researchReview` with
+`suggestions`, `origins` and `sources`. `state` is one of `not_applicable`,
+`pending`, `running`, `partial`, `complete`, `failed` or `blocked`. Use
+`reason`, `pollAfterSeconds` and `retryAfterSeconds` where present. An
+unchanged ETag supports HTTP 304. Only the owner can confirm or correct
+the website through this surface. Other shared editing rights stay intact.
+
+Use `POST founder-tools/companies/` with a separate key per save. Send
+`intakeVersion: 1`, `companyId`, `name`, `expectedProfileRevision` and
+`expectedWebsiteRevision`, plus **one** of these changes
+
+- A corrected `publicUrl` and optional matching `domain` with the saved name.
+- `confirmProfile: true`, a valid description and any optional changes.
+  `researchReview` may include the current `lookupId` and lists of
+  `acceptedFields` and `dismissedFields`. Supply values for accepted fields.
+  An edited suggestion is founder input. Omitted fields keep their values.
+
+Keep edits on HTTP 409 `stale_profile` or `stale_website`. Re-read the
+record, resolve conflicts and start a new save. An `assisted_change`
+requires support. Repeating confirmation cannot override a later edit.
+See the [profile contract](startup-settings-profile-contract.md) for storage,
+research and correction rules.
+
+For rollback, disable lookup first. Keep the worker reader and sweep running
+to reconcile accepted jobs. Disable intake to refuse fresh v1 writes while
+preserving attempt recovery, existing review reads and replay receipts.
+Do not recreate companies, replay remote work manually or discard grants.
+
+## Dashboard website status and negotiated review
+
+A dashboard profile includes `dashboard.passiveJourney: true` on this server.
+Only then poll `GET journey/?company_id=<id>&onboarding=3` automatically.
+An older startup without an organisation gets the existing journey shape with
+`website.hasWebsite: false`. A specific run can add `dashboard=1` to avoid
+refreshing provider status. A missing capability leaves the destination
+available for an explicit visit. Read-only dashboard endpoints validate the
+session, revocation, device binding and current admission on every request.
+They skip session activity updates, account provisioning and Slack reconciliation.
+
+Choose exactly one representation per startup and account. This table shows
+abridged, synthetic profile responses. The two capabilities are independent.
+
+| Profile fields present | Website read |
+|---|---|
+| `{"companies":[]}` | Older server. Skip automatic website review reads. |
+| `{"startupIntake":{"version":1,"review":true,"lookup":true}}` | Keep `review=1`. Add `summary=1` for the dashboard when passive reads are advertised. |
+| `{"websiteResearchVersion":1}` | Use `review=1&researchVersion=1`. |
+| `{"startupIntake":{"version":1,"review":true,"lookup":true},"websiteResearchVersion":1}` | Keep the Add creation and basics receipt. Use the negotiated representation for optional research. |
+
+The research capability requires `MY_STARTUP_ONE_FIELD_START_ENABLED` and
+`MY_STARTUP_WEBSITE_RESEARCH_ENABLED`. The latter defaults off. The Add
+lookup switch still controls dispatch when intake is enabled. Both screens
+observe the same saved address, website revision and lookup. The address can
+include a case-sensitive path and can exist alongside a private draft whose
+internal tenant domain remains unchanged.
+
+The following responses show the same synthetic startup. Include the authorised
+`companyId` on every request. The ordinary Add response keeps a string
+`profileRevision`, including when both flags are on. The compact version at
+`GET vibe-marketing/autofill/?review=1&summary=1&companyId=<id>` omits fields,
+sources and editable suggestions.
+
+```json
+{"version":1,"companyId":"b62863ba-2530-4b4e-8199-8c67e5507a01","profileRevision":"example-opaque-tag","websiteRevision":4,"publicUrl":"https://sunroom.example/shop/","confirmed":true,"exempt":false,"canConfirm":true,"lookupId":"read-r4-01","state":"complete","reason":null,"pollAfterSeconds":null,"retryAfterSeconds":null,"hasSuggestions":true}
+```
+
+`GET vibe-marketing/autofill/?review=1&researchVersion=1&summary=1&companyId=<id>`
+returns the following representation. Its numeric profile revision is a
+separate concurrency validator. `siteRevision` references the same address
+revision as Add's `websiteRevision`. Compare company, public URL and site
+revision before displaying a result or date.
+
+```json
+{"schemaVersion":1,"companyId":"b62863ba-2530-4b4e-8199-8c67e5507a01","profileRevision":12,"siteRevision":4,"domain":"sunroom.example","publicUrl":"https://sunroom.example/shop/","confirmed":true,"exempt":false,"canConfirm":true,"lookupId":"read-r4-01","runId":"attempt-01","reviewVersion":2,"acceptedProfileRevision":null,"phase":"ready","review":"pending","hasSuggestions":true,"reason":null,"checkedAt":"2026-12-29T01:23:01Z","pollAfterMs":null,"retryAt":null,"costPoints":0,"allowedActions":["leave","correct_address","save","refresh"]}
+```
+
+Remove `summary=1` only on the review screen to read suggestions, sources,
+decisions and saved values. The [research fixture](../contracts/website-research-v1.json)
+shows the full shape, an explicit refresh and a sparse decision. Legacy worker
+suggestions without captured evidence are labelled inferred. A missing search
+metric remains unknown. All replies are private. Use an ETag only for its
+original account, company and representation. Access is rechecked before 304.
+
+For the negotiated screen pass `researchVersion: 1` in the **body**. A
+company save carries `companyId`, `name` and one of these changes.
+
+- `researchReview` contains the current lookup ID, expected numeric profile
+  revision, site revision, review version, operation ID and explicit choices.
+  Repeat the exact operation to resolve an uncertain response.
+- A correction carries `publicUrl`, optional matching `domain`, `siteRevision`
+  and `expectedProfileRevision`. Even a path-only correction invalidates
+  previous dates, evidence, decisions and callbacks. Keep the company and
+  private drafts. An assisted change returns HTTP 409.
+- A separate basics check carries `confirmProfile: true`, `shortDescription`
+  and `expectedProfileRevision`. An Add client keeps its original basics
+  request and string revision, as documented above.
+
+Only explicit `retry` or `refresh` commands offered in `allowedActions` can
+request another lookup via `POST vibe-marketing/autofill/`. Saving suggestions
+never requests article ideas, spends points on an article or connects GitHub.
+Idea generation remains an explicit action in Articles.
+
+An unavailable company or revoked access returns HTTP 404, for example
+`{"detail":"Startup not found."}`. Unsupported or mixed versions return
+HTTP 400. A changed address or stale save returns HTTP 409 with a reason
+such as `site_changed` or `stale_save`. Keep the typed draft and reload the
+selected representation. Never cast revisions or try a rejected mutation
+through another contract.
 
 ## Shared startup teams
 

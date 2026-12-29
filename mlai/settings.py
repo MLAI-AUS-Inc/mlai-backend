@@ -2938,6 +2938,10 @@ COMMUNITY_CHAT_INVITE_TOKENS_ENABLED = _env_is_true("COMMUNITY_CHAT_INVITE_TOKEN
 MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED = _env_is_true("MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED", False)
 COMMUNITY_CHAT_REVIEW_CLEARED_EMAIL_ENABLED = _env_is_true("COMMUNITY_CHAT_REVIEW_CLEARED_EMAIL_ENABLED", False)
 COMMUNITY_CHAT_DEVICE_AUTH_V2_ENABLED = _env_is_true("COMMUNITY_CHAT_DEVICE_AUTH_V2_ENABLED", False)
+
+# Versioned Add startup. Enable automatic reads only with a path-aware worker.
+MY_STARTUP_INTAKE_ENABLED = _env_is_true("MY_STARTUP_INTAKE_ENABLED", False)
+MY_STARTUP_INTAKE_LOOKUP_ENABLED = _env_is_true("MY_STARTUP_INTAKE_LOOKUP_ENABLED", False)
 MY_STARTUP_ONE_FIELD_START_ENABLED = _env_is_true("MY_STARTUP_ONE_FIELD_START_ENABLED", False)
 MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED = _env_is_true("MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED", False)
 # New startup onboarding (v3): a "Check your details" step and the journey's
@@ -3014,6 +3018,7 @@ ARTICLES_STAFF_ESCALATION_LADDER_ENABLED = _env_is_true("ARTICLES_STAFF_ESCALATI
 # My Startup one-field create re-checks it. Staged rollout, code default off:
 # off, the endpoint answers 404 and clients keep today's website step.
 MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED = _env_is_true("MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED", False)
+MY_STARTUP_WEBSITE_RESEARCH_ENABLED = _env_is_true("MY_STARTUP_WEBSITE_RESEARCH_ENABLED", False)
 
 # Articles: let a founder's own agent (a ChatGPT Dot) reshape the tone of an
 # article while Content Factory writes it (content_factory/article_voice_reshape.py).

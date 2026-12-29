@@ -1,4 +1,4 @@
-"""Plan E1: the website preflight, and the E5 own-profile duplicate check.
+"""The website preflight and authorised startup duplicate check.
 
 ``POST /api/v1/founder-tools/website-preflight/`` (Chat alias
 ``/api/v1/my-startup/founder-tools/website-preflight/``) with ``{domain}``
@@ -27,7 +27,7 @@ Rules (plan 6.1):
 * A hosting platform's own address (``workers.dev``, ``up.railway.app``...)
   is accepted for setup (decision D10), with a note to add the public address
   before the first article goes live.
-* ``existing`` only ever looks inside the caller's own profile (E5). Another
+* ``existing`` only looks at startups the caller can currently access. Another
   account's startup is never named here: the create's exact-domain claim
   check stays the only cross-account answer, and look-alikes across accounts
   go to staff only (``manage.py founder_duplicate_lookalikes``).
@@ -44,6 +44,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from concurrent.futures import wait as wait_futures
@@ -78,6 +79,7 @@ REACHABLE_NO = frozenset({"nxdomain", "refused"})
 
 # Founder copy for each note. No jargon, no dashes.
 NOTE_COPY = {
+    "domain_only": "This check covers the domain only. We haven’t checked the page you entered.",
     "not_found": "We couldn't find a website at this address. Check the spelling.",
     "not_answering": "This address exists but no website answered. If it isn't live yet, you can still use it.",
     "check_blocked": "Your website didn't let us look at it, which is common and fine. You can carry on.",
@@ -311,65 +313,87 @@ def cached_check(host, *, probe=None, resolve=None, refresh=False) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# E5: the own-profile duplicate check
+# Never cache membership or a founder's company choices with a domain answer.
+
+
+def for_address(result, address):
+    """Identify a domain-level probe. Never use the root page as project evidence."""
+    result = {**result, "publicUrl": address.url, "checkScope": "domain",
+              "canUseAnyway": (result.get("check") or {}).get("outcome") == "nxdomain"}
+    if urlsplit(address.url).path:
+        name = website_hosts.derive_company_name(address.host)
+        # A website's root can host an unrelated project, including a
+        # different builder, redirect or CMS. Keep only DNS-level notices.
+        notes = [note for note in result.get("notes", []) if note.get("code") in {"not_found", "not_public"}]
+        result.update(suggestedName=name or None, displayName=name or None,
+                      hostClass="unknown", platform=None, guidanceId=None, builderName=None,
+                      contentSystem=None, notes=[*notes, _note("domain_only")])
+    return result
 
 
 def name_key(value) -> str:
-    """A name compared without case, spacing or punctuation ("Safe Trase" is "safetrase")."""
-    return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
+    """Compare names without punctuation or spacing, preserving non-Latin names."""
+    return "".join(c for c in str(value or "").casefold() if c.isalnum())
 
 
-def own_duplicate(profile, *, name=None, domain=None, exclude_company_id=None):
-    """``(company, match)`` for a startup this profile already added, else ``(None, None)``.
-
-    Only the caller's own profile is read. ``match`` is ``domain`` (the same
-    site, after stripping subdomains of the founder's own domain; two sites on
-    one hosting platform stay two sites) or ``name`` (the same name). A
-    provisional research workspace is not a startup yet (``visible_companies``
-    leaves it out), so the create may still reuse it.
-    """
+def _accessible(user):
+    """Resolve shared memberships and legacy descriptors without granting ownership."""
+    from . import membership, startup_team
     from .profile_fields import visible_companies
+    from .read_together import with_no_other_claim
+    from .services import user_may_use_organization
+    from django.db.models import F
 
-    if profile is None or not getattr(profile, "pk", None):
-        return None, None
-    key = website_hosts.site_key(domain)
-    wanted_name = name_key(name)
-    by_name = None
-    for company in visible_companies(profile.companies.all().order_by("created_at", "pk")):
-        if exclude_company_id is not None and company.pk == exclude_company_id:
+    rows = visible_companies(membership.companies_for_user(user))
+    rows = with_no_other_claim(rows).annotate(address=F(
+        "organization__content_config__pillar_strategy__startup_profile_details__publicUrl"))
+    for company in rows.order_by("created_at", "pk"):
+        if company.organization_id and not company.no_other_claim and not user_may_use_organization(
+                user, company.organization):
             continue
-        if key and website_hosts.site_key(company.domain) == key:
-            return company, "domain"
-        if by_name is None and wanted_name and name_key(company.name) == wanted_name:
-            by_name = company
-    return (by_name, "name") if by_name is not None else (None, None)
+        yield {"companyId": str(company.pk), "name": company.name,
+               "domain": company.domain or website_hosts.host_of(company.address) or "",
+               "role": "shared" if company.membership_policy == company.SHARED_ACCESS else "owner"}
+    for member in startup_team.member_companies(user):
+        yield {"companyId": str(member["id"]), "name": member.get("name") or "",
+               "domain": member.get("domain") or "", "role": "member"}
 
 
 ALREADY_ADDED_DETAIL = "You already added this. Open it to carry on."
 
 
-def already_added_body(company, match) -> dict:
-    """The 409 body of a create that matches one of the caller's own startups."""
-    return {"detail": ALREADY_ADDED_DETAIL, "code": "company_already_added", "reason": "already_added",
-            "companyId": str(company.pk), "name": company.name, "match": match,
-            # A name-only match may be a different startup: the founder may say so.
-            "canAddAnyway": match == "name"}
+def duplicate_body(user, *, name=None, domain=None, intake=False):
+    """Prefer site over name and never auto-select one among several candidates."""
+    key, wanted = website_hosts.site_key(domain), name_key(name)
+    sites, names = [], []
+    for row in _accessible(user):
+        if key and website_hosts.site_key(row["domain"]) == key:
+            sites.append(row)
+        elif wanted and name_key(row["name"]) == wanted:
+            names.append(row)
+    matches = sites or names
+    if not matches:
+        return None
+    body = {"detail": ALREADY_ADDED_DETAIL, "code": "company_already_added", "reason": "already_added",
+            "match": "domain" if sites else "name", "canAddAnyway": not sites}
+    if len(matches) == 1:
+        body.update(companyId=matches[0]["companyId"], name=matches[0]["name"])
+    if intake or len(matches) > 1:
+        body["candidates"] = matches
+    return body
 
 
-def existing_for(user, host, name) -> dict:
-    """``existing`` for the preflight answer. A read: no profile is created here."""
-    from .models import VibeRaisingProfile
-
+def existing_for(user, host, name, *, intake=False):
+    """A read only. No profile creation, disclosure of foreign claims, or cached membership."""
     try:
-        profile = VibeRaisingProfile.objects.filter(user=user).first()
-        company, match = own_duplicate(profile, name=name, domain=host)
-    except Exception:  # noqa: BLE001 - the create repeats this check
+        answer = duplicate_body(user, name=name, domain=host, intake=intake)
+    except Exception:  # The create always rechecks authority and uniqueness.
         logger.warning("founder_website_preflight_existing_failed", exc_info=True)
         return {"state": "none"}
-    if company is None:
+    if not answer:
         return {"state": "none"}
-    return {"state": "yours", "companyId": str(company.pk), "name": company.name, "match": match,
-            "message": ALREADY_ADDED_DETAIL}
+    return {"state": "yours", "message": ALREADY_ADDED_DETAIL,
+            **{k: v for k, v in answer.items() if k not in {"code", "reason", "detail"}}}
 
 
 class FounderWebsitePreflightView(APIView):
@@ -382,6 +406,17 @@ class FounderWebsitePreflightView(APIView):
         if not enabled():
             return Response(dict(NOT_ENABLED), status=status.HTTP_404_NOT_FOUND)
         data = request.data if hasattr(request.data, "get") else {}
+        if "intakeVersion" in data or "publicUrl" in data:
+            from content_factory.startup_intake import capabilities
+            from .website_address import submitted
+            if data.get("intakeVersion") != 1 or not capabilities():
+                return Response(dict(NOT_ENABLED), status=404)
+            address = submitted(data)
+            if address is None:
+                return Response(dict(INVALID), status=400)
+            result = for_address(cached_check(address.host), address)
+            result["existing"] = existing_for(request.user, address.host, result.get("suggestedName"), intake=True)
+            return Response(result)
         raw = data.get("domain", data.get("website"))
         if not isinstance(raw, str) or len(raw) > 300:
             return Response(dict(INVALID), status=status.HTTP_400_BAD_REQUEST)

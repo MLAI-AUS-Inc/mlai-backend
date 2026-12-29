@@ -11,7 +11,7 @@ from django.utils import timezone
 from community_chat import startup_dashboard as dashboard
 from community_chat.my_startup_views import ProfileView
 from community_chat.startups.views import UpdatesView
-from founder_tools.models import VibeRaisingCompany
+from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 from roo import cybertest_entry_views as entry
 
 
@@ -38,12 +38,12 @@ class DashboardTests(SimpleTestCase):
         projection = self.enterContext(patch.object(dashboard, "dashboard_payload", return_value={"version": 1}))
         self.assertEqual(ProfileView().get(request).data["dashboard"], {"version": 1})
         legacy.assert_not_called()
-        projection.assert_called_once_with(self.user, [self.company])
+        projection.assert_called_once_with(self.user, [self.company], serializer.data["companies"])
 
     def test_first_read_does_not_create_a_profile(self):
         from core.models import User
         user = User(pk=4)
-        with patch.object(dashboard.VibeRaisingProfile.objects, "filter") as profiles:
+        with patch.object(VibeRaisingProfile.objects, "filter") as profiles:
             profiles.return_value.first.return_value = None
             obj = dashboard.read_profile(user)
             self.assertTrue(obj._state.adding)
@@ -59,12 +59,15 @@ class DashboardTests(SimpleTestCase):
         result = dashboard.dashboard_payload(self.user, [self.company])
         self.assertTrue(result["termsReviewRequired"])
         self.assertFalse(result["communityAvailable"])
-        self.assertEqual(result["companies"][str(self.company.pk)], {"securityAvailable": False, "canLeave": False})
+        self.assertEqual(result["companies"][str(self.company.pk)], {
+            "securityAvailable": False, "canLeave": False, "canConfirmWebsite": True,
+        })
         security.assert_not_called()
         admission.return_value = Obj(chat=True)
         result = dashboard.dashboard_payload(self.user, [self.company])
         self.assertEqual(result["companies"][str(self.company.pk)], {
-            "securityAvailable": True, "canLeave": False, "reportingTimezone": "Australia/Perth",
+            "securityAvailable": True, "canLeave": False, "canConfirmWebsite": True,
+            "reportingTimezone": "Australia/Perth",
         })
 
     @override_settings(CYBERTEST_PERSISTENT_BINDINGS_ENABLED=True)
@@ -100,9 +103,16 @@ class DashboardTests(SimpleTestCase):
         ]
         configs.return_value.values_list.return_value = [(8, {"version": 1, "requests": requests})]
         users.return_value.values_list.return_value = [1]
-        self.assertEqual(dashboard._counts(self.user, [self.company]), {8: 1})
+        first = dashboard._counts(self.user, [self.company])[8]
+        self.assertEqual(first["pendingRequests"], 1)
+        self.assertRegex(first["pendingRequestsVersion"], r"^[0-9a-f]{64}$")
         users.assert_called_once_with(pk__in={1, 4}, is_active=True)
         configs.assert_called_once_with(organization_id__in={8})
+        self.assertEqual(first, dashboard._counts(self.user, [self.company])[8])
+        requests[0]["request_id"] = str(uuid4())
+        second = dashboard._counts(self.user, [self.company])[8]
+        self.assertEqual(first["pendingRequests"], second["pendingRequests"])
+        self.assertNotEqual(first["pendingRequestsVersion"], second["pendingRequestsVersion"])
 
     @override_settings(MY_STARTUP_TEAM_ENABLED=True)
     def test_frozen_and_foreign_owner_have_no_actionable_count(self):
@@ -171,3 +181,32 @@ class DashboardTests(SimpleTestCase):
         self.assertEqual(payload["pendingTopicSelection"], {"runId": "r", "candidates": [{"id": "first"}]})
         self.assertFalse(payload["websiteBaseline"]["stale"])
         configs.get_or_create.assert_not_called()
+        details = {"websiteRevision": 2, "publicUrl": "https://example.studio/Studio"}
+        config = Obj(pillar_strategy={"startup_profile_details": details})
+        configs.filter.return_value.first.return_value = config
+        receipt = {"startup_website_scope": {**details, "domain": "example.studio"}}
+        choices.return_value = (Obj(run_id="r", run_request=receipt), [{"id": "first"}])
+        baseline.return_value = Obj(domain="example.studio", collected_at=timezone.now(), raw_payload=receipt)
+        payload = view.get(request).data
+        self.assertEqual(payload["websiteRevision"], 2)
+        self.assertEqual(payload["pendingTopicSelection"]["runId"], "r")
+        self.assertEqual(payload["websiteBaseline"]["domain"], "example.studio")
+        details.update(websiteRevision=3, publicUrl="https://example.studio/Changed")
+        payload = view.get(request).data
+        self.assertEqual(payload["websiteRevision"], 3)
+        self.assertIsNone(payload["websiteBaseline"])
+        self.assertIsNone(payload["pendingTopicSelection"])
+
+    def test_scope_must_match_even_on_same_host_with_an_older_project(self):
+        from founder_tools.website_address import site_scope
+
+        details = {"websiteRevision": 3, "publicUrl": "https://banksia.studio/Project"}
+        config = Obj(pillar_strategy={"startup_profile_details": details})
+        stamp = {"startup_website_scope": site_scope(config)}
+        self.assertTrue(dashboard._current_site(config, stamp, baseline_domain="banksia.studio"))
+        self.assertFalse(dashboard._current_site(config, stamp, baseline_domain="another.studio"))
+        self.assertFalse(dashboard._current_site(config, {}))
+        details["publicUrl"] = "https://banksia.studio/Other"
+        self.assertFalse(dashboard._current_site(config, stamp))
+        details.update(websiteRevision=5, publicUrl="https://banksia.studio/Project")
+        self.assertFalse(dashboard._current_site(config, stamp))

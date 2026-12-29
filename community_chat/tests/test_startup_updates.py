@@ -4,6 +4,7 @@ from contextlib import ExitStack, nullcontext
 from datetime import date, timedelta
 import json
 from types import SimpleNamespace as Obj
+from uuid import UUID
 from unittest.mock import MagicMock, patch
 
 from django.core import signing
@@ -25,6 +26,9 @@ from startup_updates import revisions
 from startup_updates.review_policy import NARRATIVE_MEMO_KEYS, has_narrative, manual_validation
 from vibe_raising.views import _serialize_monthly_update, _build_manual_structured_memo, _extract_display_config
 from vibe_raising.serializers import VibeRaisingMonthlyUpdateUpsertSerializer
+
+
+OWNED = UUID('3db8a413-411f-401c-b610-9968ea160101')
 
 
 @override_settings(COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED=True)
@@ -57,9 +61,9 @@ class StartupFacadeTests(SimpleTestCase):
         self.assertEqual(response['Cache-Control'], 'private, no-store')
 
     def test_no_active_generation_renders_a_defined_json_response(self):
-        request = self.factory.get('/', {'company_id': 'owned'})
+        request = self.factory.get('/', {'company_id': str(OWNED)})
         force_authenticate(request, self.user, token=Obj(pk='session'))
-        with patch.object(views, 'get_object_or_404', return_value=Obj()), \
+        with patch.object(views, 'get_object_or_404', return_value=Obj(pk=OWNED, organization_id=None)), \
              patch.object(views.founder.VibeRaisingEmailDraftActiveRunView, 'get', return_value=Response(None)):
             response = views.ActiveRunView.as_view(throttle_classes=())(request)
         response.render()
@@ -88,11 +92,12 @@ class StartupFacadeTests(SimpleTestCase):
         self.assertEqual(lookup.call_args.kwargs, {'pk': 'foreign'})
 
     def test_run_must_belong_to_chosen_startup(self):
-        company = Obj(organization_id=11, organization=Obj(domain='owned.example'))
+        company = Obj(pk=OWNED, organization_id=11, organization=Obj(domain='owned.example'))
         with patch.object(views, 'companies_for_user', return_value=object()), \
+             patch.object(views, 'user_may_use_organization', return_value=True), \
              patch.object(views.ContentFactoryRun, 'objects') as runs, \
              patch.object(views, 'get_object_or_404', side_effect=[company, Http404]) as lookup:
-            response = self.request(views.CancelView, {'companyId': 'owned'}, run_id='foreign-run')
+            response = self.request(views.CancelView, {'companyId': str(OWNED)}, run_id='foreign-run')
         self.assertEqual(response.status_code, 404)
         runs.filter.assert_called_once_with(workflow=views.founder.STARTUP_UPDATE_WORKFLOW)
         scope = runs.filter.return_value.filter.call_args.args[0]
@@ -101,13 +106,13 @@ class StartupFacadeTests(SimpleTestCase):
         self.assertEqual(lookup.call_args.kwargs, {'run_id': 'foreign-run'})
 
     def test_save_cannot_implicitly_approve(self):
-        with patch.object(views, 'get_object_or_404', return_value=Obj()):
-            response = self.request(views.UpdatesView, {'companyId': 'owned', 'saveMode': 'ready'})
+        with patch.object(views, 'get_object_or_404', return_value=Obj(pk=OWNED, organization_id=None)):
+            response = self.request(views.UpdatesView, {'companyId': str(OWNED), 'saveMode': 'ready'})
         self.assertEqual(response.status_code, 400)
 
     def test_publish_requires_review_acknowledgement(self):
-        with patch.object(views, 'get_object_or_404', return_value=Obj()):
-            response = self.request(views.PublishView, {'companyId': 'owned'}, update_id=1)
+        with patch.object(views, 'get_object_or_404', return_value=Obj(pk=OWNED, organization_id=None)):
+            response = self.request(views.PublishView, {'companyId': str(OWNED)}, update_id=1)
         self.assertEqual(response.status_code, 400)
         self.assertIn('reviewed', response.data)
 
@@ -444,9 +449,10 @@ class CoverImageTests(SimpleTestCase):
 
         cover = {'kind': 'watercolor', 'artwork': 'orchard'}
         org = Obj(id=7, domain='acme.example')
-        company = Obj(id='owned', name='Acme', domain=org.domain, organization=org, abn='', registered=False)
+        company = Obj(id=OWNED, pk=OWNED, name='Acme', domain=org.domain, organization=org, organization_id=org.id,
+                      abn='', registered=False)
         binding = Obj(google_connection_id=None)
-        request = APIRequestFactory().post('/api/v1/community-chat/startups/generate/?company_id=owned',
+        request = APIRequestFactory().post(f'/api/v1/community-chat/startups/generate/?company_id={OWNED}',
             {'displayConfig': {'coverImage': cover}, 'updateDate': '2026-09-30',
              'inputSources': ['manual_documents'], 'manualSummary': 'Founder notes'}, format='json')
         force_authenticate(request, user=Obj(id=1, pk=1, is_authenticated=True), token=Obj(pk='session'))
@@ -465,6 +471,7 @@ class CoverImageTests(SimpleTestCase):
                 stack.enter_context(patch.object(founder_views, name, return_value=result))
             stack.enter_context(patch.object(views, 'companies_for_user'))
             stack.enter_context(patch.object(views, 'get_object_or_404', return_value=company))
+            stack.enter_context(patch.object(views, 'user_may_use_organization', return_value=True))
             draft = Obj(pk=1, current_revision_id=None, month=date(2026, 9, 1), update_date=date(2026, 9, 30), save=MagicMock())
             stack.enter_context(patch('startup_updates.update_identity.resolve_update', return_value=(draft, True)))
             stack.enter_context(patch('startup_updates.update_identity.identity_payload', return_value={}))
