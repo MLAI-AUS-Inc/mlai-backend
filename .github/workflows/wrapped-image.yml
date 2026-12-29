@@ -1,0 +1,23 @@
+name: Verify Wrapped image
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'Dockerfile'
+      - 'requirements-wrapped.*'
+      - 'scripts/fetch_wrapped_model.py'
+      - 'scripts/fetch_chat_face_assets.py'
+      - 'community_chat/wrapped_vision.py'
+      - '.github/workflows/wrapped-image.yml'
+permissions:
+  contents: read
+jobs:
+  wrapped-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build the production application and load the camera models
+        run: docker build --target application --progress=plain .

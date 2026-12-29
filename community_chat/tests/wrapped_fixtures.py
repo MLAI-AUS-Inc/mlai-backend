@@ -68,8 +68,17 @@ class FakeBlob:
 class FakeBucket:
     """Create-once objects with generations, like the real bucket's contract."""
 
+    name, location = "wrapped.test", "AUSTRALIA-SOUTHEAST1"
+    versioning_enabled, retention_period = False, None
+    default_event_based_hold = False
+    iam_configuration = SimpleNamespace(public_access_prevention="enforced", uniform_bucket_level_access_enabled=True)
+    soft_delete_policy = SimpleNamespace(retention_duration_seconds=0)
+
+    def reload(self, timeout):
+        pass
+
     def __init__(self):
-        self.objects, self.signed, self.counter, self.fail_deletes = {}, [], 100, False
+        self.objects, self.signed, self.counter, self.fail_deletes = {}, [], 0, False
 
     def blob(self, name, generation=None):
         return FakeBlob(self, name, generation)
@@ -97,6 +106,10 @@ ASSETS = [f"bbbbbbbb-0000-4000-8000-00000000000{n}" for n in range(1, 5)]
 MI_SETTINGS = dict(
     MEDIA_INTEL_BASE_URL=MI_BASE, MEDIA_INTEL_WORKSPACE_ID=MI_WORKSPACE, MEDIA_INTEL_ACCESS_TOKEN="mi_pat_test",
     MEDIA_INTEL_TIMEOUT_SECONDS=5,
+    DEFAULT_BACKEND_URL="https://api.example.test",
+    COMMUNITY_CHAT_WRAPPED_AU_ORIGINS=f"https://api.example.test,{MI_BASE},{MI_FILES}",
+    COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE=MI_WORKSPACE,
+    COMMUNITY_CHAT_WRAPPED_AU_BUCKET="wrapped.test",
 )
 
 
@@ -173,8 +186,9 @@ class FakeMediaIntel:
         query_id = url.split("/face-queries/")[1].split("?")[0]
         if query_id not in self.queries or self.queries[query_id] is not None:
             return FakeResponse(409, {"error": "gone"})
-        self.queries[query_id] = (bytes(data), headers["Content-Type"])
-        return FakeResponse(200, {"state": "received", "query_id": query_id})
+        assert data and headers["Content-Type"] == "image/jpeg"
+        self.queries[query_id] = "matched"
+        return FakeResponse(200, {"camera_data_discarded": True, "query_id": query_id})
 
     def get(self, url, stream=False, timeout=None, allow_redirects=True):
         assert allow_redirects is False
@@ -201,7 +215,7 @@ class FakeMediaIntel:
         assert query_id is None, "the backend never asks the lookup about a show's photo"
         query = self._id()
         self.queries[query] = None
-        return {"query_id": query, "upload_url": f"{MI_BASE}/api/mcp/face-queries/{query}?t=ticket",
+        return {"privacy": "au-ephemeral-v1", "query_id": query, "upload_url": f"{MI_BASE}/api/mcp/face-queries/{query}?t=ticket",
                 "accepts": ["image/jpeg", "image/png"], "max_bytes": 16 * 1024 * 1024, "expires_in_secs": 600}
 
     def tool_start_wrapped_show(self, query_id, show_id=None, **fields):
@@ -338,3 +352,56 @@ def Timeout_():
     import requests
 
     return requests.ReadTimeout("no answer in time")
+
+
+
+def seed_operator(user, data):
+    """Seed a legacy request for operator, share and withdrawal regression tests only."""
+    from datetime import timedelta
+    from django.utils import timezone
+    from rest_framework.response import Response
+    from community_chat import wrapped, wrapped_views
+
+    try:
+        row = wrapped.current(user)
+        if not wrapped.available(user, row):
+            raise wrapped._unavailable()
+        if data["consent_version"] != wrapped.CONSENT_VERSION:
+            raise wrapped.WrappedError("consent_version_changed", "Updated", 409, consent=wrapped.CONSENT)
+        if data.get("consent_photo_match") != "true":
+            raise wrapped.WrappedError("consent_required", "Missing")
+        wrapped._check_startable(row)
+        raw, mime = photo(), "image/jpeg"
+        if row is None or row.state == "withdrawn":
+            row = wrapped.WrappedRequest(user=user, year=wrapped.year())
+        fresh = not row.attempts or row.state == "failed"
+        folder = wrapped.store.selfie_prefix(row.pk, str(row.attempts))
+        wrapped._schedule(folder, wrapped.ORPHAN_DELAY)
+        ref = wrapped.store.put(folder + "photo", io.BytesIO(raw), mime)
+        row.selfie = {**ref, "size_bytes": len(raw), "content_type": mime}
+        row.selfie_expires_at = timezone.now() + timedelta(hours=24)
+        row.attempts = 1 if fresh else row.attempts + int(row.failure_code != "photo_expired")
+        if fresh:
+            row.snapshot_at = None
+        row.display_name = wrapped.display_name(user)
+        row.state, row.alert_due = "queued", "new" if fresh else "photo"
+        row.failure_message = row.failure_code = ""
+        row.character = data.get("consent_pixel_character") == "true"
+        row.consent_version = "wrapped-2026-pilot-1"
+        row.save()
+        wrapped.WrappedCleanup.objects.filter(prefix=folder).delete()
+        for purpose, granted in [(wrapped.PHOTO_MATCH, True), (wrapped.PIXEL_CHARACTER, row.character)]:
+            wrapped._record_consent(user, purpose, granted, "mlai-chat-desktop")
+        wrapped._event(row, "started" if fresh else "photo_sent", actor=user, platform="macos", character=row.character)
+        if row.snapshot_at is None:
+            wrapped.refresh_snapshot(row.pk)
+        wrapped.deliver_alert(row.pk)
+        row.refresh_from_db()
+        return Response(wrapped.status(user, row), status=201, headers={"Cache-Control": "no-store"})
+    except wrapped.WrappedError as error:
+        return wrapped_views._answer(error)
+    except Exception as error:
+        failure = wrapped_views._storage_failure(error)
+        if failure is None:
+            raise
+        return failure

@@ -20,7 +20,7 @@ from django.test import SimpleTestCase
 from django.urls import resolve, reverse
 from rest_framework.test import APIRequestFactory
 
-from community_chat import wrapped, wrapped_snapshot, wrapped_storage as store, wrapped_views as views
+from community_chat import wrapped, wrapped_card, wrapped_snapshot, wrapped_storage as store, wrapped_views as views
 from community_chat.wrapped_models import WrappedRequest
 from community_chat.wrapped_stats import WrappedPerson
 from community_chat.wrapped_stats_data import _badges
@@ -133,6 +133,16 @@ class WrappedSnapshotTests(unittest.TestCase):
 
 
 class WrappedContractTests(SimpleTestCase):
+    def test_cover_never_carries_a_previous_members_name_forward(self):
+        one = wrapped_card.render("Alex", 2026)
+        two = wrapped_card.render("Ada", 2026)
+        self.assertNotEqual(one, two)
+        self.assertEqual(one, wrapped_card.render("Alex", 2026))
+        generic = wrapped_card.render("", 2026)
+        for unsupported in ("a" * 50, "member@example.org", "😀"):
+            self.assertEqual(generic, wrapped_card.render(unsupported, 2026))
+        self.assertNotEqual(one, generic)
+
     def test_states_match_the_documented_list(self):
         self.assertEqual(set(WrappedRequest.State.values), {
             "matching", "needs_photo", "confirm", "queued", "making", "ready", "needs_attention", "failed", "withdrawn",
@@ -140,13 +150,15 @@ class WrappedContractTests(SimpleTestCase):
         self.assertEqual(set(wrapped.POLL), {"matching", "queued", "making", "needs_attention"})
         self.assertTrue(set(wrapped.OPERATOR_STATES) <= set(WrappedRequest.State.values))
 
-    def test_consent_asks_for_each_purpose_separately(self):
-        items = {item["key"]: item for item in wrapped.CONSENT["items"]}
-        self.assertEqual((items["photo_match"]["required"], items["pixel_character"]["required"]), (True, False))
-        self.assertIn("deleted once the video is made", items["photo_match"]["text"])
-        self.assertIn("sends my photo to OpenAI", items["pixel_character"]["text"])
-        self.assertIn("private until you share it", wrapped.CONSENT["notice"])
-        self.assertEqual(wrapped.CONSENT["version"], wrapped.CONSENT_VERSION)
+    def test_consent_explains_only_the_camera_check(self):
+        item, = wrapped.CONSENT["items"]
+        self.assertEqual((item["key"], item["required"]), ("photo_match", True))
+        self.assertIn("where I checked in", item["text"])
+        self.assertIn("automatically make my private video", item["text"])
+        for phrase in ("real person", "matching service", "discarded", "face profile",
+                       "private by default", "delete", "audit records", "shared copies"):
+            self.assertIn(phrase, wrapped.CONSENT["notice"])
+        self.assertEqual(wrapped.CONSENT["version"], "wrapped-au-2")
 
     def test_member_routes_are_the_documented_ones(self):
         base = "/api/v1/community-chat/"

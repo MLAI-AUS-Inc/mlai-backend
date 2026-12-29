@@ -122,7 +122,10 @@ class StartupTeamRequestFilter(logging.Filter):
 
 
 def safe_request_path(request) -> str:
-    """Return a log-safe request path with OAuth credentials redacted."""
+    """Return a log-safe path, omitting public Wrapped capabilities and OAuth credentials."""
+
+    if getattr(request, "path", "").startswith("/wrapped/"):
+        return "/wrapped/<redacted>"
 
     if request.path.startswith(STARTUP_TEAM_PREFIX):
         return _team_log_path(request.path)

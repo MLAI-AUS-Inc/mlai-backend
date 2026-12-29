@@ -7,12 +7,9 @@ their states are media-intel's ``specs/036-wrapped-show-job/spec.md``:
 photo, then ``start_wrapped_show``, ``get_wrapped_show``,
 ``confirm_wrapped_show`` and ``withdraw_wrapped_show``.
 
-Parts of the contract sent from here need media-intel's matching change
-before the rollout flag is turned on: ``start_wrapped_show`` takes
-``photo_expires_at`` (the member's own deadline for their photo, RFC 3339),
-and ``withdraw_wrapped_show`` takes ``external_ref`` in place of ``show_id`` to
-withdraw every show started for one request. The full list is in
-``docs/community-chat-wrapped.md``, "Before turning it on".
+The camera path requires the Australian, single-use match contract documented
+in docs/community-chat-wrapped.md. A legacy upload URL alone is insufficient.
+Only a transient match result can be consumed by start_wrapped_show.
 
 media-intel's links (the photo upload, sample faces, planned photos, the
 finished video and poster) are fetched here and never handed to a client. The
@@ -22,8 +19,8 @@ token, the photo and every link stay out of logs and errors.
 from __future__ import annotations
 
 import logging
+import re
 import tempfile
-from datetime import timezone
 from urllib.parse import urlsplit
 
 import requests
@@ -36,7 +33,7 @@ logger = logging.getLogger(__name__)
 MAX_MESSAGE = 300
 CHUNK = 1024 * 1024
 # media-intel's answer when a show was withdrawn there or never existed.
-GONE = "no such show"
+GONE = {"no such show", "no such show in this workspace"}
 
 
 class ShowError(Exception):
@@ -53,11 +50,26 @@ class ShowError(Exception):
 
     @property
     def gone(self):
-        return self.code == "refused" and GONE in self.message.lower()
+        return self.code == "refused" and self.message.lower().rstrip(".") in GONE
 
 
 def configured():
     return all(_config())
+
+
+def _origins():
+    return [s.strip().rstrip("/") for s in settings.COMMUNITY_CHAT_WRAPPED_AU_ORIGINS.split(",")]
+
+
+def approved_deployment():
+    """Pin the reviewed deployment. A hostname alone is not evidence of residency."""
+    api, workspace, _ = _config()
+    origins = _origins()
+    return bool(configured() and settings.COMMUNITY_CHAT_WRAPPED_AU_BUCKET
+                and len(origins) in (2, 3)
+                and all(re.fullmatch(r"https://[a-z0-9][a-z0-9.-]*(?::[0-9]+)?", o) for o in origins)
+                and origins[:2] == [settings.DEFAULT_BACKEND_URL.rstrip("/"), api]
+                and settings.COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE == workspace)
 
 
 def _timeout():
@@ -69,6 +81,15 @@ def call(tool, arguments):
     base_url, workspace_id, token = _config()
     if not (base_url and workspace_id and token):
         raise ShowError("not_connected", "media-intel isn't connected.", transient=True)
+    # Switching off new requests must leave cleanup working. Once pinned,
+    # never mistake a "not found" in a different workspace for deletion.
+    if tool == "withdraw_wrapped_show":
+        workspace = settings.COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE
+        if ((workspace and workspace != workspace_id)
+                or (settings.COMMUNITY_CHAT_WRAPPED_AU_ORIGINS and _origins()[1:2] != [base_url])):
+            raise ShowError("cleanup_destination_changed", transient=True)
+    elif not approved_deployment():
+        raise ShowError("unapproved_deployment", transient=False)
     payload = {
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {"name": tool, "arguments": {"workspace_id": workspace_id, **arguments}},
@@ -117,27 +138,31 @@ def _refused(message):
     return ShowError("refused", message, transient=False)
 
 
-def _checked_link(url):
-    """A link media-intel gave: https, or on media-intel's own origin. Never followed through a redirect."""
-    base = urlsplit(_config()[0])
-    parts = urlsplit(url if isinstance(url, str) else "")
-    same_origin = (parts.scheme, parts.netloc) == (base.scheme, base.netloc)
-    if not parts.netloc or parts.username or parts.password or not (parts.scheme == "https" or same_origin):
-        raise ShowError("unreadable", transient=True)
+def _checked_link(url, *, upload=False):
+    """Only use the reviewed matcher origin for uploads. Never follow a redirect."""
+    try:
+        parts = urlsplit(url if isinstance(url, str) else "")
+    except ValueError:
+        raise ShowError("unreadable", transient=True) from None
+    allowed = _origins()[1:2] if upload else _origins()[1:]
+    if (not approved_deployment() or f"{parts.scheme}://{parts.netloc}" not in allowed
+            or parts.fragment or any(ord(c) < 32 or c == chr(92) for c in url)):
+        raise ShowError("unapproved_destination", transient=False)
     return url
 
 
 # ------------------------------------------------------------------ the tools
 
 def send_photo(data, content_type):
-    """Hand the member's photo over as a face query. Returns the ``query_id`` to start or continue a show with."""
+    """Release one frame only to a matcher that explicitly supports immediate disposal."""
     opened = call("find_person_by_photo", {})
     query_id, upload_url = opened.get("query_id"), opened.get("upload_url")
-    if not isinstance(query_id, str) or not query_id:
-        raise ShowError("unreadable", transient=True)
+    if (not isinstance(query_id, str) or not query_id or content_type != "image/jpeg"
+            or opened.get("privacy") != "au-ephemeral-v1"):
+        raise ShowError("private_match_unavailable", transient=False)
     try:
         response = requests.put(
-            _checked_link(upload_url), data=data, headers={"Content-Type": content_type},
+            _checked_link(upload_url, upload=True), data=data, headers={"Content-Type": content_type},
             timeout=_timeout(), allow_redirects=False,
         )
     except requests.RequestException as error:
@@ -148,34 +173,32 @@ def send_photo(data, content_type):
     if response.status_code != 200:
         logger.warning("media-intel photo upload answered HTTP %s", response.status_code)
         raise ShowError("unavailable", transient=True)
+    try:
+        receipt = response.json()
+    except ValueError:
+        raise ShowError("missing_disposal_receipt", transient=False) from None
+    if (not isinstance(receipt, dict) or receipt.get("query_id") != query_id
+            or receipt.get("camera_data_discarded") is not True):
+        raise ShowError("missing_disposal_receipt", transient=False)
     return query_id
 
 
-def _deadline(photo_expires_at):
-    """RFC 3339 in UTC, to the second."""
-    return photo_expires_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def start_show(query_id, *, display_name, external_ref, photo_consent, year, stats, badges, level_up,
-               photo_expires_at=None):
-    """Start a show. ``photo_expires_at`` is when media-intel must delete the photo: the member's own deadline."""
+def start_show(query_id, *, display_name, external_ref, photo_consent, year, stats, badges, level_up):
+    """Use a disposable match reference and stock artwork only."""
+    if photo_consent is not False:
+        raise ShowError("invalid_consent", transient=False)
     arguments = {
         "query_id": query_id, "display_name": display_name, "external_ref": external_ref,
-        "photo_consent": bool(photo_consent), "year": year, "stats": stats, "badges": badges,
+        "photo_consent": False, "year": year, "stats": stats, "badges": badges,
     }
     if level_up:
         arguments["level_up"] = level_up
-    if photo_expires_at is not None:
-        arguments["photo_expires_at"] = _deadline(photo_expires_at)
     return call("start_wrapped_show", arguments)
 
 
-def another_photo(show_id, query_id, *, photo_expires_at=None):
-    """Give a show that waits for one another photo. Everything else stays as the show had it."""
-    arguments = {"show_id": str(show_id), "query_id": query_id}
-    if photo_expires_at is not None:
-        arguments["photo_expires_at"] = _deadline(photo_expires_at)
-    return call("start_wrapped_show", arguments)
+def another_photo(show_id, query_id):
+    """Retry a match with a new disposable reference."""
+    return call("start_wrapped_show", {"show_id": str(show_id), "query_id": query_id})
 
 
 def get_show(show_id):
@@ -189,7 +212,9 @@ def confirm_show(show_id, **answers):
 def withdraw_show(show_id):
     """Delete the show and everything it made in media-intel. A show already gone counts as withdrawn."""
     try:
-        call("withdraw_wrapped_show", {"show_id": str(show_id)})
+        receipt = call("withdraw_wrapped_show", {"show_id": str(show_id)})
+        if receipt.get("show_id") != str(show_id) or receipt.get("withdrawn") is not True:
+            raise ShowError("unconfirmed_withdrawal", transient=True)
     except ShowError as error:
         if not error.gone:
             raise
@@ -201,7 +226,10 @@ def withdraw_shows_for(external_ref):
     None left counts as withdrawn.
     """
     try:
-        call("withdraw_wrapped_show", {"external_ref": str(external_ref)})
+        receipt = call("withdraw_wrapped_show", {"external_ref": str(external_ref)})
+        count = receipt.get("withdrawn")
+        if receipt.get("external_ref") != str(external_ref) or type(count) is not int or count < 0:
+            raise ShowError("unconfirmed_withdrawal", transient=True)
     except ShowError as error:
         if not error.gone:
             raise

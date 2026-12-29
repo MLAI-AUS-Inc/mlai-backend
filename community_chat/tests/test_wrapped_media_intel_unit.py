@@ -69,7 +69,7 @@ class ShowClientTests(FakeServiceMixin, SimpleTestCase):
 
     def test_the_photo_goes_to_the_one_time_upload_address_and_nowhere_else(self):
         query = mi.send_photo(b"\xff\xd8\xffphoto", "image/jpeg")
-        self.assertEqual(self.mi.queries[query], (b"\xff\xd8\xffphoto", "image/jpeg"))
+        self.assertEqual(self.mi.queries[query], "matched")
         self.assertEqual([name for name, _ in self.mi.calls], ["find_person_by_photo"])
         with patch.object(mi.requests, "put", return_value=FakeResponse(409, {"error": "has its photo"})):
             with self.assertRaises(mi.ShowError) as refused:
@@ -105,14 +105,29 @@ class ShowClientTests(FakeServiceMixin, SimpleTestCase):
         self.assertEqual(unset.exception.code, "not_connected")
         self.assertEqual(self.mi.calls, [])
 
-    def test_links_must_be_https_or_media_intel_itself(self):
-        self.assertTrue(mi._checked_link("https://files.example.test/a?sig=1"))
+    def test_unapproved_origins_and_unknown_privacy_terms_block_the_upload(self):
         self.assertTrue(mi._checked_link(f"{MI_BASE}/api/mcp/face-queries/x?t=1"))
-        with self.settings(MEDIA_INTEL_BASE_URL="http://media-intel.internal:8080"):
-            self.assertTrue(mi._checked_link("http://media-intel.internal:8080/api/mcp/face-queries/x"))
-            for url in ("http://169.254.169.254/latest", "file:///etc/passwd", "https://user:pw@files.test/a", "", None):
-                with self.subTest(url=url), self.assertRaises(mi.ShowError):
-                    mi._checked_link(url)
+        for url in ("https://files.example.test/a", "http://169.254.169.254/latest", "file:///etc/passwd",
+                    "https://user:pw@files.test/a", "", None):
+            with self.subTest(url=url), self.assertRaises(mi.ShowError):
+                mi._checked_link(url)
+        with self.settings(COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE="other"), self.assertRaises(mi.ShowError):
+            mi.send_photo(photo(), "image/jpeg")
+        self.assertEqual(self.mi.calls, [])
+        for url, mode in [(MI_BASE, None), ("https://elsewhere.test", "au-ephemeral-v1")]:
+            with patch.object(self.mi, "tool_find_person_by_photo", return_value={
+                    "query_id": "x", "upload_url": url + "/upload", "privacy": mode,
+            }), patch.object(mi.requests, "put") as send:
+                with self.assertRaises(mi.ShowError):
+                    mi.send_photo(photo(), "image/jpeg")
+                send.assert_not_called()
+
+    def test_matching_requires_a_disposal_receipt_for_the_exact_query(self):
+        for reply in ({}, {"query_id": "other", "camera_data_discarded": True}):
+            with patch.object(mi.requests, "put", return_value=FakeResponse(200, reply)):
+                with self.assertRaises(mi.ShowError) as error:
+                    mi.send_photo(photo(), "image/jpeg")
+                self.assertEqual(error.exception.code, "missing_disposal_receipt")
 
     def test_a_withdrawn_show_counts_as_withdrawn(self):
         show_id = self.started()["show_id"]
@@ -123,16 +138,17 @@ class ShowClientTests(FakeServiceMixin, SimpleTestCase):
         with self.assertRaises(mi.ShowError):
             mi.withdraw_show(show_id)
 
-    def test_every_photo_carries_the_members_own_deadline_in_utc(self):
-        # 01:02:03.9 at UTC+11 on 24 December is 14:02:03 UTC on 23 December (RFC 3339, whole seconds).
-        deadline = datetime(2026, 12, 24, 1, 2, 3, 900000, tzinfo=tz(timedelta(hours=11)))
+    def test_no_deferred_photo_deletion_or_portrait_consent_on_start_or_retry(self):
         query = mi.send_photo(photo(), "image/jpeg")
-        show_id = mi.start_show(query, **maker.show_request(request_row()), photo_expires_at=deadline)["show_id"]
-        self.assertEqual(self.mi.calls[-1][1]["photo_expires_at"], "2026-12-23T14:02:03Z")
+        request = maker.show_request(request_row())
+        with self.assertRaises(mi.ShowError):
+            mi.start_show(query, **{**request, "photo_consent": True})
+        show_id = mi.start_show(query, **request)["show_id"]
+        self.assertIs(self.mi.calls[-1][1]["photo_consent"], False)
+        self.assertNotIn("photo_expires_at", self.mi.calls[-1][1])
         query = mi.send_photo(photo(), "image/jpeg")
-        mi.another_photo(show_id, query, photo_expires_at=deadline)
-        self.assertEqual(self.mi.calls[-1], ("start_wrapped_show", {
-            "show_id": show_id, "query_id": query, "photo_expires_at": "2026-12-23T14:02:03Z"}))
+        mi.another_photo(show_id, query)
+        self.assertEqual(self.mi.calls[-1], ("start_wrapped_show", {"show_id": show_id, "query_id": query}))
 
     def test_every_show_for_a_request_can_be_withdrawn_by_its_reference(self):
         ref = "dddddddd-0000-4000-8000-000000000001"
@@ -146,6 +162,25 @@ class ShowClientTests(FakeServiceMixin, SimpleTestCase):
         self.mi.down = True
         with self.assertRaises(mi.ShowError):
             mi.withdraw_shows_for(ref)
+
+    def test_withdrawal_retries_if_the_pinned_workspace_or_service_changed(self):
+        for key in ("MEDIA_INTEL_BASE_URL", "MEDIA_INTEL_WORKSPACE_ID"):
+            with self.settings(**{key: "https://other.example.test"}), self.assertRaises(mi.ShowError):
+                mi.withdraw_show("a")
+        self.assertEqual(self.mi.calls, [])
+
+    def test_withdrawal_needs_a_positive_receipt_for_the_correct_target(self):
+        for answer in ({}, {"withdrawn": False, "show_id": "a"}, {"withdrawn": True, "show_id": "other"},
+                       {"withdrawn": -1, "external_ref": "a"}, {"withdrawn": 0, "external_ref": "other"}):
+            with patch.object(mi, "call", return_value=answer):
+                with self.assertRaises(mi.ShowError):
+                    mi.withdraw_show("a")
+                with self.assertRaises(mi.ShowError):
+                    mi.withdraw_shows_for("a")
+        with patch.object(mi, "call", side_effect=mi.ShowError(
+                "refused", "Cannot confirm no such show exists", transient=False)):
+            with self.assertRaises(mi.ShowError):
+                mi.withdraw_show("a")
 
     def test_downloads_stop_at_their_limit(self):
         url = self.mi._link("big", b"x" * 2048)
@@ -169,7 +204,7 @@ class ShowRequestTests(SimpleTestCase):
         ])
         self.assertEqual(sent["level_up"], {"level": "7", "rank": "Prompt Heckler"})
         self.assertEqual(sent["badges"], [{"id": "events.first-checkin", "name": "First Check-in"}])
-        self.assertEqual((sent["photo_consent"], sent["year"]), (True, 2026))
+        self.assertEqual((sent["photo_consent"], sent["year"]), (False, 2026))
         self.assertEqual(set(sent), {"display_name", "external_ref", "photo_consent", "year", "stats", "badges",
                                      "level_up"})
 
@@ -180,31 +215,11 @@ class ShowRequestTests(SimpleTestCase):
 
 
 class ViewSliceTests(FakeServiceMixin, SimpleTestCase):
-    def test_candidates_keep_ids_bands_and_numbered_faces_but_no_names_or_links(self):
-        view = self.started()
-        shown = maker.view_slice(view)
-        self.assertEqual([(c["id"], c["band"], c["faces"]) for c in shown["candidates"]],
-                         [(PERSON_A, "strong", [1, 2]), (PERSON_B, "possible", [3])])
-        stored = json.dumps(shown)
-        for leaked in ("Sam", "Unknown person", "https://", "issued="):
-            self.assertNotIn(leaked, stored)
-
-    def test_numbers_never_change_and_are_never_reused(self):
-        first = maker.view_slice(self.started())
-        show_id = next(iter(self.mi.shows))
-        review = maker.view_slice(mi.confirm_show(show_id, person_ids=[PERSON_A]), first)
-        self.assertEqual([p["number"] for p in review["photos"]], [4, 5, 6, 7])
-        self.assertEqual(review["numbers"]["face:%s:%s" % (PERSON_A, ASSETS[0])], 1)
-        again = maker.view_slice(mi.confirm_show(show_id, remove_asset_ids=[ASSETS[1]]), review)
-        self.assertEqual([p["number"] for p in again["photos"]], [4, 6, 7])
-        self.assertEqual((again["excluded"], again["people"]), ([ASSETS[1]], [PERSON_A]))
-
-    def test_the_people_offered_are_kept_after_the_people_step(self):
-        first = maker.view_slice(self.started())
-        show_id = next(iter(self.mi.shows))
-        review = maker.view_slice(mi.confirm_show(show_id, person_ids=[PERSON_A]), first)
-        self.assertNotIn("candidates", review)
-        self.assertEqual(review["offered"], sorted([PERSON_A, PERSON_B]))
+    def test_no_person_or_asset_ids_links_or_names_are_stored(self):
+        match = self.started()
+        plan = mi.confirm_show(match["show_id"], person_ids=[PERSON_A])
+        for view in (match, plan):
+            self.assertEqual(set(maker.view_slice(view)), {"state", "reason"})
 
     def test_the_queue_and_stage_come_through_as_numbers(self):
         self.started()
@@ -217,12 +232,6 @@ class ViewSliceTests(FakeServiceMixin, SimpleTestCase):
         making = maker.view_slice(mi.get_show(show_id))
         self.assertEqual((making["stage"], making.get("queue")), ("character", None))
 
-    def test_thumbnail_links_line_up_with_the_numbers(self):
-        view = self.started()
-        links = maker._links(view)
-        self.assertEqual(sorted(links), sorted(maker.view_slice(view)["numbers"]))
-        self.assertTrue(all(url.startswith("https://files.") for url in links.values()))
-
 
 class ApplyTests(FakeServiceMixin, SimpleTestCase):
     def apply(self, view, row=None):
@@ -233,8 +242,6 @@ class ApplyTests(FakeServiceMixin, SimpleTestCase):
         cases = [
             ({"state": "needs_photo", "reason": "no_face", "photos_left": 4}, State.NEEDS_PHOTO, "photo_unusable"),
             ({"state": "needs_photo", "reason": "no_match", "photos_left": 4}, State.NEEDS_PHOTO, "not_found_in_photos"),
-            ({"state": "confirm", "candidates": []}, State.CONFIRM, ""),
-            ({"state": "review", "events": []}, State.CONFIRM, ""),
             ({"state": "needs_admin", "reason": "weak_match"}, State.NEEDS_ATTENTION, "weak_match"),
             ({"state": "needs_admin", "reason": "claimed"}, State.NEEDS_ATTENTION, "claimed"),
             ({"state": "queued"}, State.QUEUED, ""),
@@ -260,7 +267,7 @@ class ApplyTests(FakeServiceMixin, SimpleTestCase):
         self.assertEqual(row.alert_due, "attention")
 
     def test_reads_are_spaced_by_state_and_a_ready_show_is_copied_at_once(self):
-        expected = {"confirm": timedelta(minutes=10), "needs_admin": timedelta(minutes=2),
+        expected = {"needs_admin": timedelta(minutes=2),
                     "queued": timedelta(minutes=1), "making": timedelta(seconds=30), "ready": timedelta(0)}
         for state, wait in expected.items():
             with self.subTest(state=state):
@@ -288,138 +295,31 @@ class ApplyTests(FakeServiceMixin, SimpleTestCase):
         self.assertEqual((row.state, row.show, row.sync_after), (State.QUEUED, shown, NOW + maker.RETRY))
 
 
-class AnswerTests(SimpleTestCase):
-    PEOPLE = {"state": "confirm", "candidates": [{"id": PERSON_A, "band": "strong", "chosen": False, "faces": []}]}
-    PHOTOS = {"state": "review", "people": [PERSON_A], "excluded": [ASSETS[3]], "offered": [PERSON_A, PERSON_B],
-              "photos": [{"id": a, "number": n} for n, a in enumerate(ASSETS[:3], 1)]}
-
-    def test_the_people_step_takes_only_offered_candidates(self):
-        self.assertEqual(maker._answers(self.PEOPLE, [PERSON_A], [], False), {"person_ids": [PERSON_A]})
-        for people, exclude, make in (([], [], False), ([PERSON_B], [], False), ([PERSON_A], [ASSETS[0]], False),
-                                      ([PERSON_A], [], True), (["not-an-id"], [], False)):
-            with self.subTest(people=people, exclude=exclude, make=make), self.assertRaises(wrapped.WrappedError):
-                maker._answers(self.PEOPLE, people, exclude, make)
-
-    def test_the_photos_step_sends_what_changed(self):
-        self.assertEqual(maker._answers(self.PHOTOS, [], [ASSETS[3]], False), {})
-        self.assertEqual(maker._answers(self.PHOTOS, [PERSON_A], [ASSETS[0], ASSETS[3]], True),
-                         {"remove_asset_ids": [ASSETS[0]], "start": True})
-        self.assertEqual(maker._answers(self.PHOTOS, [], [], False), {"restore_asset_ids": [ASSETS[3]]})
-        self.assertEqual(maker._answers(self.PHOTOS, [PERSON_A, PERSON_B], [ASSETS[3]], False),
-                         {"person_ids": sorted([PERSON_A, PERSON_B])})
-        with self.assertRaises(wrapped.WrappedError):
-            maker._answers(self.PHOTOS, [], [str(uuid.uuid4())], False)
-
-    def test_the_photos_step_takes_only_people_offered_earlier(self):
-        with self.assertRaises(wrapped.WrappedError):
-            maker._answers(self.PHOTOS, [PERSON_A, str(uuid.uuid4())], [ASSETS[3]], False)
-        with self.assertRaises(wrapped.WrappedError):
-            maker._answers({**self.PHOTOS, "offered": []}, [PERSON_B], [ASSETS[3]], False)
-
-
-class ConfirmCallTests(FakeServiceMixin, SimpleTestCase):
-    def reviewed(self, consent):
-        self.started(consent=consent)
-        show_id = next(iter(self.mi.shows))
-        mi.confirm_show(show_id, person_ids=[PERSON_A])
-        return request_row(character=consent, show_id=uuid.UUID(show_id))
-
-    def test_a_drawn_character_is_paid_for_up_to_media_intels_estimate(self):
-        row = self.reviewed(consent=True)
-        view = maker._confirm_call(row, {"start": True, "remove_asset_ids": [ASSETS[0]]})
-        self.assertEqual((view["state"], view["character"]["source"]), ("queued", "pending"))
-        tries = [args for name, args in self.mi.calls if name == "confirm_wrapped_show" and args.get("start")]
-        self.assertEqual([t.get("max_cost_usd") for t in tries], [None, 1.48])
-        self.assertTrue(all(t["remove_asset_ids"] == [ASSETS[0]] for t in tries))
-
-    def test_without_the_consent_nothing_is_spent(self):
-        row = self.reviewed(consent=False)
-        view = maker._confirm_call(row, {"start": True})
-        self.assertEqual((view["state"], view["character"]["source"]), ("queued", "stock"))
-        self.assertFalse(any("max_cost_usd" in args for _, args in self.mi.calls))
-
-    def test_a_refused_payment_falls_back_to_the_stock_character(self):
-        row = self.reviewed(consent=True)
-        real = self.mi.tool_confirm_wrapped_show
-
-        def no_spending(**arguments):
-            if arguments.get("max_cost_usd") is not None:
-                from .wrapped_fixtures import Refused
-                raise Refused("This assistant isn't allowed to spend.")
-            return real(**arguments)
-
-        with patch.object(self.mi, "tool_confirm_wrapped_show", side_effect=no_spending):
-            view = maker._confirm_call(row, {"start": True})
-        self.assertEqual((view["state"], view["character"]["source"]), ("queued", "stock"))
-        self.assertIn(("stock_character", {"reason": "estimate"}), self.events)
-
-
 class MemberViewTests(SimpleTestCase):
     def test_the_confirm_steps_queue_and_stage_show_in_the_status(self):
         people = request_row(state=State.CONFIRM, show={"state": "confirm", "candidates": [
             {"id": PERSON_A, "band": "strong", "chosen": True, "faces": [1, 2]}]})
         view, label = maker.member_view(people)
-        self.assertEqual((view["confirm_step"], label), ("people", None))
-        self.assertEqual(view["candidates"], [{"id": PERSON_A, "band": "strong", "chosen": True,
-                                               "faces": [{"number": 1}, {"number": 2}]}])
+        self.assertEqual((view["confirm_step"], label, view["candidates"]), (None, None, []))
         photos = request_row(state=State.CONFIRM, show={
             "state": "review", "excluded": [ASSETS[1]], "not_queued": True,
             "photos": [{"id": ASSETS[0], "number": 4, "event": "Hack Night", "date": "2026-03", "shot": "solo"}]})
         view, label = maker.member_view(photos)
         self.assertEqual((view["confirm_step"], view["excluded_photos"], label),
-                         ("photos", [ASSETS[1]], maker.NOT_QUEUED))
+                         (None, [], None))
         queued = request_row(state=State.QUEUED, show={"state": "queued", "queue": {
             "position": 3, "ahead": 2, "estimated_start_seconds": 1200, "estimated_ready_seconds": 1790}})
         view, label = maker.member_view(queued)
         self.assertEqual(view["queue"]["position"], 3)
-        self.assertEqual(label, "You're number 3 in the queue. About 30 minutes until it's ready.")
+        self.assertEqual(label, "Your Wrapped is on its way. About 30 minutes until it's ready.")
         making = request_row(state=State.MAKING, show={"state": "making", "stage": "character"})
-        self.assertEqual(maker.member_view(making)[1], "Drawing your character…")
+        self.assertEqual(maker.member_view(making)[1], "Preparing your video…")
 
     def test_an_operator_request_has_no_show_fields(self):
         view, label = maker.member_view(request_row(maker="", state=State.QUEUED, show=None))
         self.assertEqual((view, label), ({"candidates": [], "photos": [], "excluded_photos": [],
                                           "confirm_step": None, "queue": None}, None))
         self.assertEqual(maker.member_view(None)[0]["candidates"], [])
-
-
-class ThumbnailTests(FakeServiceMixin, SimpleTestCase):
-    def confirming(self):
-        view = self.started()
-        return request_row(state=State.CONFIRM, show_id=uuid.UUID(view["show_id"]), show=maker.view_slice(view))
-
-    def test_a_shown_picture_comes_through_the_backend(self):
-        row = self.confirming()
-        data, content_type = maker.thumbnail(row, 3)
-        self.assertEqual((data[:3], content_type), (b"\xff\xd8\xff", "image/jpeg"))
-        reads = len(self.mi.calls)
-        maker.thumbnail(row, 1)
-        self.assertEqual(len(self.mi.calls), reads, "links are reused for a few seconds")
-
-    def test_only_pictures_on_the_members_current_screen(self):
-        row = self.confirming()
-        row.show["numbers"]["photo:stale"] = 99
-        for number in (99, 42):
-            with self.subTest(number=number), self.assertRaises(wrapped.WrappedError) as missing:
-                maker.thumbnail(row, number)
-            self.assertEqual(missing.exception.status, 404)
-        row.state = State.QUEUED
-        with self.assertRaises(wrapped.WrappedError):
-            maker.thumbnail(row, 1)
-
-    def test_anything_but_a_picture_is_refused(self):
-        row = self.confirming()
-        page = (io.BytesIO(b"<html>not a face</html>"), 23, "image/jpeg")
-        with patch.object(mi, "download", return_value=page), self.assertRaises(wrapped.WrappedError) as refused:
-            maker.thumbnail(row, 1)
-        self.assertEqual(refused.exception.code, "photo_not_found")
-
-    def test_an_unreachable_media_intel_is_a_retry(self):
-        row = self.confirming()
-        self.mi.down = True
-        with self.assertRaises(wrapped.WrappedError) as down:
-            maker.thumbnail(row, 1)
-        self.assertEqual((down.exception.code, down.exception.status), ("maker_unavailable", 503))
 
 
 class WiringTests(SimpleTestCase):
@@ -451,30 +351,19 @@ class WiringTests(SimpleTestCase):
         self.assertIn("Automatic shows", text)
         self.assertIn(str(row.pk), text)
 
-    def test_confirm_passes_make_on(self):
+    def test_old_photo_choice_and_thumbnail_endpoints_are_closed(self):
         user = type("Member", (), {"is_authenticated": True, "pk": 1})()
-        request = APIRequestFactory().post("/x/", {"people": [PERSON_A], "make": True}, format="json")
-        force_authenticate(request, user=user)
-        with patch.object(wrapped, "confirm") as confirm, patch.object(wrapped, "status", return_value={}):
-            response = views.WrappedConfirmView.as_view(throttle_classes=[])(request)
-        self.assertEqual(response.status_code, 200)
-        confirm.assert_called_once_with(user, people=[PERSON_A], exclude_photos=[], make=True)
-
-    def test_a_thumbnail_is_served_as_bytes(self):
-        user = type("Member", (), {"is_authenticated": True, "pk": 1})()
-        request = APIRequestFactory().get("/x/")
-        force_authenticate(request, user=user)
-        with patch.object(wrapped, "thumbnail", return_value=(b"\xff\xd8\xffjpeg", "image/jpeg")):
-            response = views.WrappedPhotoView.as_view(throttle_classes=[])(request, number=2)
-        self.assertEqual((response.status_code, response["Content-Type"], response.content),
-                         (200, "image/jpeg", b"\xff\xd8\xffjpeg"))
-        self.assertEqual(response["Cache-Control"], "no-store")
-
-    def test_picture_types_are_read_from_the_bytes(self):
-        self.assertEqual(maker._picture_type(photo()), "image/jpeg")
-        self.assertEqual(maker._picture_type(photo("PNG")), "image/png")
-        self.assertEqual(maker._picture_type(b"RIFF\x00\x00\x00\x00WEBPVP8 "), "image/webp")
-        self.assertIsNone(maker._picture_type(b"GIF89a"))
+        submit = APIRequestFactory().post("/x/", {"include_photos": [ASSETS[0]], "make": True}, format="json")
+        force_authenticate(submit, user=user)
+        read = APIRequestFactory().get("/x/")
+        force_authenticate(read, user=user)
+        with patch.object(mi, "confirm_show") as confirm, patch.object(mi, "download") as fetch:
+            result = views.WrappedConfirmView.as_view(throttle_classes=[])(submit)
+            photo = views.WrappedPhotoView.as_view(throttle_classes=[])(read, number=2)
+            self.assertEqual((result.status_code, photo.status_code), (410, 404))
+            self.assertEqual(photo["Cache-Control"], "no-store")
+            confirm.assert_not_called()
+            fetch.assert_not_called()
 
     def test_requests_is_the_only_transport(self):
         self.assertIs(mi.requests, requests)
