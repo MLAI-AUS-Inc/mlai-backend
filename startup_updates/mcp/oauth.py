@@ -48,6 +48,14 @@ REFRESH_LOCK_WAIT = 3
 INDEX_TTL = 730 * 86400
 PREFIX = "valley-mcp:"
 _CURSOR_OAUTH_REDIRECT_URI = "cursor://anysphere.cursor-mcp/oauth/callback"
+# Documented HTTPS callbacks only. A registered name or local CLI redirect
+# cannot select the isolated marketplace review flow.
+REVIEW_CALLBACKS = frozenset({
+    "https://claude.ai/api/mcp/auth_callback",
+    "https://www.cursor.com/agents/mcp/oauth/callback",
+    "https://www.cursor.com/bot/mcp/oauth/callback",
+    "https://grok.com/connectors-oauth-exchange-code/",
+})
 
 
 class OAuthError(ValueError):
@@ -225,6 +233,15 @@ def client_is_directory_app(grant):
         return False
 
 
+def _directory_scopes(requested):
+    """Restrict an offer without adding an unrequested read or write."""
+    scopes = set(requested) & private_drafts.DIRECTORY_SCOPES
+    for write, read in private_drafts.WRITE_REQUIRES.items():
+        if read not in scopes:
+            scopes.discard(write)
+    return scopes
+
+
 def create_intent(query):
     client_id = str(query.get("client_id") or "")
     client = client_for(client_id)
@@ -254,10 +271,7 @@ def create_intent(query):
     scopes = set(str(query.get("scope") or " ".join(sorted(supported))).split()) & supported
     private = resource == mlai_url() and _private_client(client.get("client_name"), callback_origin(callback))
     if private:
-        scopes &= private_drafts.DIRECTORY_SCOPES
-        for write, read in private_drafts.WRITE_REQUIRES.items():
-            if read not in scopes:
-                scopes.discard(write)
+        scopes = _directory_scopes(scopes)
     if not getattr(settings, "MLAI_MCP_CATCH_UP_ENABLED", False):
         scopes.discard("community:read-state")
     if not scopes:
@@ -277,7 +291,7 @@ def create_intent(query):
     return value
 
 
-def intent_for(request_id):
+def intent_for(request_id, *, user=None):
     value = cache.get(key("intent", request_id))
     if not value or value.get("expiresAt", 0) <= time.time():
         raise ValidationError("This agent connection expired. Start again in your agent.")
@@ -286,8 +300,20 @@ def intent_for(request_id):
     client = client_for(value["client_id"])
     if value["redirect_uri"] not in client.get("redirect_uris", []) or not resource_scopes(value["resource"]) or set(value["scopes"]) - resource_scopes(value["resource"]):
         raise ValidationError("This agent connection is no longer available.")
+    origin = callback_origin(value["redirect_uri"])
+    if origin != value.get("redirectOrigin"):
+        raise ValidationError("This agent connection is no longer available.")
+    if value["resource"] == mlai_url() and value["redirect_uri"] in REVIEW_CALLBACKS and user is not None:
+        # Only the authenticated synthetic reviewer gets the restricted scan.
+        # Recompute for both the consent screen and approval. Never cache a
+        # user-specific offer on a request opened before sign-in.
+        from .socials import is_reviewer
+        if is_reviewer(user):
+            scopes = _directory_scopes(value["scopes"])
+            value = {**value, "privateDraftsOnly": True, "scopes": sorted(scopes),
+                     "directorySocials": SOCIALS_SCOPE in scopes, "reviewCallback": value["redirect_uri"]}
     if value["resource"] == mlai_url() and (value.get("privateDraftsOnly") or
-            _private_client(client.get("client_name"), callback_origin(value["redirect_uri"]))):
+            _private_client(client.get("client_name"), origin)):
         if not private_drafts.valid_selection(value["scopes"], directory_socials=value.get("directorySocials")):
             raise ValidationError("The available permissions changed. Start a new connection.")
         value["privateDraftsOnly"] = True
@@ -382,7 +408,7 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
     if not isinstance(approve, bool):
         raise ValidationError("Choose whether to connect this agent.")
     with lock("intent", request_id):
-        intent = intent_for(request_id)
+        intent = intent_for(request_id, user=user)
         if not _valid_session(session, timezone.now()) or session.user_id != user.pk:
             raise AuthenticationFailed("Sign in again to connect your agent.")
         assert_device_owner(session)
@@ -442,6 +468,7 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
             **({"social_accounts": accounts} if accounts else {}),
             **({"directorySocials": True} if directory and accounts else {}),
             **({"reviewCalendar": True} if review else {}),
+            **({"reviewCallback": intent["reviewCallback"]} if review and "reviewCallback" in intent else {}),
             **({} if session_bound(selected) else account_binding(session)),
             "revocation_epoch": cache.get(key("epoch", f"{user.pk}:{grant_subject(company.pk if company else None)}")) or ""}
         # A disconnect marker must outlive every grant issued after it.

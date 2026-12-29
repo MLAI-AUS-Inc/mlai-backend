@@ -139,10 +139,27 @@ grants cannot turn into live grants.
 
 Sign in at [MLAI Chat](https://chat.mlai.au/) in the same browser profile
 and let the home screen load to complete device enrolment before connecting.
-On the unified resource with an exact HTTPS callback origin of `chatgpt.com`
-or `platform.openai.com`, select the synthetic startup and all four draft
-permissions. Enable the Socials test calendar and select only the fictional
-review Page. The server rechecks the pinned profile, device, unprivileged
+Use a fresh connection to `/mcp/mlai`. Keep the existing OpenAI review
+origins `https://chatgpt.com` and `https://platform.openai.com`. For the pinned
+reviewer only, these additional registered HTTPS callbacks offer the same
+restricted draft and test calendar permissions.
+
+- [Claude](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
+  uses `https://claude.ai/api/mcp/auth_callback`.
+- [Cursor and Grok](https://cursor.com/oauth/mcp-client.json) list
+  `https://www.cursor.com/agents/mcp/oauth/callback`,
+  `https://www.cursor.com/bot/mcp/oauth/callback` and
+  `https://grok.com/connectors-oauth-exchange-code/`.
+
+Callback paths must match exactly for these additional clients. Each choice
+is bound to that callback and its registered client. Native, loopback and
+unlisted callbacks cannot obtain the test calendar. A reviewer signs in
+before the server narrows the offer, and approval repeats this check.
+Existing grants and ordinary users' permissions are unchanged.
+
+Select the synthetic startup and all four draft permissions. Enable the Socials
+test calendar and select only the fictional review Page. If the page does
+not explicitly identify the simulation, stop. The server rechecks the pinned profile, device, unprivileged
 status, explicit account selection and server-issued grant at use time.
 The pinned profile cannot select live destinations on any Socials MCP route.
 Client names and user-supplied account IDs cannot opt into simulation.
@@ -177,7 +194,7 @@ Django superuser status alone is insufficient. Socials must be enabled.
 
 ### Existing MLAI connector
 
-Once the updated listing is available, reconnect **MLAI** in ChatGPT or Codex.
+Reconnect **MLAI** in the chosen client and request `socials:schedule`.
 On the verified installation, choose **Socials calendar** and tick each shared
 MLAI account or personal profile you want the AI to use. Only you can see and
 authorise your personal profiles. Another committee member cannot read those
@@ -285,7 +302,7 @@ another review. The [network rules](socials-calendar.md) apply across clients.
 | `article:read` | `get_article_capabilities`, `list_articles`, `get_article_run`, `get_article_draft` |
 | `article:generate` | `research_article_topics`, `generate_article`: current Roo quote, integer `expectedCostPoints`, UUID idempotency key, current website/repository readiness |
 | `article:draft:write` | `revise_article_draft`: bounded edits to the exact current private revision |
-| `article:publish` | `prepare_article_publication`, `publish_article`: only continue the exact existing founder-approved publication handoff; never approve a draft from agent input or merge a PR |
+| `article:publish` | `prepare_article_publication` reads website publication status and returns the private link where the founder publishes in MLAI Chat. Agents cannot publish articles. |
 | `socials:schedule` | `get_social_calendar`, `schedule_social_post` on explicitly selected publisher accounts |
 | `community:read` | `list_community_channels`, `read_community_messages`, `search_community_messages`, `read_community_thread` |
 | `community:write` | `post_community_message`, `reply_community_message`: signed and visibly attributed MCP actor, exact-channel ACL and content-sensitive UUID retry protection |
