@@ -48,6 +48,11 @@ def _recheck(session, user, row):
             or request["slack_user_id"] != row.payload["actor_id"] or digest(request) != meta["request_hash"]
             or not _payment_active(row)):
         raise _denied()
+    from .reviewed_inputs import _profile
+    current = _profile(session)
+    if current.get("blocked") or ("websiteRevision" in current and any(
+            current[key] != meta["versions"][key] for key in ("siteRevision", "acceptedProfileRevision"))):
+        raise _denied()
     if meta["product"] == "research":
         if (session._context.role != "owner" or not organization_has_website(org)
                 or discovery_audience_context(session.strategy, request) != request.get("research_audience")):
