@@ -1042,7 +1042,7 @@ class BriefAndSchemaTests(SimpleTestCase):
 @override_settings(**UNIFIED)
 class DraftTaskTests(SimpleTestCase):
     def setUp(self):
-        self.company = Obj(pk=UUID(COMPANY_ID), name='Example "Startup"', organization=Obj(pk=8))
+        self.company = Obj(pk=UUID(COMPANY_ID), name='Example "Startup"', organization_id=8, organization=Obj(pk=8))
         self.melbourne = ZoneInfo("Australia/Melbourne")
 
     def task(self, **changes):
@@ -1130,7 +1130,8 @@ class DraftTaskTests(SimpleTestCase):
         user, session = account()
         request = APIRequestFactory().post(f"/api/v1/community-chat/startups/agent-draft-task/?company_id={COMPANY_ID}", body, format="json")
         force_authenticate(request, user=user, token=session)
-        with patch("community_chat.startups.views.get_object_or_404", return_value=self.company), \
+        with patch("community_chat.startups.views.user_may_use_organization", return_value=True), \
+             patch("community_chat.startups.views.get_object_or_404", return_value=self.company), \
                 patch("community_chat.startups.views.companies_for_user"), \
                 patch("startup_updates.models.StartupProfile.objects") as profiles, patch("startup_updates.models.MonthlyUpdateDraft.objects", Drafts(list(drafts))), \
                 patch("django.utils.timezone.now", return_value=NOW):

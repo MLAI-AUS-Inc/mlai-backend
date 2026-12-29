@@ -79,7 +79,9 @@ class ConnectionActionsTests(SimpleTestCase):
         from django.core import signing
         from urllib.parse import parse_qs, urlsplit
         view = connections.ConnectView()
-        view.company = Obj(pk="company", organization_id=None)
+        view.company = Obj(pk="company", organization_id=9, organization=Obj(pk=9))
+        self.enterContext(patch.object(connections, "_has_website", return_value=True))
+        self.enterContext(patch("website_adapter.trips.start", return_value={}))
         request = Obj(user=Obj(pk=7), auth=Obj(pk="session"), build_absolute_uri=lambda path: "https://api.example" + path)
         for provider in connections.PROVIDERS - lifecycle.HIDDEN_PULSE_PROVIDERS:
             response = view.post(request, provider)

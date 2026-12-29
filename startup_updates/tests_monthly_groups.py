@@ -155,7 +155,7 @@ class MonthlyOwnerReadTests(SimpleTestCase):
     def test_archive_retains_every_copy_and_filters_month_before_pagination(self):
         request = Obj(query_params={"month": "2026-09", "offset": "50"}, user=Obj(pk=1))
         view = views.UpdatesView()
-        view.company = Obj(organization=Obj(pk=7))
+        view.company = Obj(organization_id=7, organization=Obj(pk=7))
         with patch.object(views.MonthlyUpdateDraft, "objects") as drafts:
             # Placeholders with nothing ever saved are left out first.
             base = drafts.filter.return_value.exclude.return_value.select_related.return_value

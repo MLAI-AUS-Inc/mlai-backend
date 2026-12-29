@@ -4,6 +4,8 @@ from types import SimpleNamespace as Obj
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
 
+from uuid import UUID
+
 from django.core import signing
 from django.test import SimpleTestCase, override_settings
 from django.urls import resolve
@@ -24,17 +26,19 @@ COMPANY = "11111111-1111-4111-8111-111111111111"
 @override_settings(COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED=True)
 class StartupConnectionBridgeTests(SimpleTestCase):
     def setUp(self):
+        self.enterContext(patch("community_chat.throttles.StartupScopedThrottle.allow_request", return_value=True))
         self.factory = APIRequestFactory()
         self.user = Obj(id=7, pk=7, is_authenticated=True)
         self.org = Obj(pk=9, id=9, domain="fixture.test")
-        self.company = Obj(pk=COMPANY, organization_id=9, organization=self.org, profile=Obj(user_id=7))
+        self.company = Obj(pk=UUID(COMPANY), organization_id=9, organization=self.org, profile=Obj(user_id=7))
 
     def call(self, cls, method, body=None, provider=None, authenticated=True):
         request = getattr(self.factory, method)("/?company_id=" + COMPANY, body or {}, format="json")
         if authenticated:
             force_authenticate(request, self.user, token=Obj(pk="session-1"))
         kwargs = {"provider": provider} if provider else {}
-        with patch.object(views, "get_object_or_404", return_value=self.company):
+        with patch.object(views, "get_object_or_404", return_value=self.company), \
+             patch.object(views, "user_may_use_organization", return_value=True):
             return cls.as_view(throttle_classes=())(request, **kwargs)
 
     def test_default_preference_bridge_auth_scope_and_failed_write(self):

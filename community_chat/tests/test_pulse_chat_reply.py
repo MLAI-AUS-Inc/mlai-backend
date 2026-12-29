@@ -399,7 +399,7 @@ class OwnerRoomTests(SimpleTestCase):
 
 @override_settings(**ON)
 class EndpointTests(SimpleTestCase):
-    company = Obj(pk=UUID(COMPANY_ID), name="Example Startup", organization=Obj(pk=8, domain="example.test"))
+    company = Obj(pk=UUID(COMPANY_ID), name="Example Startup", organization_id=8, organization=Obj(pk=8, domain="example.test"))
 
     def setUp(self):
         recording = patch.object(agent_requests, "record", side_effect=recorded)
@@ -410,7 +410,8 @@ class EndpointTests(SimpleTestCase):
         user, session = account()
         request = APIRequestFactory().post(f"/api/v1/community-chat/startups/{path}?company_id={COMPANY_ID}", body, format="json")
         force_authenticate(request, user=user, token=session)
-        with patch("community_chat.startups.views.get_object_or_404", return_value=self.company), \
+        with patch("community_chat.startups.views.user_may_use_organization", return_value=True), \
+             patch("community_chat.startups.views.get_object_or_404", return_value=self.company), \
                 patch("community_chat.startups.views.companies_for_user"), \
                 patch("startup_updates.models.StartupProfile.objects") as profiles, \
                 patch("startup_updates.models.MonthlyUpdateDraft.objects", Drafts([])), \
@@ -494,7 +495,8 @@ class EndpointTests(SimpleTestCase):
         row.created_at = NOW
         request = APIRequestFactory().get(f"/api/v1/community-chat/startups/agent-draft-reply/?company_id={COMPANY_ID}&month=2026-10")
         force_authenticate(request, user=user, token=session)
-        with patch("community_chat.startups.views.get_object_or_404", return_value=self.company), \
+        with patch("community_chat.startups.views.user_may_use_organization", return_value=True), \
+             patch("community_chat.startups.views.get_object_or_404", return_value=self.company), \
                 patch("community_chat.startups.views.companies_for_user"), patch.object(agent_requests, "latest", return_value=row) as latest:
             shown = agent_connections.AgentDraftReplyView.as_view()(request).data["request"]
             self.assertEqual((shown["state"], shown["agentName"], shown["month"]), ("waiting", "Maek", "2026-10"))
