@@ -594,6 +594,14 @@ article for an article release, or the listing for an empty launch.
 
 ### Client contract
 
+For jointly enrolled sites, request `website/?github=1&directory=1` with
+the selected company. `githubDestination` holds the GitHub comparison and
+`githubAccess.targetRevision` identifies the selected destination. A versioned
+`directory` holds the design and publication review. Use its `revision`,
+also returned as `directoryRevision`, when approving that design. The two
+reviews are independent. Check website management and directory publication
+permissions separately. A publisher may have no management access.
+
 Under `/api/v1/my-startup/`, request `?directory=1` on `website/`,
 `publishing/` and `journey/`. Old reads retain their original shape. A
 directory appears only for a selected, protected website. A journey returns
@@ -677,6 +685,14 @@ private decision returns 200, queued work returns 202, and conflicts return
   not request a repository token or repeat publication.
 
 ### Queue and evidence
+
+Joint jobs require a worker advertising both `github_v1` and `directory_v1`.
+The shared `request.directory_v1` plan has `githubV1` and `directoryV1` set to
+true. On publication, `githubRevision` binds the comparison and `revision`
+binds the approved design. The worker echoes `targetRevision` and `revision`
+as `target_revision` and `directory_revision` when requesting write access.
+Grant validity, publication authority, both reviews and the saved article
+version are rechecked before issuing write access.
 
 The private `WebsiteSetup.facts._directory_v1` key belongs to the server.
 It stores proposal and release references, bounded receipts and the private

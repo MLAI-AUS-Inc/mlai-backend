@@ -173,7 +173,9 @@ def begin(company, *, user, created=False, research=False, refresh=False):
                 existing = set(held_items.get(field, [])) | set(state.get("derivedItems", {}).get(field, []))
                 held_items[field] = sorted(existing) or [fingerprint(item) for item in fields[field]]
             state["requiresConfirmation"] = sorted(held)
-        for key in ("acceptedOrigins", "derivedFields", "derivedItems", "excludedCompetitors", "topicBatchRunId"):
+        # An explicit dismissal belongs to the startup, even when the next
+        # website supplies the same competitor again.
+        for key in ("acceptedOrigins", "derivedFields", "derivedItems", "topicBatchRunId"):
             state.pop(key, None)
     # Keep confirmed founder values, receipts, authority and existing grants.
     # Nothing derived from the superseded address is installed on the profile.

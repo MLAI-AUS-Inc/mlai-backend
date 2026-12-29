@@ -39,9 +39,12 @@ def current(org, config=None):
         from .intake_review import approved_review
         from .models import OrganizationContentConfig
         company = org.founder_companies.filter(pk=state.get("intakeCompanyId"), closed_at=None).first()
-        if company:
-            config = config or OrganizationContentConfig.objects.get(organization=org)
-            return approved_review(company, config, state)
+        if not company:
+            # A closed or detached intake is still managed. Never restore its
+            # raw profile through the legacy dispatch path.
+            return {"_intake": True, "_stale": True, "phase": "blocked", "publicUrl": ""}
+        config = config or OrganizationContentConfig.objects.get(organization=org)
+        return approved_review(company, config, state)
     return state.get(KEY) or {}
 
 
@@ -324,7 +327,7 @@ def approved_values(review, saved):
 def snapshot(org, config=None):
     """Context is not evidence. Only explicitly affirmed fields can make first-party claims."""
     review = current(org, config)
-    if not review:
+    if not review or review.get("_stale"):
         return {}
     if config is None:
         from .models import OrganizationContentConfig

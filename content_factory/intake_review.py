@@ -115,7 +115,8 @@ def approved_review(company, config, state):
     held = state.get("requiresConfirmation", [])
     affirmed = {"name", "shortDescription"} if row["confirmed"] else set()
     return {
-        "_intake": True, "companyId": str(company.pk),
+        "_intake": True, "_stale": state.get("intakeVersion") == 1 and not current,
+        "companyId": str(company.pk),
         "domain": company.organization.domain if row["publicUrl"] else "", "publicUrl": row["publicUrl"],
         "siteRevision": row["websiteRevision"], "profileRevision": revision, "acceptedProfileRevision": accepted,
         "review": "saved" if accepted == revision else "none", "phase": PHASES.get(job.get("state"), "skipped"),
@@ -151,8 +152,11 @@ def _projection(user, company, config, state, *, compact=False):
     actions = ["leave"]
     if owner:
         actions.append("correct_address")
-        if (phase in READY and status != "outdated" and (row["confirmed"] or exempt)
-                and (items or choices)):
+        can_review = phase in READY and (items or choices)
+        # A replacement site can fail to return any evidence. Allow the
+        # founder to review the held fields against this saved address.
+        can_reconfirm = (phase not in ACTIVE and job.get("id") and state.get("requiresConfirmation"))
+        if status != "outdated" and (row["confirmed"] or exempt) and (can_review or can_reconfirm):
             actions.append("save")
         now = timezone.now()
         if (address and phase not in ACTIVE and intake.lookup_available(research=True)
@@ -188,7 +192,10 @@ def _projection(user, company, config, state, *, compact=False):
             touchedFields=state.get("reviewedFields", []), previousSite=state.get("previousSite", ""),
             requiresConfirmation=state.get("requiresConfirmation", []),
         )
-        result["approvedValues"] = website_research.approved_values(approval, result["savedValues"])
+        if approval["_stale"]:
+            result["approvedValues"] = {k: [] if k in evidence.LISTS else "" for k in result["savedValues"]}
+        else:
+            result["approvedValues"] = website_research.approved_values(approval, result["savedValues"])
     return result
 
 
@@ -282,7 +289,8 @@ def _decide(request, company, config, state, view):
         raise ValidationError({"shortDescription": "Describe your startup in 3 to 280 characters."})
     changed = {key: value for key, value in patch.items() if view["savedValues"][key] != value}
     if (not changed and view["review"] == "saved" and view["decisions"] == choices
-            and view["excludedCompetitors"] == excluded and not body.get("reconfirmPrevious")):
+            and view["excludedCompetitors"] == excluded
+            and not (view["requiresConfirmation"] and body.get("reconfirmPrevious") is True)):
         state["researchReceipts"] = receipts
         first._write_state(config, state)
         return
@@ -319,9 +327,9 @@ def _decide(request, company, config, state, view):
     state["requiresConfirmation"] = sorted(held)
     state["lookup"].pop("ideaRequest", None)
     origins = state.setdefault("acceptedOrigins", {})
-    for field in patch:
+    for field in set(patch) | confirmed:
         origins.pop(field, None)
-        if field in accepted:
+        if field in accepted or (field in confirmed and field not in patch):
             origins[field] = {"digest": intake._digest(saved["fields"][field]), "origin": "suggested"}
     if "seedKeywords" in patch:
         state["seedKeywordsSource"] = "suggestion" if "seedKeywords" in accepted else "founder"
@@ -415,6 +423,8 @@ def action(request, company):
         raise ValidationError("Choose a supported website review.")
     _check_company(company)
     state = first.read_state(company.organization)
+    if data.get("researchAction") not in ("find_ideas", "retry", "refresh"):
+        raise ValidationError("Choose a website review action.")
     if data.get("researchAction") == "find_ideas":
         if (not state.get("websiteResearch") and not state.get("lookup", {}).get("choices")
                 or set(data) - {"researchVersion", "companyId", "draftOnly", "draftMode", "researchAction",

@@ -561,3 +561,63 @@ class Race(Fixture, TransactionTestCase):
         with ThreadPoolExecutor(2) as pool:
             self.assertEqual(sorted(pool.map(send, calls)), [202, 409])
         self.assertEqual(WebsiteJob.objects.filter(kind="publish").count(), 1)
+
+
+@override_settings(**OPTIONS, WEBSITE_GITHUB_CONNECTION_V1=True)
+class IntegratedRelease(Fixture, TestCase):
+    """A worker and publisher must satisfy both reviews on a jointly enrolled site."""
+
+    def setUp(self):
+        from .. import authority
+
+        super().setUp()
+        authority.remember(self.connection, address_reviewed=True)
+        self.connection.save(update_fields=["capabilities"])
+        self.grant = self.enterContext(patch("website_adapter.destination.fresh_grant", return_value=True))
+
+    def claim(self, kind):
+        response = self.worker.post("claim/", kinds=[kind], capabilities=[CAPABILITY, "github_v1"])
+        self.assertEqual(response.status_code, 200, response.content)
+        job = response.json()["job"]
+        plan = job["request"][CAPABILITY]
+        self.assertTrue(plan["githubV1"])
+        self.assertTrue(plan["directoryV1"])
+        return job
+
+    def test_two_distinct_decisions_and_both_revisions_at_the_write_boundary(self):
+        finish = self.worker.finish
+
+        def with_destination(job, state, **kwargs):
+            plan = job["request"][CAPABILITY]
+            observed = {"repositoryId": plan["repositoryId"], "branch": plan["branch"], "folder": ""}
+            kwargs["setup"]["facts"].update(
+                host="vercel", build={"home": "/"},
+                destination={**observed, "repository_id": plan["repositoryId"], "repository": "ada/site",
+                             "build_folder": "", "base_path": "/", "host": "vercel", "online_branch": plan["branch"],
+                             "source": HOME, "redirects": [], "job_id": job["id"], "attempt": 1, "commit": "c0",
+                             "requested": HOME, "resolved": HOME, "target_revision": plan["targetRevision"]},
+                comparison={"state": "match", "target_revision": plan["targetRevision"],
+                            "checked_at": timezone.now().isoformat(), "reason": "matching_content"},
+            )
+            return finish(job, state, **kwargs)
+
+        with patch.object(self.worker, "finish", side_effect=with_destination):
+            self.connect()
+        read = self.app.http.get(WEBSITE, {**self.base, "github": 1, "directory": 1}).json()
+        self.assertEqual(read["directory"]["revision"], read["directoryRevision"])
+        self.assertNotEqual(read["githubDestination"]["revision"], read["directoryRevision"])
+        self.accept()
+        self.real()
+        self.send(PUBLISH, self.release("with_article"), 202)
+        job = self.claim("publish")
+        lease = queue.held(job["id"], self.worker.name, write=True)
+        plan = job["request"][CAPABILITY]
+        self.assertEqual(plan["targetRevision"], read["githubAccess"]["targetRevision"])
+        self.assertEqual(plan["githubRevision"], read["githubDestination"]["revision"])
+        self.assertEqual(plan["revision"], read["directoryRevision"])
+        revisions = dict(target_revision=plan["targetRevision"], directory_revision=plan["revision"])
+        self.assertTrue(queue.may_write(lease, **revisions))
+        self.assertFalse(queue.may_write(lease, **{**revisions, "directory_revision": plan["githubRevision"]}))
+        self.assertFalse(queue.may_write(lease, **{**revisions, "target_revision": "previous"}))
+        self.grant.return_value = False
+        self.assertFalse(queue.may_write(lease, **revisions))

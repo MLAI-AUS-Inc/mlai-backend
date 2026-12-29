@@ -467,6 +467,16 @@ body, a save command and the resulting profile.
 
 ### Requests
 
+The Chat client can request `researchVersion=1` with the selected
+`companyId` on the autofill review read. For a summary, include `summary=1`.
+Send `researchVersion: 1` with review commands and use the version fields from
+that response. Keep `intakeVersion` on separate Add and confirmation commands.
+These projections share one website lookup. After an explicit free discovery,
+open `article-research/<topicBatchRunId>/?company_id=<uuid>` to resume the
+same ideas in the reviewed workspace. A missing batch ID does not authorize
+a paid search. A stale site or profile requires another review before checkout.
+Saved private briefs remain available.
+
 * Submit a one-field create with `firstProfile`, `createNew`, the ownership
   domain and an optional same-host HTTPS `publicUrl`. The path is case sensitive.
   Query and fragment are removed. Supply an Idempotency-Key per submission.
@@ -536,8 +546,11 @@ body, a save command and the resulting profile.
 
 ### Operations and rollback
 
-No database migration or historical backfill. The startup's configuration keeps
-one bounded review under `founder_first_profile.websiteResearch`. Existing
+Website review itself requires no migration or historical backfill.
+For startups created with Add, the bounded review is stored with
+`founder_first_profile.lookup`. Earlier website reviews use
+`founder_first_profile.websiteResearch`. The private article brief has its
+own schema requirement. Existing
 workflow runs remain authoritative for history. The review tracks individual
 website suggestions in mixed lists so a website correction can retain manual
 entries while holding older suggestions for reconfirmation. A bounded post-commit wake

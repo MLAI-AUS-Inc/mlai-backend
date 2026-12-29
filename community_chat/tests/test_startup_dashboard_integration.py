@@ -342,6 +342,8 @@ class CombinedDashboardTests(IntakeCases, TestCase):
         approved = website_research.dispatch_snapshot(company.organization)["accepted_profile"]
         self.assertEqual(approved["public_url"], after["publicUrl"])
         self.assertEqual(approved["seed_keywords"], ["manual topic"])
+        self.assertEqual(approved["excluded_competitors"], ["neighbour.au"])
+        self.assertEqual(after["excludedCompetitors"], ["neighbour.au"])
         updated = workspace()
         self.assertTrue(updated["needsSiteReview"])
         self.assertFalse(updated["canStartDraft"] or updated["canStartResearch"])
@@ -353,6 +355,47 @@ class CombinedDashboardTests(IntakeCases, TestCase):
              "market": {"country": "AU", "language": "en"}}, "expectedRevision": 1}, format="json")
         self.assertEqual(quote.status_code, 409, quote.data)
         self.assertEqual(quote.data["code"], "profile_changed")
+
+        # No results from the new site must not trap a private brief. Only
+        # explicit reconfirmation makes the held facts available again.
+        config = OrganizationContentConfig.objects.get(organization=company.organization)
+        state = first.read_state(company.organization, config)
+        state["lookup"].update(state="failed", reason="empty_result")
+        first._write_state(config, state)
+        failed = self.review(company)
+        self.assertIn("save", failed["allowedActions"])
+        self.assertFalse(failed["approvedValues"]["targetAudience"])
+        accept = self.decisions(company, failed)
+        accept["researchReview"].update(decisions=[], reconfirmPrevious=True)
+        self.post(accept, "confirm-existing", 200)
+        recovered = self.review(company)
+        self.assertEqual(recovered["approvedValues"]["targetAudience"], "Schools")
+        self.assertEqual(recovered["excludedCompetitors"], ["neighbour.au"])
+        self.assertFalse(recovered["requiresConfirmation"])
+        self.assertFalse(workspace()["needsSiteReview"])
+        self.assertEqual(self.get(url, **scope)["brief"], brief)
+
+    def test_stale_managed_intake_never_falls_back_to_raw_profile(self):
+        from content_factory import website_research
+
+        company = self.company()
+        self.post(self.edit(company, shortDescription="We plant native gardens.", confirmProfile=True), "basics", 200)
+        company.refresh_from_db()
+        config = OrganizationContentConfig.objects.get(organization=company.organization)
+        state = first.read_state(company.organization, config)
+        # Another address editor advanced the target before intake caught up.
+        state["publicUrl"] = "https://www.banksia.studio/old"
+        first._write_state(config, state)
+        view = self.review(company)
+        self.assertEqual(view["savedValues"]["shortDescription"], "We plant native gardens.")
+        self.assertFalse(view["approvedValues"]["shortDescription"])
+        self.assertNotIn("find_ideas", view["allowedActions"])
+        with self.assertRaises(website_research.Conflict):
+            website_research.dispatch_snapshot(company.organization)
+        state["intakeCompanyId"] = str(uuid4())
+        first._write_state(config, state)
+        with self.assertRaises(website_research.Conflict):
+            website_research.dispatch_snapshot(company.organization)
 
     def test_path_only_edit_supersedes_old_callback_date_evidence_and_save(self):
         company = self.company()
