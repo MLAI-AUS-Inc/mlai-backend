@@ -1,5 +1,8 @@
 # Vision-only dependencies for MediaPipe 1.5.0. Use OpenCV headless instead
 # of the GUI contrib wheel. The audio APIs are not used. See Dockerfile.
+# After compiling the dependencies, append the Linux x86-64 vision wheel
+# below without its GUI and audio extras. The image installs with --no-deps.
+# mediapipe==1.5.0 --hash=sha256:1d1b1ef3be8037627342b19cfb8b16e482a406850d8c3f8439664b59774b6223
 absl-py==2.5.1
 flatbuffers==25.12.19
 certifi

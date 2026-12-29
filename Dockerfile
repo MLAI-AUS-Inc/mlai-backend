@@ -42,7 +42,7 @@ RUN python -m playwright install --with-deps chromium
 
 FROM base AS application
 
-RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libegl1 libgles2 libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=wrapped-vision /opt/wrapped /opt/wrapped
 RUN if [ -x /opt/wrapped/bin/python ]; then MPLBACKEND=Agg MPLCONFIGDIR=/opt/wrapped/mpl \
