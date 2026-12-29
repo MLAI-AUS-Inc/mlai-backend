@@ -160,11 +160,18 @@ class FounderToolsCompanyView(APIView):
 
     def _one_field_create(self, request, *, intake=False):
         """Serialize per profile even without a working cache or after lock expiry."""
-        from content_factory import startup_intake as research, startup_onboarding
+        from content_factory import startup_intake as intake_flow, startup_onboarding, website_research as research
         from content_factory.founder_journey_cohort import mark_created, read_marker
         from content_factory.startup_first_profile import record_create, seed_no_website_keywords
         from . import one_field_start, website_preflight
 
+        from content_factory.website_review import fingerprint
+        managed = research.enabled() and not intake
+        address = None
+        if managed and (request.data.get("publicUrl") or request.data.get("domain")):
+            domain = one_field_start.normalize_website(request.data.get("domain"))
+            address = research.site_address(request.data.get("publicUrl") or domain, domain)
+        submission = fingerprint({**dict(request.data), "publicUrl": address}) if managed else None
         key_sha = one_field_start.create_key_sha256(request)
         user = request.user
 
@@ -178,6 +185,10 @@ class FounderToolsCompanyView(APIView):
                 if (not membership.companies_for_user(user).filter(pk=existing.pk).exists()
                         or not user_may_use_organization(user, existing.organization)):
                     return Response({"detail": "Startup unavailable."}, status=403)
+                if submission:
+                    saved = research.current(existing.organization).get("submission")
+                    if saved and saved != submission:
+                        raise research.Conflict("submission_changed")
                 return self._one_field_response(existing, status_code=200)
             return None
 
@@ -199,15 +210,15 @@ class FounderToolsCompanyView(APIView):
                         return response
                     return Response(one_field_start.CREATE_IN_PROGRESS, status=409, headers={"Retry-After": "2"})
         try:
-            submitted, address = request.data, None
+            submitted = request.data
             if intake:
-                if not research.capabilities():
+                if not intake_flow.capabilities():
                     return Response(startup_intake.UNAVAILABLE, status=409)
                 submitted, address = startup_intake.prepare(request.data, creating=True)
             error, preflight = one_field_start.check_website(submitted)
             if error is not None:
                 return Response(error, status=400)
-            if address and preflight:
+            if intake and address and preflight:
                 preflight = website_preflight.for_address(preflight, address)
             body, error, derived_name = one_field_start.prepare_body(submitted, preflight=preflight)
             if error is not None:
@@ -233,14 +244,18 @@ class FounderToolsCompanyView(APIView):
                 company = VibeRaisingCompany.objects.select_related("organization").get(pk=response.data["id"])
                 mark_created(company.organization, company_id=company.pk, create_key_sha256=key_sha)
                 record_create(company.organization, derived_name=derived_name)
-                seed_no_website_keywords(company.organization, name=company.name,
-                                         description=body.get("shortDescription"))
+                if managed:
+                    research.record_site(company, user, address, creating=True, supplied=request.data.keys(),
+                                         submission=submission, chat_access=request.path.startswith("/api/v1/my-startup/"))
+                else:
+                    seed_no_website_keywords(company.organization, name=company.name,
+                                             description=body.get("shortDescription"))
                 if startup_onboarding.enabled() and not body.get("domain") and body.get("shortDescription"):
                     startup_onboarding.confirm(company.organization, user=user)
                 if intake:
                     website_address.save_address(company.organization, address,
                                                  receipt=startup_intake.receipt(request, company))
-                    research.begin(company, user=user, created=True)
+                    intake_flow.begin(company, user=user, created=True)
                 elif key_sha and (read_marker(company.organization) or {}).get("createKeySha256") != key_sha:
                     one_field_start.remember_create(user.pk, key_sha, company.pk)
                 return self._one_field_response(company, status_code=201)
@@ -263,7 +278,7 @@ class FounderToolsCompanyView(APIView):
 
     def _save_company(self, request, data=None):
         profile = get_or_create_founder_profile(request.user)
-        from content_factory import startup_intake as research
+        from content_factory import startup_intake as intake_flow
         intake_edit = data is None and startup_intake.requested(request.data)
         address, changed = None, False
         if intake_edit:
@@ -297,6 +312,14 @@ class FounderToolsCompanyView(APIView):
 
                 company = get_object_or_404(membership.companies_for_user(request.user), pk=company_id)
                 company = membership.lock_company_edit(request.user, company)
+                from content_factory import website_research as research
+                if not intake_edit and "researchReview" in request.data:
+                    research.save_review(company, request.user, request.data["researchReview"])
+                    company.refresh_from_db()
+                    return Response(FounderCompanySerializer(company).data, status=status.HTTP_200_OK)
+                if not intake_edit:
+                    research.check_edit(company, request.data)
+                previous_domain = company.domain
                 first_save = is_research_workspace(company)
             elif create_new:
                 from .profile_fields import is_research_workspace
@@ -317,7 +340,7 @@ class FounderToolsCompanyView(APIView):
             if intake_edit:
                 if first_save or not company.organization_id:
                     return Response(startup_intake.UNAVAILABLE, status=409)
-                refused = research.check_save(request, company)
+                refused = intake_flow.check_save(request, company)
                 if refused is not None:
                     return refused
                 # An unclaimed public address must not fall through to the
@@ -348,7 +371,7 @@ class FounderToolsCompanyView(APIView):
                     # Rename the org in place when safe; otherwise a re-point
                     # strands the old org's data and needs confirmation.
                     apply_company_domain_change(
-                        company, plain_fields["domain"], confirmed=confirm_domain_change
+                        company, plain_fields["domain"], user=request.user, confirmed=confirm_domain_change
                     )
 
             for field, value in plain_fields.items():
@@ -360,6 +383,10 @@ class FounderToolsCompanyView(APIView):
             if "default_audience_visibility" in data:
                 company.default_audience_visibility = data["default_audience_visibility"]
             company.save()
+            if company_id and not intake_edit and research.enabled() and ("publicUrl" in request.data or company.domain != previous_domain):
+                ensure_company_organization(company)
+                research.record_site(company, request.user, request.data.get("publicUrl"),
+                                     chat_access=request.path.startswith("/api/v1/my-startup/"))
 
             # Verify explicitly edited identifiers only. An unrelated profile edit
             # must not invalidate saved registration when ABR is unavailable.
@@ -400,7 +427,8 @@ class FounderToolsCompanyView(APIView):
             )
 
         ensure_company_organization(company)
-        apply_shared_startup_details(user=request.user, company=company, data=data, bind=not intake_edit)
+        apply_shared_startup_details(user=request.user, company=company, data=data, bind=not intake_edit,
+                                     confirmed=confirm_profile)
         if first_save:
             seed_new_company_founder_and_author(user=request.user, company=company)
             membership.activate_new_company(company, request.user)
@@ -414,8 +442,8 @@ class FounderToolsCompanyView(APIView):
             startup_onboarding.confirm(company.organization, user=request.user)
         if intake_edit:
             if changed:
-                research.begin(company, user=request.user)
-            research.saved(request, company)
+                intake_flow.begin(company, user=request.user)
+            intake_flow.saved(request, company)
         company.refresh_from_db()
 
         return Response(FounderCompanySerializer(company).data, status=status.HTTP_200_OK)

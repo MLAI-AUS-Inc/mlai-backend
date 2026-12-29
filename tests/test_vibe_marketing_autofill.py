@@ -34,6 +34,7 @@ from content_factory.models import (
 )
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 from founder_tools.serializers import FounderCompanySerializer
+from founder_tools.services import founder_actor_id_for_user
 from integrations import http_client
 from integrations.models import GoogleConnection
 from organizations.models import Organization
@@ -348,16 +349,17 @@ class VibeMarketingAutofillTests(TestCase):
 
     @override_settings(CONTENT_FACTORY_URL="https://content-factory.test", CONTENT_FACTORY_API_KEY="secret-key", IS_LOCAL_ENV=False)
     def test_autofill_reuses_recent_active_run_for_same_domain(self):
-        organization, _created = Organization.objects.get_or_create(domain="acme.com", defaults={"name": "Acme"})
-        self.company.organization = organization
-        self.company.save(update_fields=["organization", "updated_at"])
+        actor_id = founder_actor_id_for_user(self.user)
         active_run = ContentFactoryRun.objects.create(
             run_id="autofill-active-studynash",
             workflow="startup_autofill",
             domain="acme.com",
+            organization=self.organization,
+            slack_user_id=actor_id,
             status=ContentFactoryRunStatus.RUNNING,
             current_step="research_public_web",
-            run_request={"domain": "acme.com", "company_id": str(self.company.id), "organization_id": str(organization.id)},
+            run_request={"domain": "acme.com", "company_id": str(self.company.id),
+                         "organization_id": str(self.organization.id), "slack_user_id": actor_id},
         )
 
         with patch("content_factory.vibe_marketing_views.http_client.post") as post_mock:

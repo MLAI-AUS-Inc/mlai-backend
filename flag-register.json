@@ -1270,6 +1270,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "MY_STARTUP_WEBSITE_RESEARCH_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED",
       "default": "false",
       "owner": "platform",

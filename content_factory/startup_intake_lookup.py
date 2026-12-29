@@ -298,7 +298,7 @@ def apply(company, run, now):
             transaction.on_commit(lambda: wake(company.pk, job["id"]), robust=True)
             return {"status": "retried"}
         review = proposals(result, state["publicUrl"])
-        from .website_research import capture
+        from .intake_review import capture
         capture(review, result, state, request.get("country"))
         excluded = set(job.get("excludedAtStart", ()))
         if excluded and "competitors" in review["suggestions"]:

@@ -653,6 +653,8 @@ def start_topic_batch(company) -> str | None:
     """
     if not getattr(settings, "ARTICLES_FREE_SETUP_RESEARCH_ENABLED", False):
         return None
+    if read_state(company.organization).get("websiteResearch"):
+        return None
     from founder_tools.services import get_founder_company_context
     from . import vibe_marketing_views as views
 
@@ -674,6 +676,8 @@ def _repeat_topic_batch(company) -> str | None:
     from . import vibe_marketing_views as views
     from .first_article_entitlement import topic_batch_stamp
 
+    if read_state(company.organization).get("websiteResearch"):
+        return None
     stamp = topic_batch_stamp(company.organization)
     if stamp is None:
         return None
@@ -699,7 +703,7 @@ def _first_topics(company, organization, *, audience_id=None) -> str | None:
     claimed = {}
 
     def claim(state):
-        if state.get("intakeVersion") or state.get("topicBatchAttemptedAt") or state.get("topicBatchRunId"):
+        if state.get("intakeVersion") or state.get("websiteResearch") or state.get("topicBatchAttemptedAt") or state.get("topicBatchRunId"):
             return None
         state["topicBatchAttemptedAt"] = timezone.now().isoformat()
         if audience_id:
@@ -755,6 +759,9 @@ def apply_first_profile(run, *, now=None) -> dict:
     request = _mapping(getattr(run, "run_request", None))
     if getattr(run, "workflow", "") != "startup_autofill" or request.get("research_depth") != FIRST_PROFILE_DEPTH:
         return {"status": "skipped"}
+    if request.get("research_version") == 1:
+        # The versioned sweep owns this result, even during rollback.
+        return {"status": "review_only"}
     company = _company_for_run(run)
     organization = getattr(company, "organization", None) if company is not None else None
     if organization is None:
@@ -763,6 +770,8 @@ def apply_first_profile(run, *, now=None) -> dict:
     if state.get("intakeVersion") or request.get("intake_lookup_id"):
         from . import startup_intake_lookup
         return startup_intake_lookup.apply(company, run, now)
+    if state.get("websiteResearch"):
+        return {"status": "superseded"}
     if state.get("appliedRunId"):
         return {"status": "already_applied"}
     if state.get("runId") and state["runId"] != run.run_id:
@@ -782,7 +791,7 @@ def _retry(run, company, organization) -> dict:
     claimed = {}
 
     def claim(state):
-        if (state.get("intakeVersion") or state.get("appliedRunId") or int(state.get("retryCount") or 0) >= 1
+        if (state.get("intakeVersion") or state.get("websiteResearch") or state.get("appliedRunId") or int(state.get("retryCount") or 0) >= 1
                 or (state.get("runId") or run.run_id) != run.run_id):
             return None
         from .models import OrganizationContentConfig
@@ -818,7 +827,7 @@ def _final_apply(run, company, organization, autofill, *, stale) -> dict:
     outcome = {}
 
     def claim(state):
-        if state.get("intakeVersion") or state.get("appliedRunId"):
+        if state.get("intakeVersion") or state.get("websiteResearch") or state.get("appliedRunId"):
             return None
         from .models import OrganizationContentConfig
         config = OrganizationContentConfig.objects.get(organization_id=organization.pk)
@@ -898,6 +907,8 @@ def sweep(now=None) -> dict:
         return {"status": "disabled"}
     from . import startup_intake_lookup
     startup_intake_lookup.sweep(now)
+    from . import website_research_jobs
+    website_research_jobs.sweep(now)
     applied = retried = checked = 0
     # A run started inside the window wrote its state (and bumped updated_at)
     # inside it too, so older configs are never read.
@@ -954,7 +965,7 @@ def topics_for_connected(now=None) -> int:
     for organization in {job.connection.organization_id: job.connection.organization for job in jobs}.values():
         config = OrganizationContentConfig.objects.filter(organization=organization).first()
         state = read_state(organization, config)
-        if (state.get("intakeVersion") or state.get("runId") or state.get("topicBatchAttemptedAt")          # Its first profile starts it, or it has been.
+        if (state.get("intakeVersion") or state.get("websiteResearch") or state.get("runId") or state.get("topicBatchAttemptedAt")          # Its first profile starts it, or it has been.
                 or not organization_has_website(organization)):
             continue
         company = _open_company(organization)
@@ -977,7 +988,7 @@ def _topics_due(state, now) -> bool:
 
     Each wait is as long as all the tries before it took, so a short trouble ends soon and a long one costs little.
     """
-    if state.get("intakeVersion") or not state.get("topicBatchAttemptedAt"):
+    if state.get("intakeVersion") or state.get("websiteResearch") or not state.get("topicBatchAttemptedAt"):
         return False
     first = parse_datetime(state["topicBatchAttemptedAt"])
     last = parse_datetime(state.get("topicBatchTriedAt") or state["topicBatchAttemptedAt"])
@@ -988,7 +999,7 @@ def _claim_topics_again(organization, seen, now) -> bool:
     claimed = []
 
     def claim(state):
-        if state.get("intakeVersion"):
+        if state.get("intakeVersion") or state.get("websiteResearch"):
             return None
         if any(state.get(key) != seen.get(key) for key in ("topicBatchRunId", "topicBatchTriedAt")):
             return None                                                       # Another sweep was faster.

@@ -118,6 +118,10 @@ def read_status(config, has_website: bool) -> str:
         if not has_website or status in ("complete", "partial"):
             return "done"
         return "running" if status in ("pending", "running") else "none"
+    if review := state.get("websiteResearch"):
+        if review["phase"] in ("queued", "running"):
+            return "running"
+        return "done" if review["phase"] == "ready" or not has_website else "none"
     if state.get("appliedRunId") or state.get("appliedAt"):
         return "done"
     if state.get("runId"):
@@ -140,7 +144,7 @@ def website_facts(config, has_website: bool) -> dict:
 
 def search_terms(organization, config) -> list[str]:
     """Seed keywords, only when the website read's research found them (never name-derived guesses)."""
-    if _first_profile(config).get(SEED_SOURCE_KEY) != "research":
+    if _first_profile(config).get("websiteResearch") or _first_profile(config).get(SEED_SOURCE_KEY) != "research":
         return []
     terms = []
     for value in getattr(organization, "seed_keywords", None) or []:

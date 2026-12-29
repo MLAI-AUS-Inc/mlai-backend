@@ -320,12 +320,16 @@ class ContentFactoryOrgConfigView(APIView):
         from .content_first_article import own_words
         from .editorial_first_audience import market
         from .website_contract import safe_template_seed
+        from .website_research import snapshot
+        reviewed = snapshot(org, config)
+        approved = reviewed.get("accepted_profile", {})
         response_data = {
+            **reviewed,
             'org_id': org.id,
             'org_name': org.name,
             'domain': org.domain,
-            'competitors': org.competitors,
-            'seed_keywords': org.seed_keywords,
+            'competitors': approved.get("competitors", org.competitors),
+            'seed_keywords': approved.get("seed_keywords", org.seed_keywords),
             'connected_slack_user_id': config.connected_slack_user_id if config else None,
             'default_timezone': config.default_timezone if config else "",
             'daily_discovery_enabled': config.daily_discovery_enabled if config else False,
@@ -335,7 +339,7 @@ class ContentFactoryOrgConfigView(APIView):
             'resource_prompt': safe_template_seed(config.resource_prompt)[0] if config else None,
             'template_status': {field: safe_template_seed(getattr(config, field))[1]
                 for field in ('article_template', 'design_guide', 'resource_prompt')} if config else {},
-            'company_context': config.company_context if config else None,
+            'company_context': approved.get("company_context", config.company_context if config else None),
             # The founder's own description, apart from the overview above that we make
             # ourselves: content-factory lets an article name what the startup offers with it.
             'startup': own_words(org, config),
@@ -3018,6 +3022,11 @@ def _merge_django_owned_run_request(existing_request, incoming_request, *, drift
         return None if value == "" else value
 
     for key, value in existing.items():
+        if key in {"accepted_profile", "accepted_profile_revision"} or (
+                existing.get("research_version") == 1 and key in {"company_id", "organization_id", "client_request_id",
+                    "public_url", "site_revision", "research_version", "research_depth", "draft_only", "draft_mode", "persist"}):
+            merged[key] = deepcopy(value)
+            continue
         if key in immutable:
             if key in incoming and (refuses(key, value, incoming[key], drift, path="run_request.") if drift is not None
                                     else canonical_bytes(unset_as_none(incoming[key])) != canonical_bytes(unset_as_none(value))):
@@ -3172,9 +3181,11 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
             # also locks that existing/race-winning row before reconciliation.
             data = merge_editorial_run_snapshot(None, data)
             data["run_request"] = _merge_django_owned_run_request({}, data.get("run_request"))
+            from .website_research import run_owner
             existing_run, created = locked_runs.get_or_create(
                 run_id=run_id,
                 defaults={
+                    **run_owner(data["run_request"], data["workflow"]),
                     "workflow": data["workflow"], "domain": data.get("domain") or "",
                     "status": data["status"], "run_request": data["run_request"],
                     **({"organization": intake_org} if intake_org is not None else {}),
@@ -3196,6 +3207,10 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
             if isinstance(data.get("result"), dict) and "_pulse_execution" in (existing_run.result or {}):
                 data["result"]["_pulse_execution"] = existing_run.result["_pulse_execution"]
         original_request = existing_run.run_request if isinstance(existing_run.run_request, dict) else {}
+        if original_request.get("research_version") == 1:
+            if (data["workflow"] != existing_run.workflow or data.get("domain") != existing_run.domain
+                    or str(existing_run.organization_id) != str(original_request.get("organization_id"))):
+                raise EditorialRunConflict("Website research identity changed.")
         from .portable_drafts import portable_run_update_allowed
         from .website_contract import connection_contract
         if original_request.get("delivery_mode") == "content_only" and not connection_contract(original_request):
@@ -3563,6 +3578,10 @@ def _apply_run_snapshot(run_id, payload, *, ack=False):
     )
     from .first_article_entitlement import settle_entitlement_for_run
     settle_entitlement_for_run(run)
+    if (run.workflow == "startup_autofill" and (run.run_request or {}).get("research_version") == 1
+            and run.organization_id and _is_terminal_run_status(run.status)):
+        from .website_research_jobs import wake_after_commit
+        wake_after_commit(run.organization_id)
     if run.status == ContentFactoryRunStatus.COMPLETED:
         from content_factory.vibe_marketing_views import _persist_completed_article_memory_if_possible
         from startup_updates.completion import record_completion

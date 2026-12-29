@@ -1,352 +1,559 @@
-"""Negotiated website review v1 over the existing Add startup lookup.
-
-There is one website identity, one dispatch and one place to store decisions.
-The older Add review retains its own string validator and confirmation receipt.
-"""
-from __future__ import annotations
-
-import hashlib
-import json
+"""Versioned founder review. All mutations lock organization before configuration."""
+from datetime import timedelta
+from uuid import uuid4
 
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
-from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
+from django.utils.dateparse import parse_datetime
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.response import Response
 
-from founder_tools import membership, website_address
-from founder_tools.profile_fields import is_research_workspace
-from founder_tools.services import (
-    CompanyDomainChangeBlocked, apply_shared_startup_details, user_may_use_organization,
-)
+from . import startup_first_profile as first
+from .website_review import LIMITS, LISTS, fingerprint, merge, public_url, valid_id
 
-from . import startup_first_profile as first, startup_intake as intake, startup_onboarding
-from . import website_review as evidence
-from .models import OrganizationContentConfig
-from .saved_values import mapping, stamp
-
-PHASES = {"pending": "queued", "running": "running", "complete": "ready", "partial": "partial",
-          "blocked": "blocked", "failed": "failed", "cancelled": "cancelled", "not_applicable": "skipped"}
-REASONS = {"insufficient_points": "balance_required", "access_changed": "permission_denied",
-           "disabled": "unavailable", "rate_limited": "rate_limited", "empty_result": "no_result",
-           "limited_evidence": "partial_result", "timeout": "timeout"}
+KEY = "websiteResearch"
+FIELDS = {"name": "name", "shortDescription": "short_description", "problemSolved": "problem_solved",
+          "targetAudience": "target_audience", "companyContext": "company_context",
+          "seedKeywords": "seed_keywords", "competitors": "competitors"}
+AFFIRMABLE = {"name", "shortDescription", "targetAudience", "problemSolved"}
 ACTIVE = ("queued", "running")
-READY = ("ready", "partial")
 
 
 class Conflict(APIException):
     status_code = 409
+    default_detail = "This startup changed. Reload the details and compare your changes."
 
-    def __init__(self, reason="stale_save", detail="This startup changed. Reload the details and compare your changes."):
-        super().__init__({"code": reason, "reason": reason, "detail": detail})
+    def __init__(self, code="stale_save"):
+        super().__init__({"code": code, "reason": code, "detail": self.default_detail})
 
 
 def enabled():
-    """Expose the detail screen independently of the Add startup creation capability."""
     return first.one_field_start_enabled() and getattr(settings, "MY_STARTUP_WEBSITE_RESEARCH_ENABLED", False)
 
 
-def capture(review, result, state, market):
-    """Keep only bounded evidence. Legacy results remain usable as unverified suggestions."""
-    rich = result.get("researchReview")
-    if not rich:
-        return
-    site = website_address.parse(state["publicUrl"])
-    sources, suggestions = evidence.project(rich, site.host, state.get("excludedCompetitors", ()),
-                                             address=site.url, market=market)
-    if not suggestions:
-        return
-    review["evidence"] = {"sources": sources, "suggestions": suggestions}
-    # The older client decides whole fields. Do not attach evidence or replace
-    # a legacy field where the worker already supplied its own representation.
-    extra = {}
-    for item in suggestions:
-        field, value = item["field"], item["value"]
-        if field in evidence.LISTS:
-            extra.setdefault(field, []).append(value)
+def current(org, config=None):
+    state = first.read_state(org, config)
+    if state.get("intakeVersion") == 1:
+        from .intake_review import approved_review
+        from .models import OrganizationContentConfig
+        company = org.founder_companies.filter(pk=state.get("intakeCompanyId"), closed_at=None).first()
+        if company:
+            config = config or OrganizationContentConfig.objects.get(organization=org)
+            return approved_review(company, config, state)
+    return state.get(KEY) or {}
+
+
+def values(company, config):
+    org = company.organization
+    profile = getattr(org, "startup_profile", None)
+    return dict(name=company.name, shortDescription=getattr(profile, "short_description", ""),
+                targetAudience=getattr(profile, "target_audience", ""), problemSolved=getattr(profile, "problem_solved", ""),
+                companyContext=config.company_context or "", competitors=list(org.competitors or []),
+                seedKeywords=list(org.seed_keywords or []))
+
+
+def _base(company, config):
+    org = company.organization
+    domain = org.domain if first.organization_has_website(org) else ""
+    saved = values(company, config)
+    return dict(schemaVersion=1, companyId=str(company.pk), domain=domain, publicUrl=f"https://{domain}/" if domain else "",
+                siteRevision=1, profileRevision=1, lookupId=None, runId=None, reviewVersion=0,
+                phase="skipped", review="none", reason=None, checkedAt=None, retryAt=None,
+                suggestions=[], sources=[], decisions=[], touchedFields=[], excludedCompetitors=[],
+                acceptedProfileRevision=None, fieldHashes={k: fingerprint(v) for k, v in saved.items()})
+
+
+def _sync_list_origins(review, saved, accepted=(), reconfirmed=()):
+    """Keep website provenance on surviving items across edits to a mixed list."""
+    derived = set(review.get("derivedFields", []))
+    origins = review.setdefault("derivedItems", {})
+    for field in LISTS:
+        present = {fingerprint(value) for value in saved[field]}
+        # Older records only marked the whole field. Preserve their conservative hold.
+        previous = origins.get(field, present if field in derived else ())
+        hashes = set(previous)
+        hashes.update(fingerprint(row["value"]) for row in accepted if row["field"] == field)
+        if field in reconfirmed:
+            hashes.update(review.get("heldItems", {}).get(field, []))
+        origins[field] = sorted(hashes & present)
+        if origins[field]:
+            derived.add(field)
         else:
-            extra.setdefault(field, value)
-    for field, value in extra.items():
-        if field in review["suggestions"]:
-            continue
-        if field in evidence.LISTS:
-            bound, width = (24, 120) if field == "seedKeywords" else (16, 160)
-            value = [text for text in value if len(text) <= width][:bound]
-        if value:
-            review["suggestions"][field] = value
-            review["origins"][field] = "suggested"
+            derived.discard(field)
+    review["derivedFields"] = sorted(derived)
 
 
-def _items(review, domain, omitted, excluded):
-    rich = mapping(review.get("evidence"))
-    suggestions = [item for item in rich.get("suggestions", []) if item["field"] not in omitted]
-    fields = {item["field"] for item in suggestions} | omitted
-    ids = {item["id"] for item in suggestions}
-    legacy = []
-    for field, value in mapping(review.get("suggestions")).items():
-        if field in fields:
-            continue
-        for i, text in enumerate(value if isinstance(value, list) else [value]):
-            key = f"intake.{field}.{i}"
-            if key not in ids:
-                legacy.append({"id": key, "field": field, "value": text, "origin": "inferred"})
-    # Never infer crawl times, metrics, quotes or source links from Add's
-    # field-only suggestions. The original sources remain in its full review.
-    _, rows = evidence.project({"schemaVersion": 1, "suggestions": legacy}, domain, excluded)
-    return (suggestions + rows)[:48]
+def _synchronize(review, saved, explicit=(), *, affirmed=(), force=False):
+    """Detect even edits through older surfaces. A submitted empty field stays touched."""
+    if review.get("_intake"):
+        return review
+    hashes = {k: fingerprint(v) for k, v in saved.items()}
+    changed = {k for k in hashes if hashes[k] != review["fieldHashes"].get(k)}
+    touched = set(review["touchedFields"])
+    explicit = set(explicit)
+    previous = set(review.get("affirmed", []))
+    facts = ((previous - changed) | set(affirmed)) & AFFIRMABLE
+    if force or changed or explicit - touched or facts != previous:
+        review["profileRevision"] += 1
+        if review.get("ideaIntent"):
+            review.update(ideaKey=None, ideaIntent=None)
+        if review.get("acceptedProfileRevision") is not None:
+            review["acceptedProfileRevision"] = review["profileRevision"]
+        review["fieldHashes"] = hashes
+        review["touchedFields"] = sorted(touched | explicit | changed)
+        review["affirmed"] = sorted(facts)
+        review["requiresConfirmation"] = sorted(set(review.get("requiresConfirmation", [])) - changed)
+        review["derivedFields"] = sorted(set(review.get("derivedFields", [])) - (changed - LISTS))
+        _sync_list_origins(review, saved)
+        for field, hashes in list(review.get("heldItems", {}).items()):
+            remaining = [fingerprint(value) for value in saved[field] if fingerprint(value) in hashes]
+            review["heldItems"][field] = remaining
+            if remaining and field not in review["requiresConfirmation"]:
+                review["requiresConfirmation"].append(field)
+    return review
 
 
-def _revision(company, row, state):
-    # Use an independent JSON-safe integer with a monotonic save generation.
-    # Settings and older clients can also edit fields outside this endpoint.
-    values = [str(company.pk), row["fields"], row["websiteRevision"], row["publicUrl"], state.get("confirmedAt")]
-    digest = hashlib.sha256(json.dumps(values, sort_keys=True).encode()).digest()
-    return state.get("saveVersion", 0) * (1 << 32) + int.from_bytes(digest[:4], "big")
+def _begin(review, user):
+    now = timezone.now().isoformat()
+    review.update(phase="queued", review="none", reason=None, retryAt=None, checkedAt=now, queuedAt=now,
+                  lookupId=uuid4().hex, actorId=str(user.pk), attempt=0, runId=None, leaseUntil=None,
+                  reviewVersion=review["reviewVersion"] + 1, decisions=[], suggestions=[], sources=[],
+                  dispatch=None, reservation=None, sentAt=None, lease=None, nextCheck=now)
 
 
-def _projection(user, company, config, state, *, compact=False):
-    row = intake._snapshot(company, config)
-    owner, exempt = intake._confirmation(user, company, config, row)
+def _write(config, state, review, *, wake=False):
+    if review.get("_intake"):
+        if wake:
+            raise Conflict("site_changed")
+        state["lookup"]["ideaRequest"] = {key: review.get(key) for key in ("ideaIntent", "ideaKey", "requests")}
+    else:
+        state[KEY] = review
+    first._write_state(config, state)
+    if wake:
+        from .website_research_jobs import wake_after_commit
+        wake_after_commit(config.organization_id)
+
+
+def site_address(raw, domain):
     try:
-        address = website_address.parse(row["publicUrl"]) if row["publicUrl"] else None
-    except (ValidationError, ValueError):
-        address = None
-    domain = address.host if address else ""
-    url = address.url if address else ""
-    current = (state.get("intakeCompanyId") == str(company.pk) and state.get("publicUrl") == url
-               and state.get("websiteRevision") == row["websiteRevision"])
-    job = mapping(state.get("lookup")) if current and address else {}
-    review = mapping(job.get("review"))
-    phase = PHASES.get(job.get("state"), "blocked" if address else "skipped")
-    choices = mapping(job.get("choices"))
-    accepted = choices.get("acceptedProfileRevision")
-    revision = _revision(company, row, state)
-    omitted = set(state.get("reviewedFields", [])) - set(choices.get("decidedFields", []))
-    items = _items(review, domain, omitted, job.get("excludedAtStart", []))
-    pending = {item["id"] for item in items} - {choice["id"] for choice in choices.get("decisions", [])}
-    status = "pending" if items else "none"
-    if accepted is not None:
-        status = "saved" if revision == accepted else "outdated"
-    actions = ["leave"]
-    if owner:
-        actions.append("correct_address")
-        if (phase in READY and status != "outdated" and (row["confirmed"] or exempt)
-                and (items or choices)):
-            actions.append("save")
-        now = timezone.now()
-        if (address and phase not in ACTIVE and intake.lookup_available(research=True)
-                and (stamp(job.get("retryAt")) or now) <= now):
-            actions.append("retry" if phase in ("failed", "blocked", "cancelled") else "refresh")
-    reason = job.get("reason") or ("disabled" if address and not job else None)
-    result = {
-        "schemaVersion": 1, "companyId": str(company.pk), "publicUrl": url, "domain": domain,
-        "siteRevision": row["websiteRevision"], "profileRevision": revision, "acceptedProfileRevision": accepted,
-        "lookupId": job.get("id"), "runId": state.get("runId") if current and job else None,
-        "reviewVersion": choices.get("version", 0), "phase": phase, "review": status,
-        "reason": REASONS.get(reason, "failed") if reason else None,
-        "checkedAt": state.get("appliedAt") if current and job else None,
-        "retryAt": job.get("retryAt"), "pollAfterMs": 5000 if phase in ACTIVE else None,
-        "allowedActions": actions, "costPoints": 0, "confirmed": row["confirmed"],
-        "exempt": exempt, "canConfirm": owner and startup_onboarding.enabled(),
-        "hasSuggestions": bool(pending),
-    }
-    if not compact:
-        result.update(
-            savedValues={k: v for k, v in row["fields"].items() if k in evidence.LIMITS},
-            sources=mapping(review.get("evidence")).get("sources", []), suggestions=items,
-            decisions=choices.get("decisions", []), excludedCompetitors=state.get("excludedCompetitors", []),
-            touchedFields=state.get("reviewedFields", []), previousSite=state.get("previousSite", ""),
-            requiresConfirmation=state.get("requiresConfirmation", []),
-        )
-    return result
+        return public_url(raw, domain)
+    except ValueError as exc:
+        raise ValidationError({"publicUrl": "Use a public HTTPS page on the same website."}) from exc
 
 
-def _check_company(company):
-    if (not enabled() or company is None or not company.organization_id or company.closed_at
-            or is_research_workspace(company)):
-        raise NotFound("This website review is unavailable.")
-
-
-def read(request, company):
-    """A passive summary or the authenticated, editable review. Never initiate a lookup."""
-    _check_company(company)
-    config = OrganizationContentConfig.objects.filter(organization_id=company.organization_id).first()
-    state = first.read_state(company.organization, config)
-    payload = _projection(request.user, company, config, state, compact=request.query_params.get("summary") == "1")
-    return intake._response(request, payload)
-
-
-def _lock(request, company):
-    data = request.data
-    if type(data.get("researchVersion")) is not int or data["researchVersion"] != 1 or "intakeVersion" in data:
-        raise ValidationError("Choose a supported website review.")
-    _check_company(company)
-    if str(company.pk) != data.get("companyId"):
-        raise ValidationError("Include the selected startup in the save request.")
-    company = membership.lock_company_edit(request.user, company)
-    _check_company(company)
-    if not user_may_use_organization(request.user, company.organization):
-        raise NotFound("Startup not found.")
-    if not intake._owner(request.user, company):
-        raise PermissionDenied("Only the startup owner can change this review.")
+def _lock(company):
     config = first._locked_config(company.organization)
-    state = first.read_state(company.organization, config)
-    return company, config, state, _projection(request.user, company, config, state)
-
-
-def _check_version(expected, supplied, reason="stale_save"):
-    if type(supplied) is not int or expected != supplied:
-        raise Conflict(reason)
-
-
-def _receipt(request, state, operation):
-    if not evidence.valid_id(operation):
-        raise ValidationError("Use a unique operation identifier.")
-    key = evidence.fingerprint([request.user.pk, request.data["companyId"], operation])
-    digest = evidence.fingerprint(request.data)
-    receipts = state.get("researchReceipts", [])
-    for receipt in receipts:
-        if receipt["key"] == key:
-            if receipt["digest"] != digest:
-                raise Conflict("idempotency_conflict")
-            return None
-    return [*receipts[-31:], {"key": key, "digest": digest}]
-
-
-def _decide(request, company, config, state, view):
-    data = request.data
-    body = data.get("researchReview")
-    if (set(data) - {"researchVersion", "companyId", "name", "researchReview"} or not isinstance(body, dict)
-            or set(body) - {"operationId", "lookupId", "expectedProfileRevision", "siteRevision", "reviewVersion",
-                            "decisions", "additions", "remove", "reconfirmPrevious"}):
-        raise ValidationError("Choose only the details to save.")
-    _check_version(view["siteRevision"], body.get("siteRevision"), "site_changed")
-    receipts = _receipt(request, state, body.get("operationId"))
-    if receipts is None:
-        return
-    if not view["lookupId"] or body.get("lookupId") != view["lookupId"] or "save" not in view["allowedActions"]:
+    state = first.read_state(company.organization, config) or first._empty_state()
+    company.refresh_from_db()
+    if company.organization_id != config.organization_id or company.closed_at:
         raise Conflict("site_changed")
-    _check_version(view["reviewVersion"], body.get("reviewVersion"))
-    _check_version(view["profileRevision"], body.get("expectedProfileRevision"))
+    if state.get("intakeVersion") == 1:
+        from .intake_review import approved_review
+        if state["intakeCompanyId"] != str(company.pk):
+            raise Conflict("site_changed")
+        return config, state, approved_review(company, config, state)
+    review = state.get(KEY) or _base(company, config)
+    if review["companyId"] != str(company.pk):
+        raise Conflict("site_changed")
+    _synchronize(review, values(company, config))
+    return config, state, review
+
+
+def check_version(actual, expected, code="stale_save"):
+    if type(expected) is not int or actual != expected:
+        raise Conflict(code)
+
+
+def check_edit(company, data):
+    if not company.organization_id or not enabled():
+        return
+    if "expectedProfileRevision" in data or "siteRevision" in data:
+        _, _, review = _lock(company)
+        if "siteRevision" in data:
+            check_version(review["siteRevision"], data["siteRevision"], "site_changed")
+        if "expectedProfileRevision" in data:
+            check_version(review["profileRevision"], data["expectedProfileRevision"])
+
+
+def record_site(company, user, raw=None, *, creating=False, supplied=(), submission=None, chat_access=False):
+    """Called in the save transaction, after enrollment and ownership checks."""
+    if not enabled() or not company.organization_id:
+        return
+    config, state, review = _lock(company)
+    if review.get("_intake"):
+        raise Conflict("site_changed")
+    domain = company.organization.domain if first.organization_has_website(company.organization) else ""
+    if raw and not domain:
+        raise ValidationError({"publicUrl": "Save the website domain first."})
+    address = site_address(raw or domain, domain) if domain else ""
+    if KEY in state and address == review["publicUrl"]:
+        return
+    if not creating:
+        from founder_tools.services import organization_owner_user_id, guard_research_correction
+        if organization_owner_user_id(company.organization) != user.pk:
+            raise PermissionDenied()
+        if domain == review["domain"] and address != review["publicUrl"]:
+            guard_research_correction(company, domain, user=user)
+        held = set(review.get("derivedFields", [])) | set(review.get("requiresConfirmation", []))
+        if review.get("publicUrl") and KEY not in state:
+            # Legacy origin is unknown. Do not carry it as evidence for a new website.
+            held |= {k for k, v in values(company, config).items() if v}
+        prior = values(company, config)
+        held_items = {}
+        for field in held & LISTS:
+            known = set(review.get("heldItems", {}).get(field, []))
+            known.update(review.get("derivedItems", {}).get(field, []))
+            held_items[field] = sorted(known) or [fingerprint(v) for v in prior[field][:256]]
+        review.update(siteRevision=review["siteRevision"] + 1, domain=domain, publicUrl=address, heldItems=held_items,
+                      profileRevision=review["profileRevision"] + 1, requiresConfirmation=sorted(held),
+                      derivedFields=[], derivedItems={}, ideaIntent=None,
+                      acceptedProfileRevision=None, affirmed=sorted(set(review.get("affirmed", [])) - held),
+                      excludedCompetitors=[], ideaKey=None,
+                      previousSite=review["publicUrl"], previousRevision=review.get("acceptedProfileRevision"))
+        state.update(siteProfile=None, homepageMeta=None, runId=None, seedKeywordsSource=None)
+    else:
+        if KEY in state:
+            raise Conflict("site_changed")
+        fields = sorted(set(supplied) & LIMITS.keys())
+        review["lastCompetitors"] = values(company, config)["competitors"][:64]
+        review.update(publicUrl=address, touchedFields=fields, affirmed=sorted(set(fields) & AFFIRMABLE),
+                      submission=submission)
+    review["chatAccess"] = chat_access
+    if address:
+        _begin(review, user)
+    _write(config, state, review, wake=bool(address))
+
+
+def record_edit(company, data, config, *, confirmed=False):
+    """Keep subsequent manual changes, including removals, authoritative."""
+    if not first.read_state(company.organization, config).get(KEY):
+        return
+    with transaction.atomic():
+        config, state, review = _lock(company)
+        saved = values(company, config)
+        explicit = [k for k, alias in FIELDS.items() if k in data or alias in data]
+        confirmed_fields = {"name", "shortDescription"} if confirmed else set()
+        held = set(review.get("requiresConfirmation", [])) - confirmed_fields
+        review["requiresConfirmation"] = sorted(held)
+        _synchronize(review, saved, explicit, affirmed=confirmed_fields | (set(explicit) - {"name"} - held))
+        if "competitors" in explicit:
+            saved_hosts = {v.lower() for v in saved["competitors"]}
+            removed = set(review.get("lastCompetitors", [])) - saved_hosts
+            review["excludedCompetitors"] = sorted((set(review["excludedCompetitors"]) | removed) - saved_hosts)[:256]
+            review["lastCompetitors"] = sorted(saved_hosts)[:64]
+        _write(config, state, review)
+
+
+def save_review(company, user, body):
+    """The company transaction commits sparse writes, mirrors and the durable receipt together."""
+    from founder_tools.services import apply_shared_startup_details
+    if not enabled() or not isinstance(body, dict) or not valid_id(body.get("operationId")):
+        raise ValidationError("Reload this startup before saving research.")
+    config, state, review = _lock(company)
+    if review.get("_intake"):
+        raise Conflict("site_changed")
+    digest = fingerprint([str(user.pk), body])
+    receipts = review.get("receipts", {})
+    op = body["operationId"]
+    check_version(review["siteRevision"], body.get("siteRevision"), "site_changed")
+    if op in receipts:
+        if receipts[op] != digest:
+            raise Conflict()
+        return
+    if not review["lookupId"] or body.get("lookupId") != review["lookupId"] or review["phase"] not in ("ready", "partial"):
+        raise Conflict("site_changed")
+    check_version(review["reviewVersion"], body.get("reviewVersion"))
+    check_version(review["profileRevision"], body.get("expectedProfileRevision"))
     try:
-        patch, choices, excluded = evidence.merge(view, view["savedValues"], body)
+        patch, choices, excluded = merge(review, values(company, config), body)
     except ValueError as exc:
         raise ValidationError({"researchReview": str(exc)}) from exc
-    if "shortDescription" in patch and len(patch["shortDescription"]) < 3:
-        raise ValidationError({"shortDescription": "Describe your startup in 3 to 280 characters."})
     if "name" in patch:
         company.name = patch["name"]
-        company.save(update_fields=["name", "updated_at"])
+        company.save(update_fields=["name"])
     if patch:
-        apply_shared_startup_details(user=request.user, company=company, data=patch, bind=False)
+        apply_shared_startup_details(user=user, company=company, data=patch, review_save=True)
     config.refresh_from_db()
     company.refresh_from_db()
-    state = first.read_state(company.organization, config)
-    state["saveVersion"] = state.get("saveVersion", 0) + 1
-    decisions = {decision["id"]: decision["action"] for decision in choices}
-    decided = {item["field"] for item in view["suggestions"] if item["id"] in decisions}
-    accepted = {item["field"] for item in view["suggestions"] if decisions.get(item["id"]) == "accept"}
-    state["reviewedFields"] = sorted(set(state.get("reviewedFields", [])) | decided | set(patch))
-    state["requiresConfirmation"] = ([] if body.get("reconfirmPrevious") is True else sorted(
-        set(state.get("requiresConfirmation", [])) - (patch.keys() - evidence.LISTS)))
-    state.update(researchReceipts=receipts, excludedCompetitors=excluded)
-    saved = intake._snapshot(company, config)
-    origins = state.setdefault("acceptedOrigins", {})
-    for field in patch:
-        origins.pop(field, None)
-        if field in accepted:
-            origins[field] = {"digest": intake._digest(saved["fields"][field]), "origin": "suggested"}
-    if "seedKeywords" in patch:
-        state["seedKeywordsSource"] = "suggestion" if "seedKeywords" in accepted else "founder"
-    state["lookup"]["choices"] = {
-        "version": view["reviewVersion"] + 1, "decisions": choices, "decidedFields": sorted(decided),
-        "acceptedProfileRevision": _revision(company, saved, state),
-    }
-    first._write_state(config, state)
+    saved = values(company, config)
+    accepted_ids = {row["id"] for row in body.get("decisions", []) if row["action"] == "accept"}
+    accepted = [row for row in review["suggestions"] if row["id"] in accepted_ids]
+    from_site = {row["field"] for row in accepted}
+    accepted_again = set(review.get("requiresConfirmation", [])) if body.get("reconfirmPrevious") is True else set()
+    _synchronize(review, saved, patch, affirmed=set(patch) | accepted_again, force=True)
+    _sync_list_origins(review, saved, accepted, accepted_again)
+    # Adding one new phrase must not reconfirm the whole old list. Preserve held
+    # values in the editor, but pass only approved items to new requests.
+    remaining = set(review.get("requiresConfirmation", [])) - accepted_again - patch.keys()
+    for field, hashes in review.get("heldItems", {}).items():
+        renewed = {fingerprint(row["value"]) for row in accepted if row["field"] == field}
+        review["heldItems"][field] = [] if field in accepted_again else [h for h in hashes if h not in renewed]
+        if review["heldItems"][field]:
+            remaining.add(field)
+    review["requiresConfirmation"] = sorted(remaining)
+    review["derivedFields"] = sorted((set(review["derivedFields"]) - (patch.keys() - LISTS))
+                                     | ((from_site | accepted_again) - LISTS))
+    review.update(decisions=choices, excludedCompetitors=excluded, lastCompetitors=saved["competitors"][:64],
+                  review="saved", acceptedProfileRevision=review["profileRevision"],
+                  receipts=dict(list({**receipts, op: digest}.items())[-16:]))
+    _write(config, first.read_state(company.organization, config), review)
 
 
-def _edit(request, company, view):
-    from founder_tools.serializers import FounderCompanyUpsertSerializer
-    from founder_tools.views import attempt_company_verification, set_unverified_company_abn
-
-    data = request.data
-    keys = {"companyId", "researchVersion", "name", "expectedProfileRevision"}
-    _check_version(view["profileRevision"], data.get("expectedProfileRevision"))
-    if data.get("confirmProfile") is True:
-        if not view["canConfirm"] or set(data) - keys - {"shortDescription", "abn", "confirmProfile"}:
-            raise ValidationError("Save your startup basics separately.")
-        serializer = FounderCompanyUpsertSerializer(data=data)
-        serializer.is_valid(raise_exception=True)
-        line = data.get("shortDescription")
-        if not isinstance(line, str) or not 3 <= len(" ".join(line.split())) <= 280:
-            raise ValidationError({"shortDescription": "Describe your startup in 3 to 280 characters."})
-        company.name = serializer.validated_data["name"]
-        if "abn" in serializer.validated_data:
-            set_unverified_company_abn(company, serializer.validated_data["abn"])
-        company.save()
-        if "abn" in serializer.validated_data:
-            attempt_company_verification(company, abn=company.abn)
-        apply_shared_startup_details(user=request.user, company=company, data={"shortDescription": line}, bind=False)
-        startup_onboarding.confirm(company.organization, user=request.user)
-    else:
-        if (set(data) - keys - {"publicUrl", "domain", "siteRevision"}
-                or not data.get("publicUrl") or data.get("name") != company.name):
-            raise ValidationError("Save the website and other details separately.")
-        _check_version(view["siteRevision"], data.get("siteRevision"), "site_changed")
-        address = website_address.submitted(data)
-        try:
-            changed = website_address.correct(company, address, user=request.user)
-        except CompanyDomainChangeBlocked as exc:
-            raise Conflict("assisted_change", "Ask MLAI support to change this site without moving startup data.") from exc
-        if not changed:
-            raise Conflict("site_changed")
-        company.save(update_fields=["domain", "updated_at"])
-        apply_shared_startup_details(user=request.user, company=company, data={}, bind=False)
-        intake.begin(company, user=request.user, research=True)
-
-    def saved(state):
-        state["saveVersion"] = state.get("saveVersion", 0) + 1
-        if data.get("confirmProfile"):
-            state["reviewedFields"] = sorted(set(state.get("reviewedFields", [])) | {"name", "shortDescription"})
-        return state
-    first._update_state(company.organization, saved)
+def approved_values(review, saved):
+    """Keep saved fields visible to editors while isolating prior-site facts from new work."""
+    approved = dict(saved)
+    for key in review.get("requiresConfirmation", []):
+        if key in LISTS:
+            held = review.get("heldItems", {}).get(key)
+            approved[key] = [v for v in saved[key] if fingerprint(v) not in held] if held else []
+        else:
+            approved[key] = ""
+    return approved
 
 
-@transaction.atomic
-def save(request, company):
-    """Commit one explicit decision, correction or check under the company lock."""
-    from founder_tools.serializers import FounderCompanySerializer
-    company, config, state, view = _lock(request, company)
-    if "researchReview" in request.data:
-        _decide(request, company, config, state, view)
-    else:
-        _edit(request, company, view)
+def snapshot(org, config=None):
+    """Context is not evidence. Only explicitly affirmed fields can make first-party claims."""
+    review = current(org, config)
+    if not review:
+        return {}
+    if config is None:
+        from .models import OrganizationContentConfig
+        config = OrganizationContentConfig.objects.get(organization=org)
+    company = org.founder_companies.filter(pk=review["companyId"], closed_at=None).first()
+    if not company or review["domain"] != (org.domain if first.organization_has_website(org) else ""):
+        return {}
+    saved = values(company, config)
+    _synchronize(review, saved)
+    context = {FIELDS[k]: v for k, v in approved_values(review, saved).items()}
+    context.update(org_id=str(org.pk), affirmed_fields=[FIELDS[k] for k in review.get("affirmed", [])],
+                   public_url=review["publicUrl"], excluded_competitors=review["excludedCompetitors"])
+    return dict(accepted_profile_revision=review["profileRevision"], accepted_profile=context)
+
+
+def has_idea_inputs(terms, competitors, excluded):
+    """Unscoped discovery cannot regenerate a cleared list or use a dismissed competitor."""
+    if any(term.strip() for term in terms):
+        return True
+    blocked = {value.lower().removeprefix("www.") for value in excluded}
+    for value in competitors:
+        host = value.strip().lower().removeprefix("www.")
+        if host and not any(host == other or host.endswith("." + other) for other in blocked):
+            return True
+    return False
+
+
+def _can_request(company, user, config, review):
+    import hashlib
+    from .first_article_entitlement import topic_batch_free, topic_batch_quote_free
+    from .research_workspace import research_paused
+    if (review["review"] != "saved" or review["acceptedProfileRevision"] != review["profileRevision"]
+            or not getattr(settings, "ARTICLES_FREE_SETUP_RESEARCH_ENABLED", False) or research_paused(config)):
+        return False
+    inputs = approved_values(review, values(company, config))
+    if not has_idea_inputs(inputs["seedKeywords"], inputs["competitors"], review.get("excludedCompetitors", [])):
+        return False
+    if not review.get("ideaKey"):
+        return topic_batch_free(company.organization, user)
+    intent = review.get("ideaIntent") or {}
+    if intent and intent["revision"] != review["profileRevision"]:
+        # An old operation cannot start with the new inputs.
+        return False
+    if (intent.get("actor") != str(user.pk) or intent.get("revision") != review["profileRevision"]
+            or parse_datetime(intent["until"]) > timezone.now()):
+        return False
+    # Recover a lost dispatch response against its original zero-point ledger reference.
+    raw = f"{user.pk}:{company.pk}:{review['ideaKey']}"
+    key = "approved-ideas:" + hashlib.sha256(raw.encode()).hexdigest()
+    return topic_batch_quote_free(company.organization, user, key)
+
+
+def read(company, user):
+    from founder_tools.services import organization_owner_user_id
+    from .models import OrganizationContentConfig
+    if not enabled() or company is None or not company.organization_id:
+        return Response(status=404)
+    org = company.organization
+    config = OrganizationContentConfig.objects.filter(organization=org).first()
+    if config is None:
+        return Response(status=404)
+    review = current(org, config) or _base(company, config)
+    if review.get("_intake"):
+        from .intake_review import _projection
+        return Response(_projection(user, company, config, first.read_state(org, config)))
+    if review["companyId"] != str(company.pk):
+        return Response(status=404)
+    saved = values(company, config)
+    _synchronize(review, saved)
+    actions = ["leave"]
+    if organization_owner_user_id(org) == user.pk:
+        actions.append("correct_address")
+    if review["phase"] in ("partial", "ready"):
+        actions.append("save")
+    if review["publicUrl"] and review["phase"] not in ACTIVE:
+        if not review["retryAt"] or parse_datetime(review["retryAt"]) <= timezone.now():
+            actions.append("retry" if review["phase"] in ("failed", "blocked", "cancelled") else "refresh")
+    if _can_request(company, user, config, review):
+        actions.append("find_ideas")
+    public = {k: review[k] for k in (
+        "schemaVersion", "companyId", "domain", "publicUrl", "siteRevision", "profileRevision", "lookupId",
+        "runId", "reviewVersion", "phase", "review", "reason", "checkedAt", "retryAt", "suggestions", "sources",
+        "decisions", "excludedCompetitors", "touchedFields", "acceptedProfileRevision")}
+    public.update(savedValues=saved, allowedActions=actions, costPoints=0,
+                  previousSite=review.get("previousSite") or "", requiresConfirmation=review.get("requiresConfirmation", []),
+                  pollAfterMs=5000 if review["phase"] in ACTIVE else None)
+    return Response(public)
+
+
+def _legacy_join(company, user, data, review):
+    from workflow_runs.models import ContentFactoryRun
+    from . import vibe_marketing_views as views
+    from .website_research_jobs import matches
+    if (review.get("actorId") != str(user.pk) or review["companyId"] != str(company.pk)
+            or review["domain"] != company.organization.domain
+            or (data.get("domain") and data["domain"] != review["domain"])
+            or (data.get("publicUrl") and data["publicUrl"] != review["publicUrl"])
+            or ("siteRevision" in data and data["siteRevision"] != review["siteRevision"])):
+        raise Conflict("site_changed")
+    if review["runId"]:
+        run = ContentFactoryRun.objects.filter(organization=company.organization, run_id=review["runId"]).first()
+        if run and matches(company.organization, review, run):
+            return views._autofill_start_response(run, reused_active_run=True, research_company_id=company.pk)
+    status = {"rate_limited": 429, "balance_required": 402}.get(review["reason"], 409)
+    return Response({"code": review["reason"] or "startup_research_in_progress",
+                     "companyId": str(company.pk), "retryAt": review["retryAt"]}, status=status)
+
+
+def route_action(request, company_id):
+    """Route v1 and attach old initial requests before legacy gates or domain reuse."""
+    from founder_tools import membership
+    from founder_tools.services import user_may_use_organization
+    from . import vibe_marketing_views as views
+
+    data, user = request.data, request.user
+    action = data.get("researchAction")
+    initial = data.get("researchDepth", data.get("research_depth")) == first.FIRST_PROFILE_DEPTH
+    if action is None and not (initial and company_id):
+        return None
+    if action is not None and (not enabled() or not company_id):
+        return Response(status=404)
+    from uuid import UUID
+    try:
+        company_id = UUID(str(company_id))
+    except ValueError:
+        raise ValidationError({"companyId": "Choose a valid startup."}) from None
+    if action is not None and (action not in ("refresh", "retry", "find_ideas") or data.get("draftOnly") is not True
+                               or data.get("draftMode") is not True or not valid_id(data.get("operationId"))):
+        raise ValidationError("Request review-only research with a unique operation ID.")
+    with transaction.atomic():
+        company = membership.companies_for_user(user).filter(pk=company_id).first()
+        if not company or not company.organization_id or not user_may_use_organization(user, company.organization):
+            return Response(status=404)
+        company = membership.lock_company_edit(user, company)
+        if action is None:
+            existing = current(company.organization)
+            return _legacy_join(company, user, data, existing) if existing and not existing.get("_intake") else None
+        config, state, review = _lock(company)
+        if review.get("_intake"):
+            from .startup_intake import _owner
+            if action != "find_ideas" or not _owner(user, company):
+                raise Conflict("site_changed")
+        check_version(review["siteRevision"], data.get("siteRevision"), "site_changed")
+        op = data["operationId"]
+        digest = fingerprint([str(user.pk), action, data.get("profileRevision"), review["siteRevision"]])
+        receipts = review.get("requests", {})
+        if op in receipts:
+            if receipts[op] != digest:
+                raise Conflict()
+            if action != "find_ideas" or not review.get("ideaKey"):
+                return read(company, user)
+            if not _can_request(company, user, config, review):
+                raise Conflict("startup_research_in_progress")
+        check_version(review["profileRevision"], data.get("profileRevision"))
+        if action == "find_ideas":
+            if not _can_request(company, user, config, review):
+                raise Conflict("offer_unavailable")
+            revision = review["profileRevision"]
+            key = review.get("ideaKey") or f"approved:{company.pk}:{review['siteRevision']}:{revision}:{op}"
+            review["ideaKey"] = key
+            review["ideaIntent"] = {"actor": str(user.pk), "revision": revision,
+                                    "until": (timezone.now() + timedelta(seconds=90)).isoformat()}
+        else:
+            if not review["publicUrl"] or review["phase"] in ACTIVE:
+                raise Conflict("startup_research_in_progress")
+            if review.get("retryAt") and (until := parse_datetime(review["retryAt"])) > timezone.now():
+                from rest_framework.exceptions import Throttled
+                raise Throttled(wait=max(1, int((until - timezone.now()).total_seconds())))
+            review["chatAccess"] = request.path.startswith("/api/v1/my-startup/")
+            _begin(review, user)
+        review["requests"] = dict(list({**receipts, op: digest}.items())[-16:])
+        _write(config, state, review, wake=action != "find_ideas")
+
+    if action == "find_ideas":
+        from founder_tools.services import get_founder_company_context
+        context = get_founder_company_context(user, company_id=company.pk)
+        # Keep the lease on uncertain delivery. Only an explicit retry can reuse the grant.
+        result = views.start_article_research(
+            user=user, context=context, request_prefix="approved-ideas:", required_revision=revision,
+            data={"requestedTopicCount": 4, "expectedCostPoints": 0, "clientRequestId": key})
+        run_id = (result.data or {}).get("runId") if result.status_code < 300 else None
+        _finish_ideas(company.organization, key, op, run_id)
+        if not run_id:
+            return result
     company.refresh_from_db()
-    return Response(FounderCompanySerializer(company).data)
+    return read(company, user)
 
 
-@transaction.atomic
-def action(request, company):
-    """Only a fresh, explicit retry or refresh can dispatch the same read again."""
-    company, _, state, view = _lock(request, company)
-    data = request.data
-    command = data.get("researchAction")
-    if (set(data) - {"researchVersion", "companyId", "draftOnly", "draftMode", "researchAction",
-                     "operationId", "siteRevision", "profileRevision"}
-            or command not in ("retry", "refresh") or data.get("draftOnly") is not True
-            or data.get("draftMode") is not True):
-        raise ValidationError("Choose an explicit website read.")
-    _check_version(view["siteRevision"], data.get("siteRevision"), "site_changed")
-    receipts = _receipt(request, state, data.get("operationId"))
-    if receipts is not None:
-        _check_version(view["profileRevision"], data.get("profileRevision"))
-        if command not in view["allowedActions"]:
-            raise Conflict()
-        intake.begin(company, user=request.user, research=True, refresh=True)
+def _finish_ideas(org, key, operation, run_id):
+    def finish(state):
+        review = state.get(KEY) or state.get("lookup", {}).get("ideaRequest", {})
+        if review.get("ideaKey") != key:
+            return None
+        if state.get("intakeVersion") and run_id:
+            review.update(revision=review["ideaIntent"]["revision"], topicBatchRunId=run_id)
+        review.update(ideaKey=None, ideaIntent=None)
+        if run_id:
+            state["topicBatchRunId"] = run_id
+        else:
+            review["requests"].pop(operation, None)
+        return state
+    first._update_state(org, finish)
 
-        def record(current):
-            current.update(researchReceipts=receipts, saveVersion=current.get("saveVersion", 0) + 1)
-            return current
 
-        first._update_state(company.organization, record)
-    return Response({"companyId": str(company.pk), "requested": command}, status=202)
+def run_owner(payload, workflow):
+    """Never infer a review's tenant from a possibly reassigned domain."""
+    from .editorial_run_state import EditorialRunConflict
+    if workflow == "startup_autofill" and payload.get("research_version") == 1:
+        from founder_tools.models import VibeRaisingCompany
+        from django.core.exceptions import ValidationError as InvalidKey
+        try:
+            if VibeRaisingCompany.objects.filter(pk=payload.get("company_id"),
+                                                 organization_id=payload.get("organization_id"),
+                                                 organization__isnull=False).exists():
+                return {"organization_id": payload["organization_id"]}
+        except (ValueError, TypeError, InvalidKey):
+            pass
+        raise EditorialRunConflict("Cannot identify this website research request.")
+    if workflow == "auto_discovery" and isinstance(payload.get("accepted_profile"), dict):
+        from organizations.models import Organization
+        from django.core.exceptions import ValidationError as InvalidKey
+        try:
+            org_id = payload["accepted_profile"]["org_id"]
+            if Organization.objects.filter(pk=org_id).exists():
+                return {"organization_id": org_id}
+        except (KeyError, ValueError, TypeError, InvalidKey):
+            pass
+        raise EditorialRunConflict("Cannot identify the approved profile.")
+    return {}
+
+
+def for_current_profile(rows, organization, config):
+    """Filter before topic pagination, deduplication and explicit-source lookup. History is untouched."""
+    if not current(organization, config):
+        return rows
+    accepted = snapshot(organization, config)
+    if not accepted:
+        return rows.none()
+    return rows.filter(organization=organization,
+                       run_request__accepted_profile_revision=accepted["accepted_profile_revision"],
+                       run_request__accepted_profile__public_url=accepted["accepted_profile"]["public_url"])

@@ -231,7 +231,7 @@ class CompaniesView(MyStartupAccess, founder.FounderToolsCompanyView):
         if "researchVersion" in request.query_params:
             raise ValidationError("Include the review version in the save request.")
         if any(key in request.data for key in ("researchVersion", "siteRevision", "reviewVersion", "researchAction")):
-            from content_factory.website_research import save
+            from content_factory.intake_review import save
             return save(request, self.company)
         response = super().post(request)
         if response.status_code == 409 and isinstance(response.data, dict) and response.data.get('code') == 'company_domain_claimed':
@@ -301,7 +301,7 @@ class ResearchView(MyStartupAccess, marketing.VibeMarketingAutofillView):
 
     def get(self, request):
         from content_factory.startup_intake import review_response
-        from content_factory.website_research import read
+        from content_factory.intake_review import read
         query = request.query_params
         if (query.getlist("review") != ["1"] or query.getlist("summary") not in ([], ["1"])
                 or query.getlist("researchVersion") not in ([], ["1"])):
@@ -316,7 +316,7 @@ class ResearchView(MyStartupAccess, marketing.VibeMarketingAutofillView):
         if "researchVersion" in request.query_params:
             raise ValidationError("Include the review version in the command.")
         if any(key in request.data for key in ("researchVersion", "siteRevision", "reviewVersion", "researchAction")):
-            from content_factory.website_research import action
+            from content_factory.intake_review import action
             return action(request, self.company)
         return super().post(request)
 
