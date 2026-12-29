@@ -174,6 +174,38 @@ class TopicMetricsAPIUnitTests(unittest.TestCase):
         self.assertEqual(candidates[0]["sourceRunId"], "custom-new")
         self.assertFalse(candidates[0].get("pillarSlug"))
 
+    def test_topics_that_say_the_same_are_shown_once(self):
+        def topic(keyword, title, score):
+            return {"keyword": keyword, "title": title, "volume": 100, "difficulty": 20, "opportunityScore": score}
+        run = SimpleNamespace(run_id="weekly", workflow="auto_discovery", status="awaiting_confirmation", run_request={},
+            result={"topic_candidates": [
+                topic("kayak hire sydney", "Where to hire a kayak in Sydney", 900),
+                topic("hire kayaks in sydney", "Kayaks for hire in Sydney", 800),
+                topic("sydney kayak rental", "Where to hire a kayak in Sydney", 700),
+                topic("kayak hire melbourne", "Where to hire a kayak in Melbourne", 600)]})
+        memory = {"keywords": {}, "written_by_keyword": {}, "written_by_slug": {}}
+
+        def candidates(**how):
+            with patch.object(self.views, "_stored_keyword_topic_candidates", return_value=[]), \
+                 patch.object(self.views, "match_covered_topic", return_value=None):
+                return [item["keyword"] for item in self.views._topic_candidates_from_runs(
+                    [run], organization=object(), coverage_memory=[], written_memory=memory, **how)]
+        self.assertEqual(candidates(each_once=True, limit=2), ["kayak hire sydney", "kayak hire melbourne"])
+        self.assertEqual(len(candidates()), 4)  # A press is looked up among all of them.
+
+    def test_what_counts_as_the_same_topic(self):
+        from .topic_coverage import each_topic_once
+        for first, second, same in (
+            ("kayak hire", "Kayaks for hire", True), ("AI tools", "artificial intelligence tool", True),
+            ("dive studies", "dive study", True), ("kayak", "kayaks", True),
+            ("kayak hire", "kayak hire prices", False), ("jackets for men", "jackets for women", False),
+            ("web 3 startups", "web startups", False), ("ai news", "new ai", False),
+            ("business class", "busines clas", False)):
+            with self.subTest(first=first, second=second):
+                shown = each_topic_once([{"keyword": first}, {"keyword": second}])
+                self.assertEqual(len(shown), 1 if same else 2)
+        self.assertEqual(len(each_topic_once([{"keyword": "how to"}, {"title": "What is it?"}])), 2)  # Nothing to go by.
+
     def test_custom_research_priority_keeps_current_availability_filters(self):
         run = SimpleNamespace(run_id="custom", workflow="auto_discovery", status="awaiting_confirmation",
             run_request={"custom_topic_title": "An explicit idea"}, result={"topic_candidates": [

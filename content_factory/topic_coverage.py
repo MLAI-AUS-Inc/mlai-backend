@@ -133,6 +133,46 @@ def topic_content_tokens(value: Any) -> frozenset[str]:
     return frozenset(tokens)
 
 
+def _one_of(word: str) -> str:
+    """The word for one of it: "studios" is "studio". Good enough to compare two topics, never to show."""
+    if len(word) < 4 or word == "news" or word.endswith(("ss", "us", "is")):
+        return word
+    if word.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+    return word[:-1] if word.endswith("s") else word
+
+
+def _what_it_is_about(value: Any) -> frozenset[str]:
+    """The words that carry a topic, in any order, for one or for many. Digits count: "Web 3" isn't "web"."""
+    words = [word for word in normalize_topic_text(value).split() if word not in GENERIC_TOPIC_TOKENS]
+    return frozenset(_one_of(word) for word in words if len(word) > 1 or word.isdigit())
+
+
+class SaidOnce:
+    """Leaves out a topic that says what an earlier one of a list said already.
+
+    "Kayak hire Sydney", "kayaks for hire in Sydney" and "how to hire a kayak in Sydney" are one article: whoever writes
+    one of them loses the others, because it covers them. A place or a reader more is another topic. For what a founder
+    is shown only. What they press is looked up among all topics, so that a list from before still works.
+    """
+
+    def __init__(self):
+        self._said: set[frozenset[str]] = set()
+
+    def is_new(self, candidate: Dict[str, Any]) -> bool:
+        about = {_what_it_is_about(candidate.get(name)) for name in ("keyword", "title")} - {frozenset()}
+        if about & self._said:
+            return False
+        self._said |= about
+        return True
+
+
+def each_topic_once(candidates: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The topics in their order, without those that repeat an earlier one."""
+    said = SaidOnce()
+    return [candidate for candidate in candidates if said.is_new(candidate)]
+
+
 def canonical_topic_content(value: Any) -> str:
     return " ".join(sorted(topic_content_tokens(value)))
 

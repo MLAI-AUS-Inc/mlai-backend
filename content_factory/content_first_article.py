@@ -457,10 +457,11 @@ def topics_for(*, organization, config, facts, audience=None, running=None) -> l
     The article that is being written (``running``) has its own topic on the card, so the others are ones to change to.
     """
     from founder_articles.runs import being_written
-    from .topic_coverage import build_topic_coverage_memory, match_covered_topic
+    from .topic_coverage import build_topic_coverage_memory, each_topic_once, match_covered_topic
     topics = all_topics(organization=organization, config=config, facts=facts, audience=audience)
-    if [topic["source"] for topic in topics[:TOPIC_COUNT]] == ["research"] * TOPIC_COUNT:
-        return topics[:TOPIC_COUNT]                    # Researched topics with an article were left out before.
+    apart = each_topic_once(topics)[:TOPIC_COUNT]
+    if [topic["source"] for topic in apart] == ["research"] * TOPIC_COUNT:
+        return apart                                   # Researched topics with an article were left out before.
     written = build_topic_coverage_memory(organization, at_work=being_written(organization))
     now = normalise_title(_mapping(running.run_request).get("topic")) if running is not None else None
 
@@ -468,7 +469,7 @@ def topics_for(*, organization, config, facts, audience=None, running=None) -> l
         return normalise_title(topic["title"]) == now
     left = [topic for topic in topics if topic["source"] == "research" or is_running(topic)
             or not match_covered_topic(keyword=topic["title"], memory=written)]
-    return sorted(left, key=is_running, reverse=True)[:TOPIC_COUNT]
+    return each_topic_once(sorted(left, key=is_running, reverse=True))[:TOPIC_COUNT]
 
 
 def first_topic(*, organization, company, config, facts=None) -> dict | None:
