@@ -26,6 +26,7 @@ def load_bodies(path, names, namespace):
         node.decorator_list = []
     future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
     module = ast.Module(body=[future, *selected], type_ignores=[])
+    namespace["__package__"] = path.parent.name
     exec(compile(ast.fix_missing_locations(module), str(path), "exec"), namespace)
 
 
@@ -40,12 +41,12 @@ class StartupProfileDraftUnitTests(unittest.TestCase):
             company_aliases=["Acme"], domain_aliases=["acme.example"], save=Mock(),
         )
         self.org = SimpleNamespace(
-            id="org", name="Acme", domain="acme.example", startup_profile=self.startup,
+            id="org", pk="org", name="Acme", domain="acme.example", startup_profile=self.startup,
             competitors=["rival.example"], seed_keywords=["saved keyword"],
             company_linkedin_url="https://www.linkedin.com/company/acme", save=Mock(),
         )
         self.company = SimpleNamespace(
-            id="company", name="Acme", domain="acme.example", location="Melbourne, Australia",
+            id="company", pk="company", name="Acme", domain="acme.example", location="Melbourne, Australia",
             abn=None, organization=self.org, organization_id="org", save=Mock(),
         )
         self.profile = SimpleNamespace(
@@ -67,7 +68,10 @@ class StartupProfileDraftUnitTests(unittest.TestCase):
         for name, attrs in {
             "content_factory.models": {
                 "OrganizationContentConfig": SimpleNamespace(
-                    objects=SimpleNamespace(get_or_create=Mock(return_value=(self.config, False))),
+                    objects=SimpleNamespace(
+                        get_or_create=Mock(return_value=(self.config, False)),
+                        filter=Mock(return_value=SimpleNamespace(first=Mock(return_value=self.config))),
+                    ),
                 ),
             },
             "startup_updates.services": {
@@ -102,7 +106,8 @@ class StartupProfileDraftUnitTests(unittest.TestCase):
         self.ns["apply_shared_startup_details"] = self.shared_details
         self.run = SimpleNamespace(
             run_id="run", status="queued", error="", result={}, domain="acme.example",
-            workflow="startup_autofill", run_request={},
+            workflow="startup_autofill", organization_id=self.org.pk,
+            run_request={"company_id": self.company.pk, "slack_user_id": "actor"},
         )
         self.queue = Mock(return_value=self.run)
         self.gate = Mock(return_value=(None, 100))
@@ -412,6 +417,20 @@ class StartupProfileDraftUnitTests(unittest.TestCase):
         self.assertEqual(response.data["researchCompanyId"], "company")
         self.queue.assert_not_called()
 
+    def test_matching_domain_alone_cannot_join_another_research_run(self):
+        for org_id, fields in (("other", {}), ("org", {"company_id": "sibling"}),
+                               ("org", {"slack_user_id": "teammate"}), ("org", {"draft_only": True}),
+                               ("org", {"research_version": 1})):
+            with self.subTest(org_id=org_id, fields=fields):
+                prior = SimpleNamespace(organization_id=org_id, run_id="unrelated",
+                                        run_request={**self.run.run_request, **fields})
+                self.ns["_active_startup_autofill_run_for_domain"].return_value = prior
+                self.queue.reset_mock()
+                response = self.request()
+                self.assertEqual(response.status_code, 202)
+                self.assertEqual(response.data["runId"], self.run.run_id)
+                self.queue.assert_called_once()
+
     def test_start_response_can_recover_company_scope_from_saved_request(self):
         self.run.run_request = {"company_id": "saved-company"}
         response = self.ns["_autofill_start_response"](self.run)
@@ -530,6 +549,7 @@ class StartupProfileDraftUnitTests(unittest.TestCase):
 
 
     def test_draft_only_rejects_stale_active_research_instead_of_reusing_it(self):
+        self.run.run_request.update(draft_only=True, draft_fingerprint="stale")
         self.ns["_active_startup_autofill_run_for_domain"].return_value = self.run
         response = self.request(draftOnly=True)
         self.assertEqual(response.status_code, 409)

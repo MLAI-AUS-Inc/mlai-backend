@@ -80,7 +80,7 @@ class LogoAndBootstrapTests(SimpleTestCase):
         resolve.assert_not_called()
 
     def test_invalid_linkedin_requests_rollback_after_company_update(self):
-        company = Obj(name="Acme", domain="acme.test", save=Mock())
+        company = Obj(name="Acme", domain="acme.test", organization_id=None, save=Mock())
         with patch.object(views, "_resolve_profile_company_or_response", return_value=(Obj(), company, None)), \
              patch.object(views, "apply_company_domain_change"), \
              patch.object(views, "ensure_company_organization", return_value=Obj()), \
