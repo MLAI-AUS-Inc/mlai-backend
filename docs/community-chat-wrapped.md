@@ -498,7 +498,7 @@ To remove a reported shared video an operator can mark it failed.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `COMMUNITY_CHAT_WRAPPED_ENABLED` | `false` | Master switch. Off refuses opt-in and turning sharing on (`available: false`). Status, turning sharing off, withdrawal, the share page and cleanup keep working, so switching off never strands a member's data or a public link |
+| `COMMUNITY_CHAT_WRAPPED_ENABLED` | `false` | Master switch. Off refuses opt-in and turning sharing on (`available: false`). Status, turning sharing off, withdrawal, the share page and cleanup keep working, so switching off never strands a member's data or a public link. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 | `COMMUNITY_CHAT_WRAPPED_AUDIENCE` | `pilot` | `allowlist`: only `COMMUNITY_CHAT_WRAPPED_ACCOUNT_IDS`. `pilot`: the allowlist, MLAI admins and committee, and volunteers. `members`: every approved member |
 | `COMMUNITY_CHAT_WRAPPED_ACCOUNT_IDS` | empty | Comma-separated account IDs that are always in the rollout |
 | `COMMUNITY_CHAT_WRAPPED_YEAR` | `2026` | The year members opt in for. Do not move it from `2026` until year rollover has been designed (see below) |
@@ -506,11 +506,11 @@ To remove a reported shared video an operator can mark it failed.
 | `COMMUNITY_CHAT_WRAPPED_SHARE_BASE_URL` | `COMMUNITY_CHAT_FRONTEND_URL` | Public origin of the share page |
 | `COMMUNITY_CHAT_WRAPPED_INVITE_URL` | `https://mlai.au/community` | Where "Make your own" goes |
 | `COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED` | `false` | Send X's player card tags instead of the large image card |
-| `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | `false` | Enable automatic shows with the configured media-intel connection |
-| `COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED` | `false` | Enable guided capture and automatic matching. Requires both switches above, eligible attendance, a working verifier and the Australian processing configuration |
-| `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` | empty | Comma-separated HTTPS origins in order. Camera API, media-intel, optional download origin. Uploads must use the media-intel origin. No redirects |
-| `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` | empty | Approved Australian workspace. Must match the selected connection |
-| `COMMUNITY_CHAT_WRAPPED_AU_BUCKET` | empty | Dedicated private bucket, distinct from the Firebase default. Requires metadata read permission, enforced public access prevention, uniform bucket-level access, Australian region, no default hold, soft deletion, retention period or versioning |
+| `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | `false` | Enable automatic shows with the configured media-intel connection. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
+| `COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED` | `false` | Enable guided capture and automatic matching. Requires both switches above, eligible attendance, a working verifier and the Australian processing configuration. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
+| `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` | empty | Comma-separated HTTPS origins in order. Camera API, media-intel, optional download origin. Uploads must use the media-intel origin. No redirects. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
+| `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` | empty | Approved Australian workspace. Must match the selected connection. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
+| `COMMUNITY_CHAT_WRAPPED_AU_BUCKET` | empty | Dedicated private bucket, distinct from the Firebase default. Requires metadata read permission, enforced public access prevention, uniform bucket-level access, Australian region, no default hold, soft deletion, retention period or versioning. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 
 Do not move `COMMUNITY_CHAT_WRAPPED_YEAR` from `2026` until year rollover has
 been designed. After it moves, a member who kept an earlier year's Wrapped
@@ -586,6 +586,97 @@ return the request reference and a count for cleanup after a lost start.
 Check that no orphan queries or render copies remain. The three legacy
 steps of uploading a saved portrait, selecting photos manually and drawing
 a character from the portrait are unavailable for new requests.
+
+### Production deploy
+
+The production deploy (`.github/workflows/deploy.yml` and `deploy.sh`)
+copies these settings from GitHub into the host `.env`, which the web
+service and the Wrapped worker both read:
+
+| Setting | GitHub source | Release rule |
+| --- | --- | --- |
+| `COMMUNITY_CHAT_WRAPPED_ENABLED` | Repository variable | `true` or `false`. The master switch. The deploy also starts the Wrapped worker when it is `true` |
+| `COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED` | Repository variable | `true` or `false`. Set on its own: no other switch turns it on |
+| `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | Repository variable | `true` or `false`. `true` must come in the same release as the connection and pins it uses (see below) |
+| `MEDIA_INTEL_BASE_URL` | Repository variable | Lowercase HTTPS origin, with no path or trailing slash. With the shared connection, must be set together with `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` |
+| `MEDIA_INTEL_WORKSPACE_ID` | Repository variable | With the shared connection, must be set together with `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` |
+| `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` | Repository variable | Must equal the workspace of the connection Wrapped uses |
+| `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` | Repository variable | 2 or 3 comma-separated lowercase HTTPS origins, with no paths or spaces. The first must equal `https://api.mlai.au`, the `DEFAULT_BACKEND_URL` the deploy sets on the host. The second must equal the origin of the connection Wrapped uses |
+| `COMMUNITY_CHAT_WRAPPED_AU_BUCKET` | Repository variable | A GCS bucket name of 3 to 63 lowercase letters, digits, dots and hyphens |
+| `MEDIA_INTEL_ACCESS_TOKEN` | Repository secret | A media-intel personal access token (`mi_pat_…`) |
+
+`deploy.sh` checks these rules with `scripts/validate_wrapped_deploy_config.py`
+before it syncs files or writes anything to the host. A release that breaks
+a rule stops there. Errors name the setting but never print its value. If a
+variable or the secret is unset or empty, the deploy leaves the host's own
+value alone, so a missing variable never switches Wrapped on or off or clears
+a working connection. To turn a switch off, set its variable to `false`.
+Turning shows off leaves the connection in place for cleanup. Deleting a
+variable keeps whatever value the host already has.
+
+#### Turning the member flow on
+
+Members can start a camera check only when every gate below is open. The
+deploy carries the first six. The checks after the table are not
+configuration, and the deploy cannot make them pass.
+
+| Gate | Set by |
+| --- | --- |
+| `COMMUNITY_CHAT_WRAPPED_ENABLED=true` | Repository variable |
+| `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED=true` | Repository variable |
+| `COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED=true` | Repository variable. Turn it on only after the camera consent and retention review |
+| The media-intel connection | The shared `MEDIA_INTEL_*` variables and secret, or a dedicated connection on the host |
+| `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` and `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS`, matching that connection | Repository variables |
+| `COMMUNITY_CHAT_WRAPPED_AU_BUCKET` | Repository variable |
+
+The verifier at `/opt/wrapped/bin/python` must exist in the deployed image.
+The bucket must pass the checks in the requirements below. Each member must
+also have eligible attendance. Run `python manage.py check_wrapped_matcher
+--probe` in the deployed web and worker containers before announcing the
+flow.
+
+The worker drains photos and cleanup after Wrapped is switched off. If the
+release sets `COMMUNITY_CHAT_WRAPPED_ENABLED=false`, the worker stops in that
+deploy unless the host already has `COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED=true`.
+That setting stays on the host. Set it there before switching Wrapped off, as
+described under [Worker](#worker).
+
+#### Shared or dedicated connection
+
+When none of the dedicated `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_*` settings
+is set on the host, Wrapped uses the shared `MEDIA_INTEL_*` connection. The
+pins must then describe it. Moving to a new media-intel origin means changing
+`MEDIA_INTEL_BASE_URL` and `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` in the same
+release. A release that changes one without the other stops before it
+writes anything. `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED=true` needs the
+shared variables, the secret and all three Australian pins in the same
+release.
+
+When any dedicated setting is set on the host, Wrapped uses the dedicated
+connection, and the shared one serves only the admin stat sheet exporter
+([volunteer API](volunteer-api.md)). The deploy never writes, clears or
+replaces the dedicated settings. Before rsync, it reads the dedicated origin
+and workspace from the host `.env`, and whether its token is present. Only
+the origin and the workspace leave the host. The release's pins must then
+describe the dedicated connection:
+
+- The second `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` origin must equal its origin.
+- `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` must equal its workspace.
+- `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED=true` needs all three
+  Australian pins in the same release, but not the shared variables.
+- The shared variables may change on their own, to move the exporter.
+- A dedicated connection that is only partly set blocks shows. A release
+  that sets the pins or turns shows on stops until the host has a complete
+  connection or none at all.
+
+A pin that named the shared connection would retarget new shows and
+withdrawals away from the dedicated connection, and withdrawals would fail
+with `cleanup_destination_changed`. The deploy stops before writing anything
+instead.
+
+A changed origin or workspace also changes the show destination. Withdraw
+pending shows before the move, because cleanup only reaches the pinned
+destination.
 
 ### Australian processing and disposal requirements
 

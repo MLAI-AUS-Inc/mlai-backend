@@ -83,7 +83,7 @@ jobs:
         python -m pip install --only-binary=:all: --require-hashes -r .github/requirements-ci.lock
 
     - name: Test deployment failure handling and live contract
-      run: python -m unittest tests.test_deploy_runtime_checks tests.test_system_email_deploy_config tests.test_message_sync_deploy_config tests.test_community_bridge_dependency_review_workflow tests.test_valley_mcp_deploy_config tests.test_crm_deploy_config tests.test_articles_deploy_config tests.test_content_factory_writer_read_only_contract tests.test_native_agent_deploy_config tests.test_beeper_agent_pilot tests.test_direct_agent_pilot tests.test_slack_owner_inventory_deploy_config tests.test_member_room_provisioning_contract -v
+      run: python -m unittest tests.test_deploy_runtime_checks tests.test_system_email_deploy_config tests.test_message_sync_deploy_config tests.test_community_bridge_dependency_review_workflow tests.test_valley_mcp_deploy_config tests.test_crm_deploy_config tests.test_articles_deploy_config tests.test_wrapped_deploy_config tests.test_content_factory_writer_read_only_contract tests.test_native_agent_deploy_config tests.test_beeper_agent_pilot tests.test_direct_agent_pilot tests.test_slack_owner_inventory_deploy_config tests.test_member_room_provisioning_contract -v
 
     - name: Test Maek companion pairing and delivery
       run: |
@@ -1788,6 +1788,16 @@ jobs:
         LISTMONK_API_USER: ${{ vars.LISTMONK_API_USER || '' }}
         LISTMONK_API_TOKEN: ${{ secrets.LISTMONK_API_TOKEN || '' }}
         KINDNESS_CREDITS_ENCODED: ${{ secrets.KINDNESS_CREDITS_ENCODED || '' }}
+        # MLAI Wrapped switches, media-intel connection and Australian pins. Unset keeps the host's own value.
+        COMMUNITY_CHAT_WRAPPED_ENABLED: ${{ vars.COMMUNITY_CHAT_WRAPPED_ENABLED || '' }}
+        COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED: ${{ vars.COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED || '' }}
+        COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED: ${{ vars.COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED || '' }}
+        MEDIA_INTEL_BASE_URL: ${{ vars.MEDIA_INTEL_BASE_URL || '' }}
+        MEDIA_INTEL_WORKSPACE_ID: ${{ vars.MEDIA_INTEL_WORKSPACE_ID || '' }}
+        COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE: ${{ vars.COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE || '' }}
+        COMMUNITY_CHAT_WRAPPED_AU_ORIGINS: ${{ vars.COMMUNITY_CHAT_WRAPPED_AU_ORIGINS || '' }}
+        COMMUNITY_CHAT_WRAPPED_AU_BUCKET: ${{ vars.COMMUNITY_CHAT_WRAPPED_AU_BUCKET || '' }}
+        MEDIA_INTEL_ACCESS_TOKEN: ${{ secrets.MEDIA_INTEL_ACCESS_TOKEN || '' }}
         TWILIO_MESSAGING_SERVICE_SID: ${{ vars.TWILIO_MESSAGING_SERVICE_SID || '' }}
         ARTICLES_FREE_SETUP_RESEARCH_ENABLED: ${{ vars.ARTICLES_FREE_SETUP_RESEARCH_ENABLED || '' }}
         ARTICLES_FREE_FIRST_ARTICLE_ENABLED: ${{ vars.ARTICLES_FREE_FIRST_ARTICLE_ENABLED || '' }}
