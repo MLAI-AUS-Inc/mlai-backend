@@ -1,5 +1,7 @@
 """Deployment configuration must fail before credentials or services change."""
 import unittest
+import json
+import sys
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,6 +11,46 @@ from scripts.validate_inbox_deploy_config import FLAGS, validate as validate_inb
 
 
 class MessageSyncDeployConfigTests(unittest.TestCase):
+    def test_channel_moderation_is_web_only_and_clearing_the_allowlist_removes_credentials(self):
+        from scripts.install_chat_moderation import KEYS, configuration, install
+
+        channels, app, actor, token = KEYS
+        grant = {channels: "CSTAGING1, CSTAGING2", app: "ATEST", actor: "UMOD", token: "xoxp-" + "x" * 32}
+        self.assertEqual(configuration({}), dict.fromkeys(KEYS, ""))
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/deploy.yml").read_text()
+        for key in KEYS:
+            source = "secrets" if key == token else "vars"
+            self.assertIn(key + ": ${{ " + source + "." + key + " || '' }}", workflow)
+        deploy = (root / "deploy.sh").read_text()
+        self.assertLess(deploy.index("install_chat_moderation.py --validate"), deploy.index("rsync -avz"))
+        self.assertIn("install_chat_moderation.py --install", deploy)
+        self.assertNotIn(token, deploy)
+        compose = (root / "docker-compose.yml").read_text()
+        path = "/etc/mlai/chat-moderation/runtime.env"
+        self.assertEqual(compose.count(path), 2)
+        for service in ("web", "web-candidate"):
+            self.assertIn(path, compose.split("  " + service + ":\n", 1)[1].split("\n\n", 1)[0])
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "moderation/runtime.env"
+            install(json.dumps(grant), target)
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            before = target.read_text()
+            self.assertIn(token + "=" + grant[token], before)
+            for change in ({channels: "*"}, {channels: "CTEST, DOTHER"}, {channels: "CTEST\nX=true"},
+                           {token: ""}, {token: "xoxb-" + "b" * 32}, {actor: "UBAD\x00"}, {app: ""}):
+                with self.subTest(key=next(iter(change))), self.assertRaises(ValueError):
+                    install(json.dumps({**grant, **change}), target)
+                self.assertEqual(target.read_text(), before)
+            install(json.dumps({**grant, channels: ""}), target)
+            self.assertEqual(target.read_text(), "".join(key + "=\n" for key in KEYS))
+        invalid = subprocess.run(
+            [sys.executable, "-I", str(root / "scripts/install_chat_moderation.py"), "--validate"],
+            capture_output=True, text=True, env={**grant, channels: "*"}, timeout=5,
+        )
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertNotIn(grant[token], invalid.stdout + invalid.stderr)
+
     def test_voice_upload_allowlist_is_optional_and_can_be_cleared(self):
         key = "SLACK_VOICE_UPLOAD_CHANNELS"
         root = Path(__file__).resolve().parents[1]

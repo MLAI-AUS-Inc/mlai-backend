@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from integrations.services.slack_source_privacy import is_members_source, slack_source_queryset
+from integrations.services import slack_chat_setup
 
 import logging
 import hashlib
@@ -225,6 +226,12 @@ class ConnectorConfigurationError(Exception):
 
 class ConnectorOAuthError(Exception):
     pass
+
+
+class SlackIdentityConflict(ConnectorOAuthError):
+    """A current Slack authorization belongs to a different identity."""
+
+    activation_error = "identity_conflict"
 
 
 class ConnectorStateError(ConnectorOAuthError):
@@ -1139,6 +1146,9 @@ def build_authorization_url(request, provider: str) -> str:
             "redirect_uri": settings.SLACK_OAUTH_REDIRECT_URI,
             "state": state,
         }
+        if ((getattr(request, "chat_oauth_context", None) or {}).get("flow") == slack_chat_setup.FLOW
+                and getattr(settings, "MESSAGE_SYNC_SLACK_BOT_WORKSPACE_ID", "")):
+            params["team"] = settings.MESSAGE_SYNC_SLACK_BOT_WORKSPACE_ID
         if bot_scopes:
             params["scope"] = ",".join(bot_scopes)
         if user_scopes:
@@ -2000,7 +2010,7 @@ def _store_slack_connection(
     if stale_callback:
         raise ConnectorOAuthError("Slack was disconnected while authorization was in progress. Try again.")
     if identity_conflict:
-        raise ConnectorOAuthError(
+        raise SlackIdentityConflict(
             "Disconnect the existing Slack DM mirror before authorizing a different Slack identity."
         )
     if organization_access_lost:
@@ -2091,6 +2101,18 @@ def complete_oauth_callback(request, provider: str) -> str:
 
     state_payload = _consume_state(request, provider, str(request.GET.get("state") or ""))
     next_url = normalize_connector_next(state_payload.get("next"))
+    chat_import = provider == "slack" and state_payload.get("flow") == slack_chat_setup.FLOW
+    if chat_import:
+        from .slack_dm_mirror import SlackSetupError
+        if not slack_chat_setup.import_options(next_url):
+            raise ConnectorStateError("Invalid Slack return destination.")
+        if not slack_chat_setup.session_current(request.user.pk, state_payload.get("slack_session_id")):
+            slack_chat_setup.record_result(request.user.pk, "device")
+            return slack_chat_setup.error_url("device")
+    elif provider == "slack" and slack_chat_setup.import_options(next_url):
+        # Pre-upgrade states lack a signed Chat import choice. Ask the owner
+        # to restart, without exchanging a code or saving any credentials.
+        return slack_chat_setup.error_url("other")
     organization_id = state_payload.get("organization_id")
     if organization_id is not None:
         try:
@@ -2153,10 +2175,17 @@ def complete_oauth_callback(request, provider: str) -> str:
                 expected_slack_generation = int(state_payload.get(SLACK_OAUTH_STATE_GENERATION_KEY))
             except (TypeError, ValueError):
                 expected_slack_generation = -1
+            token_data = _exchange_slack_code(code)
+            if chat_import:
+                try:
+                    slack_chat_setup.validate_identity(request.user, token_data)
+                except SlackSetupError as exc:
+                    slack_chat_setup.record_result(request.user.pk, exc.reason)
+                    return slack_chat_setup.error_url(exc.reason)
             connection = _store_slack_connection(
                 request.user,
                 organization,
-                _exchange_slack_code(code),
+                token_data,
                 expected_generation=expected_slack_generation,
             )
         elif provider == ExternalServiceProvider.LINEAR:
@@ -2171,26 +2200,25 @@ def complete_oauth_callback(request, provider: str) -> str:
         "Stored external service connection",
         extra={"provider": provider, "connection_id": connection.id, "user_id": request.user.id},
     )
-    if provider == ExternalServiceProvider.SLACK:
-        from integrations.services.slack_dm_mirror import (
-            activate_connection,
-        )
+    if chat_import:
+        from .slack_dm_mirror import activate_connection
+        from . import slack_owner_inventory
 
+        days, inventory = slack_chat_setup.import_options(next_url)
         try:
-            from urllib.parse import parse_qs, urlsplit
-
-            options = parse_qs(urlsplit(next_url).query)
-            selected_history = options.get("slack_history_days")
-            history_days = 0 if selected_history == ["0"] else 30 if selected_history == ["30"] else 7
-            activate_connection(
-                connection, history_days=history_days,
-                include_private_channels=options.get("slack_private_channels") == ["1"],
-            )
+            grant = activate_connection(connection, history_days=days, include_private_channels=True)
+            if inventory:
+                if not slack_owner_inventory.enabled():
+                    raise SlackSetupError("other")
+                slack_owner_inventory.grant_metadata_consent(grant)
         except Exception as exc:
-            logger.warning(
-                "Slack connected but DM mirroring could not activate",
-                extra={"connection_id": connection.id, "user_id": request.user.id, "error": str(exc)},
-            )
+            reason = exc.reason if isinstance(exc, SlackSetupError) else "other"
+            logger.warning("Slack import activation failed", extra={
+                "connection_id": connection.id, "reason": reason, "error_type": type(exc).__name__,
+            })
+            slack_chat_setup.record_result(request.user.pk, reason)
+            return slack_chat_setup.error_url(reason)
+        slack_chat_setup.record_result(request.user.pk)
     return next_url
 
 
