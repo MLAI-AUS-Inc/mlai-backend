@@ -1,0 +1,100 @@
+{
+  "nonfailure_sites": [
+    {
+      "path": "content_factory/vibe_marketing_views.py",
+      "function": "_charge_roo_points_for_content_island_topic_generation",
+      "field": "code",
+      "expression": "'offer_unavailable'",
+      "site_sha256": "f9ba46651cdbd8a8b43ae8bcd820b50f80a5f92291c60796a5472c74c31d025a",
+      "adapter": "nonfailure_category",
+      "owner": "backend.website_research",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "The founder requested only the free idea batch and its offer no longer applies. This HTTP refusal prevents any paid fallback before dispatch.",
+      "test": "content_factory.tests_website_research_integration.ResearchIntegrationTests.test_stale_or_unavailable_free_ideas_never_charge_or_dispatch"
+    },
+    {
+      "path": "content_factory/vibe_marketing_views.py",
+      "function": "_charge_roo_points_for_content_island_topic_generation",
+      "field": "code",
+      "expression": "'review_required'",
+      "site_sha256": "a98166630ead2b98459f138a69e7ed0edaabd84650e880276ca0d76d72bc1ff3",
+      "adapter": "nonfailure_category",
+      "owner": "backend.website_research",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "Idea admission requires a saved review for this revision. An HTTP conflict prevents a grant or charge before dispatch.",
+      "test": "content_factory.tests_website_research_integration.ResearchIntegrationTests.test_stale_or_unavailable_free_ideas_never_charge_or_dispatch"
+    },
+    {
+      "path": "content_factory/vibe_marketing_views.py",
+      "function": "_charge_roo_points_for_content_island_topic_generation",
+      "field": "code",
+      "expression": "'stale_save'",
+      "site_sha256": "e3eb2d45e0f109dcd0c661064f838485a7c7bca3f184d63445bfd3fbd9e7e1c0",
+      "adapter": "nonfailure_category",
+      "owner": "backend.website_research",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "The locked startup no longer matches the approved profile or URL. This HTTP conflict stops admission before reserving a free batch.",
+      "test": "content_factory.tests_website_research_integration.ResearchIntegrationTests.test_stale_or_unavailable_free_ideas_never_charge_or_dispatch"
+    },
+    {
+      "path": "content_factory/vibe_marketing_views.py",
+      "function": "post",
+      "field": "code",
+      "expression": "'startup_research_in_progress' if active_review['phase'] in ('queued', 'running') else 'open_website_research'",
+      "site_sha256": "a037dbd493a95f64bd842928f56e0d5af4b8cd9b9443e7943cad6d38477fd8d5",
+      "adapter": "nonfailure_category",
+      "owner": "backend.website_research",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "A legacy autofill request must return to the active website review. The HTTP response reports local navigation state without dispatching work.",
+      "test": "content_factory.tests_website_research_integration.ResearchIntegrationTests.test_legacy_autofill_cannot_duplicate_or_overwrite_a_review"
+    },
+    {
+      "path": "content_factory/vibe_marketing_views.py",
+      "function": "post",
+      "field": "code",
+      "expression": "'change_website_in_profile'",
+      "site_sha256": "edc1b810f0d771bb484f18cda3e24a308301325e729132b1d74f9de7482c8850",
+      "adapter": "nonfailure_category",
+      "owner": "backend.website_research",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "A confirmed legacy autofill command still requires the address to be changed in the profile. This is local HTTP command validation.",
+      "test": "content_factory.tests_website_research_integration.ResearchIntegrationTests.test_legacy_autofill_cannot_repoint_a_startup"
+    },
+    {
+      "path": "content_factory/vibe_marketing_views.py",
+      "function": "start_article_research",
+      "field": "code",
+      "expression": "'stale_save'",
+      "site_sha256": "d0a3bad1cf1e33e3f6908b3533a69e45ac06db22a4ebf5e6813c4ecbab33eec2",
+      "adapter": "nonfailure_category",
+      "owner": "backend.website_research",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "The saved profile revision changed before the free ideas command. The HTTP refusal prevents billing and dispatch.",
+      "test": "content_factory.tests_website_research_integration.ResearchIntegrationTests.test_stale_or_unavailable_free_ideas_never_charge_or_dispatch"
+    },
+    {
+      "path": "content_factory/website_research.py",
+      "function": "__init__",
+      "field": "code",
+      "expression": "code",
+      "site_sha256": "6c720cfa6cc3d90e9e318db121eb41e796a1de32243a3467964a5c86b4db7a75",
+      "adapter": "nonfailure_category",
+      "owner": "backend.website_research",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "Website review version conflicts use internal HTTP response codes for stale commands and startup access changes before dispatch.",
+      "test": "content_factory.tests_website_research_integration.ResearchIntegrationTests.test_legacy_autofill_cannot_duplicate_or_overwrite_a_review"
+    },
+    {
+      "path": "content_factory/website_research.py",
+      "function": "_legacy_join",
+      "field": "code",
+      "expression": "review['reason'] or 'startup_research_in_progress'",
+      "site_sha256": "dfd9cd24f68ec922106303a3cacf3fbdacb6dd496dc081702ca78ea89ac6185e",
+      "adapter": "nonfailure_category",
+      "owner": "backend.website_research",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "A legacy request receives the saved review reason or its in-progress status as an HTTP response. It cannot set a run failure or authorize a retry.",
+      "test": "content_factory.tests_website_research_integration.ResearchIntegrationTests.test_legacy_autofill_cannot_duplicate_or_overwrite_a_review"
+    }
+  ]
+}

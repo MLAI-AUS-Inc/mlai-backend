@@ -51,7 +51,7 @@ LOCK_SECONDS = 30
 REPLAY_WAIT_SECONDS = 10.0
 REPLAY_POLL_SECONDS = 0.1
 _IGNORED_KEYS = ("firstProfile", "first_profile", "timezone", "useAnyway", "use_anyway", "notDuplicate",
-                 "not_duplicate")
+                 "not_duplicate", "publicUrl", "siteRevision", "expectedProfileRevision", "researchReview")
 WEBSITE_REQUIRED = {"detail": "Enter your website's address, like yourstartup.com.", "reason": "website_required"}
 WEBSITE_NOT_FOUND = {"detail": "We couldn't find a website at this address. Check the spelling, or use it anyway.",
                      "reason": "website_not_found"}
@@ -174,6 +174,12 @@ def prepare_body(data, preflight=None):
         body.pop("shortDescription", None)
     name = " ".join(str(body.get("name") or "").split())
     derived = None
+    if isinstance(data.get("publicUrl"), str) and preflight:
+        try:
+            if urlsplit(data["publicUrl"]).path not in ("", "/"):
+                preflight = None  # A host homepage can describe a different project.
+        except ValueError:
+            preflight = None
     if not name and domain:
         from content_factory.startup_first_profile import derive_company_name
         suggested = preflight.get("suggestedName") if isinstance(preflight, dict) and preflight.get("normalised") == domain else None

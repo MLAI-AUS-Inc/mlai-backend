@@ -388,6 +388,14 @@ class FounderWebsitePreflightView(APIView):
         host = normalise(raw)
         if not host:
             return Response(dict(INVALID), status=status.HTTP_400_BAD_REQUEST)
-        result = cached_check(host)
+        result = dict(cached_check(host))
+        if data.get("publicUrl"):
+            from content_factory.website_research import enabled as review_enabled, site_address
+            if review_enabled():
+                from urllib.parse import urlsplit
+                address = site_address(data["publicUrl"], host)
+                if urlsplit(address).path != "/":
+                    # Only use host reachability and claim information for a project subpath.
+                    result["suggestedName"] = None
         result["existing"] = existing_for(request.user, host, result.get("suggestedName"))
         return Response(result, status=status.HTTP_200_OK)

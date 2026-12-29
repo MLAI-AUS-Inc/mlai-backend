@@ -2368,6 +2368,7 @@ class VibeRaisingCompanyView(APIView):
                     if company is None:
                         company = VibeRaisingCompany(profile=profile)
 
+                previous_domain = company.domain
                 if "domain" in data:
                     assert_company_domain_available(
                         profile, data["domain"], exclude_company_id=company.id
@@ -2377,7 +2378,7 @@ class VibeRaisingCompanyView(APIView):
                         # above; this renames the org in place when safe, or
                         # 409s when a re-point would strand the org's data.
                         apply_company_domain_change(
-                            company, data["domain"], confirmed=confirm_domain_change
+                            company, data["domain"], user=request.user, confirmed=confirm_domain_change
                         )
 
                 is_new = company._state.adding
@@ -2398,6 +2399,9 @@ class VibeRaisingCompanyView(APIView):
                 attempt_company_verification(company, abn=company.abn, acn=data.get("acn"))
 
                 ensure_company_organization(company)
+                if not is_new and company.domain != previous_domain:
+                    from content_factory.website_research import record_site
+                    record_site(company, request.user)
                 if is_new:
                     membership.activate_new_company(company, request.user)
                 if is_new and profile.active_company_id is None:

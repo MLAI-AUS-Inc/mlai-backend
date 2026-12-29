@@ -154,6 +154,14 @@ def own_words(organization, config=None) -> dict:
     readers of its article to other businesses. {} without a description.
     """
     from .seed_backfill import real_name
+    from .website_research import snapshot
+    reviewed = snapshot(organization, config).get("accepted_profile")
+    if reviewed:
+        affirmed = set(reviewed["affirmed_fields"])
+        if "short_description" not in affirmed or not reviewed["short_description"]:
+            return {}
+        return {("description" if field == "short_description" else field): _clean(reviewed[field], OWN_WORDS_MAX)
+                for field in ("name", "short_description", "problem_solved", "target_audience") if field in affirmed}
     profile = _startup_profile(organization)
     description = _clean(getattr(profile, "short_description", ""), OWN_WORDS_MAX)
     if not description:

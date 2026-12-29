@@ -164,6 +164,9 @@ class ProfileView(MyStartupAccess, founder.FounderToolsProfileView):
         profile = founder.get_or_create_founder_profile(request.user)
         payload = {**FounderProfileSerializer(profile, context={"startup_owner_only": True}).data,
                    "founderJourney": account_payload(request.user)}
+        from content_factory.website_research import enabled as review_enabled
+        if review_enabled():
+            payload["websiteResearchVersion"] = 1
         response = Response(payload, status=200)
         from founder_tools.startup_team import enabled
         if (enabled() or any(row.get("accessPolicy") == "shared" for row in payload["companies"])) and response.status_code == 200 and isinstance(response.data, dict):
@@ -230,6 +233,19 @@ class SettingsView(MyStartupAccess, marketing.VibeMarketingSettingsView):
 
 class ResearchView(MyStartupAccess, marketing.VibeMarketingAutofillView):
     allows_creation = True
+
+    def get(self, request):
+        from content_factory.website_research import read
+        if request.query_params.get("review") != "1":
+            return Response(status=404)
+        from content_factory.website_review import fingerprint
+        response = read(self.company, request.user)
+        if response.status_code == 200:
+            tag = '"' + fingerprint([str(request.user.pk), response.data]) + '"'
+            if request.headers.get("If-None-Match") == tag:
+                response = Response(status=304)
+            response["ETag"] = tag
+        return response
 
     def post(self, request):
         if not marketing._request_flag(request, "draft_only", "draftOnly"):

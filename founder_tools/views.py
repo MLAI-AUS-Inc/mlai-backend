@@ -158,6 +158,21 @@ class FounderToolsCompanyView(APIView):
         from content_factory.startup_first_profile import record_create, seed_no_website_keywords
         from . import one_field_start
 
+        from content_factory import website_research as research
+        from content_factory.website_review import fingerprint
+        address = None
+        if research.enabled() and (request.data.get("publicUrl") or request.data.get("domain")):
+            domain = one_field_start.normalize_website(request.data.get("domain"))
+            address = research.site_address(request.data.get("publicUrl") or domain, domain)
+        submission = fingerprint({**dict(request.data), "publicUrl": address}) if research.enabled() else None
+
+        def replay(company):
+            if submission:
+                saved = research.current(company.organization).get("submission")
+                if saved and saved != submission:
+                    raise research.Conflict("submission_changed")
+            return self._one_field_response(company, status_code=status.HTTP_200_OK)
+
         error, preflight = one_field_start.check_website(request.data)
         if error is not None:
             return Response(error, status=status.HTTP_400_BAD_REQUEST)
@@ -172,7 +187,7 @@ class FounderToolsCompanyView(APIView):
                 outcome, company = one_field_start.wait_for_replay(
                     get_or_create_founder_profile(request.user), request.user.pk, key_sha)
                 if outcome == "replay":
-                    return self._one_field_response(company, status_code=status.HTTP_200_OK)
+                    return replay(company)
                 if outcome == "busy":
                     return Response(one_field_start.CREATE_IN_PROGRESS, status=status.HTTP_409_CONFLICT)
                 locked = True
@@ -183,7 +198,7 @@ class FounderToolsCompanyView(APIView):
                 if key_sha:
                     existing = one_field_start.find_created_company(profile, request.user.pk, key_sha)
                     if existing is not None:
-                        return self._one_field_response(existing, status_code=status.HTTP_200_OK)
+                        return replay(existing)
                 # Plan E5: the caller's own profile only. Another account's
                 # startup is never named here (the exact-domain claim below
                 # stays the only cross-account answer).
@@ -197,8 +212,13 @@ class FounderToolsCompanyView(APIView):
                 company = VibeRaisingCompany.objects.select_related("organization").get(pk=response.data["id"])
                 mark_created(company.organization, company_id=company.pk, create_key_sha256=key_sha)
                 record_create(company.organization, derived_name=derived_name)
-                seed_no_website_keywords(company.organization, name=company.name,
-                                         description=body.get("shortDescription"))
+                if research.enabled():
+                    research.record_site(company, request.user, address, creating=True,
+                                         supplied=request.data.keys(), submission=submission,
+                                         chat_access=request.path.startswith("/api/v1/my-startup/"))
+                else:
+                    seed_no_website_keywords(company.organization, name=company.name,
+                                             description=body.get("shortDescription"))
                 from content_factory import startup_onboarding
                 if startup_onboarding.enabled() and not body.get("domain") and body.get("shortDescription"):
                     # Nothing to read: what the founder typed is already confirmed.
@@ -257,6 +277,13 @@ class FounderToolsCompanyView(APIView):
 
                 company = get_object_or_404(membership.companies_for_user(request.user), pk=company_id)
                 company = membership.lock_company_edit(request.user, company)
+                from content_factory import website_research as research
+                if "researchReview" in request.data:
+                    research.save_review(company, request.user, request.data["researchReview"])
+                    company.refresh_from_db()
+                    return Response(FounderCompanySerializer(company).data, status=status.HTTP_200_OK)
+                research.check_edit(company, request.data)
+                previous_domain = company.domain
                 first_save = is_research_workspace(company)
             elif create_new:
                 from .profile_fields import is_research_workspace
@@ -297,7 +324,7 @@ class FounderToolsCompanyView(APIView):
                     # Rename the org in place when safe; otherwise a re-point
                     # strands the old org's data and needs confirmation.
                     apply_company_domain_change(
-                        company, plain_fields["domain"], confirmed=confirm_domain_change
+                        company, plain_fields["domain"], user=request.user, confirmed=confirm_domain_change
                     )
 
             for field, value in plain_fields.items():
@@ -309,6 +336,10 @@ class FounderToolsCompanyView(APIView):
             if "default_audience_visibility" in data:
                 company.default_audience_visibility = data["default_audience_visibility"]
             company.save()
+            if company_id and research.enabled() and ("publicUrl" in request.data or company.domain != previous_domain):
+                ensure_company_organization(company)
+                research.record_site(company, request.user, request.data.get("publicUrl"),
+                                     chat_access=request.path.startswith("/api/v1/my-startup/"))
 
             # Verify explicitly edited identifiers only. An unrelated profile edit
             # must not invalidate saved registration when ABR is unavailable.
@@ -341,7 +372,7 @@ class FounderToolsCompanyView(APIView):
             )
 
         ensure_company_organization(company)
-        apply_shared_startup_details(user=request.user, company=company, data=data)
+        apply_shared_startup_details(user=request.user, company=company, data=data, confirmed=confirm_profile)
         if first_save:
             seed_new_company_founder_and_author(user=request.user, company=company)
             membership.activate_new_company(company, request.user)

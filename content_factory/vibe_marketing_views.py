@@ -608,6 +608,14 @@ def _charge_roo_points_for_content_island_topic_generation(request, *, context, 
     # A replay of the granted batch keeps its 0 quote.
     free_batch = (bool(first_topic_batch) and within_free_batch
         and first_article.topic_batch_quote_free(context.organization, request.user, client_request_id))
+    if request_prefix == "approved-ideas:" and not free_batch:
+        return None, None, Response({"code": "offer_unavailable"}, status=409)
+    if free_batch and payload.get("accepted_profile"):
+        from .website_research import current
+        review = current(context.organization)
+        if (review.get("acceptedProfileRevision") != payload["accepted_profile_revision"]
+                or review.get("review") != "saved"):
+            return None, None, Response({"code": "review_required"}, status=409)
     quote_error = _quoted_price_response(request, cost_points=0 if free_batch else cost_points)
     if quote_error is not None:
         return None, None, quote_error
@@ -628,6 +636,13 @@ def _charge_roo_points_for_content_island_topic_generation(request, *, context, 
     with transaction.atomic() if durable or free_batch else nullcontext():
         grant = None
         if free_batch:
+            if payload.get("accepted_profile"):
+                from .website_research import _lock
+                _, _, locked = _lock(context.company)
+                if (locked["acceptedProfileRevision"] != payload["accepted_profile_revision"]
+                        or locked["publicUrl"] != payload["accepted_profile"]["public_url"]
+                        or locked["review"] != "saved"):
+                    return None, None, Response({"code": "stale_save"}, status=409)
             grant = first_article.grant_topic_batch(organization=context.organization, user=request.user,
                 client_request_id=client_request_id, requested_topic_count=payload.get("requested_topic_count", 4))
             if grant is None:
@@ -778,6 +793,8 @@ def _recent_discovery_topic_runs_for_org(organization, limit=RECENT_DISCOVERY_TO
         status__in=DISCOVERY_TOPIC_CANDIDATE_STATUSES,
     )
     config = config if config is not None else research_config(organization)
+    from .website_research import for_current_profile
+    rows = for_current_profile(rows, organization, config)
     return list(current_research_runs(rows, config).order_by("-updated_at")[:limit])
 
 
@@ -3477,6 +3494,7 @@ COMPACT_DISCOVERY_RESULT_KEYS = {
 }
 
 COMPACT_AUTOFILL_RESULT_KEYS = {
+    "researchReview",
     "adjacentOrganizations",
     "brandName",
     "companyContext",
@@ -3532,6 +3550,7 @@ def _source_looks_like_autofill_payload(source):
             "directCompetitors",
             "competitors",
             "seedKeywords",
+            "researchReview",
             "researchQuality",
         )
     )
@@ -4727,9 +4746,26 @@ def _create_local_run(*, workflow, domain, github_repo="", actor_id="", payload=
         # so a later callback/key-lookup can bind it to the real remote run —
         # an invented id can never be reconciled and becomes a ghost.
         run_id = str(fallback_run_id or "").strip() or f"vibe-marketing-{workflow}-{uuid.uuid4().hex[:12]}"
-    run, _created = ContentFactoryRun.objects.get_or_create(
+    from .website_research import run_owner
+    owner = run_owner(payload, workflow)
+    return _save_run_receipt(owner=owner, payload=payload, workflow=workflow, run_id=run_id, domain=domain,
+                             github_repo=github_repo, actor_id=actor_id, projection=projection, remote_data=remote_data)
+
+
+def _save_run_receipt(*, owner, payload, workflow, run_id, domain, github_repo, actor_id, projection, remote_data):
+    if owner:
+        with transaction.atomic():
+            return _merge_run_receipt(ContentFactoryRun.objects.select_for_update(), owner, payload, workflow,
+                                      run_id, domain, github_repo, actor_id, projection, remote_data)
+    return _merge_run_receipt(ContentFactoryRun.objects, owner, payload, workflow, run_id, domain, github_repo,
+                              actor_id, projection, remote_data)
+
+
+def _merge_run_receipt(rows, owner, payload, workflow, run_id, domain, github_repo, actor_id, projection, remote_data):
+    run, _created = rows.get_or_create(
         run_id=run_id,
         defaults={
+            **owner,
             "workflow": workflow,
             "domain": domain,
             "github_repo": github_repo or "",
@@ -4741,7 +4777,16 @@ def _create_local_run(*, workflow, domain, github_repo="", actor_id="", payload=
             "error": str(projection.get("error") or ""),
         },
     )
+    if owner and str(run.organization_id) != str(owner["organization_id"]):
+        raise ValueError("The worker returned a run for another startup.")
     if not _created:
+        if owner:
+            if (run.workflow != workflow or run.domain != domain or
+                    (run.run_request or {}).get("client_request_id") not in (None, payload.get("client_request_id"))):
+                raise ValueError("The returned run belongs to a different request.")
+            # A callback can create the row before the dispatch response. Its snapshot
+            # lacks the backend's quota stamp and submitted draft fingerprint.
+            run.run_request = {**(run.run_request or {}), **payload}
         run.workflow = run.workflow or workflow
         run.domain = run.domain or domain
         run.github_repo = run.github_repo or github_repo or ""
@@ -4750,7 +4795,9 @@ def _create_local_run(*, workflow, domain, github_repo="", actor_id="", payload=
         update_fields = ["workflow", "domain", "github_repo", "slack_user_id", "run_request", "updated_at"]
         # The answer to its order doesn't start an article again that was stopped in the meantime.
         stopped = run.status == ContentFactoryRunStatus.CANCELLED and run.workflow in ARTICLE_WORKFLOWS
-        if projection and not stopped:
+        callback_ahead = owner and (run.status in {"blocked", "cancelled", "failed", "completed", "denied"}
+                                    or (run.status == "running" and projection.get("status") == "queued"))
+        if projection and not stopped and not callback_ahead:
             run.status = _normalize_remote_run_status(remote_data.get("status") or run.status)
             run.current_step = remote_data.get("current_step") or remote_data.get("step") or run.current_step or "queued"
             remote_result = _run_result_from_remote(remote_data)
@@ -5242,6 +5289,9 @@ def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, 
     from content_factory.service_capabilities import require_writable
     require_writable()
     require_unlocked_remote_call()
+    if endpoint in ("article", "discovery") and "accepted_profile" not in payload:
+        from .website_research import snapshot
+        payload.update(snapshot(context.organization, config))
     from .p2_foundation import stamp_run_request
     stamp_run_request(payload, organization=context.organization)
     actor_id = founder_actor_id_for_user(context.profile.user)
@@ -6609,6 +6659,9 @@ class VibeMarketingSettingsView(APIView):
         if error_response:
             return error_response
 
+        from . import website_research
+        previous_domain = company.domain
+        website_research.check_edit(company, request.data)
         domain = normalize_company_domain(request.data.get("domain") or company.domain)
         if domain:
             is_admin = bool(
@@ -6620,7 +6673,7 @@ class VibeMarketingSettingsView(APIView):
                 apply_company_domain_change(
                     company,
                     domain,
-                    user=None if is_admin else request.user,
+                    user=None if is_admin and not website_research.enabled() else request.user,
                     confirmed=_request_flag(request, "confirm_domain_change", "confirmDomainChange"),
                 )
             except CompanyDomainChangeBlocked as exc:
@@ -6650,6 +6703,13 @@ class VibeMarketingSettingsView(APIView):
             company.domain = domain
             company.save()
             organization = ensure_company_organization(company)
+            if previous_domain != domain or "publicUrl" in request.data:
+                try:
+                    website_research.record_site(company, request.user, request.data.get("publicUrl"),
+                                                 chat_access=request.path.startswith("/api/v1/my-startup/"))
+                except CompanyDomainChangeBlocked as exc:
+                    transaction.set_rollback(True)
+                    return Response({"code": "company_domain_change_moves_data", "data": exc.data_summary}, status=409)
         else:
             transaction.set_rollback(True)
             return Response({"detail": "Domain is required before saving Vibe Marketing settings."}, status=status.HTTP_400_BAD_REQUEST)
@@ -6780,6 +6840,10 @@ class VibeMarketingAutofillView(APIView):
         if profile.role != profile.ROLE_FOUNDER:
             return Response({"detail": "Only founders can access Vibe Marketing."}, status=status.HTTP_403_FORBIDDEN)
 
+        from .website_research import route_action
+        routed = route_action(request, _company_id_from_request(request))
+        if routed is not None:
+            return routed
         company_name = str(request.data.get("company_name") or request.data.get("companyName") or "").strip()
         domain = normalize_company_domain(request.data.get("domain"))
         draft_mode = _request_flag(request, "draft_mode", "draftMode")
@@ -6846,6 +6910,16 @@ class VibeMarketingAutofillView(APIView):
                                          "detail": "Select the existing startup to research this website."},
                                         status=status.HTTP_409_CONFLICT)
 
+                if company is not None and company.organization_id:
+                    from .website_research import current as current_review
+                    from urllib.parse import urlsplit
+                    active_review = current_review(company.organization)
+                    if active_review and (not draft_only
+                            or urlsplit(active_review["publicUrl"]).path not in ("", "/")
+                            or active_review["phase"] in ("queued", "running")):
+                        # A legacy domain-only draft cannot safely read a subproject.
+                        return Response({"code": "startup_research_in_progress" if active_review["phase"] in
+                                         ("queued", "running") else "open_website_research"}, status=409)
                 gate_response, gate_balance = _require_roo_points_for_ai_agent(
                     request.user, domain=domain, action="startup_autofill",
                 )
@@ -6921,7 +6995,10 @@ class VibeMarketingAutofillView(APIView):
                     # The founder confirmed this domain change (or it is unchanged):
                     # rename the org in place when safe so connections/runs/updates
                     # follow; a confirmed re-point is logged as stranding.
-                    apply_company_domain_change(company, domain, confirmed=True)
+                    from .website_research import enabled as review_enabled, current as review_state
+                    if domain != company.domain and (review_enabled() or review_state(company.organization)):
+                        return Response({"code": "change_website_in_profile"}, status=409)
+                    apply_company_domain_change(company, domain, user=request.user, confirmed=True)
                     company.name = company_name
                     company.domain = domain
                     if "location" in request.data:
@@ -6964,6 +7041,12 @@ class VibeMarketingAutofillView(APIView):
         config = _get_config(organization)
         actor_id = founder_actor_id_for_user(request.user)
         active_run = _active_startup_autofill_run_for_domain(organization.domain)
+        if active_run is not None:
+            prior = active_run.run_request or {}
+            if (active_run.organization_id != organization.pk or str(prior.get("company_id")) != str(company.pk)
+                    or prior.get("slack_user_id") != actor_id or bool(prior.get("draft_only")) != draft_only
+                    or prior.get("research_version") == 1):
+                active_run = None
         if active_run is not None and not draft_only:
             return _autofill_start_response(
                 active_run, reused_active_run=True, research_company_id=company.id
@@ -7209,7 +7292,7 @@ class VibeMarketingBaselineHistoryView(APIView):
         )
 
 
-def start_article_research(*, user, context, data, request_hash=None, request_prefix="vibe-research:"):
+def start_article_research(*, user, context, data, request_hash=None, request_prefix="vibe-research:", required_revision=None):
     """Execute the canonical owned operation for HTTP and MCP transports, and for a startup's first topics."""
     command = ContentCommand(user=user, data=data)
     config = _get_config(context.organization)
@@ -7298,6 +7381,10 @@ def start_article_research(*, user, context, data, request_hash=None, request_pr
     if request_hash:
         payload["mcp_request_hash"] = request_hash
         payload["mcp_company_id"] = str(context.company.pk)
+    from .website_research import snapshot
+    payload.update(snapshot(context.organization, config))
+    if required_revision is not None and payload.get("accepted_profile_revision") != required_revision:
+        return Response({"code": "stale_save"}, status=409)
     charged_user, article_request, billing_error = _charge_roo_points_for_content_island_topic_generation(
         command,
         context=context,
@@ -7465,7 +7552,8 @@ def _topic_selection_candidates_for_source(organization, config, source_run_id):
         workflow__in=DISCOVERY_WORKFLOWS,
         status__in=DISCOVERY_TOPIC_CANDIDATE_STATUSES,
     )
-    source = current_research_runs(rows, config).first()
+    from .website_research import for_current_profile
+    source = current_research_runs(for_current_profile(rows, organization, config), config).first()
     if source is None:
         return []
     declined = {
@@ -7784,6 +7872,8 @@ def start_article_generation(*, user, context, data, request_hash=None, notifica
     if _request_value(command.data, "image_source", default=None) == "stock":
         # Started from an AI app that forbids AI images (Claude): stock photos only.
         payload["image_source"] = "stock"
+    from .website_research import snapshot
+    payload.update(snapshot(context.organization, config))
     charged_user, _charge_ledger, article_request, billing_error = _charge_roo_points_for_article(
         command, context=context, payload=payload)
     if billing_error is not None:

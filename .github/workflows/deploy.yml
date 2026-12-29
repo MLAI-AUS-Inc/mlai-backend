@@ -252,6 +252,8 @@ jobs:
           content_factory.tests_baseline_ai_evidence_unit \
           content_factory.tests_startup_profile_draft_unit \
           content_factory.tests_startup_settings_unit \
+          content_factory.tests_website_review \
+          content_factory.tests_website_research_unit \
           content_factory.tests_article_voice_unit \
           content_factory.tests_author_photos_unit \
           content_factory.tests_startup_words_unit \
@@ -1304,8 +1306,8 @@ jobs:
     - name: Verify retired blog archive guard and table removal on PostgreSQL
       run: python manage.py test content_factory.tests_hosting_retirement_database --noinput --verbosity 2
 
-    - name: Verify the company-scoped research reset and callback fences
-      run: python manage.py test content_factory.tests_research_workspace_database --noinput --verbosity 2
+    - name: Verify company-scoped research, website review and callback fences
+      run: python manage.py test content_factory.tests_research_workspace_database content_factory.tests_website_research_integration --noinput --verbosity 2
 
     - name: Run bootstrap-budget PostgreSQL tests
       run: python manage.py test tests.test_articles_bootstrap_endpoint_budget --verbosity 2
@@ -1834,6 +1836,7 @@ jobs:
         ARTICLES_NO_GENERIC_STOP_ENABLED: ${{ vars.ARTICLES_NO_GENERIC_STOP_ENABLED || '' }}
         ARTICLES_FOUNDER_HEALTH_REPORT_ENABLED: ${{ vars.ARTICLES_FOUNDER_HEALTH_REPORT_ENABLED || '' }}
         MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED: ${{ vars.MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED || '' }}
+        MY_STARTUP_WEBSITE_RESEARCH_ENABLED: ${{ vars.MY_STARTUP_WEBSITE_RESEARCH_ENABLED || '' }}
         CONTENT_FACTORY_EDITORIAL_SUPERSEDED_OK: ${{ vars.CONTENT_FACTORY_EDITORIAL_SUPERSEDED_OK || '' }}
         MY_STARTUP_IDEMPOTENT_PROFILE_SAVE_ENABLED: ${{ vars.MY_STARTUP_IDEMPOTENT_PROFILE_SAVE_ENABLED || '' }}
         MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED: ${{ vars.MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED || '' }}

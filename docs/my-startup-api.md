@@ -148,3 +148,87 @@ Deploy the approved migration before the runtime. The Compose
 system email sender, suppression checks and Resend feedback. Verify the
 transactional sender, approved Chat origin and untracked CTA in staging with
 an authorized synthetic recipient. See [system email](system-email.md).
+## Website research review, version 1
+
+`MY_STARTUP_WEBSITE_RESEARCH_ENABLED` defaults to false and also requires
+`MY_STARTUP_ONE_FIELD_START_ENABLED`. The Chat account profile advertises
+`websiteResearchVersion: 1` when both are on. Keep onboarding v3 enabled for
+the explicit basic-details confirmation. Its existing response stays closed.
+The [shared example](../contracts/website-research-v1.json) shows the review
+body, a save command and the resulting profile.
+
+### Requests
+
+* Submit a one-field create with `firstProfile`, `createNew`, the ownership
+  domain and an optional same-host HTTPS `publicUrl`. The path is case sensitive.
+  Query and fragment are removed. Supply an Idempotency-Key per submission.
+  Reusing it with a different request produces a conflict. Typing, preflight,
+  profile reads and no-site creation never enqueue a read. Attaching a site
+  or correcting an eligible exclusive startup advances the site revision.
+  Use the existing company save with `companyId`, `name`, `domain`, `publicUrl`,
+  `siteRevision` and `expectedProfileRevision`. A company with publishing,
+  paid or other material history needs assistance. Never loop on confirmation.
+* GET `vibe-marketing/autofill/?review=1&companyId=<uuid>` inside the
+  authenticated My startup facade. This requires access to the specific
+  startup. A read never starts work. Respect ETag, 304, `pollAfterMs` and
+  Retry-After. On an unsupported 404/405 keep the old experience. Permission
+  failure invalidates private state. Unknown values and network failures
+  require a reload and must not be shown as completion.
+* Company save with `confirmProfile: true` confirms the basic name and
+  sentence. A separate company save with `researchReview` commits selected
+  changes under the startup lock. The review endpoint resolves suggestion
+  IDs against the current lookup and rejects stale site, profile or review
+  revisions with 409. Only that review is saved in this mode. Repeat the same
+  operation ID on network retry. Omitted fields are preserved. An empty
+  list in additions explicitly clears it. A remove array selects individual
+  saved items. Dismiss rejects that suggestion, unsure defers it. Null
+  additions are invalid. A previous address and affected fields appear in
+  `previousSite` and `requiresConfirmation`. Use `reconfirmPrevious: true`
+  only after an express decision to carry those fields to the current site.
+* POST `vibe-marketing/autofill/` with `draftOnly: true`, `draftMode: true`,
+  `companyId`, `siteRevision`, `profileRevision`, an `operationId` and
+  `researchAction` of refresh, retry or find_ideas. Use only allowed actions.
+  On a successful write, reload the review. The web and mobile review share
+  one durable intent. Leaving keeps it active. No cancellation command is
+  advertised. A cancelled worker result is terminal.
+* A zero point website read still checks the balance floor and account waiver.
+  A background refusal appears as blocked with balance_required or rate_limited
+  and retryAt when available. Existing legacy 402 and 429 paths remain.
+  No billing transaction is created by a website read. Only an explicit,
+  eligible idea request can use a four-topic grant for an enrolled startup.
+  This action requires an accepted revision, respects paused research, and
+  cannot convert into paid work or order an article. Expired dispatch leases
+  use the original key on explicit retry. Approved context and exclusions
+  accompany discovery and article work. Only affirmed statements are eligible
+  for first-party evidence.
+
+### Operations and rollback
+
+No database migration or historical backfill. The startup's configuration keeps
+one bounded review under `founder_first_profile.websiteResearch`. Existing
+workflow runs remain authoritative for history. A bounded post-commit wake
+starts work, and the existing founder first-profile sweep picks up missing IDs
+and expired leases. Attempts are keyed by lookup and retry number. Reconcile
+ambiguous dispatch before retrying. Do not replay customer work to test this.
+
+1. Ship compatible Content Factory task consumers first, then its API with
+   the authenticated `/api/runs/website-research` route. Verify
+   `CONTENT_FACTORY_FIRST_PROFILE_RESEARCH_ENABLED` in the task runtime.
+2. Ship the backend web and discovery scheduler with the new switch off.
+   Check that the same deployment settings reach both processes. Validate
+   the existing onboarding switches, free setup and rate caps independently
+   from the free first article entitlement. Update Chat web and the two app
+   clients before broad enablement.
+3. Exercise the [integration tests](../content_factory/tests_website_research_integration.py)
+   in an approved disposable database. Verify migration authorization first.
+   In an isolated environment enable the switch, then verify a phone-only
+   create, a web reopen, a corrected address, a stale completion, a partial
+   result, a second account refusal, a quota denial and one explicit grant.
+   Inspect dispatch and grant counts, plus a fresh read of both profile stores.
+   Verify old clients and a disabled worker. Signed apps and device checks
+   are separate gates.
+4. To pause, disable the new switch on both backend processes. A read
+   already delivered to a worker may finish. Existing v1 data stays in
+   place, and legacy apply and automatic topic creation remain fenced.
+   Re-enable with compatible workers to reconcile the same operation.
+   Preserve the server fences until all v1 work is resolved.

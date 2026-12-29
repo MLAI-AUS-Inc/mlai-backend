@@ -3016,6 +3016,7 @@ ARTICLES_STAFF_ESCALATION_LADDER_ENABLED = _env_is_true("ARTICLES_STAFF_ESCALATI
 # My Startup one-field create re-checks it. Staged rollout, code default off:
 # off, the endpoint answers 404 and clients keep today's website step.
 MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED = _env_is_true("MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED", False)
+MY_STARTUP_WEBSITE_RESEARCH_ENABLED = _env_is_true("MY_STARTUP_WEBSITE_RESEARCH_ENABLED", False)
 
 # Articles: let a founder's own agent (a ChatGPT Dot) reshape the tone of an
 # article while Content Factory writes it (content_factory/article_voice_reshape.py).
