@@ -535,12 +535,18 @@ def _checked_files(view):
     """Check the finished video and poster behind the show's links. Returns what the request keeps of them.
 
     What they are and how big, never a link. Only the video's first bytes are read: the member's player
-    fetches the rest from media-intel.
+    fetches the rest from media-intel. The file it serves must be exactly the size the show reports, which
+    must be within ``MAX_VIDEO_BYTES``; a server that doesn't say how big the file is fails the check.
     """
     size = view.get("video_bytes")
     if type(size) is not int or not 0 < size <= core.MAX_VIDEO_BYTES:
         raise mi.ShowError("not_a_video", transient=False)
-    if mi.peek(view.get("video_url"), 8)[4:8] != b"ftyp":
+    head, served = mi.peek(view.get("video_url"), 8)
+    if served != size:
+        logger.warning("Wrapped show %s: the served video is %s bytes, the show says %s",
+                       view.get("show_id"), "unknown" if served is None else served, size)
+        raise mi.ShowError("not_a_video", transient=False)
+    if head[4:8] != b"ftyp":
         raise mi.ShowError("not_a_video", transient=False)
     poster_file, poster_size, _ = mi.download(view.get("poster_url"), max_bytes=core.MAX_POSTER_BYTES)
     with poster_file:

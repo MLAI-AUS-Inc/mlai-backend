@@ -283,7 +283,9 @@ withdraw consent, and schedule the show, video, poster and any historical
 selfie for removal. The backend attempts cleanup after commit and retries
 failures in the worker. The response is 200 with `withdrawn` or `none`.
 For a video media-intel made, withdrawing the show in media-intel is what
-deletes the video and poster: the backend holds no copy.
+deletes the video and poster: the backend holds no copy. Such a request
+schedules no Google storage cleanup at all unless it still holds a file an
+earlier release stored, so deleting it, or the account, needs no bucket.
 This works after viewing or downloading, outside the rollout and for the
 reachable previous year. A member can start again.
 
@@ -606,7 +608,11 @@ The backend checks attendance again before making a video available.
 **Where the finished video lives.** The backend keeps no copy. Once a show is
 `ready`, the worker reads its first video bytes and the poster through the
 show's links, checks they are an MP4 and a JPEG within the size limits, and
-records only their type, size and the poster's dimensions. The show is not
+records only their type, size and the poster's dimensions. The video is read
+with a `Range` request: the total size its server states (`Content-Range` on a
+`206`, or `Content-Length` when the server ignores the range) must equal the
+show's `video_bytes`, which must be within the limit. A mismatch, or a server
+that does not state the size, fails the request without reading the rest. The show is not
 withdrawn: media-intel keeps its video and poster
 (`ws/{workspace}/wrapped-shows/{show}/` on its Sydney storage) until the show
 is withdrawn, and every read of a ready show gives fresh 60-second links

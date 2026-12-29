@@ -308,11 +308,21 @@ def withdraw_shows_for(external_ref):
             raise
 
 
+# A ranged answer's "bytes 0-<last>/<total>".
+RANGE_TOTAL = re.compile(r"bytes 0-(\d+)/(\d+)")
+
+
 def peek(url, length):
-    """The first ``length`` bytes behind one 60-second link, without fetching the rest."""
+    """The first ``length`` bytes behind one 60-second link and the served file's total size, reading no more.
+
+    The size is the total a ranged (206) answer gives in ``Content-Range``, or a whole (200) answer's
+    ``Content-Length`` when the server ignores the range; None when the answer doesn't say, or says it for an
+    encoded body. Returns ``(head, size)``.
+    """
     try:
-        response = requests.get(checked_link(url), headers={"Range": f"bytes=0-{length - 1}"}, stream=True,
-                                timeout=_timeout(), allow_redirects=False)
+        response = requests.get(
+            checked_link(url), headers={"Range": f"bytes=0-{length - 1}", "Accept-Encoding": "identity"},
+            stream=True, timeout=_timeout(), allow_redirects=False)
     except requests.RequestException as error:
         logger.warning("media-intel file read failed: %s", type(error).__name__)
         raise ShowError("unavailable", transient=True) from None
@@ -320,6 +330,7 @@ def peek(url, length):
         if response.status_code not in (200, 206):
             logger.warning("media-intel file read answered HTTP %s", response.status_code)
             raise ShowError("unavailable", transient=True)
+        size = _served_size(response)
         data = b""
         try:
             for chunk in response.iter_content(length):
@@ -328,7 +339,18 @@ def peek(url, length):
                     break
         except requests.RequestException:
             raise ShowError("unavailable", transient=True) from None
-    return data[:length]
+    return data[:length], size
+
+
+def _served_size(response):
+    headers = response.headers
+    if (headers.get("Content-Encoding") or "identity").strip().lower() != "identity":
+        return None
+    if response.status_code == 206:
+        found = RANGE_TOTAL.fullmatch((headers.get("Content-Range") or "").strip())
+        return int(found.group(2)) if found else None
+    length = (headers.get("Content-Length") or "").strip()
+    return int(length) if length.isdigit() else None
 
 
 def download(url, *, max_bytes):

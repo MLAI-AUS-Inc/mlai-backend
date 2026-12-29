@@ -605,6 +605,18 @@ class WrappedMediaIntelTests(TestCase):
             wrapped.tick()
         self.assertEqual((self.row().state, self.mi.reads), ("failed", []))
 
+    def test_a_served_video_bigger_than_the_show_says_fails_the_request(self):
+        self.to_queue()
+        show_id = str(self.row().show_id)
+        self.mi.advance(show_id, "ready")
+        self.mi.served_sizes[f"show-{show_id}.mp4"] = wrapped.MAX_VIDEO_BYTES + 1
+        self.due()
+        wrapped.tick()
+        row = self.row()
+        self.assertEqual((row.state, row.video, row.show_id), ("failed", None, None))
+        self.assertEqual(self.mi.reads, [(f"show-{show_id}.mp4", "range")], "never the whole video")
+        self.assertNotIn(show_id, self.mi.shows)
+
     def test_first_response_with_a_different_reference_never_claims_or_withdraws_that_show_id(self):
         start = self.mi.tool_start_wrapped_show
 
@@ -748,6 +760,57 @@ class WrappedMediaIntelTests(TestCase):
         wrapped.tick()
         self.assertFalse(self.bucket.names())
         self.assertFalse(WrappedCleanup.objects.exists())
+
+    def forbid_storage(self):
+        """Any Google storage call from here on fails, and is recorded."""
+        return patch.object(wrapped_storage, "get_storage_bucket", side_effect=OSError("no Google storage"))
+
+    def test_deleting_a_media_intel_wrapped_needs_no_google_storage(self):
+        self.made()
+        show_id = str(self.row().show_id)
+        with self.settings(COMMUNITY_CHAT_WRAPPED_AU_BUCKET=""), self.forbid_storage() as storage:
+            self.assertEqual(self.call(views.WrappedView, "delete", self.ada).data["state"], "withdrawn")
+            wrapped.tick()
+            self.assertEqual(wrapped.worker_status()["cleanup_pending"], 0)
+        storage.assert_not_called()
+        self.assertNotIn(show_id, self.mi.shows)
+        self.assertFalse(WrappedCleanup.objects.exists(), "no erasure is left outstanding")
+
+    def test_account_deletion_of_a_media_intel_wrapped_needs_no_google_storage(self):
+        self.made()
+        show_id = str(self.row().show_id)
+        with self.settings(COMMUNITY_CHAT_WRAPPED_AU_BUCKET=""), self.forbid_storage() as storage:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.ada.delete()
+            wrapped.tick()
+            self.assertEqual(wrapped.worker_status()["cleanup_pending"], 0)
+        storage.assert_not_called()
+        self.assertNotIn(show_id, self.mi.shows)
+        self.assertFalse(WrappedCleanup.objects.exists())
+
+    def earlier_copy_outlives_a_storage_outage(self, delete):
+        """An earlier release's copy keeps its cleanup through a storage outage, and goes once storage is back."""
+        row = self.earlier_copy()
+        folder = f"wrapped/au/wrapped.test/{row.pk}/"
+        self.assertEqual(len(self.bucket.names(folder)), 2)
+        with self.forbid_storage() as storage:
+            delete()
+        storage.assert_called()
+        self.assertTrue(WrappedCleanup.objects.filter(prefix=folder).exists(), "kept for a retry")
+        WrappedCleanup.objects.update(due=timezone.now())
+        wrapped.tick()
+        self.assertEqual(self.bucket.names(folder), [])
+        self.assertFalse(WrappedCleanup.objects.exists())
+
+    def test_deleting_an_earlier_copy_still_empties_its_bucket(self):
+        self.earlier_copy_outlives_a_storage_outage(lambda: self.call(views.WrappedView, "delete", self.ada))
+
+    def test_account_deletion_of_an_earlier_copy_still_empties_its_bucket(self):
+        def delete():
+            with self.captureOnCommitCallbacks(execute=True):
+                self.ada.delete()
+
+        self.earlier_copy_outlives_a_storage_outage(delete)
 
     def test_account_deletion_removes_the_ready_video_in_media_intel(self):
         self.made()

@@ -42,6 +42,20 @@ def request_prefix(row):
     return prefix(row.pk)
 
 
+def stored_prefix(row):
+    """The request's folder to empty when it goes, or None when it holds nothing stored here.
+
+    An operator's request always has one. A request media-intel made keeps its video and poster in
+    media-intel (``source: media_intel``, no key), so it has one only while it still holds a photo or a file
+    an earlier release stored. A stored file a request let go of was scheduled for cleanup on its own then.
+    """
+    if not row.maker:
+        return request_prefix(row)
+    upload = row.upload if isinstance(row.upload, dict) else {}
+    held = (row.selfie, row.video, row.poster, upload.get("video"), upload.get("poster"))
+    return request_prefix(row) if any(isinstance(ref, dict) and ref.get("key") for ref in held) else None
+
+
 def prefix(request_id):
     return f"wrapped/{request_id}/"
 

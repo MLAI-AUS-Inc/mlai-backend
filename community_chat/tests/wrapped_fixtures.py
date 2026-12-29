@@ -161,6 +161,9 @@ class FakeMediaIntel:
         self.queue_position = 2
         self.lose_answer, self.now, self.video_seconds = set(), 0.0, 0.0
         self.reads = []
+        # How the file server answers a ranged read: by default like an object store (206 with the total);
+        # ``ignore_range`` sends the whole file instead, and ``served_sizes`` overrides the size it reports.
+        self.ignore_range, self.served_sizes = False, {}
 
     # --- what the client sees
     def post(self, url, json=None, headers=None, timeout=None, allow_redirects=True):
@@ -200,10 +203,18 @@ class FakeMediaIntel:
         if key not in self.files or self.now - issued > self.LINK_SECONDS:
             return FakeResponse(403, {"error": "expired"})
         data, content_type = self.files[key]
-        if headers and "Range" in headers:
+        total = self.served_sizes.get(key, len(data))
+        if headers and "Range" in headers and not self.ignore_range:
             last = int(headers["Range"].removeprefix("bytes=0-"))
             self.reads.append((key, "range"))
-            return FakeResponse(206, content=data[:last + 1], content_type=content_type)
+            part = FakeResponse(206, content=data[:last + 1], content_type=content_type)
+            part.headers["Content-Range"] = f"bytes 0-{len(part.content) - 1}/{total}"
+            return part
+        if headers and "Range" in headers:
+            self.reads.append((key, "range ignored"))
+            whole = FakeResponse(200, content=data, content_type=content_type)
+            whole.headers["Content-Length"] = str(total)
+            return whole
         self.reads.append((key, "whole"))
         if content_type == "video/mp4":
             self.now += self.video_seconds

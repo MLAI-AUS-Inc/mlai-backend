@@ -484,8 +484,10 @@ def withdraw(user, *, client_id="", platform=""):
         wrapped_capture.revoke(user.pk)
         if row is None or row.state == State.WITHDRAWN:
             return row
-        path = store.request_prefix(row)
-        _schedule(path)
+        # A request media-intel made may hold nothing stored here: its show's withdrawal removes everything.
+        path = store.stored_prefix(row)
+        if path:
+            _schedule(path)
         ended = maker._end_show(row, "withdrawn")
         row.show, row.show_id, row.sync_after = None, None, None
         row.state = State.WITHDRAWN
@@ -501,7 +503,8 @@ def withdraw(user, *, client_id="", platform=""):
         _record_consent(user, PIXEL_CHARACTER, False, source)
         _event(row, "withdrawn", actor=user, platform=platform, client_id=client_id)
     logger.info("Wrapped %s: account %s withdrew", row.pk, user.pk)
-    purge(path)
+    if path:
+        purge(path)
     if ended:
         purge(ended)
     return row

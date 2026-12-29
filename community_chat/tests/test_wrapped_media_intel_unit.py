@@ -4,6 +4,7 @@ media-intel is ``FakeMediaIntel``, a labelled stand-in for its four show tools
 and the face-query upload; nothing here reaches a real media-intel.
 """
 
+import contextlib
 import io
 import json
 import os
@@ -191,10 +192,10 @@ class ShowClientTests(FakeServiceMixin, SimpleTestCase):
 
     def test_a_peek_reads_only_the_first_bytes_from_an_approved_origin(self):
         url = self.mi._link("show.mp4", b"0123456789" * 100, "video/mp4")
-        self.assertEqual(mi.peek(url, 8), b"01234567")
+        self.assertEqual(mi.peek(url, 8), (b"01234567", 1000))
         self.assertEqual(self.mi.reads, [("show.mp4", "range")])
         with patch.object(mi.requests, "get", return_value=FakeResponse(200, content=b"abc" * 10)):
-            self.assertEqual(mi.peek(url, 4), b"abca", "a server that ignores the range still gives only the head")
+            self.assertEqual(mi.peek(url, 4), (b"abca", 30), "a server that ignores the range still gives only the head")
         for refused in ("https://elsewhere.test/show.mp4", None):
             with self.subTest(url=refused), self.assertRaises(mi.ShowError) as error:
                 mi.peek(refused, 8)
@@ -202,6 +203,27 @@ class ShowClientTests(FakeServiceMixin, SimpleTestCase):
         with self.assertRaises(mi.ShowError) as expired:
             mi.peek(url.replace("show.mp4", "gone.mp4"), 8)
         self.assertTrue(expired.exception.transient)
+
+    def test_a_peek_reports_the_served_size_only_when_the_server_states_it(self):
+        url = self.mi._link("show.mp4", b"0123456789", "video/mp4")
+        # RFC 9110 section 14.4: a 206's Content-Range is "bytes first-last/complete-length".
+        for status, headers, size in (
+                (206, {"Content-Range": "bytes 0-7/5000"}, 5000),
+                (206, {"Content-Range": "bytes 0-7/*"}, None),
+                (206, {"Content-Range": "bytes 2-9/5000"}, None),
+                (206, {}, None),
+                (200, {"Content-Length": "5000"}, 5000),
+                (200, {"Content-Length": ""}, None),
+                (200, {"Content-Length": "5000", "Content-Encoding": "gzip"}, None),
+                (206, {"Content-Range": "bytes 0-7/5000", "Content-Encoding": "br"}, None)):
+            answer = FakeResponse(status, content=b"0123456789"[:8 if status == 206 else 10], content_type="video/mp4")
+            answer.headers.pop("Content-Length", None)
+            answer.headers.update(headers)
+            with self.subTest(status=status, headers=headers), patch.object(mi.requests, "get", return_value=answer):
+                self.assertEqual(mi.peek(url, 8), (b"01234567", size))
+        with patch.object(mi.requests, "get", return_value=FakeResponse(200, content=b"x")) as get:
+            mi.peek(url, 8)
+        self.assertEqual(get.call_args.kwargs["headers"], {"Range": "bytes=0-7", "Accept-Encoding": "identity"})
 
     def test_downloads_stop_at_their_limit(self):
         url = self.mi._link("big", b"x" * 2048)
@@ -478,6 +500,59 @@ class FinishedFilesTests(FakeServiceMixin, SimpleTestCase):
                 with self.assertRaises(mi.ShowError) as error:
                     maker._checked_files(view)
                 self.assertFalse(error.exception.transient)
+
+    def test_the_served_video_must_be_the_size_the_show_reports(self):
+        claimed = len(MP4)
+        cases = (
+            ("serves more than it says", {"served": claimed + 1}),
+            ("serves an oversized file and claims one byte", {"served": wrapped.MAX_VIDEO_BYTES + 1, "claim": 1}),
+            ("says one byte for an eight-byte head", {"claim": 1}),
+            ("states no size", {"served": "unstated"}),
+            ("ignores the range and serves more", {"ignore": True, "served": claimed + 1}),
+        )
+        for label, case in cases:
+            with self.subTest(label):
+                self.mi.ignore_range = case.get("ignore", False)
+                show_id = self.ready()
+                key = f"show-{show_id}.mp4"
+                view = self.mi.view(show_id)
+                if "claim" in case:
+                    view["video_bytes"] = case["claim"]
+                if case.get("served") == "unstated":
+                    answer = FakeResponse(206, content=MP4[:8], content_type="video/mp4")
+                    get = patch.object(mi.requests, "get", return_value=answer)
+                else:
+                    self.mi.served_sizes[key] = case.get("served", claimed)
+                    get = contextlib.nullcontext()
+                with get, self.assertRaises(mi.ShowError) as error:
+                    maker._checked_files(view)
+                self.assertEqual((error.exception.code, error.exception.transient), ("not_a_video", False))
+                self.assertFalse([read for read in self.mi.reads if read[0] == key and read[1] == "whole"])
+
+    def test_only_a_request_holding_stored_files_has_a_storage_folder_to_empty(self):
+        from community_chat import wrapped_storage
+
+        show_id = self.ready()
+        row = self.row(show_id)
+        self.assertIsNone(wrapped_storage.stored_prefix(row), "media-intel keeps everything of this one")
+        self.assertIsNone(wrapped_storage.stored_prefix(self.row(show_id, state=State.WITHDRAWN, video=None,
+                                                                 poster=None, show_id=None)))
+        earlier = {"key": f"wrapped/au/wrapped.test/{row.pk}/show/0123456789abcdef/video.mp4", "generation": "1"}
+        for fields, folder in (
+                ({"video": earlier}, f"wrapped/au/wrapped.test/{row.pk}/"),
+                ({"poster": {"key": f"wrapped/{row.pk}/show/a/poster.jpg"}}, f"wrapped/{row.pk}/"),
+                ({"selfie": {"key": f"wrapped/{row.pk}/selfie/t/photo.jpg"}}, f"wrapped/{row.pk}/"),
+                ({"upload": {"token": "t", "video": {"key": f"wrapped/{row.pk}/show/t/video.mp4"}}}, f"wrapped/{row.pk}/"),
+                ({"maker": "", "video": None, "poster": None}, f"wrapped/{row.pk}/")):
+            with self.subTest(fields=list(fields)):
+                self.assertEqual(wrapped_storage.stored_prefix(self.row(show_id, **fields)), folder)
+
+    def test_a_server_that_ignores_the_range_is_still_checked_without_a_full_read(self):
+        self.mi.ignore_range = True
+        show_id = self.ready()
+        video, _ = maker._checked_files(self.mi.view(show_id))
+        self.assertEqual(video["size_bytes"], len(MP4))
+        self.assertEqual(self.mi.reads[0], (f"show-{show_id}.mp4", "range ignored"))
 
     def test_a_link_is_fresh_checked_and_reused_only_briefly(self):
         show_id = self.ready()
