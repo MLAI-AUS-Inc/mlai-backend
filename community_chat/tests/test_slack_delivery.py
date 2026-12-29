@@ -181,6 +181,12 @@ class SlackDeliveryTests(SimpleTestCase):
             self.row.status = status
             self.assertEqual(self.get().data, {"status": "pending"})
         self.row.status = "dead"
+        self.assertEqual(self.get().data, {"status": "unknown"})
+        self.row.payload[api.community_delivery.ENQUEUE] = {
+            "version": 1, "mapping": api.member_delivery._identity(self.channel),
+        }
+        self.assertEqual(self.get().data, {"status": "unknown"})
+        self.row.payload.pop(api.community_delivery.MEMBER_STAMP)
         for error, reason in (
             ("PublicBridgeConsentRequired: Community sender device is no longer current", "device"),
             ("PublicBridgeConsentRequired: Current AI sharing permission is required", "ai_sharing"),

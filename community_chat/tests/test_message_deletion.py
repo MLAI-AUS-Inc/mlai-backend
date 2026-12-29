@@ -187,6 +187,45 @@ class MessageDeletionTests(SimpleTestCase):
         self.assertFalse(self.relay("slack").data["can_delete_channel_message"])
         self.delete.assert_not_called()
 
+    def test_only_provably_unsent_terminal_creates_are_local_in_both_audiences(self):
+        from community_chat.slack_delivery import public_create_unsent
+        from integrations.services.community_bridge import member_attempts
+
+        self.links.return_value = []
+        self.channel.audience_generation = uuid4()
+        self.channel.audience_hash = "f" * 64
+        for audience in ("community", "members"):
+            self.channel.audience = audience
+            identity = {"version": 1, "mapping": member_delivery._identity(self.channel)}
+            command = {"version": 1, "wire": {"method": "chat_postMessage", "kwargs": {"channel": "CTEST"}}}
+            if audience == "community":
+                payload = {community_delivery.ENQUEUE: identity}
+                stamp = community_delivery.MEMBER_STAMP
+                command["mapping"] = identity["mapping"]
+            else:
+                identity.update(client_msg_id=str(uuid4()), intent_hash="b" * 64)
+                payload = {member_delivery.SLACK_STAMP: identity}
+                stamp = member_delivery.MEMBER_STAMP
+                command["scope"] = member_delivery.scope_for(self.channel)
+            row = {"status": "dead", "target_channel_id": "CTEST", "payload": payload}
+            self.creates.return_value = [row]
+            self.assertTrue(public_create_unsent(self.channel, payload))
+            payload[stamp] = command
+            self.assertFalse(public_create_unsent(self.channel, payload))
+            attempt = {"status": "not_sent", "command_hash": member_attempts.command_hash(command)}
+            payload[member_attempts.ATTEMPT_KEY] = attempt
+            self.assertEqual(self.post().data, {"status": "local_only", "origin": "native"})
+            self.assertTrue(self.relay("native").data["can_delete_channel_message"])
+            for invalid in ({"status": "uncertain"}, {"status": "armed"}, {"status": "acknowledged"},
+                            {"command_hash": "mismatch"}, {"receipt": {}}):
+                with patch.dict(attempt, invalid):
+                    self.assertFalse(self.relay("native").data["can_delete_channel_message"])
+            with patch.dict(payload, {member_attempts.CONFLICT_KEY: [{}]}):
+                self.assertEqual(self.post().status_code, 409)
+            row["status"] = "failed"
+            self.assertEqual(self.post().status_code, 409)
+        self.delete.assert_not_called()
+
     def test_slack_denial_and_processing_are_distinct_from_success(self):
         self.delete.return_value = SlackDeletionResult(5, "processing")
         self.assertEqual(self.post().status_code, 202)

@@ -899,9 +899,12 @@ either direction. It never substitutes a thread timestamp for a reply.
 Private Slack conversations, held or disabled mappings and stale Members
 audiences are excluded.
 
-* For an unmapped native message or a provably unsent Community post the
+* For an unmapped native message or a provably unsent Community or Members post the
   response is 200 with `status=local_only` and `origin=native`. A missing
-  link in a mapped room normally returns 409 `slack_mirror_pending`.
+  link in a mapped room normally returns 409 `slack_mirror_pending`. Both
+  deletion and the sender receipt require evidence of a terminal create
+  with no dispatch or a matching `not_sent` attempt. An ambiguous attempt,
+  conflicting evidence or a changed mapping cannot authorize local deletion.
 * For a linked message the service requires a positive Slack response with
   the same channel and timestamp. Success returns 200 with `request_id`,
   `origin` and `status=succeeded` or `already_deleted`. A 202

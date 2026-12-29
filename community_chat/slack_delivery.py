@@ -78,6 +78,49 @@ def _confirmed(channel, row, link, attempt, key, user_id):
     return bool(response and response["ts"] == link.destination_message_id)
 
 
+def public_create_unsent(channel, payload):
+    """Check a terminal, unlinked create for proof that no Slack post was made."""
+    if not isinstance(payload, dict) or member_attempts.CONFLICT_KEY in payload:
+        return False
+    mapping = member_delivery._identity(channel)
+    community = channel.audience == "community"
+    if community:
+        if (payload.get(community_delivery.ENQUEUE) != {"version": 1, "mapping": mapping}
+                or member_delivery.MEMBER_STAMP in payload or member_delivery.SLACK_STAMP in payload):
+            return False
+        stamp = community_delivery.MEMBER_STAMP
+    elif channel.audience == "members":
+        identity = payload.get(member_delivery.SLACK_STAMP)
+        if (not isinstance(identity, dict) or identity.get("version") != 1 or identity.get("mapping") != mapping
+                or not identity.get("intent_hash") or not identity.get("client_msg_id")
+                or community_delivery.MEMBER_STAMP in payload or community_delivery.ENQUEUE in payload):
+            return False
+        stamp = member_delivery.MEMBER_STAMP
+    else:
+        return False
+    # A command without a matching attempt could be legacy or incomplete.
+    if stamp not in payload:
+        return member_attempts.ATTEMPT_KEY not in payload
+    command = payload[stamp]
+    attempt = payload.get(member_attempts.ATTEMPT_KEY)
+    if (not isinstance(command, dict) or command.get("version") != 1 or not isinstance(attempt, dict)
+            or attempt.get("status") != "not_sent" or attempt.get("receipt") is not None
+            or attempt.get("command_hash") != member_attempts.command_hash(command)):
+        return False
+    wire = command.get("wire")
+    if (not isinstance(wire, dict) or wire.get("method") != member_delivery.WRITES["create"]
+            or not isinstance(wire.get("kwargs"), dict)
+            or wire["kwargs"].get("channel") != channel.slack_channel_id):
+        return False
+    if community:
+        return command.get("mapping") == mapping
+    from integrations.services.community_bridge.buzz import BuzzBridgeError
+    try:
+        return command.get("scope") == member_delivery.scope_for(channel)
+    except BuzzBridgeError:
+        return False
+
+
 def _rejection_reason(error):
     # Expose only fixed categories. Never return arbitrary worker or provider errors.
     if error in {
@@ -122,9 +165,7 @@ def delivery_status(user_id, key, room, event):
                           f"{channel.slack_channel_id}?message_ts={link.destination_message_id}"),
         }
     # A terminal row can still represent a lost response after a provider write.
-    if (row.status == "dead" and not link and not payload.get(member_attempts.CONFLICT_KEY)
-            and (attempt is None or isinstance(attempt, dict) and attempt.get("status") == "not_sent"
-                 and not attempt.get("receipt"))):
+    if row.status == "dead" and not link and public_create_unsent(channel, payload):
         return {"status": "rejected", "reason": _rejection_reason(row.last_error)}
     return None
 

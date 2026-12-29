@@ -42,15 +42,13 @@ def _unavailable():
 
 
 def _unsent_native_message(channel, event_id):
-    """Only a terminal, never-dispatched Community create proves Chat-only status.
+    """Only a terminal, provably unsent create proves Chat-only status.
 
     A missing link may be a create still in flight, including a lost Slack
     acknowledgement. Failed attempts or exhausted retries alone prove nothing.
     """
-    from integrations.services.community_bridge import community_delivery, member_delivery
+    from .slack_delivery import public_create_unsent
 
-    if channel.audience != "community":
-        return False
     creates = list(CommunityBridgeDelivery.objects.filter(
         channel=channel, source_platform="buzz", source_channel_id=channel.destination_channel_id,
         source_message_id=event_id, target_platform="slack", delivery_type="create",
@@ -58,12 +56,9 @@ def _unsent_native_message(channel, event_id):
     if len(creates) != 1:
         return False
     row = creates[0]
-    payload = row["payload"] or {}
     return (
         row["status"] == "dead" and row["target_channel_id"] == channel.slack_channel_id
-        and payload.get(community_delivery.ENQUEUE) == {"version": 1, "mapping": member_delivery._identity(channel)}
-        and not {community_delivery.MEMBER_STAMP, member_delivery.MEMBER_STAMP,
-                 member_delivery.SLACK_STAMP, "_member_network_attempt_v1"}.intersection(payload)
+        and public_create_unsent(channel, row["payload"])
     )
 
 
