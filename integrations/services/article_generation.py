@@ -7,6 +7,7 @@ from content_factory.billing import (
     CONTENT_FACTORY_ACTION_CONTENT_ISLAND_TOPIC_GENERATION,
     build_research_minimum_balance_payload,
     build_roo_points_payload,
+    company_points_refusal,
     get_content_factory_article_cost_points,
     get_content_factory_research_cost_points,
     research_needs_minimum_balance,
@@ -265,6 +266,10 @@ def _charge_content_factory_user(
             error.code = "content_factory_billing_key_conflict"
             raise error
     except InsufficientBalanceError:
+        if requester.pk != user.pk:
+            # No balance lookup or payer email on an exception that can
+            # reach a different founder, their agent or a diagnostic.
+            raise InsufficientRooPointsError(company_points_refusal()) from None
         raise InsufficientRooPointsError(
             build_roo_points_payload(
                 domain=resolved_domain,
@@ -273,7 +278,6 @@ def _charge_content_factory_user(
                 required_points=cost_points,
                 cost_points=cost_points,
                 account_email=requester.email,
-                billing_email=user.email,
             )
         )
     except IdempotencyConflictError as exc:
@@ -712,6 +716,12 @@ def maybe_auto_refund_terminal_failure(
         job.save(update_fields=["billing_status", "updated_at"])
         return True, points_back
     topic_request = dict(getattr(job, "request_meta", {}) or {})
+    # This batch has its own frozen delivery and original ledger binding. A late failure
+    # notification cannot release a consumed grant or reverse a qualifying delivery.
+    from content_factory.research_delivery import POLICY
+    if (own_research and (own_research.run_request or {}).get("settlement_policy") == POLICY
+            or topic_request.get("settlement_policy") == POLICY):
+        return False, 0
     if not topic_request.get("roo_points_billing_status") and getattr(job, "job_id", None):
         # The research run keeps the billing stamp even when the job's copy lacks it.
         research_run = ContentFactoryRun.objects.filter(run_id=job.job_id).exclude(

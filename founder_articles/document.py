@@ -277,11 +277,21 @@ def shown_picture(document: Mapping, part_id: str) -> Mapping[str, Any]:
     return document["pictures"].get(key, {})
 
 
+def _claim_present(words: str, text: str) -> bool:
+    """A change of punctuation, spacing or emphasis cannot clear a writer's evidence check."""
+    if not words or words in text:
+        return True
+    def normalized(value):
+        return " ".join(re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", value).casefold()))
+    claim = normalized(words)
+    return bool(claim and f" {claim} " in f" {normalized(text)} ")
+
+
 def current_notes(document: Mapping) -> List[Dict[str, str]]:
     """Notes from the writer, each only while the words it is about are still there, and one for each picture that is still missing."""
     texts = {part["id"]: " ".join(inline.words(text) for _, text in words_in(part)) for part in document["parts"]}
     texts.update({"title": document["title"], "description": document["description"], "main-picture": "", "author": document["author"]["name"]})
     places = ["main-picture", *(part["id"] for part in document["parts"] if part["kind"] == PICTURE)]
     return [*(note for note in document["notes"]
-              if note["part"] in texts and (not note["words"] or note["words"] in texts[note["part"]])),
+              if note["part"] in texts and _claim_present(note["words"], texts[note["part"]])),
             *({"part": place, "text": NO_PICTURE, "words": ""} for place in places if shown_picture(document, place).get("url") == "")]

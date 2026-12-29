@@ -252,6 +252,12 @@ def build_research_minimum_balance_payload(*, domain: Optional[str], current_bal
     return payload
 
 
+def company_points_refusal() -> dict:
+    """Return a company payment refusal without a wallet, top-up or personal shortfall."""
+    return {"code": "company_billing_insufficient_points",
+            "detail": "Ask a founder to check company points before starting this article."}
+
+
 def build_roo_points_payload(
     *,
     domain: Optional[str],
@@ -261,8 +267,8 @@ def build_roo_points_payload(
     cost_points: Optional[int] = None,
     account_email: str = "",
     other_founder_has_points: bool = False,
-    billing_email: str = "",
 ) -> dict:
+    """Build the legacy 402 response for the requester's own wallet only."""
     normalized_domain = normalize_content_factory_domain(domain)
     required = (
         int(required_points)
@@ -278,9 +284,8 @@ def build_roo_points_payload(
         required = cost
     balance = int(current_balance or 0)
     account = mask_billing_email(account_email)
-    payer = mask_billing_email(billing_email) if billing_email else account
-    # Founder copy names the numbers only. The masked account and payer stay
-    # in their own keys for older clients and are never part of the sentence.
+    # Preserve both account keys for older clients. A company shortfall must
+    # never use this response, which offers a personal top-up.
     if cost > 0 and action == CONTENT_FACTORY_ACTION_CONTENT_ISLAND_TOPIC_GENERATION:
         message = f"Finding topics uses {cost} {_points(cost)}. You have {balance}."
     elif cost > 0:
@@ -302,7 +307,7 @@ def build_roo_points_payload(
         "action": action,
         "retryable": False,
         "signed_in_account": account,
-        "billing_account": payer,
+        "billing_account": account,
         "other_founder_has_points": bool(other_founder_has_points),
     }
 

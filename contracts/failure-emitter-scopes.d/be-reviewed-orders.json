@@ -1,0 +1,40 @@
+{
+  "nonfailure_sites": [
+    {
+      "path": "content_factory/article_briefs.py",
+      "function": "__init__",
+      "field": "code",
+      "expression": "code",
+      "site_sha256": "21c0c950282f49537d42d958e765452c2d61cbeee1252e832dd6efadbf48efa9",
+      "adapter": "nonfailure_category",
+      "owner": "backend.reviewed_orders",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "Private brief validation, stale edits and consent refusals returned only to the author before a job starts.",
+      "test": "content_factory.tests_article_briefs.PrivateArticleBriefTests.test_two_devices_restore_conflict_and_discard_without_impacting_orders"
+    },
+    {
+      "path": "content_factory/research_http_commands.py",
+      "function": "_conflict",
+      "field": "code",
+      "expression": "'operation_conflict'",
+      "site_sha256": "34ec2b38aa8d43a01ab45efc1456ae72d7d93eefd81d149b5ac6d6781de85290",
+      "adapter": "nonfailure_category",
+      "owner": "backend.reviewed_orders",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "A different research command tried to reuse an existing idempotency key.",
+      "test": "content_factory.tests_reviewed_orders.ReviewedOrdersTests.test_legacy_topic_http_replay_and_conflict_do_not_repeat_worker_or_consume_reviewed_quote"
+    },
+    {
+      "path": "content_factory/service_views.py",
+      "function": "_worker_article_admission_response",
+      "field": "code",
+      "expression": "'article_only_reader_unavailable'",
+      "site_sha256": "1acdeb790545ace1e93e4ca2862e0cb3c986cd2e6db9da515079adb2537841ca",
+      "adapter": "nonfailure_category",
+      "owner": "backend.reviewed_orders",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "Private worker authorisation check for the reader of this draft only.",
+      "test": "content_factory.tests_reviewed_orders.ReviewedOrdersTests.test_disabled_reader_before_dispatch_releases_only_confirmed_unstarted_grant"
+    }
+  ]
+}

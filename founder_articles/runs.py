@@ -14,6 +14,7 @@ from typing import Any, Dict, Mapping, Optional
 from urllib.parse import urlencode
 
 from django.core.cache import cache
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -164,8 +165,22 @@ def fetch(run, *, someone_waits: bool = False) -> Optional[Article]:
 
 
 def _keep(run, document: Mapping, composition=None) -> Optional[Article]:
+    from content_factory.founder_journey import is_hidden_run
+    from workflow_runs.models import ContentFactoryRun
+
+    # The network read in fetch happened without locks. A stop, a definitive no-draft decision
+    # or a second collector may have won in the meantime. Recheck before keeping any text.
     try:
-        article = store.keep(run, document, composition=composition) if composition else store.keep(run, document)
+        with transaction.atomic():
+            run = ContentFactoryRun.objects.select_for_update().filter(
+                pk=run.pk, organization_id=run.organization_id, run_id=run.run_id,
+            ).first()
+            if (run is None or run.status not in ENDED or not marked(run) or is_hidden_run(run)
+                    or unwritten.closed(run) or unwritten.stopped_alone(run)):
+                return None
+            if existing := article_of(run):
+                return existing
+            article = store.keep(run, document, composition=composition) if composition else store.keep(run, document)
     except NotAnArticle:
         logger.exception("The draft of run %s can't be kept.", run.run_id)
         return None

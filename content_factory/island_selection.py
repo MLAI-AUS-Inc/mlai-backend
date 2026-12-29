@@ -121,7 +121,7 @@ def adopt_selection(organization, run, ids):
             run.result = {**run.result, STATE_KEY: state}
             run.save(update_fields=["result", "updated_at"])
             from integrations.services.daily_research_policy import record_engagement
-            record_engagement(organization, resume=True)
+            record_engagement(organization, resume=False)
         slugs = {g["slug"] for g in groups if set(g["proposal_ids"]) & set(ids)}
         aliases = state.get("redirects", {})
         slugs = {resolve_alias(slug, aliases) for slug in slugs}

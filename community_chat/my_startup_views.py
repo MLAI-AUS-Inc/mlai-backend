@@ -25,6 +25,17 @@ from roo.wallet_activity import wallet_activity
 
 # Exact facade identities, never inherited attributes or the legacy adapters.
 MEMBER_ACCESS = {
+    ('community_chat.my_startup_reviewed_views', 'ReviewedWorkspaceView'): {'GET': 'write_articles', 'HEAD': 'write_articles'},
+    ('community_chat.my_startup_reviewed_views', 'ReviewedLibraryView'): {'POST': 'read'},
+    ('community_chat.my_startup_reviewed_views', 'ReviewedReceiptView'): {'GET': 'read', 'HEAD': 'read'},
+    ('community_chat.my_startup_reviewed_views', 'ReviewedControlView'): {'POST': 'write_articles'},
+    ('community_chat.my_startup_reviewed_views', 'ReviewedQuoteView'): {'POST': 'write_articles'},
+    ('community_chat.my_startup_reviewed_views', 'ReviewedOrderView'): {'POST': 'write_articles'},
+
+    ('community_chat.my_startup_research_views', 'ArticleBriefsView'): {
+        'GET': 'read', 'HEAD': 'read', 'POST': 'write_articles'},
+    ('community_chat.my_startup_research_views', 'ArticleBriefView'): {
+        'GET': 'read', 'HEAD': 'read', 'PATCH': 'write_articles', 'DELETE': 'write_articles'},
     ('community_chat.my_startup_views', 'CompaniesView'): {'GET': 'read', 'HEAD': 'read'},
     ('community_chat.my_startup_journey_views', 'FounderJourneyView'): {'GET': 'read', 'HEAD': 'read'},
     ('community_chat.my_startup_views', 'RunView'): {'GET': 'read', 'HEAD': 'read'},

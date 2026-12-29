@@ -307,6 +307,13 @@ class EditorialArticlesView(EditorialCatalogView):
             return Response({"error": "Invalid page offset"}, status=400)
         base = shown_articles(context.organization)
         query = base
+        if "written_article_id" in request.query_params:
+            from uuid import UUID
+            try:
+                selected = UUID(request.query_params["written_article_id"])
+            except ValueError:
+                return Response({"error": "Invalid article reference"}, status=400)
+            query = base.filter(pk=selected)
         audience = request.query_params.get("audience_id", "")
         action = request.query_params.get("offer_id", "")
         if audience == "__unknown__":

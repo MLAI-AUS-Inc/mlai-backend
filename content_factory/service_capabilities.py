@@ -24,6 +24,17 @@ def writable():
     return configured() and not read_only()
 
 
+def reviewed_start_enabled(operation):
+    """Allow a subset of reviewed starts while keeping prior orders recoverable."""
+    if not getattr(settings, "MY_STARTUP_REVIEWED_ORDERS_ENABLED", False):
+        return False
+    enabled = {name.strip() for name in settings.MY_STARTUP_REVIEWED_OPERATIONS.split(",")}
+    if operation == "switch":
+        # Do not stop a working original if its replacement cannot be started.
+        return {"switch", "article"} <= enabled
+    return operation in ("article", "research") and operation in enabled
+
+
 def refusal_payload():
     code = CODE if read_only() else "content_service_unavailable"
     detail = DETAIL if read_only() else "Article generation is unavailable. Your saved work remains available."

@@ -382,10 +382,10 @@
       "category": "owner/company/billing/measurement request schema; not a causal Articles run failure",
       "expression": "'roo_points_billing_required'",
       "field": "code",
-      "function": "_charge_roo_points_for_content_island_topic_generation",
+      "function": "_admit_topic_charge",
       "owner": "backend.vibe_marketing_views",
       "path": "content_factory/vibe_marketing_views.py",
-      "site_sha256": "3b97d260ed2d7bf7c282f9416b4ea38090b9f7375b31686fc7eedf5ca8cf729e",
+      "site_sha256": "7d8d70fdbdd65fe228b9b63d0cc0de60da29a4f41a9b7c3e2c1fa1497bb33f5e",
       "source": "owner/company/billing/measurement request schema; not a causal Articles run failure",
       "test": "content_factory.tests_failure_contract_unit.ScannerTests.test_dynamic_audits_are_exact_and_bounded"
     },

@@ -38,6 +38,11 @@ def refund_empty_or_failed_research(run):
     result = run.result if isinstance(run.result, dict) else {}
     if request.get("dispatch_pending_resolution"):
         return
+    from .research_delivery import POLICY
+    if request.get("settlement_policy") == POLICY:
+        from .reviewed_settlement import settle_reviewed_research
+        settle_reviewed_research(run)
+        return
     if not request.get("island_research_brief"):
         refund_failed_topic_research(run)
         return
@@ -86,6 +91,10 @@ def refund_failed_topic_research(run) -> int:
     run. The ledger's keys make it happen once. A daily automation's research keeps its own rules.
     """
     request = run.run_request if isinstance(run.run_request, dict) else {}
+    from .research_delivery import POLICY
+    if request.get("settlement_policy") == POLICY:
+        from .reviewed_settlement import settle_reviewed_research
+        return settle_reviewed_research(run)
     key = request.get("client_request_id")
     # Blocked research counts too: the app says "try again", and that is a new search with a new payment.
     if (run.status not in {"failed", "blocked", "denied"} or not key or request.get("dispatch_pending_resolution")

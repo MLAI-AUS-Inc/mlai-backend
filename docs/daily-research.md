@@ -46,10 +46,11 @@ scheduled slots and stop automatic island refresh/expansion. An already queued
 callback cannot send a new shortlist after the pause. Previously requested article
 generation and article-ready notifications continue.
 
-Approving a daily option, selecting a topic through research feedback, declining
-a topic, or an unambiguous reply from a verified WhatsApp route records activity.
-These actions resume an automatic inactivity pause, but never override a manual
-pause. Explicitly enabling reminders in settings starts a fresh activity window.
+One-off research, topic selection and feedback can record engagement without
+resuming reminders. Keep the schedule and its current pause reason, including
+an inactivity, points or manual pause. A founder can explicitly enable reminders
+in settings. Existing notification approvals and verified WhatsApp replies keep
+their channel-specific resume rules and cannot override a manual pause.
 Settings display `pauseReason: three_unanswered_days` and explain how to resume.
 No additional pause notification is sent. Existing channel delivery preferences
 and consent rules remain authoritative.

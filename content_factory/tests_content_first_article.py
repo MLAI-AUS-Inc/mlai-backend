@@ -848,6 +848,32 @@ class SwitchTopicTests(CardFixture, TestCase):
             refused = self.switch(run)
         self.assertEqual((refused.status_code, refused.data["reason"], self.stops), (409, "website_not_connected", []))
 
+    def test_unknown_stop_does_not_give_back_the_original_grant(self):
+        run = self.slow_free_run()
+        with patch.object(views, "_call_content_factory_run_action", return_value={"status": "cancelled"}):
+            self.assertEqual(self.switch(run).status_code, 409)
+        self.assertUntouched(run)
+
+    def test_matching_topic_never_sends_a_stop(self):
+        run = self.slow_free_run()
+        same = run.run_request["topic"].upper() + "!"
+        self.assertEqual(self.switch(run, {"customTopic": same}).status_code, 409)
+        self.assertUntouched(run)
+
+    def test_delivery_during_remote_cancel_wins_over_a_stale_stop(self):
+        run = self.slow_free_run()
+
+        def delivered(**kwargs):
+            ContentFactoryRun.objects.filter(pk=run.pk).update(status="completed")
+            return self.remote_stop(**kwargs)
+
+        with patch.object(views, "_call_content_factory_run_action", side_effect=delivered):
+            self.assertEqual(self.switch(run).status_code, 409)
+        run.refresh_from_db()
+        self.assertEqual(run.status, "completed")
+        self.assertFalse(free_rows(self.org).filter(idempotency_key__endswith=":released").exists())
+        self.assertEqual(self.runs().count(), 1)
+
     def test_a_slow_free_run_is_superseded_and_attempt_two_starts_free(self):
         run = self.slow_free_run()
         journey = journeys.project_founder_journey(self.org, user=self.owner, company=self.company)

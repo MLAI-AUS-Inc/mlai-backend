@@ -376,3 +376,39 @@ class TopicMetricsAPIUnitTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SearchObservationTests(unittest.TestCase):
+    """The only source for a priced search result is its own dated provider response."""
+
+    def test_observed_zero_and_missing_are_distinct_and_market_is_never_inherited(self):
+        from datetime import datetime, timedelta
+        from .topic_metrics import search_observation
+
+        checked = datetime.fromisoformat("2026-12-02T10:06:00+11:00")
+        proof = {"query": "shade loving herbs", "checked_at": checked.isoformat(), "volume": 0,
+                 "source": "dataforseo_labs", "unit": "searches_per_month", "country": "NZ", "language": "en"}
+
+        def project(evidence):
+            return search_observation({"search_volume_evidence": evidence, "volume": 500, "trendCountry": "AU"},
+                                      query=proof["query"], admitted_at=checked - timedelta(minutes=1),
+                                      delivered_at=checked + timedelta(minutes=1))
+
+        measured = project(proof)
+        self.assertEqual(project({**proof, "query": " Shade Loving Herbs "}), measured)
+        self.assertIsNone(project({**proof, "query": "herbs loving shade"})["value"])
+        self.assertEqual(measured["value"], 0)
+        self.assertIsNone(measured["period"])
+        self.assertEqual(measured["market"], {"country": "NZ", "language": "en"})
+        self.assertEqual(project({**proof, "monthly_searches": months([0, 3], start=10)})["period"],
+                         {"start": "2026-10-01", "end": "2026-11-30"})
+        self.assertEqual(project({**proof, "monthly_searches": months([0], start=12)}), measured)
+        self.assertEqual(project({**proof, "monthly_searches": months([3, 0], start=11)}),
+                         {**measured, "period": {"start": "2026-11-01", "end": "2026-11-30"}})
+        self.assertEqual(project({**proof, "checked_at": "2025-01-01T12:00:00Z"})["freshness"], "stale")
+        for invalid in (None, {}, {**proof, "volume": False}, {**proof, "query": "sunny walls"},
+                        {**proof, "checked_at": "unknown"}, {**proof, "source": "fallback"},
+                        {**proof, "country": None}, {**proof, "unit": "clicks"}):
+            with self.subTest(invalid=invalid):
+                self.assertIsNone(project(invalid)["value"])
+                self.assertFalse(project(invalid)["reportedByProvider"])

@@ -36,6 +36,12 @@ class DocumentTests(unittest.TestCase):
         edited = change(document, {"do": "words", "part": "intro", "at": "text", "html": "Councils plant many trees."})
         self.assertEqual(current_notes(edited), [])
 
+    def test_cosmetic_changes_preserve_a_substantive_check(self):
+        for text in ("Councils plant thousands of trees!", "Councils plant <i>thousands</i> of trees",
+                     "COUNCILS plant thousands, of trees."):
+            edited = change(article(), {"do": "words", "part": "intro", "at": "text", "html": text})
+            self.assertEqual(current_notes(edited), article()["notes"])
+
     def test_a_picture_that_could_not_be_made_keeps_its_place_and_says_so(self):
         document = without_pictures(notes=[])
         self.assertEqual(checked(json.loads(json.dumps(document))), document)
