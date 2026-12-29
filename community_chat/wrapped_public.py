@@ -1,4 +1,4 @@
-"""The public MLAI Wrapped share page. No sign-in, no scripts, never indexed.
+"""The public MLAI Wrapped share page. No sign-in or scripts. Ask crawlers not to index.
 
 Every route answers 404 unless the member's request is ready and they have the
 public link switched on. Addresses in the preview tags use the configured
@@ -18,7 +18,7 @@ from django.views.decorators.http import require_GET, require_http_methods
 
 from core.client_ip import trusted_client_ip
 
-from . import wrapped
+from . import wrapped, wrapped_card
 
 MEDIA_HOST = "https://storage.googleapis.com"
 PAGE_POLICY = (
@@ -49,16 +49,18 @@ def _harden(response, policy=PAGE_POLICY):
     return response
 
 
+def _first_name(row):
+    name = (row.display_name.split() or [""])[0]
+    return name if name and "@" not in name and row.display_name != "MLAI member" else ""
+
+
 def _context(row, code):
     base = f"{wrapped.share_base()}/wrapped/{code}"
-    first = (row.display_name.split() or ["A member"])[0]
+    first = _first_name(row) or "A member"
     width, height = PLAYER_SIZE
     return {
         "title": f"{first}'s MLAI Wrapped {row.year}",
-        "description": (
-            f"A year with MLAI, Australia's AI community: events, volunteering and Roo points. "
-            f"Watch {first}'s {row.year}, then make your own MLAI Wrapped."
-        ),
+        "description": f"Watch {first}’s year in photos from MLAI events around Australia.",
         "year": row.year,
         "page_url": base,
         "poster_url": f"{base}/poster.jpg",
@@ -66,7 +68,8 @@ def _context(row, code):
         "embed_url": f"{base}/embed",
         "make_url": f"{base}/make",
         "report_url": f"{base}/report",
-        "poster": row.poster,
+        "poster": (dict(zip(("width", "height"), wrapped_card.SIZE))
+                   if row.consent_version in wrapped.CAMERA_VERSIONS else row.poster),
         "video": row.video,
         "chat_url": str(getattr(settings, "COMMUNITY_CHAT_FRONTEND_URL", "") or "https://chat.mlai.au").rstrip("/"),
         "player_card": bool(getattr(settings, "COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED", False)),
@@ -92,20 +95,20 @@ def embed(request, code):
 @require_GET
 def poster(request, code):
     row = _row(code)
-    response = HttpResponse(wrapped.poster_bytes(row), content_type="image/jpeg")
-    # Short, so turning sharing off takes effect quickly for anyone who cached it.
-    response["Cache-Control"] = "public, max-age=300"
-    response["X-Robots-Tag"] = "noindex"
-    return response
+    # A social site may retain the preview after revocation. Keep event
+    # photos and the renderer’s potentially full-name still out of this image.
+    if row.consent_version in wrapped.CAMERA_VERSIONS:
+        data = wrapped_card.render(_first_name(row), row.year)
+    else:
+        data = wrapped.poster_bytes(row)
+    response = HttpResponse(data, content_type="image/jpeg")
+    return _harden(response)
 
 
 @require_GET
 def video(request, code):
     row = _row(code)
-    response = HttpResponseRedirect(wrapped.video_link(row))
-    response["Cache-Control"] = "no-store"
-    response["X-Robots-Tag"] = "noindex"
-    return response
+    return _harden(HttpResponseRedirect(wrapped.video_link(row)))
 
 
 @require_GET

@@ -1,24 +1,25 @@
 # MLAI Wrapped self-serve API
 
-MLAI Wrapped is a member's year-in-review video. A member opts in on their MLAI
-Chat profile, uploads one photo of themselves, and later watches and shares the
-finished video. This page is the contract for the MLAI Chat desktop, browser and
-mobile clients, for the operator who makes the videos, and for the public share
-page.
+**Play example** on Community home or the camera page plays a 14-second
+illustration with a fictional member, locally bundled artwork and no camera
+access. Playing the example on Home makes no API request to start a capture.
+From Community home or Profile, **Make my Wrapped** opens a guided camera
+check. The camera page tells the member which account will receive the video
+and what will happen to their pictures. **Start camera & make my Wrapped**
+is the single permission to run the check, send the images and automatically
+make a private video. Browser camera permission may also be needed. No image
+picker, confirmation form or manual event selection follows. Signup does
+not grant permission for Wrapped. The signup camera check stays on device.
 
-A video is made one of two ways, called the request's maker:
+The server refuses standalone uploads, including retries from old clients.
+There is no new video without the camera check. Historical operator
+requests retain their own cleanup and admin controls. **Keep the pilot off
+until the Australian deployment and immediate disposal have been verified**
+as described under Rollout.
 
-- **Operator** (step 1): an operator makes each video by hand and uploads it
-  through the admin endpoints.
-- **media-intel** (step 2): while `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED`
-  is on, a new request is made by media-intel's automatic Wrapped show, with
-  the member confirming who they are and which photos to use. See
-  [Made by media-intel](#made-by-media-intel).
-
-A request keeps the maker it started with. The member endpoints and states are
-the same for both; the fields only a media-intel request fills are marked
-below.
-
+- Live camera and consent use `wrapped_capture.py`, `wrapped_vision.py`,
+  `static/chat-face/v1/wrapped-*.mjs` and `templates/community_chat/wrapped_camera.html`.
+- Event eligibility uses `wrapped_attendance.py`.
 - Code: `community_chat/wrapped.py` (rules), `wrapped_media_intel.py` (the
   media-intel maker), `media_intel_shows.py` (media-intel's show tools),
   `wrapped_views.py` (member and admin endpoints), `wrapped_public.py` (share
@@ -34,15 +35,20 @@ below.
 | State | Meaning | Operator maker | media-intel maker |
 | --- | --- | --- | --- |
 | `none` | The member has no Wrapped for the year. No row exists. | Used | Used |
-| `matching` | Finding the member in event photos. | Not used | The state after a successful start, until media-intel has the photo |
-| `needs_photo` | The photo could not be used. The member sends another. | Set by an operator, or when a photo passes its deletion deadline before the video is made | The photo shows no usable face or matched nobody; also at the deadline |
-| `confirm` | The member is asked "Is this you?" and can leave photos out. | Not used | Two steps, `confirm_step` `people` then `photos` |
-| `queued` | Accepted and waiting to be made. | The state after a successful start | After the member says "make it"; `queue` says where it is |
-| `making` | The video is being made. | Set by an operator | Being drawn, rendered or stored, then copied to the backend |
+| `matching` | Finding the member in eligible event photos. | Not used | Waiting for an automatic match or checking a pending start |
+| `needs_photo` | The photo could not be used. The member can repeat the camera check. | Set by an operator, or when a photo passes its deletion deadline before the video is made | No usable match or no eligible photos |
+| `confirm` | Legacy requests only. The member can delete and restart. | Not used | No automatic conversion of past consent |
+| `queued` | Accepted and waiting to be made. | The state after a successful start | After the automatic attendance and plan checks; `queue` says where it is |
+| `making` | The video is being made. | Set by an operator | Being rendered or stored, then copied to the backend |
 | `ready` | The video can be watched and shared. | Used | Used |
 | `needs_attention` | An admin has to look before it can continue. | Set by an operator | A weak match, a claimed person, or media-intel refusing to start |
 | `failed` | It could not be made. The member can start again. | Set by an operator | media-intel could not make it |
 | `withdrawn` | The member deleted their Wrapped. They can start again. | Used | Used |
+
+A legacy manual request waiting on an unsent new-request alert with no
+notification channel appears as `needs_attention` to members. Its progress
+label explains that rendering has not started. It remains queued for the
+operator and can still be withdrawn. An expired upload that cannot restart also shows an explanation and the delete action, without claiming cleanup has already finished.
 
 Clients must treat any state they do not know as a working state: show the
 progress label and keep polling. `working` and `poll_after_seconds` in the
@@ -60,23 +66,24 @@ Only approved members are accepted. Every response carries
 | Call | Purpose |
 | --- | --- |
 | `GET wrapped/` | The status object |
-| `POST wrapped/start/` | Opt in with a photo and the consent ticks. Also sends another photo from `needs_photo` (and, for media-intel, a clearer one from `needs_attention` with `weak_match`) |
-| `POST wrapped/confirm/` | Which candidates are the member, which photos to leave out, and "make it". media-intel requests only |
+| `POST wrapped/capture/` | Issue a five-minute camera link. This records no consent |
+| `DELETE wrapped/capture/` | Revoke the pending link for this account, returning 204 |
+| `POST wrapped/start/` | Retired. Always returns 410 for authenticated clients |
+| `POST wrapped/confirm/` | Retired. Authenticated requests return 410 |
 | `POST wrapped/share/` | Turn the public link on or off |
 | `DELETE wrapped/` | Withdraw and delete |
-| `GET wrapped/photos/<n>/` | Thumbnail bytes for the confirm step. media-intel requests only |
+| `GET wrapped/photos/<n>/` | Retired. Authenticated requests return 404 |
 
-Every member endpoint except `photos/<n>/` answers with the status object.
+Status, share and withdrawal return the status object.
 
 A member can always see their status, turn sharing off and withdraw, whatever
 the master switch, the audience or `COMMUNITY_CHAT_WRAPPED_YEAR` says. The
-rollout gates opting in and turning sharing on, and the confirm step
-(`confirm/` and `photos/<n>/`).
+rollout gates opting in and turning sharing on.
 
 When the member has no live request for the current Wrapped year, `GET`,
 `share/` with `{"public": false}` and `DELETE` act on their newest live request
 from an earlier year, so last year's public link can still be switched off or
-deleted after the year moves on. `start/` and `share/` with `{"public": true}`
+deleted after the year moves on. `capture/` and `share/` with `{"public": true}`
 only ever act on the current year. A member who opts in for the new year while
 last year's request is still live sees the new request; withdrawing it brings
 last year's back into reach.
@@ -92,26 +99,23 @@ last year's back into reach.
   "poll_after_seconds": null,
   "progress_label": "Your Wrapped is ready.",
   "name": "Ada Lovelace",
-  "character": true,
+  "character": false,
+  "seasonal": true,
   "consent": {
-    "version": "wrapped-2026-pilot-1",
-    "title": "Make my MLAI Wrapped",
+    "version": "wrapped-au-2",
+    "title": "Make my Wrapped",
     "items": [
       {
         "key": "photo_match",
         "required": true,
-        "text": "Use my photo to find me in MLAI event photos from 2026 and make my Wrapped video. My photo is deleted once the video is made."
-      },
-      {
-        "key": "pixel_character",
-        "required": false,
-        "text": "Optional: also turn me into a pixel character. This sends my photo to OpenAI to draw it."
+        "text": "Use my camera shots to find me in photos from events where I checked in and automatically make my private video."
       }
     ],
-    "notice": "Your video is private until you share it. It can include group photos from MLAI events. The MLAI team can see it to help you. You can delete it at any time."
+    "notice": "The camera check helps us see you’re a real person. We send one shot to our photo matching service. It must confirm it discarded the shot and face measurements. We don’t save camera shots or a face profile in the MLAI database. Your video is private by default. You can delete your Wrapped. Original photos, audit records and shared copies remain."
   },
   "photo": {
-    "content_types": ["image/jpeg", "image/png"],
+    "live_capture": false,
+    "content_types": [],
     "max_bytes": 8388608,
     "max_dimension": 2048,
     "attempts": 1,
@@ -142,7 +146,7 @@ last year's back into reach.
   "share": {
     "public": true,
     "url": "https://chat.mlai.au/wrapped/4mN0c1kq2Zx8Wb7R",
-    "caption": "My MLAI Wrapped 2026 is here. Make your own with MLAI."
+    "caption": "The people who made my year at MLAI 💛 Here’s my 2026 in photos. #MLAIWrapped"
   },
   "failure": null,
   "requested_at": "2026-12-23T01:02:03Z",
@@ -152,88 +156,108 @@ last year's back into reach.
 
 | Field | Notes |
 | --- | --- |
-| `available` | Whether the member may opt in and turn sharing on. `false` when Wrapped is switched off or the member is not in the current rollout; `start/` and turning sharing on then answer `404 wrapped_unavailable`. Every other field is still present. When `state` is `none` or `withdrawn` the client hides the card. For any other state the client keeps showing the member's existing Wrapped with its "stop sharing" and "delete" controls, which always work. |
+| `available` | With no active request, true only if the member can start a camera check. With an active request, whether sharing may be enabled. Check `photo.live_capture` separately. Keep controls to stop sharing or delete an existing request even outside the rollout. |
+| `seasonal` | Show the Wrapped hero in place of the welcome card on Community home for eligible members, including those continuing this season’s video. Missing or false keeps the usual welcome. |
 | `year` | The year of the request this status describes. With no live request, the Wrapped year the backend is serving. |
 | `state` | One of the states above. |
-| `working` | `true` for `matching`, `queued`, `making` and `needs_attention`. Poll while it is `true`. `confirm` is not working: the request waits for the member. |
+| `working` | True while matching, queued, making or awaiting help. Poll while true and refresh when returning from the browser. |
 | `poll_after_seconds` | How long to wait before the next `GET`: `5` for `matching` and `making`, `30` for `queued` and `needs_attention`, otherwise `null`. |
-| `progress_label` | A sentence to show under the card for the current state. Empty for `none` and `withdrawn`. For media-intel requests it also names the confirm step, the queue place and wait, and the making stage ("Drawing your character…", "Making your video…", "Almost done…"). |
+| `progress_label` | Plain text for the current step. May include an estimated wait. |
 | `name` | The name that appears on the video. It is the member's MLAI Chat profile name, or their account name when the profile has none, at opt-in and cannot be edited here. Empty before opt-in and after withdrawal. |
-| `character` | Whether the pixel-character consent is in force for this request. |
-| `consent` | The wording to show, and its version. Send `version` back with `start/`. |
-| `photo` | Upload limits. `attempts` counts photos sent for this request. |
+| `character` | Always false on new requests. Historical requests may have used a personalised character. |
+| `consent` | Current notice and version. Require a supported version before launching. The member agrees on the camera page. |
+| `photo` | Require `live_capture` to open a new camera check. Missing means unavailable. Upload limits are historical fields. |
 | `stats` | The member's numbers as they were at opt-in, in display order. Zero and unknown values are left out. Empty before opt-in and after withdrawal. |
 | `badges` | Badges earned in the year that other members can see, newest first. `id` matches the badge art file name in the apps. Empty unless the member's profile is published. |
-| `confirm_step` | media-intel requests in `confirm` only: `"people"` ("Is this you?", `candidates` filled) or `"photos"` (the planned photos, `photos` filled). Otherwise `null`. |
-| `candidates` | When `confirm_step` is `people`: who the photo looks like, strongest first, as `{"id", "band", "chosen", "faces": [{"number": n}]}`. `band` is `strong` or `possible`. One person can appear as several candidates; let the member tick every one that is them. `faces` are up to three sample faces; fetch each with `GET wrapped/photos/<number>/`. No names are given. Otherwise `[]`. |
-| `photos` | When `confirm_step` is `photos`: the photos the video will use, in order, as `{"id", "number", "event", "date", "shot"}`. `event` and `date` name the event the photo is from; `shot` is `solo`, `group` or empty. Fetch the picture with `GET wrapped/photos/<number>/`. Otherwise `[]`. |
-| `excluded_photos` | When `confirm_step` is `photos`: the `id`s the member has left out so far. They are not in `photos` and have no picture. Otherwise `[]`. |
+| `confirm_step` | Always null |
+| `candidates`, `photos`, `excluded_photos` | Always empty. No gallery or individual photos are returned to the member. |
 | `queue` | media-intel requests in `queued` (and in `making` while a retry waits its turn): `{"position", "ahead", "estimated_start_seconds", "estimated_ready_seconds"}`. `position` 1 is next; videos are made one at a time across MLAI. The estimates are media-intel's own, from how long recent videos took; any may be `null`. `progress_label` then says the place and the wait in minutes. Otherwise `null`. |
 | `video` | Only when `state` is `ready`, otherwise `null`. The links are signed and expire at `expires_at` (15 minutes); fetch the status again for fresh ones. `download_url` is the same file served as an attachment named `filename`. |
 | `share.public` | Whether anyone with the link can watch. |
 | `share.url` | The public share page, or `null` while sharing is off. |
 | `share.caption` | Suggested post text for share buttons. |
-| `failure` | `null`, or `{"code": "...", "message": "..."}` for `needs_photo`, `needs_attention` and `failed`. `message` is written for the member. Codes: `photo_unusable`, `photo_expired`, `not_found_in_photos`, `could_not_make`, or an operator's own code; for media-intel requests also `weak_match` (send a clearer photo, or wait for the team), `claimed` (wait for the team) and `could_not_start` (wait for the team). |
+| `failure` | `null`, or `{"code": "...", "message": "..."}` for `needs_photo`, `needs_attention` and `failed`. `message` is written for the member. Codes: `photo_unusable`, `photo_expired`, `not_found_in_photos`, `could_not_make`, or an operator's own code; for media-intel requests also `weak_match` (repeat the camera check, or wait for the team), `claimed` (wait for the team) and `could_not_start` (wait for the team). |
 | `requested_at`, `updated_at` | `null` in state `none`. |
 
 ### `GET wrapped/`
 
 Always `200` with the status object. Poll it while `working` is `true`.
 
-### `POST wrapped/start/`
+### Live camera
 
-`multipart/form-data`:
+Send only `{"consent_version":"wrapped-au-2"}` to `POST wrapped/capture/`.
+Do not submit a consent flag on the member’s behalf. The server returns
+201 with `url` and `expires_at`. This does not start capture or matching.
+Open only the configured API origin and exact `wrapped/camera/` path in the
+system browser. The page removes the 43-character ticket fragment immediately.
+Never log the ticket, proof, request bodies, media or face features.
 
-| Field | Value |
-| --- | --- |
-| `photo` | One JPEG or PNG of the member, resized by the client to at most 2048 pixels on the long side, at most 8 MiB |
-| `consent_version` | `consent.version` from the status object |
-| `consent_photo_match` | `true`. Required |
-| `consent_pixel_character` | `true` or `false`. Optional, default `false` |
+The camera page posts the ticket to its same-origin `step/` endpoint without
+account cookies. The server checks the initiating session, device binding,
+membership, account, year, version, request state and active grant. The
+response contains the member name, year, seconds remaining, a random turn
+direction and blink count, and a proof. A new link invalidates the old one.
+Cancellation in the app revokes the grant. The page stops camera tracks and
+clears unsubmitted images on cancellation, hiding or timeout.
 
-Allowed from `none`, `withdrawn`, `failed` and `needs_photo`. From `needs_photo`
-it replaces the photo on the same request and uses one more attempt, unless
-the earlier photo was only deleted at its deadline (`photo_expired`), which
-does not count. From `failed` the request starts again with a first attempt and
-a new stats snapshot, with whichever maker is switched on now. Answers `201`
-with the status object: `queued` for the operator maker; for media-intel the
-state media-intel answered with (usually `confirm` or `needs_photo`), or
-`matching` when media-intel could not be reached and the worker will send the
-photo shortly. A media-intel request in `needs_attention` with `weak_match`
-also accepts a clearer photo, counted as one more attempt.
+The camera page shows the member’s name, the number of images and the
+reason for the check before asking for camera access. The expandable
+notice explains providers, processing requirements, retention and sharing. Only an explicit start
+enables capture and automatic submission. The member can cancel during
+capture. Once all prompts succeed, the camera stops and the page sends
+`ticket`, `proof`, `consent: true` and five or seven base64 JPEG frames.
+Only one request can consume the grant. The API caps the body at 950,000
+bytes. An isolated CPU process checks the frame limits (96 KiB and 640 px),
+exactly one face, requested movement and face consistency against the centred
+third frame. This deters single-photo reuse. It cannot prove identity or
+eliminate forged video.
 
-The backend records each consent choice with the wording version, the time and
-the client platform, stores the photo privately and snapshots the member's
-stats and visible badges. For the operator maker it alerts the admins; for
-media-intel it hands the photo on and deletes its own copy.
+Only a fresh JPEG of the centred frame goes to the approved matcher, in
+memory during the request. No camera image or face measurement goes into
+the database, a storage bucket or a worker queue. The matcher must confirm
+disposal before the show can start. A failed check needs a fresh link.
+The backend rechecks the active session, request state and check-in before
+saving the request. It records consent, a disposal event, a snapshot of
+member stats and badges and the event labels needed to recheck eligibility.
+No reusable person identifier is stored. On a successful submission from the
+web app, the camera page tries to close its temporary tab. If the browser
+keeps the tab open, or the member started in a native app, it directs them
+back to MLAI Chat. The client refreshes authenticated status on return.
 
-### `POST wrapped/confirm/`
+### Automatic event matching
 
-JSON `{"people": ["<candidate id>"], "exclude_photos": ["<photo id>"], "make": false}`.
-Allowed only from `confirm` on a media-intel request (`409 wrong_state`
-otherwise, and always for the operator maker; `404 wrapped_unavailable`
-outside the rollout). Answers `200` with the status object.
+Media-intel searches its approved event library internally. Only one strong
+match may proceed. An ambiguous match cannot start a video. For an event
+to qualify, a non-removed Luma registration must have a check-in in the
+Wrapped year for the linked account or an unclaimed contact with the same
+email. Its normalised title and local date (`YYYY-MM-DD`, or `YYYY-MM` when
+unique) must identify a single calendar event.
 
-- **`confirm_step` `people`**: `people` is required, the `id`s of every
-  candidate that is the member. `exclude_photos` must be empty and `make`
-  false. The answer moves to `confirm_step` `photos`.
-- **`confirm_step` `photos`**: `exclude_photos` is the whole list of photo
-  `id`s to leave out, so sending a shorter list puts photos back. `people` may
-  be left out; a different list chooses again and plans new photos. `make`
-  `true` queues the video with the photos the member saw, less the ones in
-  `exclude_photos`. If the photos changed meanwhile nothing is queued: the
-  answer stays in `photos` with the new list and a `progress_label` asking the
-  member to check again before sending `make` again.
+The backend removes every ineligible asset, reads the plan back and verifies
+the same person, exact remaining assets, event labels and current attendance.
+Only a non-empty, unchanged plan can start a stock-artwork render. The provider
+must also reject any change at start. No candidate faces, thumbnails or
+individual asset IDs go to the member. On a lost response the worker reads
+the show before acting. It never submits a second render after an uncertain
+start. Attendance is rechecked while queued and before delivery. Previous
+`wrapped-au-1` opt-ins can finish an already approved render but cannot
+authorise a new one. Sharing remains off until separately enabled.
 
-A member who gave the pixel-character consent gets a drawn character, paid
-for only up to media-intel's own estimate. If media-intel will not draw it the
-stock character is used and the video is still made.
+### Sharing a file or a link
 
-| Status | `error` | When |
-| --- | --- | --- |
-| 400 | `invalid_request` | A malformed body, an `id` that was not offered, or `make` in the `people` step |
-| 409 | `confirm_refused` | media-intel did not accept the answer; read the status again and retry |
-| 503 | `maker_unavailable` | media-intel could not be reached; retry |
+**Share video** hands the MP4 to the system share sheet on supported
+devices. Mobile also supplies a suggested caption if the receiving app
+accepts one. File sharing, copying the suggested caption, downloading or
+saving to Photos never publishes a link. The member chooses a destination.
+On the web, check file support with the browser and allow a second tap
+if the download outlasts the browser’s sharing permission. Otherwise show
+the download and caption actions. Test CORS with the signed object and
+the actual web app origin before rollout.
+
+**Public link** is separate and off by default. Enabling it allows anyone
+with that URL to watch, including social previews. Chat offers link copying,
+LinkedIn, X and a QR handoff on desktop and web. The QR uses the public
+page, never a short-lived storage link. No automatic posting.
 
 ### `POST wrapped/share/`
 
@@ -251,24 +275,25 @@ cannot be recalled. Say so beside the switch.
 
 ### `DELETE wrapped/`
 
-Withdraws and deletes: the photo, the video, the poster, the stats snapshot and
-the public link. Both consents are recorded as withdrawn. Answers `200` with
-the status object in state `withdrawn` (or `none` when there was nothing to
-delete). The member can start again. It works when Wrapped is switched off and
-for a request from an earlier year.
+Revoke pending camera access, clear the show, snapshot and public link,
+withdraw consent, and schedule the show, video, poster and any historical
+selfie for removal. The backend attempts cleanup after commit and retries
+failures in the worker. The response is 200 with `withdrawn` or `none`.
+This works after viewing or downloading, outside the rollout and for the
+reachable previous year. A member can start again.
 
-### `GET wrapped/photos/<n>/`
-
-The bytes of one picture on the member's current confirm screen: a face in
-`candidates` or a photo in `photos`, by its `number`. `Content-Type` is
-`image/jpeg`, `image/png` or `image/webp`. The backend fetches it from
-media-intel for the member, so the client only ever talks to the backend. A
-number keeps its picture for the life of the request and is never reused.
-
-Answers `404 photo_not_found` for a number that is not on the current screen,
-outside `confirm`, and for every operator request (`404 wrapped_unavailable`
-outside the rollout), and `503 maker_unavailable` when media-intel could not
-be reached. Reads count against the `community_chat_wrapped` throttle.
+The share page stops working immediately. A successful API response
+acknowledges withdrawal and starts cleanup. If the bucket pin changes,
+the worker keeps retrying against the original target until configuration
+is restored. It cannot count a different, empty bucket as a successful
+delete. The renderer must return the matching show ID with `withdrawn: true`
+or the external reference with a non-negative integer count. A documented
+“no such show” response also counts. Check the processor’s actual removal
+of generated files separately. Previously issued signed links
+may work for up to 15 minutes. Deletion leaves the original event photos,
+copies already downloaded or posted, and non-image audit and cleanup
+records. Do not promise that every storage system has acknowledged deletion
+when this endpoint returns.
 
 ### Errors
 
@@ -278,24 +303,25 @@ bodies.
 
 | Status | `error` | When |
 | --- | --- | --- |
-| 404 | `wrapped_unavailable` | Opting in, turning sharing on, `confirm/` or `photos/<n>/` while Wrapped is off, or the member is not in the rollout |
-| 409 | `confirm_refused` | `confirm/`: media-intel did not accept the answer |
-| 503 | `maker_unavailable` | `confirm/` or `photos/<n>/`: media-intel could not be reached |
-| 400 | `consent_required` | `consent_photo_match` was not `true` |
-| 409 | `consent_version_changed` | `consent_version` is not the current wording. The body also carries `consent`; show it and ask again |
-| 400 | `photo_required` | No `photo` file |
-| 400 | `photo_invalid` | Not a readable JPEG or PNG, larger than 4096 pixels on a side, or smaller than 64 |
-| 413 | `photo_too_large` | More than 8 MiB |
+| 404 | `wrapped_unavailable` | Wrapped is off or the account is outside the rollout |
+| 410 | `automatic_wrapped` | Retired manual confirmation route |
+| 409 | `consent_version_changed` | `consent_version` is not the current wording. Refresh status and show the new wording |
+| 410 | `live_capture_required` | Standalone upload retired. Use the updated client |
+| 409 | `capture_unavailable` | Check-in or camera capability missing |
+| 503 | `capture_unavailable` | Australian storage could not be verified |
+| 409 | `restart_required` | An earlier request needs deletion or cleanup |
+| 503 | `private_match_unavailable` | The matcher could not complete a verified disposable match. Try later with a new check |
+| 400 | `check_failed` | Capture could not be verified. Request a fresh link |
 | 409 | `photo_attempts_exhausted` | Three photos were already sent for this request and none could be used. Offer "ask the team" |
 | 409 | `wrong_state` | The call is not allowed in the current state. The body also carries `state` |
 | 400 | `invalid_request` | A malformed body |
-| 404 | `photo_not_found` | `photos/<n>/` for a picture that is not on the member's current confirm screen |
+| 404 | `photo_not_found` | `photos/<n>/` is retired |
 | 503 | `storage_unavailable` | Private storage could not be reached. Retry |
 
 ### Limits
 
 Reads share the `community_chat_wrapped` throttle (`COMMUNITY_CHAT_WRAPPED_RATE`,
-default 120 a minute per account). `start/`, `confirm/`, `share/` and `DELETE`
+default 120 a minute per account). `capture/`, `confirm/`, `share/` and `DELETE`
 share `community_chat_wrapped_write` (`COMMUNITY_CHAT_WRAPPED_WRITE_RATE`,
 default 20 an hour per account).
 
@@ -316,11 +342,21 @@ headers through, because the page sets its own content security policy.
 | `GET /wrapped/<code>/video.mp4` | `302` to a signed link to the video that lasts 15 minutes |
 | `GET /wrapped/<code>/embed` | A bare player, used by X's player card |
 | `GET /wrapped/<code>/make` | Counts the press, then `302` to `COMMUNITY_CHAT_WRAPPED_INVITE_URL` |
-| `GET`, `POST /wrapped/<code>/report` | "Report this video" confirmation; the `POST` alerts the admins |
+| `GET`, `POST /wrapped/<code>/report` | "Report this video" confirmation; the admin view counts submitted reports |
 | `GET /wrapped/share.css` | The page's stylesheet |
 
 Every route answers `404` unless the request is `ready` and the member has
 sharing on. The page is marked `noindex`.
+
+For live camera requests, `poster.jpg` renders the first name, year and
+Roo into a 1200 × 630 JPEG on demand. Only generic artwork is cached.
+The cover uses a generic label when the name doesn't fit the font.
+The title uses the first name. The cover includes no event photo, full
+display-name field, camera image, stats or badge. The video itself can
+contain a full name and group photos. The HTML, redirect and cover have
+`Cache-Control: no-store`. Other services may still keep copies of a
+social preview or the entire video. Historical links retain their original
+poster. The sign-in-free pages have no third-party scripts.
 
 The page shows the video, "{First name}'s MLAI Wrapped {year}", one line about
 MLAI, a "Make your own MLAI Wrapped" button, a link for members to open MLAI
@@ -341,8 +377,8 @@ then sends `twitter:card` `player` with `twitter:player` (the `embed` route),
 its width and height, and `twitter:player:stream`.
 
 The page counts views and "Make your own" presses on the request, so the
-committee can see whether sharing brings people in. A report raises one admin
-alert per shared video per hour at most.
+committee can see whether sharing brings people in. Reports appear in the admin count. New
+camera requests do not send Slack alerts.
 
 ## Admin endpoints
 
@@ -356,19 +392,22 @@ Every action is written to the request's event history.
 While a media-intel show is live for a request, operators leave it to
 media-intel: `upload/` and every `state/` except `failed` answer
 `409 made_by_media_intel`. `failed` stops it: the show is withdrawn in
-media-intel and the request fails. Once no show is live (after a refused
-start, say) the operator endpoints work as for the operator maker.
+media-intel and the request fails. New camera checks have no portrait for an
+operator to download. After a refused automatic start an operator can
+ask the member to repeat the check.
 
 | Call | Purpose |
 | --- | --- |
 | `GET admin/wrapped/?state=queued&year=2026&limit=50&after=<id>` | List requests, oldest first within a state |
 | `GET admin/wrapped/<id>/` | One request with its event history |
-| `GET admin/wrapped/<id>/selfie/` | A signed link to the member's photo that lasts 5 minutes |
+| `GET admin/wrapped/<id>/selfie/` | A five-minute link for historical operator requests only |
 | `POST admin/wrapped/<id>/upload/` | Declare a finished video and poster; returns signed upload links |
 | `POST admin/wrapped/<id>/upload/complete/` | Verify the uploaded files and make the request `ready` |
 | `POST admin/wrapped/<id>/state/` | Mark `making`, `needs_photo`, `needs_attention`, `failed` or back to `queued`; `failed` also takes down a ready video |
 
 ### The admin request object
+
+Example of a historical operator request.
 
 ```json
 {
@@ -411,10 +450,15 @@ an owner finds it in media-intel under Wrapped → Automatic shows.
 out, so the renderer reads it like one row of the CSV. `stats` is `null` until
 the snapshot has been taken; the worker retries a failed snapshot.
 
-- **List**: `{"requests": [...], "counts": {"queued": 3, "ready": 12}, "next_after": null}`.
+- **List**: `{"requests": [...], "counts": {"queued": 3, "ready": 12, "withdrawn": 2}, "generated_members": 13, "next_after": null}`.
   Pass `next_after` as `after` to read the next page.
   `state` is optional and repeatable; `year` defaults to the current Wrapped
   year; `limit` is 1 to 100.
+  `generated_members` counts distinct members with at least one `video_ready`
+  event for that Wrapped year across all pages and states. It includes both
+  automatic and operator-made videos. Replacements and repeat requests count
+  once. Deleting a Wrapped leaves the count intact. Deleting the account removes
+  its history and its contribution. Use `counts.ready` for currently ready requests.
 - **One request**: `{"request": {...}, "events": [{"kind": "started", "at": "...", "actor": "member", "detail": {}}]}`.
 - **Selfie**: `{"url": "...", "expires_at": "...", "content_type": "image/jpeg", "size_bytes": 412345, "delete_by": "..."}`,
   or `404 selfie_unavailable` once the photo has been deleted or its
@@ -442,23 +486,13 @@ the snapshot has been taken; the worker retries a failed snapshot.
   the video and poster and ending the share link, and the member may then
   start again. Never allowed on a `withdrawn` request (`409 wrong_state`).
 
-### Operator runbook for step 1
+### Existing requests
 
-1. List `?state=queued`. Each new request also raises an admin alert.
-2. `POST state/` with `making`, fetch the photo with `selfie/`, and make the
-   video with the local scripts. Use `stats.columns`, `badges` and `character`
-   from the request. Leave out the "made from these photos" card.
-3. `POST upload/`, `PUT` the two files, `POST upload/complete/`.
-4. Delete the local copy of the member's photo.
-
-To remove a shared video after a report, `POST state/` with `failed` and a
-`message` for the member.
-
-A photo is deleted when the video is ready, and in any case
-`COMMUNITY_CHAT_WRAPPED_SELFIE_RETENTION_HOURS` (24) after the member sent it.
-`selfie.delete_by` is that deadline. A request still waiting at the deadline
-moves to `needs_photo` with `photo_expired`, and the member is asked for the
-photo again.
+Never use a historical upload to initiate a new match. Previously completed
+videos keep their withdrawal and sharing controls. In-progress pre-camera
+automatic jobs are held and their thumbnails cannot be read. Review any
+existing backlog privately before rollout. Members may withdraw and restart.
+To remove a reported shared video an operator can mark it failed.
 
 ## Rollout
 
@@ -468,17 +502,15 @@ photo again.
 | `COMMUNITY_CHAT_WRAPPED_AUDIENCE` | `pilot` | `allowlist`: only `COMMUNITY_CHAT_WRAPPED_ACCOUNT_IDS`. `pilot`: the allowlist, MLAI admins and committee, and volunteers. `members`: every approved member |
 | `COMMUNITY_CHAT_WRAPPED_ACCOUNT_IDS` | empty | Comma-separated account IDs that are always in the rollout |
 | `COMMUNITY_CHAT_WRAPPED_YEAR` | `2026` | The year members opt in for. Do not move it from `2026` until year rollover has been designed (see below) |
-| `COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL` | empty | Slack channel ID for admin alerts. While it is empty every alert stays owed and is sent by the worker once a channel is set |
+| `COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL` | empty | Optional Slack channel for historical requests only. Review the admin queue for current requests |
 | `COMMUNITY_CHAT_WRAPPED_SHARE_BASE_URL` | `COMMUNITY_CHAT_FRONTEND_URL` | Public origin of the share page |
 | `COMMUNITY_CHAT_WRAPPED_INVITE_URL` | `https://mlai.au/community` | Where "Make your own" goes |
-| `COMMUNITY_CHAT_WRAPPED_SELFIE_RETENTION_HOURS` | `24` | Longest a photo is kept. Changing it changes what the consent wording promises |
 | `COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED` | `false` | Send X's player card tags instead of the large image card |
-| `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | `false` | New requests, and failed ones started again, are made by media-intel instead of the operator. Needs `MEDIA_INTEL_BASE_URL`, `MEDIA_INTEL_WORKSPACE_ID` and `MEDIA_INTEL_ACCESS_TOKEN`, the worker, and the media-intel contract in [Before turning it on](#before-turning-it-on) deployed first. A request keeps its maker when this changes, and the worker keeps following media-intel requests after it is turned off |
-
-Set `COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL` before turning
-`COMMUNITY_CHAT_WRAPPED_ENABLED` on. Without a channel no admin hears about a
-new request; `process_wrapped --status` then shows the unsent alerts as
-`alerts_owed`.
+| `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | `false` | Enable automatic shows with configured MEDIA_INTEL_* credentials |
+| `COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED` | `false` | Enable guided capture and automatic matching. Requires both switches above, eligible attendance, a working verifier and the Australian processing configuration |
+| `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` | empty | Comma-separated HTTPS origins in order. Camera API, media-intel, optional download origin. Uploads must use the media-intel origin. No redirects |
+| `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` | empty | Approved Australian workspace. Must equal `MEDIA_INTEL_WORKSPACE_ID` |
+| `COMMUNITY_CHAT_WRAPPED_AU_BUCKET` | empty | Dedicated private bucket, distinct from the Firebase default. Requires metadata read permission, enforced public access prevention, uniform bucket-level access, Australian region, no default hold, soft deletion, retention period or versioning |
 
 Do not move `COMMUNITY_CHAT_WRAPPED_YEAR` from `2026` until year rollover has
 been designed. After it moves, a member who kept an earlier year's Wrapped
@@ -491,133 +523,90 @@ A volunteer, for the pilot, is a member with an approved volunteer recognition
 or a recorded volunteer check-in. A member who already has a request keeps
 access to it (status, sharing and withdrawal) when the audience narrows.
 
-The consent wording in `community_chat/wrapped.py` (`CONSENT_VERSION`) is the
-draft approved for the committee and volunteer pilot. It needs a legal check
-before `COMMUNITY_CHAT_WRAPPED_AUDIENCE` is set to `members`. Change the
-version whenever the wording changes.
+Review the new camera consent and retention policy before enabling live capture.
+Change the wording version whenever the policy changes.
+
+### Australian processing and disposal requirements
+
+These settings pin a reviewed deployment. Domains and a provider response
+alone cannot prove where a service runs or that it discards data. Before
+setting the pins, verify the actual infrastructure and provider behaviour.
+
+1. Confirm the camera API, ingress and TLS termination, matcher, queues,
+   caches, event processing, rendering, storage and backups are in Australia.
+   Disable request-body logging, disk buffering, telemetry with payloads,
+   trace locals and third-party forwarding. Use a private bucket in
+   `AUSTRALIA-SOUTHEAST1` or `AUSTRALIA-SOUTHEAST2`. Check storage policies
+   before rollout. Do not weaken retention protections for unrelated data.
+   Use a separate bucket and keep its configured name stable through cleanup.
+   Verify bucket and inherited IAM grants, service account access, Firebase
+   rules, object holds, lifecycle, replication, access logs and backup
+   locations. Require a least-privilege access review. Google’s
+   [public access prevention](https://docs.cloud.google.com/storage/docs/public-access-prevention)
+   does not revoke signed links or exclude authorised providers. Also check
+   [uniform bucket-level access](https://docs.cloud.google.com/storage/docs/uniform-bucket-level-access)
+   and the [soft delete policy](https://docs.cloud.google.com/storage/docs/soft-delete).
+   Exclude camera and public link paths from proxy logs. The Django request
+   logger redacts the public share path and the app filters Wrapped routes
+   and worker loggers out of Sentry. Check other log sinks separately.
+   Test the new workflow with request and file access logs under controlled
+   conditions. The web Home page has a separate optional analytics event
+   for the US PostHog endpoint. It contains no Wrapped data. Do not claim
+   all app traffic remains in Australia.
+2. The matcher must implement the following protocol **before enabling
+   the pilot**. `find_person_by_photo` must return a `query_id`, a one-use
+   `upload_url` and `privacy: "au-ephemeral-v1"`. Without this declaration
+   no image leaves the camera service for the matcher. The JPEG PUT must
+   return HTTP 200 with the same `query_id` and `camera_data_discarded: true`
+   after disposing of all camera images and derived face measurements.
+   Anything else stops the flow before creating a show. Verify actual
+   disposal on success, cancellation, timeout, crash and error. Require
+   unused query results to expire and prohibit training and face enrolment.
+3. Only the opaque query reference, display name, year, shareable stats,
+   badges, applicable level information and request reference go into the
+   new show, with `photo_consent: false`. Use stock artwork. No personalised
+   character generation or external AI service receives the camera photo.
+   Verify the provider refuses changed plans at start, applies exclusions
+   before rendering, returns the expected dates and titles, and renders
+   exactly the eligible set. Confirm `withdraw_wrapped_show` supports
+   `external_ref` as well as `show_id` and removes all matching shows.
+4. Use a shared Redis or Valkey cache for single-use grants. Configure the
+   proxy for a 950,000-byte camera body and allow time for synchronous
+   verification and matching. Deploy the static assets and worker alongside
+   the API. The Docker image builds the separate MediaPipe and SFace verifier
+   for Linux x86-64 from `requirements-wrapped.lock`. Other architectures
+   without the verifier cannot start captures. No schema change is needed.
+5. Test with consenting pilot accounts across supported devices, lighting,
+   glasses and varied skin tones. Check mismatched faces, photo replay,
+   expiry, cancellation, failed matches, revoked attendance, deletion and
+   link revocation. Review access and the privacy wording with each change.
+   Disabling capture never restores the retired upload route.
 
 ### Worker
 
-`python manage.py process_wrapped` runs one pass: it delivers admin alerts that
-are still owed, takes missing stats snapshots, deletes photos past their
-deadline, sends media-intel the photos it has not taken yet, reads media-intel
-shows that are due and copies finished videos, and empties storage (and
-withdraws media-intel shows) that a withdrawal, an account deletion or an
-operator's change could not clean up at once. In production
-it runs as the `wrapped-worker` service (Compose profile `wrapped`) every 30
-seconds. `--status` prints counts only: requests per state, `alerts_owed`,
-`snapshots_missing`, `holding_media` (requests that still hold a photo, a
-video or a poster), `photos_past_deadline`, `cleanup_due` (storage removals
-the next pass will try) and `cleanup_pending` (every storage removal still
-scheduled, including retries and orphan checks that are not due yet),
-`shows_live` (requests with a show in media-intel), `shows_due` (shows the
-next pass reads), `photos_to_send` (media-intel requests whose photo
-media-intel has not taken yet) and `shows_to_withdraw` (withdrawals media-intel
-has not confirmed; part of `cleanup_pending`).
+`python manage.py process_wrapped` runs one pass. The service
+`wrapped-worker` runs every 30 seconds under the `wrapped` Compose profile.
+The worker reads shows, copies finished videos and posters into checked
+private storage, withdraws completed shows and retries outstanding cleanup.
+It never resends camera images. It also maintains legacy deadlines,
+snapshots and outstanding historical alerts. Inspect the admin queue for
+`needs_attention` and reports on new requests.
+
+When a start might have reached media-intel without its answer reaching
+the backend, the pending request reference lets the worker withdraw the
+show by `external_ref`. The member must repeat the check if a new match
+is required. Withdrawal, account deletion and failure also schedule cleanup.
+Keep the approved credentials available until cleanup has succeeded.
 
 `deploy.sh` starts the worker when `COMMUNITY_CHAT_WRAPPED_ENABLED` or
-`COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED` is `true`. After switching Wrapped
+`COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED` is true. After switching Wrapped
 off, keep `COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED=true` until
-`process_wrapped --status` shows `holding_media`, `photos_past_deadline` and
-`cleanup_pending` all at zero. `cleanup_due` alone is not enough: a removal
-that failed is retried five minutes later, and until then it is pending but
-not due while the files are still in storage. While any request still holds
-media, a later withdrawal or account deletion can leave storage for the worker
-to empty, and photos already stored must still be deleted on time.
+`process_wrapped --status` shows `holding_media`, `photos_past_deadline`,
+`shows_live` and `cleanup_pending` at zero. `cleanup_due` alone omits
+pending retries. Confirm removal in both storage and the provider.
 
-## Made by media-intel
-
-With `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` on, the backend drives
-media-intel's four show tools over the same channel and access token as the
-stat sheet (`community_chat/media_intel_shows.py`). The tools and their states
-are media-intel's `specs/036-wrapped-show-job/spec.md`.
-
-1. **Photo.** `start/` stores the photo as usual. Straight away, and from the
-   worker until it gets through, the backend opens a face query
-   (`find_person_by_photo`), sends the photo to its one-time upload address
-   and calls `start_wrapped_show` with the member's display name, year, stats
-   (the stat sheet's headings, with `Level` and `Rank` as the level-up),
-   shareable badges, the pixel-character consent as `photo_consent`, the
-   request id as `external_ref`, and `photo_expires_at`: the member's own
-   deadline for the photo (when they sent it plus
-   `COMMUNITY_CHAT_WRAPPED_SELFIE_RETENTION_HOURS`), never a fresh one, so a
-   photo that waited here while media-intel was unreachable does not get
-   another day there. Another photo goes to the same show, with its own
-   deadline. Once media-intel has the photo the backend's copy is deleted.
-2. **Confirm.** The show's candidates and planned photos come back to the
-   member through `confirm/` and `photos/<n>/`. Their answers go to
-   `confirm_wrapped_show`. A drawn character is paid for only up to
-   media-intel's own estimate (`max_cost_usd`); otherwise the stock character
-   is used. Nothing here sets an image budget or limit.
-3. **Making.** The worker reads the show (`get_wrapped_show`): every minute
-   while queued, every 30 seconds while being made, every 2 minutes while an
-   owner is needed, every 10 minutes while the member is confirming. When it
-   is made, the worker copies the video and poster into private storage and
-   the request becomes `ready`. Their links live 60 seconds, so the show is
-   read again for a fresh poster link once a long video download finishes.
-   If the photo we were still sending passes its deadline while the request
-   already has a show (a clearer photo whose answer never came back), the
-   worker keeps reading that show: media-intel may have taken the photo, and
-   the request follows the show from there rather than asking again.
-4. **Ending.** Withdrawing, deleting the account, an operator marking it
-   `failed`, or media-intel failing it withdraws the show in media-intel
-   (`withdraw_wrapped_show`), retried by the worker until media-intel
-   confirms. A show an owner withdrew in media-intel fails the request. When
-   a start may have reached media-intel without its answer reaching the
-   backend (a timeout, an error page, an answer it could not read), the
-   request remembers that, and its withdrawal names the request
-   (`external_ref`) instead of one show, so a show the backend never heard
-   of is withdrawn too. While any withdrawal of an earlier show for the
-   request (by its id or by the request) is still to be done, no new show is
-   started for it, as the new show would share its `external_ref`.
-
-An admin is pulled in (`needs_attention` and a Slack alert) only when the
-match is weak, when someone the member says they are is already in another
-member's show, or when media-intel refuses to start the show three times in a
-row. The first two are decided in media-intel's Wrapped → Automatic shows;
-for the third, fix media-intel, then mark the request `needs_photo` so the
-member can send their photo again.
-
-### Before turning it on
-
-The backend already relies on three parts of the show contract that
-media-intel adds in its own change, which must be deployed before
-`COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` is turned on:
-
-- `start_wrapped_show` takes `photo_expires_at` (RFC 3339) and deletes the
-  photo by then, also while a show is queued or being made, while a
-  stock-character show carries on.
-- `withdraw_wrapped_show` takes `external_ref` in place of `show_id` and
-  withdraws every show in the workspace with that reference. No show left
-  counts as withdrawn.
-- `start_wrapped_show` returns the existing show when it is called again with
-  the same `external_ref`, so a retried start does not make a second show.
-
-Then set `MEDIA_INTEL_*`, keep the worker running, and check that
-media-intel's workspace has a show pack and approved folders (a start without
-them is refused). Turning it off: new requests go to the operator again;
-media-intel requests already under way are still followed to the end.
-
-### Privacy rules the code keeps
-
-- The photo is stored privately under `wrapped/<request id>/`, never under a
-  public address, and is only reachable through a 5-minute signed link issued
-  to an operator. Each issue is recorded.
-- For media-intel requests the photo is sent once, to the one-time upload
-  address media-intel gives, with the member's own deletion deadline, and the
-  backend's copy is deleted as soon as media-intel has it. media-intel is told
-  the display name, year, stats, shareable badges and the request id, never
-  the account, email or profile.
-  Its links (sample faces, photos, the video) are fetched by the backend and
-  never given to a client; only `https` links, or links on media-intel's own
-  address, are followed, and never through a redirect. Candidates carry no
-  names.
-- Two consents are recorded separately (`wrapped_photo_match`,
-  `wrapped_pixel_character`) as `CommunityMemberConsent` rows with the wording
-  version, the time and the client platform. A choice not made is never
-  recorded as permission.
-- Badges and badge-derived stats follow the stricter sharing rule of the stat
-  sheet: only for a published profile, and only badges other members can see.
-- Deleting the account, or its Chat profile, removes the request and empties
-  its storage as soon as the deletion commits. If storage cannot be reached,
-  the removal stays scheduled and the worker retries it.
+For the same member totals as the admin list, `process_wrapped --status`
+reports `generated_members_by_year`, for example `{"2025": 41, "2026": 13}`.
+It includes the configured year even before the first video finishes. The
+command reads existing event history and returns counts without member details.
+No extra analytics events or member identifiers are stored or sent.

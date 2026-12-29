@@ -814,11 +814,15 @@ COMMUNITY_CHAT_WRAPPED_YEAR = int(os.getenv('COMMUNITY_CHAT_WRAPPED_YEAR', '2026
 COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL = os.getenv('COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL', '').strip()
 COMMUNITY_CHAT_WRAPPED_SHARE_BASE_URL = os.getenv('COMMUNITY_CHAT_WRAPPED_SHARE_BASE_URL', '').strip().rstrip('/')
 COMMUNITY_CHAT_WRAPPED_INVITE_URL = os.getenv('COMMUNITY_CHAT_WRAPPED_INVITE_URL', 'https://mlai.au/community').strip()
-COMMUNITY_CHAT_WRAPPED_SELFIE_RETENTION_HOURS = int(os.getenv('COMMUNITY_CHAT_WRAPPED_SELFIE_RETENTION_HOURS', '24'))
 # X shows a player card only for sites it has approved; leave off until it has.
 COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED = _env_is_true('COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED', False)
 # New requests are made by media-intel's Wrapped show tools instead of the operator's queue.
 # A request keeps the maker it started with when this changes. Needs MEDIA_INTEL_* above.
+# Empty until the deployment, private storage and the matcher have been verified together.
+COMMUNITY_CHAT_WRAPPED_AU_ORIGINS = os.getenv('COMMUNITY_CHAT_WRAPPED_AU_ORIGINS', '').strip()
+COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE = os.getenv('COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE', '').strip()
+COMMUNITY_CHAT_WRAPPED_AU_BUCKET = os.getenv('COMMUNITY_CHAT_WRAPPED_AU_BUCKET', '').strip()
+COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED = _env_is_true('COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED', False)
 COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED = _env_is_true('COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED', False)
 COMMUNITY_CHAT_CHALLENGE_TTL_SECONDS = int(
     os.getenv('COMMUNITY_CHAT_CHALLENGE_TTL_SECONDS', '300')
@@ -1125,6 +1129,7 @@ LOGGING = {
     'disable_existing_loggers': False,
     'filters': {
         'startup_team_request': {'()': 'core.middleware.StartupTeamRequestFilter'},
+        'wrapped_request': {'()': 'core.observability.WrappedRequestFilter'},
     },
     'handlers': {
         'console': {
@@ -1133,7 +1138,8 @@ LOGGING = {
     },
     'loggers': {
         'django.request': {
-            'filters': ['startup_team_request'],
+            'filters': ['startup_team_request', 'wrapped_request'],
+            'propagate': True,
         },
         'mentoring.booking_timing': {
             'handlers': ['console'],
