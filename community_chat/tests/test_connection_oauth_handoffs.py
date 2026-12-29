@@ -75,7 +75,7 @@ class OAuthHandoffTests(SimpleTestCase):
         request = Obj(user=self.user, auth=Obj(pk="session"), data={"returnTo": "mobile", "returnUrl": "https://evil.example"},
             build_absolute_uri=lambda path: "https://api.example" + path)
         for provider in connections.PROVIDERS - connections.HIDDEN_PULSE_PROVIDERS:
-            with self.subTest(provider=provider):
+            with self.subTest(provider=provider), patch("website_adapter.trips.start", return_value={"attempt_id": "visit"}):
                 response = view.post(request, provider)
                 ticket = parse_qs(urlsplit(response.data["authorizationUrl"]).query)["ticket"][0]
                 payload = connections.consume_ticket(ticket)

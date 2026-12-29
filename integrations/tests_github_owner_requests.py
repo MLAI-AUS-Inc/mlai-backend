@@ -1,259 +1,254 @@
-"""An organisation owner's approval connects the founder who asked for the GitHub app."""
+"""Only an unambiguous, current request can resume after an owner's approval."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from types import SimpleNamespace as Obj
+from threading import Barrier
 from unittest.mock import patch
 
-from django.test import TestCase, override_settings
+from django.core.cache import cache
+from django.db import connection as database
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
-from content_factory.founder_journey_cohort import read_marker
-from content_factory.founder_journey_testing import make_named_legacy_org, make_new_journey_org
 from content_factory.github_webhook import process_github_event
+from content_factory.models import OrganizationContentConfig
+from content_factory.website_models import WebsiteConnection
 from integrations.models import GitHubInstallation
 from integrations.services import github_callback_reasons as reasons
-from integrations.services import github_owner_requests as owner_requests
-from integrations.tests_github_callback_reasons import CallbackReasonTestBase
-from website_adapter import access
+from integrations.services import github_owner_requests as owners
+from website_adapter import access, inventory, repositories, trips
 from website_adapter.models import WebsiteJob
-
-FOUNDER_LOGIN = "Founder-Login"
-
-
-def installation_created(*repositories, installation_id=555, requester=FOUNDER_LOGIN, account="agency"):
-    payload = {"action": "created",
-               "installation": {"id": installation_id, "account": {"login": account, "type": "Organization"}},
-               "repositories": [{"id": index + 100, "full_name": name} for index, name in enumerate(repositories)]}
-    if requester is not None:
-        payload["requester"] = {"login": requester}
-    return payload
+from website_adapter.tests.support import App, GitHub, founder, startup
+from website_adapter.tests.test_connecting import ON
 
 
-class OwnerApprovalTests(CallbackReasonTestBase):
+class _Owner:
     def setUp(self):
-        super().setUp()
-        patches = [
-            # Our own key to the repository, and the branch their website is built from.
-            patch("website_adapter.access.key_for", return_value=access.Key("a-key", 3600)),
-            patch("website_adapter.access.first_branch", return_value="main"),
-            # What GitHub says about the repositories beside the event, and whether the founder may change them.
-            patch("website_adapter.access.list_key", return_value="synthetic-key"),
-            patch("website_adapter.access.listed", return_value=[]),
-            patch("website_adapter.access.may_change", return_value=True),
-            patch("website_adapter.back_from_github.host_config_hints", return_value={}),
-        ]
-        self.our_key, *_ = [item.start() for item in patches]
-        for item in patches:
-            self.addCleanup(item.stop)
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.user = founder()
+        self.company = startup(self.user, "banksia.example")
+        self.org = self.company.organization
+        self.app, self.github = App(self.user, self.company), GitHub()
+        self.github.site("ada/website", 77)
+        self.event = {
+            "action": "added", "installation": {"id": 123, "account": {"login": "ada"}},
+            "requester": {"id": 801, "login": "ada-codes"},
+            "repositories_added": [{"id": 77, "full_name": "ada/website"}],
+        }
 
-    def request(self, built, *, days_ago=0, logins=(FOUNDER_LOGIN,)):
-        owner_requests.record_request(organization=built.organization, user_id=built.owner.pk,
-                                      company_id=built.company.pk, github_logins=logins)
-        if days_ago:
-            built.config.refresh_from_db()
-            system = built.config.article_system
-            system[owner_requests.KEY]["requested_at"] = (timezone.now() - timedelta(days=days_ago)).isoformat()
-            built.config.article_system = system
-            built.config.save(update_fields=["article_system"])
+    def ask(self, *, reconnect=True):
+        if reconnect:
+            self.assertEqual(self.app.connect(self.github), reasons.CONNECTED)
+            WebsiteConnection.objects.filter(organization=self.org).update(state="revoked")
+        self.assertEqual(self.app.connect(self.github, setup_action="request"), reasons.OWNER_APPROVAL_REQUESTED)
+        self.event["installation"]["updated_at"] = timezone.now().isoformat()
+        return trips.current(self.org, self.user)
 
-    def test_owner_approval_request_is_remembered_for_the_founder(self):
-        with patch("integrations.services.github_owner_requests.record_request") as record:
-            response = self.callback(self.params(self.chat_state(self.new), setup_action="request",
-                                                 installation_id=None, code=None))
-        self.assertReason(response, reasons.OWNER_APPROVAL_REQUESTED)
-        record.assert_called_once_with(organization=self.new.organization, user_id=self.new.owner.pk,
-                                       company_id=self.new.company.pk, github_logins=[])
-        GitHubInstallation.objects.create(user=self.new.owner, installation_id="1", github_user_name="Older-Login")
-        with patch.object(owner_requests, "login_from_code", return_value=FOUNDER_LOGIN) as login:
-            self.callback(self.params(self.chat_state(self.new), setup_action="request", installation_id=None,
-                                      code="request-code"))
-        login.assert_called_once_with("request-code")
-        self.new.config.refresh_from_db()
-        saved = self.new.config.article_system[owner_requests.KEY]
-        self.assertEqual((saved["user_id"], saved["company_id"]), (self.new.owner.pk, str(self.new.company.pk)))
-        self.assertEqual(saved["github_logins"], ["founder-login", "older-login"])
-
-    @override_settings(ARTICLES_GITHUB_OWNER_APPROVAL_PICKUP_ENABLED=False)
-    def test_kill_switch_never_asks_github_for_the_founder_login(self):
-        with patch.object(owner_requests, "login_from_code") as login:
-            response = self.callback(self.params(self.chat_state(self.new), setup_action="request",
-                                                 installation_id=None, code="request-code"))
-        self.assertReason(response, reasons.OWNER_APPROVAL_REQUESTED)
-        login.assert_not_called()
-
-    def test_approved_install_connects_the_founder_and_moves_their_card_on(self):
-        self.request(self.new)
-        result = process_github_event("installation", installation_created("agency/banksia-studio", "agency/other"))
-        self.assertEqual(result["owner_requests_connected"], 1)
-        self.new.config.refresh_from_db()
-        connection = self.new.config.website_connection
-        self.assertEqual(connection.github_repo, "agency/banksia-studio")
-        self.assertTrue(GitHubInstallation.objects.filter(user=self.new.owner, installation_id="555",
-                                                          account_login="agency").exists())
-        self.assertNotIn(owner_requests.KEY, self.new.config.article_system)
-        self.assertEqual(read_marker(self.new.organization)["githubReturn"]["reason"], reasons.CONNECTED)
-        self.assertEqual((connection.installation_id, connection.branch, connection.authorized_by_id), ("555", "main", self.new.owner.pk))
-        self.assertEqual(list(WebsiteJob.objects.values_list("connection", "kind", "state")), [(connection.pk, "connect", "queued")])
-
-    def test_repositories_added_later_also_connects(self):
-        self.request(self.new)
-        payload = {"action": "added", "installation": {"id": 556, "account": {"login": "agency"}},
-                   "requester": {"login": "founder-login"},
-                   "repositories_added": [{"id": 9, "full_name": "agency/banksia-studio"}]}
-        self.assertEqual(process_github_event("installation_repositories", payload)["owner_requests_connected"], 1)
-
-    def test_a_startup_from_before_is_connected_too(self):
-        older = make_named_legacy_org("mlai", domain="older-banksia.studio")
-        older.config.website_connection = None
-        older.config.save(update_fields=["website_connection"])
-        self.request(older)
-        process_github_event("installation", installation_created("agency/older-banksia-studio"))
-        older.config.refresh_from_db()
-        self.assertEqual(older.config.website_connection.github_repo, "agency/older-banksia-studio")
-
-    def test_ambiguous_old_unmatched_and_connected_requests_are_left_alone(self):
-        twin = make_new_journey_org(domain="banksia-studio.com")
-        self.request(self.new)
-        self.request(twin)
-        with self.subTest("two startups claim one repository"):
-            result = process_github_event("installation", installation_created("agency/banksia-studio"))
-            self.assertEqual(result["owner_requests_connected"], 0)
-        twin.config.article_system = {}
-        twin.config.save(update_fields=["article_system"])
-        with self.subTest("none of several belongs to the domain"):
-            result = process_github_event("installation", installation_created("agency/unrelated", "agency/other"))
-            self.assertEqual(result["owner_requests_connected"], 0)
-        with self.subTest("request older than the window"):
-            self.request(self.new, days_ago=owner_requests.REQUEST_DAYS + 1)
-            result = process_github_event("installation", installation_created("agency/banksia-studio"))
-            self.assertEqual(result["owner_requests_connected"], 0)
-        self.our_key.assert_not_called()
-        self.new.config.refresh_from_db()
-        self.assertIsNone(self.new.config.website_connection)
-
-    def test_an_already_connected_startup_keeps_its_website(self):
-        older = make_named_legacy_org("talathrive", domain="connected-banksia.studio")
-        before = older.config.website_connection_id
-        self.request(older)
-        result = process_github_event("installation", installation_created("agency/connected-banksia-studio"))
-        self.assertEqual(result["owner_requests_connected"], 0)
-        older.config.refresh_from_db()
-        self.assertEqual(older.config.website_connection_id, before)
-
-    @override_settings(ARTICLES_GITHUB_OWNER_APPROVAL_PICKUP_ENABLED=False)
-    def test_kill_switch_records_and_picks_up_nothing(self):
-        self.request(self.new)
-        self.new.config.refresh_from_db()
-        self.assertNotIn(owner_requests.KEY, self.new.config.article_system or {})
-        result = process_github_event("installation", installation_created("agency/banksia-studio"))
-        self.assertEqual(result["owner_requests_connected"], 0)
-
-    def test_another_accounts_installation_never_attaches_to_a_pending_founder(self):
-        self.request(self.new)
-        with self.subTest("installed directly, with no request behind it"):
-            result = process_github_event("installation", installation_created(
-                "stranger/banksia-studio", requester=None, account="stranger", installation_id=777))
-            self.assertEqual(result["owner_requests_connected"], 0)
-        with self.subTest("requested by someone else"):
-            result = process_github_event("installation", installation_created(
-                "stranger/banksia-studio", requester="stranger", account="stranger", installation_id=778))
-            self.assertEqual(result["owner_requests_connected"], 0)
-        self.our_key.assert_not_called()
-        self.assertFalse(GitHubInstallation.objects.filter(user=self.new.owner).exists())
-        self.new.config.refresh_from_db()
-        self.assertIsNone(self.new.config.website_connection)
-
-    def test_a_request_without_a_known_founder_login_is_never_picked_up(self):
-        self.request(self.new, logins=())
-        result = process_github_event("installation", installation_created("agency/banksia-studio"))
-        self.assertEqual(result["owner_requests_connected"], 0)
-        self.our_key.assert_not_called()
-
-    def test_a_repository_we_get_no_key_for_leaves_no_installation_behind(self):
-        self.request(self.new)
-        self.our_key.side_effect = access.NoAccess("no")
-        result = process_github_event("installation", installation_created("agency/banksia-studio"))
-        self.assertEqual(result["owner_requests_connected"], 0)
-        self.assertFalse(GitHubInstallation.objects.filter(user=self.new.owner, installation_id="555").exists())
-        self.new.config.refresh_from_db()
-        self.assertIsNone(self.new.config.website_connection)
-        self.assertIn(owner_requests.KEY, self.new.config.article_system)
-
-    def test_without_a_key_an_installation_the_founder_already_had_stays(self):
-        GitHubInstallation.objects.create(user=self.new.owner, installation_id="555", account_login="agency")
-        self.request(self.new)
-        self.our_key.side_effect = access.NoAccess("no")
-        process_github_event("installation", installation_created("agency/banksia-studio"))
-        self.assertTrue(GitHubInstallation.objects.filter(user=self.new.owner, installation_id="555").exists())
-
-    # --- Plan E13: an ambiguous or expired pickup falls back to the picker ---
-
-    def picker_journey(self, built):
-        from content_factory import founder_journey as journeys
-        with patch.object(journeys, "terms_out_of_date", return_value=False), \
-                patch.object(journeys, "article_price_and_balance", return_value=(12, 20)):
-            return journeys.project_founder_journey(built.organization, user=built.owner, company=built.company)
-
-    def test_a_pending_request_is_a_waiting_ask_until_the_owner_approves(self):
-        self.request(self.new)
-        self.new.config.refresh_from_db()
-        status = owner_requests.wait_status(self.new.config)
-        self.assertEqual((status["ask"], status["state"]), (owner_requests.WAIT_ASK, "waiting"))
-        body = self.picker_journey(self.new)
-        self.assertEqual(body["action"]["id"], "waiting_github_owner_approval")
-        self.assertEqual(body["action"]["url"], owner_requests.owner_link())
-
-    def test_an_ambiguous_match_shows_the_repository_picker(self):
-        self.request(self.new)
-        result = process_github_event("installation", installation_created(
-            "agency/banksia-site", "agency/banksia-web"))
-        self.assertEqual(result["owner_requests_connected"], 0)
-        self.our_key.assert_not_called()
-        self.new.config.refresh_from_db()
-        self.assertIsNone(self.new.config.website_connection)
-        self.assertEqual(self.new.config.article_system[owner_requests.KEY]["pickup"]["state"], "ambiguous")
-        # The founder GitHub named as the requester can list the repositories to choose from.
-        self.assertTrue(GitHubInstallation.objects.filter(user=self.new.owner, installation_id="555").exists())
-        body = self.picker_journey(self.new)
-        self.assertEqual((body["state"], body["action"]["id"]), ("your_turn", "choose_repository"))
-        self.assertIn("github=multiple_repos", body["action"]["url"])
-        self.assertIn("approved", body["body"])
-
-    def test_one_repository_two_startups_claim_marks_both_ambiguous(self):
-        twin = make_new_journey_org(domain="banksia-studio.com")
-        self.request(self.new)
-        self.request(twin)
-        process_github_event("installation", installation_created("agency/banksia-studio"))
-        for built in (self.new, twin):
-            built.config.refresh_from_db()
-            self.assertEqual(owner_requests.wait_status(built.config)["state"], "ambiguous")
-
-    def test_someone_elses_approval_never_marks_the_founders_request(self):
-        self.request(self.new)
-        process_github_event("installation", installation_created(
-            "stranger/other", requester="stranger", account="stranger", installation_id=778))
-        self.new.config.refresh_from_db()
-        self.assertNotIn("pickup", self.new.config.article_system[owner_requests.KEY])
-        self.assertFalse(GitHubInstallation.objects.filter(user=self.new.owner).exists())
-
-    def test_an_expired_request_falls_back_to_the_picker(self):
-        self.request(self.new, days_ago=owner_requests.REQUEST_DAYS + 1)
-        self.new.config.refresh_from_db()
-        self.assertEqual(owner_requests.wait_status(self.new.config)["state"], "expired")
-        self.assertEqual(self.picker_journey(self.new)["action"]["id"], "choose_repository")
-
-    def test_a_connected_startup_has_no_owner_wait(self):
-        self.request(self.new)
-        process_github_event("installation", installation_created("agency/banksia-studio"))
-        self.new.config.refresh_from_db()
-        self.assertIsNone(owner_requests.wait_status(self.new.config))
+    def approve(self, event_type="installation_repositories"):
+        with self.github:
+            return process_github_event(event_type, self.event)["owner_requests_connected"]
 
 
-class LoginFromCodeTests(TestCase):
-    def test_reads_the_login_and_never_raises(self):
-        token = Obj(raise_for_status=lambda: None, json=lambda: {"access_token": "t"})
-        user = Obj(raise_for_status=lambda: None, json=lambda: {"login": "Founder"})
-        with patch("integrations.http_client.post", return_value=token), patch("integrations.http_client.get", return_value=user):
-            self.assertEqual(owner_requests.login_from_code("c"), "Founder")
-        with patch("integrations.http_client.post", side_effect=OSError("offline")):
-            self.assertEqual(owner_requests.login_from_code("c"), "")
-        self.assertEqual(owner_requests.login_from_code(""), "")
+@override_settings(**ON)
+class OwnerApprovalTests(_Owner, TestCase):
+    def test_verified_reconnect_grant_is_checked_once_and_remains_private(self):
+        attempt = self.ask()
+        self.assertTrue(attempt["approval"]["automaticPickup"])
+        self.assertEqual(self.approve(), 1)
+        self.assertEqual(self.approve(), 0)
+        self.assertEqual(trips.last(self.org, self.user), "")
+        self.assertEqual(WebsiteConnection.objects.get().state, "connected")
+        self.assertEqual(list(WebsiteJob.objects.values_list("kind", flat=True)), ["connect"])
+        self.assertFalse(any(method != "GET" and not url.endswith(("/access_token", "/access_tokens"))
+                             for method, url in self.github.asked))
+
+    def test_owner_installation_created_must_match_the_whole_original_scope(self):
+        self.ask()
+        self.event.update(action="created", repositories=self.event.pop("repositories_added"))
+        self.assertEqual(self.approve("installation"), 1)
+
+    def test_a_missing_requester_or_a_direct_installation_never_connects(self):
+        self.ask()
+        for requester in (None, {}, {"login": "ada-codes"}, {"id": 999, "login": "ada-codes"}):
+            self.event["requester"] = requester
+            self.assertEqual(self.approve(), 0)
+        self.assertEqual(WebsiteConnection.objects.get().state, "revoked")
+
+    def test_different_organisation_or_installation_cannot_continue(self):
+        self.ask()
+        self.event["installation"]["account"]["login"] = "another"
+        self.assertEqual(self.approve(), 0)
+        self.event["installation"].update(id=456, account={"login": "ada"})
+        self.assertEqual(self.approve(), 0)
+        self.assertEqual(WebsiteConnection.objects.get().state, "revoked")
+
+    def test_a_changed_scope_disables_pickup_without_replacing_the_active_request(self):
+        attempt = self.ask()
+        self.event["repositories_added"].append({"id": 100, "full_name": "ada/another"})
+        self.assertEqual(self.approve(), 0)
+        current = trips.current(self.org, self.user)
+        self.assertEqual(current["attemptId"], attempt["attemptId"])
+        self.assertFalse(current["approval"]["automaticPickup"])
+        self.assertEqual(WebsiteConnection.objects.get().state, "revoked")
+        self.assertEqual(GitHubInstallation.objects.get().github_user_name, "ada-codes")
+
+    def test_archived_scope_is_never_automatically_restored(self):
+        self.ask()
+        self.github.repositories[0]["archived"] = True
+        self.assertEqual(self.approve(), 0)
+        self.assertEqual(WebsiteConnection.objects.get().state, "revoked")
+
+    def test_recheck_handles_provider_errors_and_preserves_the_current_grant(self):
+        self.ask()
+        before = GitHubInstallation.objects.get().github_user_token_encrypted
+        self.github.away = True
+        self.assertEqual(self.approve(), 0)
+        self.assertEqual(GitHubInstallation.objects.get().github_user_token_encrypted, before)
+        self.assertFalse(trips.current(self.org, self.user)["approval"]["automaticPickup"])
+
+    def test_approval_after_a_stop_or_new_visit_cannot_resurrect_the_attempt(self):
+        attempt = self.ask()
+        trips.stop(self.org, self.user, attempt["attemptId"], self.company.pk)
+        self.assertEqual(self.approve(), 0)
+        self.app.to_github()
+        self.assertEqual(self.approve(), 0)
+        self.assertEqual(WebsiteConnection.objects.get().state, "revoked")
+
+    def test_previous_delivery_and_thirty_day_boundary_do_not_count(self):
+        self.ask()
+        self.event["installation"]["updated_at"] = (timezone.now() - timedelta(minutes=1)).isoformat()
+        self.assertEqual(self.approve(), 0)
+        now = timezone.now() + timedelta(days=30)
+        self.event["installation"]["updated_at"] = now.isoformat()
+        with patch("django.utils.timezone.now", return_value=now):
+            self.assertEqual(self.approve(), 0)
+            self.assertEqual(trips.current(self.org, self.user)["phase"], "expired")
+
+    def test_earlier_delivery_in_the_same_second_cannot_resume_a_newer_request(self):
+        attempt = self.ask()
+        since = owners._moment(attempt["approval"]["since"])
+        self.event["installation"]["updated_at"] = (since - timedelta(microseconds=1)).isoformat()
+        self.assertEqual(self.approve(), 0)
+        self.assertEqual(WebsiteConnection.objects.get().state, "revoked")
+
+    def test_deactivation_during_provider_check_cannot_resume_work(self):
+        self.ask()
+        saved = inventory.saved
+
+        def deactivate(*args, **kwargs):
+            result = saved(*args, **kwargs)
+            type(self.user).objects.filter(pk=self.user.pk).update(is_active=False)
+            return result
+
+        with patch.object(inventory, "saved", side_effect=deactivate):
+            self.assertEqual(self.approve(), 0)
+        self.assertFalse(trips.current(self.org, self.user))
+        self.assertEqual(WebsiteConnection.objects.get().state, "revoked")
+
+    def test_user_who_left_cannot_recover_personal_wait_or_restore_the_site(self):
+        self.ask()
+        self.company.closed_at = timezone.now()
+        self.company.save(update_fields=["closed_at"])
+        self.assertEqual(trips.current(self.org, self.user), {})
+        self.assertEqual(self.approve(), 0)
+        self.assertEqual(WebsiteConnection.objects.get().state, "revoked")
+
+    def test_new_owner_request_has_manual_recovery_even_when_pickup_is_off(self):
+        with override_settings(ARTICLES_GITHUB_OWNER_APPROVAL_PICKUP_ENABLED=False):
+            attempt = self.ask(reconnect=False)
+            self.assertFalse(attempt["approval"]["automaticPickup"])
+            self.assertEqual(self.approve(), 0)
+            self.assertFalse(any(url.endswith("/access_token") for _, url in self.github.asked))
+            self.assertEqual(owners.owner_link(), "https://github.com/apps/mlai-tools/installations/new")
+            self.assertFalse(WebsiteJob.objects.exists())
+
+    def test_first_install_cannot_assume_a_scope_from_the_event(self):
+        attempt = self.ask(reconnect=False)
+        self.assertEqual(attempt["githubUserId"], "801")
+        self.assertFalse(attempt["approval"]["automaticPickup"])
+        self.assertEqual(self.approve(), 0)
+        self.assertFalse(WebsiteConnection.objects.exists())
+        self.assertFalse(WebsiteJob.objects.exists())
+
+    def test_manual_selection_during_read_cannot_be_overwritten_by_old_approval(self):
+        attempt = self.ask()
+
+        def manual(*args, **kwargs):
+            repositories.refresh(self.org, self.user, attempt["attemptId"], self.company.pk)
+            return access.Key("temporary-read", 3600)
+
+        with patch.object(access, "key_for", side_effect=manual):
+            self.assertEqual(self.approve(), 0)
+        self.assertEqual(trips.current(self.org, self.user)["phase"], "choose_project")
+        self.assertEqual(WebsiteConnection.objects.get().state, "revoked")
+
+    def test_later_owner_scope_change_can_stop_a_claimed_delivery_before_binding(self):
+        self.ask()
+
+        def changed(*args, **kwargs):
+            self.event["repositories_added"].append({"id": 99, "full_name": "ada/other"})
+            self.assertEqual(owners.pick_up("installation_repositories", self.event), 0)
+            return access.Key("temporary-read", 3600)
+
+        with patch.object(access, "key_for", side_effect=changed):
+            self.assertEqual(self.approve(), 0)
+        self.assertFalse(trips.current(self.org, self.user)["approval"]["automaticPickup"])
+        self.assertEqual(WebsiteConnection.objects.get().state, "revoked")
+
+    def test_claiming_a_delivery_is_not_a_substitute_for_the_right_to_read(self):
+        self.ask()
+        with patch("website_adapter.access.key_for", side_effect=access.NoAccess("denied")):
+            self.assertEqual(self.approve(), 0)
+        self.assertEqual(self.approve(), 0)
+        self.assertEqual(WebsiteConnection.objects.get().state, "revoked")
+
+    def test_pickup_never_claims_a_matching_request_twice_after_an_inconclusive_result(self):
+        self.ask()
+        with patch("website_adapter.back_from_github.came_back", return_value=reasons.UNAVAILABLE) as bind:
+            self.assertEqual(self.approve(), 0)
+            self.assertEqual(self.approve(), 0)
+            bind.assert_called_once()
+
+    def test_legacy_wait_is_visible_only_to_the_requester_and_never_auto_binds(self):
+        owners.record_request(organization=self.org, user_id=self.user.pk, company_id=self.company.pk,
+                              github_logins=["ada-codes"])
+        config = OrganizationContentConfig.objects.get(organization=self.org)
+        self.assertEqual(owners.wait_status(config, user=self.user)["state"], "waiting")
+        self.assertIsNone(owners.wait_status(config, user=founder("other")))
+        self.assertEqual(self.approve(), 0)
+        self.assertFalse(WebsiteConnection.objects.exists())
+
+    def test_pending_limit_has_manual_fallback_and_no_automatic_job(self):
+        self.ask()
+        with patch.object(owners, "MAX_PENDING", 0):
+            self.assertEqual(self.approve(), 0)
+        original = trips.current(self.org, self.user)
+        with self.github:
+            repositories.refresh(self.org, self.user, original["attemptId"], self.company.pk)
+        self.assertEqual(WebsiteConnection.objects.get().state, "revoked")
+        self.assertEqual(trips.current(self.org, self.user)["phase"], "choose_project")
+
+
+@override_settings(**ON)
+class ConcurrentApprovals(_Owner, TransactionTestCase):
+    def test_two_verified_deliveries_claim_one_current_request(self):
+        self.ask()
+        ready = Barrier(2, timeout=20)
+
+        def approve(_):
+            try:
+                return owners.pick_up("installation_repositories", self.event)
+            finally:
+                database.close()
+
+        with self.github:
+            found = inventory.saved(self.user, expected_id="801")
+
+            def checked(*args, **kwargs):
+                ready.wait()
+                return found
+
+            with patch.object(inventory, "saved", side_effect=checked), ThreadPoolExecutor(max_workers=2) as threads:
+                self.assertCountEqual(threads.map(approve, range(2)), [1, 0])
+        self.assertEqual(WebsiteConnection.objects.get().state, "connected")
+        self.assertEqual(list(WebsiteJob.objects.values_list("kind", flat=True)), ["connect"])

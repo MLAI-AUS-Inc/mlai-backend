@@ -10,7 +10,7 @@ from rest_framework.views import APIView
 
 from community_chat.my_startup_views import MyStartupAccess
 
-from . import access, connecting, directory, leaving, publishing, repositories, shown_website, trips
+from . import access, authority, connecting, directory, github_actions, github_screen, leaving, publishing, repositories, shown_website
 
 
 class _Founder(MyStartupAccess, APIView):
@@ -27,6 +27,7 @@ class _Founder(MyStartupAccess, APIView):
             value = directory.read(self._organization(), self.request.user, self.company, only=only)
             if value is not None:
                 answer["directory"] = value
+                answer["directoryRevision"] = value["revision"]
         return answer
 
 
@@ -50,25 +51,29 @@ class WebsiteView(_Founder):
         return Response(self._read())
 
     def post(self, request):
-        if any(key in request.data for key in ("action", "intent", "directoryRevision", "previewId", "requestId")):
-            raise ValidationError({"detail": "Choose a supported website action."})
-        said = {name: request.data[name] for name in ("repository", "folder", "branch", "address", "note") if request.data.get(name) is not None}
-        if not all(isinstance(each, str) for each in said.values()):
-            raise ValidationError({"detail": "Write it as text."})
-        repository = said.pop("repository", "")
+        versioned = any(name in request.data for name in github_actions.ENVELOPE)
+        action = github_actions.command if versioned else github_actions.legacy
         try:
-            if repository:
-                repositories.choose(self._organization(), request.user, repository)
-            if said or not repository:
-                connecting.press(publishing.connection_of(self._organization()), request.user, **said)
+            status = action(self._organization(), request.user, self.company.pk, request.data)
         except connecting.CantConnect as why:
-            return Response({**self._read(), "detail": why.words}, status=why.status)
-        return Response(self._read(), status=202)
+            if why.status == 403:
+                return Response({"detail": why.words, "code": "permission_denied"}, status=403)
+            return Response({**self._read(versioned), "detail": why.words, "code": why.code}, status=why.status)
+        except access.Unavailable:
+            return Response({"detail": repositories.AWAY, "code": "github_unavailable"}, status=503)
+        return Response(self._read(versioned), status=status)
 
-    def _read(self) -> Dict[str, Any]:
-        """Somebody of the team who isn't its owner sees all of it, and changes nothing."""
-        answer = shown_website.read(self._organization(), self.request.user, may=getattr(self, "startup_context", None) is None, company_id=self.company.pk)
-        return self._with_directory(answer)
+    def _read(self, versioned=False) -> Dict[str, Any]:
+        org, user = self._organization(), self.request.user
+        may = getattr(self, "startup_context", None) is None and authority.may_manage(org, user, self.company.pk)
+        website = publishing.Website(org, older=True)
+        screen = shown_website.read(org, user, may=may, company_id=self.company.pk, website=website)
+        if versioned or (self.request.query_params.get("github") == "1" and authority.protected(website.connection)):
+            screen = github_screen.extend(screen, org, user, self.company.pk, website=website,
+                                        article=self.request.query_params.get("article"))
+            if "directory" in screen:
+                screen["githubDestination"] = screen["directory"]
+        return self._with_directory(screen)
 
 
 class RepositoriesView(_Founder):
@@ -78,9 +83,12 @@ class RepositoriesView(_Founder):
 
     def get(self, request):
         try:
-            return Response(repositories.read(self._organization(), request.user))
+            return Response(repositories.read(self._organization(), request.user, company_id=self.company.pk,
+                                              github=authority.enabled() and request.query_params.get("github") == "1"))
+        except connecting.CantConnect as why:
+            return Response({"detail": why.words, "code": why.code}, status=why.status)
         except access.Unavailable:
-            return Response({"detail": repositories.AWAY}, status=503)
+            return Response({"detail": repositories.AWAY, "code": "github_unavailable"}, status=503)
 
 
 class GitHubView(_Founder):
@@ -91,13 +99,11 @@ class GitHubView(_Founder):
     def post(self, request):
         from community_chat.startups.connections import ConnectView
 
-        organization = self._organization()
+        self._organization()
         handoff = ConnectView()
         handoff.company = self.company
-        answer = handoff.post(request, "github")
-        if answer.status_code == 200:
-            trips.begins(organization)
-        return answer
+        handoff.website_setup = True
+        return handoff.post(request, "github")
 
 
 class PublishingView(_Founder):
@@ -119,9 +125,10 @@ class PublishingView(_Founder):
         names, day = [each["id"] for each in articles], request.data.get("day")
         try:
             receipt = publishing.press(self._organization(), request.user, articles=articles, articles_page=page,
-                                        day=day if isinstance(day, str) else "", company=self.company, body=request.data)
+                                        day=day if isinstance(day, str) else "", company=self.company, body=request.data,
+                                        directory_revision=request.data.get("directoryRevision", ""))
         except publishing.CantPublish as why:
-            return Response({**self._read(names), "detail": why.words}, status=why.status)
+            return Response({**self._read(names), "detail": why.words, "code": why.code}, status=why.status)
         return Response({**self._read(names), **({"receipt": receipt} if receipt else {})}, status=202)
 
     def _read(self, only) -> Dict[str, Any]:
@@ -144,9 +151,10 @@ class LeavingView(_Founder):
         if does != leaving.STAY and type(pages) is not int:
             raise ValidationError({"detail": "Say how many pages will stop working."})
         try:
-            leaving.press(self._organization(), request.user, does=does, article=_article(article) if article else "", pages=pages)
+            leaving.press(self._organization(), request.user, does=does, article=_article(article) if article else "", pages=pages,
+                          scope=request.data.get("scope", ""))
         except leaving.CantLeave as why:
-            return Response({**self._read(article), "detail": why.words}, status=why.status)
+            return Response({**self._read(article), "detail": why.words, "code": why.code}, status=why.status)
         return Response(self._read(article), status=202)
 
     def _read(self, article: Any) -> Dict[str, Any]:

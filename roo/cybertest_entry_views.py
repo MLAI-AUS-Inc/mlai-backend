@@ -308,7 +308,15 @@ class GitHubView(EntryErrors, ServiceView):
         data = request.data if isinstance(request.data, dict) else None
         if data is None or set(data) not in ({'grant'}, {'grant', 'repository_id', 'repository'}):
             raise EntryError('INVALID_ENTRY', 'Invalid GitHub request.')
-        identity = authority().inspect(data['grant'])
+        import hashlib
+        service = authority()
+        actor = service.inspect(data["grant"])
+        identity = {**actor,
+                    "github_selection_key": "cybertest:github:" + hashlib.sha256(data["grant"].encode()).hexdigest()}
         if 'repository_id' in data:
-            return Response(cybertest_github.read_token(identity, data['repository_id'], data['repository']))
-        return Response(cybertest_github.connection(identity))
+            result = cybertest_github.read_token(identity, data['repository_id'], data['repository'])
+        else:
+            result = cybertest_github.connection(identity)
+        if service.inspect(data["grant"]) != actor:
+            raise EntryError("ACCESS_REVOKED", "Sign in again to check GitHub access.", 403)
+        return Response(result)

@@ -100,6 +100,10 @@ class GitHub:
                                   "at": at or self.installation, **about})
         return self.repositories[-1]
 
+    def site(self, name="ada/site", number=None, *, homepage="https://banksia.example", **about):
+        """One candidate with independent deployment and homepage evidence."""
+        return self.repository(name, number, homepage=homepage, has_pages=True, **about)
+
     def __enter__(self):
         self.open = ExitStack()
         for each in (patch("integrations.http_client.request", self.request), patch("integrations.services.github_app._github_app_jwt", return_value="app"),
@@ -146,6 +150,11 @@ class GitHub:
                     return 422, {"message": "There is at least one repository that does not exist or is not accessible to the parent installation."}
                 return 201, {"token": f"ghs_{number}", "permissions": asked.get("permissions"), "expires_at": (timezone.now() + timedelta(minutes=59)).isoformat()}
             return 200, {"id": int(number), "permissions": self.may, "suspended_at": timezone.now().isoformat() if number in self.suspended else None}
+        if path.endswith("/pages"):
+            site = next((each for each in self.repositories if path == f"repos/{each['full_name']}/pages" and each.get("has_pages")), None)
+            if site:
+                return 200, {"status": "built", "source": {"branch": site["default_branch"], "path": "/"},
+                             "html_url": site.get("deployed_at", site["homepage"])}
         there = next((each for each in self.repositories if path in (f"repositories/{each['id']}", f"repos/{each['full_name']}")
                       or path.startswith((f"repos/{each['full_name']}/contents", f"repos/{each['full_name']}/collaborators/"))), None)
         if there is None:
@@ -163,9 +172,9 @@ class GitHub:
 
     def _to_the_founder(self, path, page):
         if not path:
-            return 200, {"login": self.login}
+            return 200, {"login": self.login, "id": 801}
         if path == ["installations"]:
-            return 200, {"total_count": len(self.accounts), "installations": [{"id": int(each), "account": account} for each, account in self.accounts.items()]}
+            return 200, {"total_count": len(self.accounts), "installations": [{"id": int(each), "account": account, "permissions": self.may, "suspended_at": "now" if each in self.suspended else None} for each, account in self.accounts.items()]}
         return (403, {"message": "Suspended"}) if path[1] in self.suspended else self._in(path[1], page)
 
 

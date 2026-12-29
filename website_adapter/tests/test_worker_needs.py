@@ -26,11 +26,16 @@ class GitHub:
         self.answers = {"GET": installation or answer(200, permissions=ALLOWED, suspended_at=None),
                         "POST": key or answer(201, token="ghs_x", expires_at=(timezone.now() + timedelta(minutes=59)).isoformat())}
 
-    def request(self, method, address, *, headers, timeout, json=None):
+    def request(self, method, address, *, headers, timeout, allow_redirects, json=None):
+        assert allow_redirects is False
         self.asked.append((method, address, json))
         found = self.answers[method]
         if isinstance(found, Exception):
             raise found
+        if method == "GET" and found.status_code == 200:
+            return answer(200, **{"id": 123, **found.json()})
+        if method == "POST" and found.status_code == 201:
+            return answer(201, **{"permissions": json["permissions"], **found.json()})
         return found
 
 
@@ -41,7 +46,8 @@ class Keys(TestCase):
         self.worker = Worker()
 
     def ask(self, github, *, write=True, **site):
-        queue.ask(website(founder(), **site), "publish", about=("article-1:v1",))
+        user = founder()
+        queue.ask(website(user, **site), "publish", about=("article-1:v1",), user=user)
         job = self.worker.claim()
         with patch("website_adapter.access.github_app_jwt_headers", return_value={"Authorization": "Bearer app"}), \
                 patch("website_adapter.access.http_client", github):

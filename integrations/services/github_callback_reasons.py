@@ -4,7 +4,7 @@ A connection to GitHub starts in MLAI Chat and ends there, whatever happened
 on the way: every branch of the GitHub callback and of the Chat browser handoff
 returns a 302 back into the app with one typed reason from :data:`REASONS`
 (sent as the ``github`` query value on the web, or stored in the journey
-marker on the desktop, whose native link carries no extra keys).
+attempt on the server, since native links carry no extra keys).
 
 What this module owns:
 
@@ -31,14 +31,13 @@ import json
 import logging
 import re
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from django.conf import settings
 from django.core import signing
 from django.core.cache import cache
-from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
@@ -163,30 +162,20 @@ def redirect_with_reason(reason, *, organization, company_id, return_url):
     """A 302 back into the app with ``reason``, used only after the state or ticket validated.
 
     - Desktop (a native ``mlaichat://connections`` link): today's link, unchanged
-      (the native parser rejects other keys), and the reason is stored with
-      ``update_marker(org, github_return={"reason", "at"})``.
-    - Web: the validated ``return_url`` with ``github=<reason>``; an untrusted or
-      missing one falls back to ``/my-startup/website?company_id=<uuid>``.
+      (the native parser rejects other keys). The scoped attempt holds the outcome.
+    - Web always returns to the configured website page with the company
+      and a typed outcome. No caller-provided path or parameters survive.
     """
     from integrations.services.chat_oauth_return import native_chat_connection_return_url, oauth_return_redirect
     from integrations.services.github_connections import is_allowed_return_url
     if reason not in REASONS:
         raise ValueError("Unknown GitHub return reason")
     log_return(organization, reason)
-    if organization is not None:
-        from website_adapter import trips
-        trips.ended(organization, reason)
     native = native_chat_connection_return_url(return_url)
-    if native:
-        if organization is not None:
-            from content_factory.founder_journey_cohort import update_marker
-            try:
-                update_marker(organization, github_return={"reason": reason, "at": timezone.now().isoformat()})
-            except Exception:
-                logger.exception("founder_github_return_marker_failed org=%s", getattr(organization, "pk", None))
+    if native and native in {chat_return_url(company_id=company_id, return_to=mode) for mode in _NATIVE_RETURNS}:
         return oauth_return_redirect(native)
-    base = return_url if return_url and is_allowed_return_url(return_url) else ""
-    if not base and company_id:
+    base = ""
+    if company_id:
         candidate = _frontend() + website_return_path(company_id)
         base = candidate if is_allowed_return_url(candidate) else ""
     if not base:
@@ -220,15 +209,23 @@ class ChatCallback:
     organization: object = None
     response: object = None
 
-    def installation_failure(self, reason):
-        """Keep the missing-installation result for earlier signed callbacks."""
-        context = getattr(self.oauth_state, "chat_context", None) or {}
-        if reason == UNAVAILABLE and context.get("existing_installation") is not True:
-            return NO_REPO
-        return reason
+    attempt: dict = field(default_factory=dict)
+    facts: dict = field(default_factory=dict)
 
     def redirect(self, reason):
-        """A 302 with ``reason`` to this flow's validated return."""
+        """Record the result only for this verified actor's current attempt."""
+        from website_adapter import trips
+        if self.attempt and self.user and self.company:
+            from community_chat.startups.oauth_context import valid_chat_oauth_context
+            context = self.oauth_state.chat_context
+            if not valid_chat_oauth_context(context, self.user.pk):
+                from django.http import HttpResponseBadRequest
+                return state_expired_redirect() or HttpResponseBadRequest("Start again in MLAI Chat.")
+            try:
+                trips.ended(self.organization, reason, user=self.user, company_id=self.company.pk,
+                            attempt_id=context["attempt_id"], launch_id=context["launch_id"], **self.facts)
+            except Exception:
+                logger.warning("github_callback_status_unavailable org=%s", self.organization.pk)
         return redirect_with_reason(reason, organization=self.organization,
                                     company_id=getattr(self.company, "pk", None) or self._state_company_id(),
                                     return_url=getattr(self.oauth_state, "return_url", None))
@@ -288,30 +285,35 @@ def begin_callback(request) -> Optional[ChatCallback]:
     actor = get_user_model().objects.filter(pk=context["user_id"], is_active=True).first()
     company = companies_for_user(actor).filter(
         pk=context["chat_company_id"],
-        organization__domain=oauth_state.domain,
+        organization_id=context.get("organization_id"), organization__domain=oauth_state.domain,
     ).first()
     flow = ChatCallback(oauth_state=oauth_state, user=actor, company=company, organization=organization)
     if company is None:
         flow.response = flow.redirect(STARTUP_CHANGED)
         return flow
     flow.organization = company.organization
-    if (request.GET.get("setup_action") or "") == "request":
-        # Remember who asked, so the owner's approval can connect this founder.
+    from website_adapter import authority, trips
+    from website_adapter.connecting import CantConnect
+    try:
+        flow.attempt = trips.advance(flow.organization, actor, company.pk, context["chat_session_id"], context, callback=True)
+    except CantConnect:
+        return _bad_state()
+    if not authority.public_url(flow.organization):
+        flow.response = flow.redirect(NO_WEBSITE)
+    elif request.GET.get("error"):
+        error = request.GET.get("error")
+        flow.response = flow.redirect(CANCELLED if error == "access_denied" else
+                                      UNAVAILABLE if error in ("temporarily_unavailable", "server_error") else AUTHORIZATION_FAILED)
+    elif (request.GET.get("setup_action") or "") == "request":
         from integrations.services import github_owner_requests as owner_requests
-        if owner_requests.enabled():
-            try:
-                # The founder's GitHub login lets the owner's approval be matched
-                # to this founder (GitHub names them as the requester), and to no one else.
-                logins = owner_requests.founder_github_logins(
-                    actor, owner_requests.login_from_code(request.GET.get("code")))
-                owner_requests.record_request(organization=company.organization, user_id=context["user_id"],
-                                              company_id=company.pk, github_logins=logins)
-            except Exception:
-                logger.exception("github_owner_request_record_failed org=%s",
-                                 getattr(company.organization, "pk", None))
+        try:
+            flow.facts = owner_requests.request_facts(flow, request.GET.get("code"))
+        except Exception:
+            # The owner request happened outside MLAI. Manual recheck stays available.
+            logger.warning("github_owner_request_unverified org=%s", flow.organization.pk)
         flow.response = flow.redirect(OWNER_APPROVAL_REQUESTED)
     elif not request.GET.get("code"):
-        flow.response = flow.redirect(CANCELLED if request.GET.get("error") == "access_denied" else AUTHORIZATION_FAILED)
+        flow.response = flow.redirect(AUTHORIZATION_FAILED)
     return flow
 
 
@@ -322,7 +324,8 @@ def transport_reason(exc) -> str:
     status = getattr(response, "status_code", None)
     if isinstance(exc, (http_client.exceptions.Timeout, http_client.exceptions.ConnectionError)):
         return UNAVAILABLE
-    if type(status) is int and (status == 429 or status >= 500):
+    if type(status) is int and (status == 429 or status >= 500 or status == 403 and (
+            response.headers.get("Retry-After") or response.headers.get("X-RateLimit-Remaining") == "0")):
         return UNAVAILABLE
     if status is None and not isinstance(exc, http_client.exceptions.HTTPError):
         return UNAVAILABLE
@@ -375,58 +378,6 @@ def domain_matches(domain, repositories) -> list:
     keys = domain_name_keys(domain)
     return [repo for repo in push_candidates(repositories)
             if _normalised(str(repo["full_name"]).split("/", 1)[1]) in keys]
-
-
-def _github_inventory(access_token, path, field):
-    """Read the complete authorized list before inferring a repository."""
-    from integrations import http_client
-    rows = []
-    for page in range(1, 11):
-        response = http_client.get("https://api.github.com/user/installations" + path,
-            headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github.v3+json"},
-            params={"per_page": 100, "page": page}, timeout=(3, 20))
-        response.raise_for_status()
-        data = response.json()
-        items = data.get(field)
-        if not isinstance(items, list) or not all(isinstance(row, dict) for row in items):
-            raise ValueError("Incomplete GitHub inventory")
-        rows.extend(items)
-        total = data.get("total_count", len(rows))
-        if total == len(rows):
-            return rows
-        if not items or total < len(rows):
-            break
-    raise ValueError("Incomplete GitHub inventory")
-
-
-def installation_inventory(access_token, installation_id):
-    """List the repositories on an installation returned by GitHub."""
-    return _github_inventory(access_token, f"/{installation_id}/repositories", "repositories")
-
-
-def installation_choice(access_token, domain):
-    """Resolve a code-only callback without choosing the first matching fork."""
-    try:
-        installations = _github_inventory(access_token, "", "installations")
-        if not installations:
-            return None, NO_REPO
-        if any(type(row.get("id")) is not int or row["id"] < 1 for row in installations):
-            return None, UNAVAILABLE
-        if len(installations) == 1:
-            # The callback reads and checks this user's repositories next.
-            return str(installations[0]["id"]), None
-        matches = []
-        for installation in installations:
-            identifier = str(installation["id"])
-            repositories = installation_inventory(access_token, identifier)
-            candidates = domain_matches(domain, repositories)
-            matches.extend(identifier for _ in candidates)
-            if len(matches) > 1:
-                return None, MULTIPLE_REPOS
-        return (matches[0], None) if matches else (None, MULTIPLE_REPOS)
-    except Exception:
-        logger.warning("founder_github_installation_lookup_failed")
-        return None, UNAVAILABLE
 
 
 def same_repository(connection, repo) -> bool:

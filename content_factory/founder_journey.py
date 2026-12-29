@@ -652,7 +652,7 @@ def _owner_request_decision(*, organization, company, config, user, now):
     from integrations.services import github_owner_requests as owner_requests
     if getattr(config, "pk", None) is None:
         return None
-    status = owner_requests.wait_status(config, now=now)
+    status = owner_requests.wait_status(config, now=now, user=user, company_id=getattr(company, "pk", None))
     if status is None or status.get("user_id") != getattr(user, "pk", None):
         return None
     if status["ask"] == OWNER_WAIT_ACTION:

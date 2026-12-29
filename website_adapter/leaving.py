@@ -19,7 +19,7 @@ from django.utils import timezone
 
 from founder_tools.services import user_may_use_organization
 
-from . import by_yourself, ending, older, publishing, queue, ways_out
+from . import authority, by_yourself, ending, older, publishing, queue, ways_out, withdrawal, withdrawal_receipt
 from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob
 from .publishing import may_publish
@@ -37,9 +37,10 @@ _HERE = "mlai-backend"                          # Who did that work.
 class CantLeave(Exception):
     """Nothing was done. ``words`` are what the founder reads."""
 
-    def __init__(self, words: str, status: int = 409) -> None:
+    def __init__(self, words: str, status: int = 409, *, code="scope_changed") -> None:
         super().__init__(words)
         self.words, self.status = words, status
+        self.code = "permission_denied" if status == 403 else code
 
 
 def read(organization, user, *, article: str = "") -> Dict[str, Any]:
@@ -48,17 +49,58 @@ def read(organization, user, *, article: str = "") -> Dict[str, Any]:
     website = _website(organization, user)
     if website.connection:
         queue.founder_is_back(website.connection)
-    owner, titles, now = user_may_use_organization(user, organization), _titles(organization, website), ways_out.now(website, article)
+    owner, titles, now = _manager(website, organization, user), _titles(organization, website), ways_out.now(website, article)
     may_take_it_off = bool(article) and may_publish(user, organization)
     if website.older and now is None and (owner or may_take_it_off) and (look := older.look(website, user)):
         now, may_take_it_off = ways_out.looking(website, look), False
     ways = ways_out.everything(website, titles) if owner and ways_out.can_choose(website) else []
     one = may_take_it_off and ways_out.can_choose(website, article)
-    if now and not owner and not (one or now["does"] == REMOVE_ARTICLE and may_take_it_off):
+    last = ways_out.last(website) if owner and now is None else None
+    if authority.protected(website.connection):
+        active = ways_out.leaving_job(website, article)
+        if not owner and (not may_take_it_off or not active or active.about != [queue.of_leaving(article)]):
+            now = None
+        if now and active:
+            # A retry must confirm its own current set. Do not let an article publisher
+            # retry a site-wide removal from one of its article screens.
+            choices = ways_out.everything(website, titles) if owner else []
+            if article and may_take_it_off and (way := ways_out.article(website, article, titles)):
+                choices.append(way)
+            available = {choice["does"]: choice for choice in choices}
+            buttons = []
+            superseded = False
+            for button in now["buttons"]:
+                if button["does"] in ways_out.WAYS:
+                    choice = available.get(button["does"])
+                    if (not choice or button["does"] == ways_out.does(active)
+                            and choice["scope"] != (active.request.get(withdrawal.CAPABILITY) or {}).get("scope")):
+                        superseded = True
+                        continue
+                    button = {**button, **choice, "text": choice["button"]}
+                if owner or button["does"] in (STAY, REMOVE_ARTICLE, ""):
+                    buttons.append(button)
+            now = {**now, "buttons": buttons}
+            if superseded and any(button["does"] == STAY for button in buttons):
+                now["words"] = "The affected pages changed. Cancel this request and review the updated list."
+        if not owner and may_take_it_off and not now and not one:
+            done = WebsiteJob.objects.filter(connection=website.connection, kind=WebsiteJob.REMOVE, state=WebsiteJob.DONE,
+                                             about=[queue.of_leaving(article)], asked_by=user).order_by("-ended_at").first()
+            if done and done.request.get(withdrawal.CAPABILITY) and not website.newest(article):
+                last = withdrawal.receipt(done, {"does": REMOVE_ARTICLE, "buttons": [], "notes": []})
+    elif now and not owner and not (one or now["does"] == REMOVE_ARTICLE and may_take_it_off):
         now = {**now, "buttons": []}
-    return {"here": website.known or website.older, "website": {**website.standing, "host": website.host},
+    standing = {**website.standing, "host": website.host}
+    if not owner and authority.protected(website.connection):
+        standing.update(action=None, words="")
+    return {"here": website.known or website.older, "website": standing,
             "ways": [way for way in ways if not now or way["does"] != now["does"]], "article": ways_out.article(website, article, titles) if one else None,
-            "now": now, "last": ways_out.last(website) if owner and now is None else None, "pollAfterMs": ways_out.ask_again_in(now)}
+            "now": now, "last": last, "pollAfterMs": ways_out.ask_again_in(now)}
+
+
+def _manager(website, organization, user):
+    if authority.protected(website.connection):
+        return authority.may_manage(organization, user)
+    return user_may_use_organization(user, organization)
 
 
 def _website(organization, user, *, locked: bool = False) -> publishing.Website:
@@ -70,29 +112,48 @@ def _website(organization, user, *, locked: bool = False) -> publishing.Website:
 
 def by_hand(organization, user) -> str:
     """How to take everything out without us. Empty when nothing of ours is there."""
-    if not user_may_use_organization(user, organization):
+    website = _website(organization, user)
+    if not _manager(website, organization, user):
         raise CantLeave(NOT_YOURS, 403)
-    return by_yourself.said(_website(organization, user))
+    return by_yourself.said(website)
 
 
-def press(organization, user, *, does: str, article: str = "", pages: Optional[int] = None) -> None:
+def press(organization, user, *, does: str, article: str = "", pages: Optional[int] = None, scope: str = "") -> None:
     """Take this way out. ``pages`` is how many would stop working when the founder looked."""
-    owner = user_may_use_organization(user, organization)
     if does not in (REMOVE_ARTICLE, STAY):
         article = ""            # The screen of one article has the other ways out as well.
-    if not owner and not (article and may_publish(user, organization)):
-        raise CantLeave(NOT_YOURS, 403)
     with transaction.atomic():
-        if connection := publishing.connection_of(organization):
-            queue.lock(connection.pk)
+        connection = publishing.connection_of(organization)
+        if connection:
+            ending.lock(connection.pk)
         website = _website(organization, user, locked=True)
+        owner = _manager(website, organization, user)
+        if not owner and not (article and may_publish(user, organization)):
+            raise CantLeave(NOT_YOURS, 403)
+        if website.connection != connection:
+            raise CantLeave(withdrawal.CHANGED)
+        if does != STAY and authority.protected(connection):
+            active = ways_out.leaving_job(website, article)
+            if article and active and (ways_out.does(active) != REMOVE_ARTICLE or active.about != [queue.of_leaving(article)]):
+                raise CantLeave("A request for this website is already in progress. Ask its manager to check it.")
+            if active and ways_out.does(active) == does and not active.problem and not active.request.get("stay"):
+                prior = active.request.get(withdrawal.CAPABILITY) or {}
+                if scope and scope == prior.get("scope") and pages == prior.get("pages") and article == prior.get("article"):
+                    return
+                raise CantLeave(withdrawal.CHANGED)
+            options = [ways_out.article(website, article, {})] if article else ways_out.everything(website, {})
+            choice = next((way for way in options if way and way["does"] == does), None)
+            if not scope or not choice or choice.get("scope") != scope or pages != choice["pages"]:
+                raise CantLeave(withdrawal.CHANGED)
+            if active and ways_out.does(active) == does and scope != (active.request.get(withdrawal.CAPABILITY) or {}).get("scope"):
+                raise CantLeave(withdrawal.CHANGED)
         if does == STAY:
             _stay(website, article, user, owner=owner)
         elif not _is_on_its_way(website, does, article, user):
-            _ask(website, does, article, pages, user)
+            _ask(website, does, article, pages, user, scope=scope)
 
 
-def _ask(website: publishing.Website, does: str, article: str, pages: Optional[int], user) -> None:
+def _ask(website: publishing.Website, does: str, article: str, pages: Optional[int], user, *, scope="") -> None:
     disconnects = does in (KEEP, TAKE_OUT)
     leaving = ways_out.leaving_job(website)
     if leaving and leaving.kind == WebsiteJob.DISCONNECT and not disconnects:
@@ -107,16 +168,25 @@ def _ask(website: publishing.Website, does: str, article: str, pages: Optional[i
         raise CantLeave("This article isn't on your website." if does == REMOVE_ARTICLE else "Nothing from MLAI is on your website.")
     if pages is not None and pages != way["pages"]:
         raise CantLeave("Something on your website changed since you looked. Look at it once more.")
-    articles = {row.article_id for row in ways_out.going(website, article, disconnects=disconnects).articles}
+    going = ways_out.going(website, article, disconnects=disconnects)
+    articles = {row.article_id for row in going.articles}
+    consent = {}
+    if authority.protected(website.connection):
+        chosen = ways_out.Going([], None) if does == KEEP else going
+        plan = withdrawal.plan(website, does, chosen, article=article)
+        if not scope or scope != plan["scope"]:
+            raise CantLeave(withdrawal.CHANGED)
+        described = withdrawal.describe(website, way, chosen, _titles(website.connection.organization, website), article=article)
+        consent = {withdrawal.CAPABILITY: plan, withdrawal.RECEIPT: withdrawal_receipt.snapshot(described, chosen.page)}
     if disconnects:             # This ends all other work there by itself.
         kind, about, asked = WebsiteJob.DISCONNECT, [queue.KEEP if does == KEEP else queue.TAKE_OUT], {"keep_articles": does == KEEP}
     else:
-        articles |= _make_way(website, articles, everything=does == REMOVE_ALL)
+        articles |= _make_way(website, articles, everything=does == REMOVE_ALL, scoped=bool(consent))
         kind, about, asked = WebsiteJob.REMOVE, [*map(queue.of_leaving, sorted(articles))], {}
         if does == REMOVE_ALL:
             about, asked = [*about, "setup"], {"all": True}
     queue.ask(website.connection, kind, about=about, user=user, request={
-        **asked, "articles": _as_published(website, articles) if does != KEEP else [], "pressed": _pressed(user)})
+        **asked, **consent, "articles": _as_published(website, articles) if does != KEEP else [], "pressed": _pressed(user)})
 
 
 def _pressed(user) -> Dict[str, Any]:
@@ -142,10 +212,12 @@ def _stay(website: publishing.Website, article: str, user, *, owner: bool) -> No
     job = ways_out.leaving_job(website, article)
     if job is None:
         raise CantLeave("This has ended already.")
-    if not owner and ways_out.does(job) != REMOVE_ARTICLE:
+    if not owner and (ways_out.does(job) != REMOVE_ARTICLE or authority.protected(website.connection) and job.about != [queue.of_leaving(article)]):
         raise CantLeave(NOT_YOURS, 403)
     if is_out(job):
         raise CantLeave("It is out of your code already. You can publish your articles again.")
+    if article and job.request.get(withdrawal.CAPABILITY) and ways_out.does(job) != REMOVE_ARTICLE:
+        raise CantLeave("Open website management to cancel the whole request.")
     others = [name for name in job.about if article and job.kind == WebsiteJob.REMOVE and name not in ("setup", queue.of_leaving(article))]
     if others or ways_out.does(job) == KEEP or job.state == WebsiteJob.QUEUED and not job.step:
         queue.stop(job)                 # Nothing of it is at GitHub, or the next job takes that back.
@@ -158,7 +230,7 @@ def _stay(website: publishing.Website, article: str, user, *, owner: bool) -> No
         raise CantLeave("We are working on it right now. Look again in a minute.")
 
 
-def _make_way(website: publishing.Website, articles: Set[str], *, everything: bool) -> Set[str]:
+def _make_way(website: publishing.Website, articles: Set[str], *, everything: bool, scoped=False) -> Set[str]:
     """End what the removal replaces, and give the articles of another one that goes with it: a removal nobody began with,
     or one that waits for the founder, because then they have one thing to do and not two. An article that is still on its
     way to the website doesn't go there, and what else was published with it does. A check of another one waits."""
@@ -168,6 +240,8 @@ def _make_way(website: publishing.Website, articles: Set[str], *, everything: bo
             continue
         its = {queue.id_in(name) for name in job.about} - {"setup"}
         if job.kind == WebsiteJob.REMOVE:
+            if scoped and not everything:
+                continue
             if not is_out(job) and (job.problem or not job.step):
                 queue.stop(job)
                 also |= {each for each in its if website.newest(each)}
@@ -250,7 +324,10 @@ def sweep(now: Optional[datetime] = None) -> Dict[str, Any]:
             if queue.take(job.pk, _HERE):
                 rows = WebsiteChange.objects.filter(connection=job.connection).defer("contents", "checked")
                 kept = ways_out.articles_of(what_is_on(rows))
-                queue.finish(job.pk, _HERE, {"state": WebsiteJob.DONE, "result": {"kept": len(kept)}})
+                result = {"kept": len(kept)}
+                if job.request.get(withdrawal.CAPABILITY):
+                    result["cleanup_unconfirmed"] = True
+                queue.finish(job.pk, _HERE, {"state": WebsiteJob.DONE, "result": result})
                 ended += 1
         except Exception:
             logger.exception("website_not_disconnected job=%s", job.pk)

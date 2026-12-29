@@ -1,12 +1,10 @@
 import urllib.parse
 import logging
-from datetime import timedelta
 from typing import Optional, Set
 from django.conf import settings
 from django.shortcuts import redirect
 from django.http import HttpResponseBadRequest, HttpResponse
 from django.contrib.auth import login as auth_login
-from django.utils import timezone
 from core.authentication import CustomJWTAuthentication
 from integrations.services.external_connectors import (
     ConnectorConfigurationError,
@@ -566,126 +564,49 @@ def github_callback(request):
     from content_factory.models import OrganizationContentConfig
     from content_factory.staff_alert_rules import begin_github_callback
     from integrations.services import github_callback_reasons as reasons
-    from integrations.services.github_installations import upsert_github_installation
-    from website_adapter.back_from_github import came_back, which_account
+    from integrations.services.github_connections import exchange
+    from website_adapter import inventory, repositories, trips
+    from website_adapter.back_from_github import came_back
+    from website_adapter.connecting import CantConnect
 
     flow = begin_github_callback(reasons, request)
     if flow is None:
         return HttpResponseBadRequest("This link to GitHub is no longer valid. Go back to MLAI Chat and start again.")
     if flow.response is not None:
         return flow.response
-
-    # Exchange code for user access token
-    try:
-        token_resp = requests.post(
-            "https://github.com/login/oauth/access_token",
-            headers={"Accept": "application/json"},
-            data={"client_id": settings.GITHUB_OAUTH_CLIENT_ID,
-                "client_secret": settings.GITHUB_OAUTH_CLIENT_SECRET, "code": request.GET["code"]},
-            timeout=(3, 20),
-        )
-        token_resp.raise_for_status()
-        token_data = token_resp.json()
-    except requests.RequestException as exc:
-        return flow.redirect(reasons.transport_reason(exc))
-    access_token = token_data.get("access_token")
-    if "error" in token_data or not access_token:
-        # Never echo GitHub's error_description back to the founder.
-        return flow.redirect(reasons.AUTHORIZATION_FAILED)
-    refresh_token = token_data.get("refresh_token")
-    expires_in = token_data.get("expires_in")  # seconds until expiry (8 hours = 28800)
-    token_expires_at = timezone.now() + timedelta(seconds=expires_in) if expires_in else None
-
-    # Fetch GitHub user info
-    try:
-        user_resp = requests.get(
-            "https://api.github.com/user",
-            headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github.v3+json"},
-            timeout=(3, 20),
-        )
-        user_resp.raise_for_status()
-        github_login = user_resp.json().get("login") or ""
-    except requests.RequestException as exc:
-        return flow.redirect(reasons.transport_reason(exc))
-
-    installation_id = request.GET.get("installation_id")
-    infer_installation = not installation_id
-    if infer_installation:
-        # GitHub sometimes returns without the installation (an update, or an
-        # install that finished elsewhere). Find it from the founder's own
-        # installations; GitHub confirms access through the listing below.
-        installation_id, reason = reasons.installation_choice(access_token, flow.oauth_state.domain)
-        if not installation_id:
-            installation_id = which_account(
-                flow.organization, flow.user, user_token=access_token, refresh_token=refresh_token,
-                token_expires_at=token_expires_at, github_user_name=github_login)
-        if not installation_id:
-            return flow.redirect(flow.installation_failure(reason))
-
-    # Fetch repositories accessible via this installation
-    # This returns only the repos the user selected during installation
-    try:
-        if infer_installation:
-            # A second page can contain another matching repository.
-            repos_data = {"repositories": reasons.installation_inventory(access_token, installation_id)}
-        else:
-            repos_resp = requests.get(
-                f"https://api.github.com/user/installations/{installation_id}/repositories",
-                headers={
-                    "Authorization": f"Bearer {access_token}",
-                    "Accept": "application/vnd.github.v3+json",
-                },
-                timeout=(3, 20),
-            )
-            repos_resp.raise_for_status()
-            repos_data = repos_resp.json()
-        repos = repos_data.get("repositories", [])
-        if not isinstance(repos, list):
-            return flow.redirect(reasons.REPOSITORY_ACCESS)
-    except Exception:
-        # The installation ID comes from the callback URL, not signed state.
-        # Never persist it unless GitHub confirms this user's access.
+    installation_id = request.GET.get("installation_id") or ""
+    if installation_id and (not installation_id.isascii() or not installation_id.isdigit() or len(installation_id) > 20):
         return flow.redirect(reasons.REPOSITORY_ACCESS)
-
-    # Record this installation in the founder-scoped registry so every company of
-    # the same founder can list + publish to it (GitHub access is per-founder, not
-    # per-startup). Best-effort: never block the callback on registry writes.
     try:
-        owner = repos[0].get("owner") if repos and isinstance(repos[0].get("owner"), dict) else {}
-        upsert_github_installation(
-            user=flow.user,
-            installation_id=installation_id,
-            account_login=str(owner.get("login") or "").strip() or github_login,
-            account_type=str(owner.get("type") or "").strip(),
-            github_user_name=github_login,
-            user_token=access_token,
-            refresh_token=refresh_token,
-            token_expires_at=token_expires_at,
-            scopes=[],
-        )
-    except Exception:
-        logger.exception(
-            "github_installation_registry_upsert_failed installation_id=%s", installation_id
-        )
-
-    # A startup's website belongs to the founder who connected it first. Never
-    # reveal the other owner to the founder.
-    config, _ = OrganizationContentConfig.objects.get_or_create(organization=flow.organization)
-    existing_owner, actor = (str(each or "").strip() for each in (config.connected_slack_user_id, flow.oauth_state.slack_user_id))
-    if existing_owner and existing_owner != actor:
-        logger.warning("github_callback_ownership_denied organization=%s", flow.organization.pk)
-        return flow.redirect(reasons.OWNED_ELSEWHERE)
-    if actor and not existing_owner:
-        config.connected_slack_user_id = actor
-        config.save(update_fields=["connected_slack_user_id", "updated_at"])
-
-    # Which repository is theirs, and the work on it.
+        grant = exchange(request.GET["code"])
+    except requests.RequestException as exc:
+        return flow.redirect(reasons.transport_reason(exc))
+    except ValueError:
+        return flow.redirect(reasons.AUTHORIZATION_FAILED)
     try:
-        if repos_data.get("total_count", len(repos)) != len(repos):
-            # Another website of theirs may be on a page we haven't read.
-            repos = reasons.installation_inventory(access_token, installation_id)
-        reason = came_back(config, flow.user, repos, installation_id)
+        found = inventory.resolve(grant["user_token"], installation_id=installation_id)
+        flow.facts = {"githubUserId": found.github_id, "login": found.login, "issues": sorted(found.issues)}
+        if not found.installations:
+            return flow.redirect(found.outcome)
+        # Do not let a late callback replace even a saved personal grant. The
+        # binding path checks the actor and target again after any provider I/O.
+        context = flow.oauth_state.chat_context
+        with trips.locked(flow.organization) as (org, records):
+            from community_chat.startups.oauth_context import valid_chat_oauth_context
+            if not valid_chat_oauth_context(context, flow.user.pk):
+                return reasons.state_expired_redirect() or HttpResponseBadRequest("Start again in MLAI Chat.")
+            row = trips._check(org, flow.user, trips._find(records, flow.user, flow.company.pk),
+                               context["attempt_id"], flow.company.pk, context["chat_session_id"])
+            if row.get("launch") != context["launch_id"] or row.get("stage") != "callback":
+                raise CantConnect(trips.STALE)
+            row.update(flow.facts)
+            repositories.keep(flow.user, found, **grant)
+        config = OrganizationContentConfig.objects.get(organization=flow.organization)
+        reason = came_back(config, flow.user, found, attempt=flow.attempt,
+                           token=grant["user_token"], installation_id=installation_id, callback_context=context)
+    except CantConnect:
+        reason = reasons.STARTUP_CHANGED
     except Exception:
-        logger.exception("website_not_connected organization=%s", flow.organization.pk)
+        logger.warning("github_callback_unavailable org=%s", flow.organization.pk)
         reason = reasons.UNAVAILABLE
     return flow.redirect(reason)

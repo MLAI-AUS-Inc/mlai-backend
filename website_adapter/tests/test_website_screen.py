@@ -151,33 +151,18 @@ class WebsiteScreen(TestCase):
         now = self.app.website()
         self.assertEqual((now["other"]["text"], now["website"]["address"], now["found"]["articlesAt"]), ("Add the address", "", "/"))
 
-    def test_a_ready_website_whose_visitors_see_another_one(self):
-        """They may have chosen the wrong code, or changed their website elsewhere since. Nothing waits for that."""
-        differs, page = {"live_differs": True}, {"kind": "setup"}
-        by_hand = {**differs, "host": "chatgpt", "publishes_by_hand": True}
-        for facts, reads in ((differs, "If Vercel makes it from other code, choose that code instead."), ({**differs, "host": ""}, "If your host makes it from other code, choose that code instead."),
-                             (by_hand, "Make sure that ChatGPT and GitHub have the same version before you publish, or choose the code it comes from.")):
-            with self.subTest(reads):
-                self.site(facts=facts, changes=[page])
-                now = self.app.website()
-                self.assertEqual((now["state"], *self.pressed(now)), ("ready", "articles", "choose_repository"))
-                self.assertEqual(now["words"], f"{words.WITH_THE_FIRST} When we looked, your website at banksia.example was different from this code. {reads}")
-        for kind, state, stays in (("removal", "live", True), ("article", "dropped", False)):       # That nobody finds an article says nothing about whose website it is.
-            with self.subTest("they tried an article", kind=kind):
-                self.site(facts=differs, changes=[page, {"kind": kind, "state": state, "landed": {"seen_live_at": "2026-12-23T05:02:00+00:00"}}])
-                self.assertEqual("was different from this code" in self.app.website()["words"], stays)
-        for facts, changes in (({"live_differs": False}, [page]), ({"live_differs": None}, [page]), (differs, [{**page, "state": "live"}]), (differs, [{**page, "state": "publishing"}]),
-                               (differs, [{**page, "state": "live", "landed": {"seen_live_at": "2026-12-23T05:02:00+00:00"}}])):
-            with self.subTest(changes=changes, facts=facts):
-                self.site(facts=facts, changes=changes)
-                now = self.app.website()
-                self.assertEqual((now["state"], *self.pressed(now)), ("ready", "articles", None), "nobody could tell, or it is the right code, or something of ours is in it")
-                self.assertNotIn("different", now["words"])
-        self.site(facts=differs, changes=[page])
-        self.app.say(address="new.banksia.example")
-        self.worker.finish(self.worker.claim(), "done", setup={"facts": {"address": "https://new.banksia.example"}}, result={"address": "https://new.banksia.example"})
-        now = self.app.website()
-        self.assertEqual((now["website"]["address"], *self.pressed(now)), ("new.banksia.example", "articles", None), "that was another address")
+    def test_a_conflicting_site_is_never_ready_even_after_an_earlier_publication(self):
+        for host in ("vercel", "", "chatgpt"):
+            for state in ("live", "publishing", "waiting"):
+                with self.subTest(host=host, state=state):
+                    self.site(facts={"live_differs": True, "host": host},
+                              changes=[{"kind": "setup", "state": state, "landed": {"seen_live_at": "2026-12-23T05:02:00+00:00"}}])
+                    now = self.app.website()
+                    self.assertEqual((now["state"], *self.pressed(now)), ("needs_you", "try_again", "choose_repository"))
+                    self.assertIn("different websites", now["words"])
+                    self.assertIsNone(now["found"])
+        self.site(facts={"live_differs": False}, changes=[{"kind": "setup"}])
+        self.assertEqual(self.app.website()["state"], "ready")
 
     def test_pictures_of_what_we_found_and_none_when_storage_is_away(self):
         self.site()

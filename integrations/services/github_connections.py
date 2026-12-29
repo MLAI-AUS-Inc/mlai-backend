@@ -135,3 +135,26 @@ def default_frontend_url() -> str:
         or getattr(settings, "DEFAULT_FRONTEND_URL", "")
         or "https://mlai.au"
     )
+
+
+def exchange(code):
+    """Exchange a short-lived code once. No credentials are written here."""
+    from datetime import timedelta
+    from django.utils import timezone
+    from integrations import http_client
+
+    response = http_client.post(
+        "https://github.com/login/oauth/access_token",
+        headers={"Accept": "application/json"}, allow_redirects=False,
+        data={"client_id": settings.GITHUB_OAUTH_CLIENT_ID, "client_secret": settings.GITHUB_OAUTH_CLIENT_SECRET,
+              "code": code}, timeout=(3, 10))
+    response.raise_for_status()
+    data = response.json()
+    if (not isinstance(data, dict) or data.get("error") or not isinstance(data.get("access_token"), str)
+            or not data.get("access_token")):
+        raise ValueError("GitHub did not authorise access")
+    lifetime = data.get("expires_in")
+    if lifetime is not None and (type(lifetime) is not int or not 0 < lifetime <= 365 * 86400):
+        raise ValueError("GitHub did not confirm the grant lifetime")
+    return {"user_token": data["access_token"], "refresh_token": data.get("refresh_token"),
+            "token_expires_at": timezone.now() + timedelta(seconds=lifetime) if lifetime else None, "scopes": []}

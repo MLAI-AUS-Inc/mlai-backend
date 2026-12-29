@@ -86,7 +86,16 @@ def restart(record, connection):
                       **({"lastVerified": old["lastVerified"]} if old.get("lastVerified") else {})}}
 
 
+def is_design(request):
+    """The original design contract predates the GitHub comparison opt-in."""
+    plan = request.get(CAPABILITY)
+    return isinstance(plan, dict) and (plan.get("githubV1") is not True or plan.get("directoryV1") is True)
+
+
 def target(connection):
+    from . import authority
+    if authority.protected(connection):
+        return authority.revision(connection)
     return digest([str(connection.pk), connection.organization_id, connection.generation, connection.configuration_version,
                    connection.repository_id, connection.github_repo, connection.branch, connection.app_root,
                    connection.site_url or connection.organization.domain, connection.installation_id])
@@ -134,6 +143,9 @@ def current(website):
 
 
 def envelope(connection, rev, action, **fields):
+    from . import authority, destination
+    if authority.protected(connection):
+        return {**destination.scope(connection, action, rev), "directoryV1": True, **fields}
     return {"connectionId": str(connection.pk), "organizationId": str(connection.organization_id),
             "repositoryId": str(connection.repository_id or ""), "generation": connection.generation,
             "targetRevision": target(connection), "revision": rev, "action": action, **fields}
@@ -159,6 +171,8 @@ def valid_target(job, connection, record):
     plan = job.request.get(CAPABILITY)
     if not plan:
         return not blocked(record, job.kind)
+    if not is_design(job.request):
+        return False
     if not (record and connection.state == connection.State.CONNECTED and plan.get("targetRevision") == target(connection)):
         return False
     data = state(record)

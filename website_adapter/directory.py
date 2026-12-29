@@ -264,6 +264,11 @@ def read(organization, user, company, *, only=None, website=None, summary=False,
     available = active and not busy and not pending and not unresolved and not incomplete
     manage = available and access["canManage"]
     publish = available and access["canPublish"]
+    from . import authority, destination as github_destination
+    if authority.protected(c) and (github_destination.blocker(c, website.record) or not github_destination.fresh_grant(c)):
+        publish = False
+        if not blocker:
+            access["blocker"] = "needs_us"
     actions = []
     if manage and confidence == "differs":
         actions.append({"action": "correct_source", "navigationOnly": True})
@@ -459,6 +464,9 @@ def publish(website, user, company, body, articles, page, day):
     release_id = str(uuid4())
     plan = jobs.envelope(c, rev, "publish", proposal=proposal, previewId=preview, articlesPage=page, intent=intent,
                          confirmed=full["comparison"]["confirmed"], reviewed=True, releaseId=release_id)
+    if plan.get("githubV1"):
+        from . import destination
+        plan["githubRevision"] = destination.revision(c, website.record, plan["targetRevision"])
     if articles:
         check = next((job for job in previews.checks(website, rev, names) if any(
             p["previewId"] == preview for p in previews.views(job, rev, real=True))), None)
