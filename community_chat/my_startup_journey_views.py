@@ -30,17 +30,21 @@ class _JourneyAccess(MyStartupAccess, APIView):
             ensure_company_organization(self.company)
 
 
-class FounderJourneyView(_JourneyAccess):
+class FounderJourneyView(MyStartupAccess, APIView):
     """GET the server-owned founder journey, with an ETag and 304 on a match."""
+    passive_session_read = True
 
     startup_read_bucket = "poll"
 
     def get(self, request):
         company = self.company
         from content_factory.founder_setup_state import requested
+        if not company.organization_id and request.query_params.get("runId"):
+            return _not_found()
         payload = journeys.project_founder_journey(company.organization, user=request.user, company=company,
             run_id=request.query_params.get("runId"), include_setup=requested(request.query_params.get("setup")),
-            onboarding=request.query_params.get("onboarding") == "3")
+            onboarding=request.query_params.get("onboarding") == "3",
+            passive=request.query_params.get("dashboard") == "1")
         etag = payload["etag"]
         if journeys.matches_if_none_match(request.headers.get("If-None-Match"), etag):
             response = HttpResponseNotModified()

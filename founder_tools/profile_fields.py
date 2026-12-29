@@ -74,7 +74,8 @@ def profile_details(organization, strategy=None):
     value = (_strategy(organization) if strategy is None else strategy).get(PROFILE_KEY)
     if not isinstance(value, dict):
         return {}
-    return {key: deepcopy(value[key]) for key in ("founderProfiles", "hasRevenue") if key in value}
+    return {key: deepcopy(value[key]) for key in ("founderProfiles", "hasRevenue", "publicUrl", "websiteRevision")
+            if key in value}
 
 
 def save_profile_details(organization, data, *, config=None):

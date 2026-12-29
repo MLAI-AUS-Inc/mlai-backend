@@ -116,7 +116,7 @@ def validate_journey(payload):
 def _rights(organization, company, config, user):
     from founder_tools import startup_team
     from founder_tools.services import organization_owner_user_id
-    if not startup_team._valid_user(user):
+    if organization is None or not startup_team._valid_user(user):
         return False, False, False, False
     from founder_tools.membership import has_membership, shared_workspace
 

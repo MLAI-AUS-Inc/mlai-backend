@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -197,8 +197,10 @@ def member_may_use_run(user, run):
     return role == 'owner' or (role == 'member' and run.workflow in ARTICLE_WORKFLOWS)
 
 
-def member_context(user, company_id, *, need):
+def member_context(user, company_id, *, need, passive=False):
     """Build an explicit member context, never a founder company ownership row."""
+    from .services import get_or_create_founder_profile, read_founder_profile
+    profile_for = read_founder_profile if passive else get_or_create_founder_profile
     if not enabled() or need not in NEEDS or not _valid_user(user):
         return None
     company = VibeRaisingCompany.objects.select_related('organization', 'profile').filter(pk=company_id).first()
@@ -210,9 +212,8 @@ def member_context(user, company_id, *, need):
         # A departed owner's deleted company has only a read-only descriptor.
         # This unsaved instance never grants ownership or creates a company row.
         saved = mapping(mapping(config.pillar_strategy).get(KEY)).get('company')
-        from .services import get_or_create_founder_profile
         company = VibeRaisingCompany(pk=company_id, name=saved.get('name', ''), domain=saved.get('domain', ''),
-            organization=config.organization, profile=get_or_create_founder_profile(user))
+            organization=config.organization, profile=profile_for(user))
     if company.organization_id is None:
         return None
     if membership.shared_workspace(company.organization):
@@ -221,8 +222,8 @@ def member_context(user, company_id, *, need):
         rights = _rights(user, company.organization, roster)
         if need not in rights:
             return None
-        from .services import FounderCompanyContext, get_or_create_founder_profile
-        return FounderCompanyContext(profile=get_or_create_founder_profile(user), company=company,
+        from .services import FounderCompanyContext
+        return FounderCompanyContext(profile=profile_for(user), company=company,
             organization=company.organization, role='member', rights=rights)
 
 
@@ -284,6 +285,22 @@ def pending_request_ids(organization):
                 if row.get('state') == 'pending' and (stamp(row.get('expires_at')) or now) > now]
 
 
+def _join_target(organization, config, roster):
+    """The one open workspace this reference could name. No permissive fallback."""
+    if ((roster or {}).get("frozen")
+            or roster is None and KEY in mapping(getattr(config, "pillar_strategy", None))
+            or mapping(mapping(getattr(config, "pillar_strategy", None)).get("startup_profile_details")).get("researchDraft")):
+        return None
+    companies = list(VibeRaisingCompany.objects.filter(organization=organization)[:2])
+    if (len(companies) != 1 or companies[0].closed_at or companies[0].email_invites_enabled
+            or not enabled() and companies[0].membership_policy != VibeRaisingCompany.SHARED_ACCESS):
+        return None
+    owner = _owner(organization)
+    if owner is None or not User.objects.filter(pk=owner, is_active=True).exists():
+        return None
+    return {"company_id": str(companies[0].pk), "owner_id": owner, "domain": organization.domain}
+
+
 def claim_join_reference(*, user, organization):
     """Do not suggest requesting access to a closed, frozen or invitation-only team."""
     if not _verified(user) or organization is None:
@@ -304,13 +321,65 @@ def claim_join_reference(*, user, organization):
 
 
 def issue_join_reference(*, user, organization):
-    """Issue an opaque, user-bound seven-day reference with no encoded identity."""
-    if not _valid_user(user) or organization is None or not (enabled() or membership.shared_workspace(organization)):
+    """Issue a user-bound opaque reference only for a currently requestable team."""
+    if not _verified(user) or organization is None:
+        return None
+    config = _config(organization)
+    target = _join_target(organization, config, _roster(config))
+    if not target or target["owner_id"] == user.pk:
         return None
     nonce = secrets.token_urlsafe(16)
-    cache.set('startup_team:join-ref:' + hashlib.sha256(nonce.encode()).hexdigest(),
-              {'user_id': user.pk, 'organization_id': organization.pk}, timeout=7 * 86400)
+    try:
+        cache.set("startup_team:join-ref:" + hashlib.sha256(nonce.encode()).hexdigest(),
+                  {"user_id": user.pk, "organization_id": organization.pk, "target": target}, timeout=7 * 86400)
+    except Exception:
+        logger.warning("startup_team_reference_unavailable")
+        return None
     return nonce
+
+
+def _my_rosters(user, *, requests=False):
+    """Narrow a PostgreSQL read to this user, never lock unrelated organisations."""
+    rows = OrganizationContentConfig.objects.filter(pillar_strategy__has_key=KEY)
+    if connection.features.supports_json_field_contains:
+        key = "requests" if requests else "members"
+        rows = rows.filter(pillar_strategy__contains={KEY: {key: [{"user_id": user.pk}]}})
+    return rows
+
+
+def requested_teams(user, *, now=None):
+    """Show the requester's own latest status per team without owner or team identity."""
+    if not _verified(user):
+        return []
+    now = now or timezone.now()
+    allowed = set(str(pk) for pk in membership.companies_for_user(user).values_list("pk", flat=True))
+    allowed.update(str(pk) for pk in member_company_ids(user))
+    results = []
+    rosters = _my_rosters(user, requests=True).values_list("organization_id", f"pillar_strategy__{KEY}")
+    shared = set()
+    if not enabled():
+        shared = set(VibeRaisingCompany.objects.filter(
+            organization_id__in=rosters.values("organization_id"), closed_at=None,
+            membership_policy=VibeRaisingCompany.SHARED_ACCESS).values_list("organization_id", flat=True))
+    for org_id, saved in rosters:
+        roster = mapping(saved)
+        row = next((item for item in reversed(roster.get("requests") or [])
+                    if mapping(item).get("user_id") == user.pk and item.get("request_id")), None)
+        if not row:
+            continue
+        company_id = mapping(roster.get("company")).get("id")
+        result = {"requestId": row["request_id"]}
+        if company_id and company_id in allowed:
+            result.update(status="joined", companyId=company_id)
+        elif row.get("state") == "declined":
+            result["status"] = "declined"
+        elif (row.get("state") == "pending" and (enabled() or org_id in shared) and not roster.get("frozen")
+              and (stamp(row.get("expires_at")) or now) > now):
+            result["status"] = "requested"
+        else:
+            result["status"] = "expired"
+        results.append((row.get("created_at") or "", result))
+    return [result for _, result in sorted(results, key=lambda pair: pair[0], reverse=True)]
 
 
 def _rate(user, organization, *, invite=False, now):
@@ -326,7 +395,9 @@ def _rate(user, organization, *, invite=False, now):
         except ValueError:
             raise TeamError('not_available', 'Please try again shortly.', 503) from None
         if count > limit:
-            raise TeamError('rate_limited', 'Please try again later.', 429)
+            days = 7 - now.weekday() if ":week:" in suffix else 1
+            retry = (now + timedelta(days=days)).replace(hour=0, minute=0, second=0, microsecond=0)
+            raise TeamError('rate_limited', 'Please try again later.', 429, retry_at=retry)
 
 
 def _notify(name, organization, user):
@@ -383,12 +454,16 @@ def _auto_join(user, organization):
 
 
 def _referenced_organization(user, join_reference):
+    """Return the bound workspace and original target for the final locked check."""
     if not isinstance(join_reference, str) or not 16 <= len(join_reference) <= 128:
-        return None
-    reference = cache.get('startup_team:join-ref:' + hashlib.sha256(join_reference.encode()).hexdigest())
+        return None, None
+    try:
+        reference = cache.get('startup_team:join-ref:' + hashlib.sha256(join_reference.encode()).hexdigest())
+    except Exception:
+        raise TeamError('not_available', 'Please try again shortly.', 503) from None
     if not isinstance(reference, dict) or reference.get('user_id') != user.pk:
-        return None
-    return Organization.objects.filter(pk=reference.get('organization_id')).first()
+        return None, None
+    return Organization.objects.filter(pk=reference.get('organization_id')).first(), reference
 
 
 def _existing_join_result(user, organization, workspace, roster, now):
@@ -451,7 +526,7 @@ def join_request_status(*, user, domain=None, join_reference=None, now=None):
             return closed
         organization = claimed_organization(host)
     else:
-        organization = _referenced_organization(user, join_reference)
+        organization, reference = _referenced_organization(user, join_reference)
         matching_domain = False
     if organization is None:
         return closed
@@ -460,6 +535,8 @@ def join_request_status(*, user, domain=None, join_reference=None, now=None):
     config = _config(organization)
     roster = _roster(config)
     if roster is None and KEY in mapping(getattr(config, 'pillar_strategy', {})):
+        return closed
+    if domain is None and (_join_target(organization, config, roster) or {}) != reference.get('target'):
         return closed
     roster = roster or {}
     try:
@@ -482,18 +559,24 @@ def request_join(*, user, join_reference, now=None):
     """Request membership without revealing the tenant or the owner to a caller."""
     if not _verified(user):
         raise TeamError('email_unverified', 'Verify your email before joining the team.')
-    organization = _referenced_organization(user, join_reference)
+    organization, reference = _referenced_organization(user, join_reference)
     if organization is None:
         raise TeamError('not_allowed', 'This request is not available.')
     now = now or timezone.now()
     with _locked(organization, create=True) as (config, roster):
         workspace = membership.shared_workspace(organization)
+        organization.refresh_from_db()
         result = _existing_join_result(user, organization, workspace, roster, now)
+        target = _join_target(organization, config, roster)
+        if target is None or target != reference.get("target"):
+            raise TeamError('not_available', 'Ask a teammate to send you an invitation.', 409)
         if result:
             return result
         _rate(user, organization, now=now)
-        if sum(row.get('state') == 'pending' and (stamp(row.get('expires_at')) or now) > now for row in roster['requests']) >= 10:
-            raise TeamError('rate_limited', 'Please try again later.', 429)
+        deadlines = [stamp(row.get('expires_at')) for row in roster['requests']
+                     if row.get('state') == 'pending' and (stamp(row.get('expires_at')) or now) > now]
+        if len(deadlines) >= 10:
+            raise TeamError('rate_limited', 'Please try again later.', 429, retry_at=min(deadlines))
         if not workspace and _auto_join(user, organization):
             _join(roster, user, state='unconfirmed', via='domain', actor=None, now=now)
             roster['requests'].append({'request_id': str(uuid4()), 'user_id': user.pk, 'state': 'pending',
@@ -746,17 +829,23 @@ def member_companies(user):
     if not enabled() or not _valid_user(user):
         return []
     rows = []
-    for config in OrganizationContentConfig.objects.filter(pillar_strategy__has_key=KEY).exclude(
+    for config in _my_rosters(user).exclude(
             organization__founder_companies__membership_policy=VibeRaisingCompany.SHARED_ACCESS
-    ).select_related('organization').order_by('pk'):
-        with _locked(config.organization) as (_, roster):
-            rights = _rights(user, config.organization, roster)
-            saved = mapping((roster or {}).get('company'))
-            if not rights or not saved.get('id'):
-                continue
-            rows.append({'id': saved['id'], 'name': saved.get('name', ''), 'domain': saved.get('domain', ''),
-                'role': 'member', 'rights': {'publish': 'publish' in rights, 'billing': 'spend_startup_points' in rights},
-                'state': 'frozen' if roster.get('frozen') else _member(roster, user)['state']})
+    ).exclude(organization__founder_companies__closed_at__isnull=False).select_related('organization').order_by('pk'):
+        if mapping(mapping(config.pillar_strategy).get("startup_profile_details")).get("researchDraft"):
+            continue
+        roster = _roster(config)
+        rights = _rights(user, config.organization, roster)
+        saved = mapping((roster or {}).get('company'))
+        if not rights or not saved.get('id'):
+            continue
+        company = VibeRaisingCompany.objects.filter(organization=config.organization, pk=saved['id']).first()
+        if not company and not roster.get('frozen'):
+            continue
+        rows.append({'id': saved['id'], 'name': company.name if company else saved.get('name', ''),
+            'domain': company.domain if company else saved.get('domain', ''),
+            'role': 'member', 'rights': {'publish': 'publish' in rights, 'billing': 'spend_startup_points' in rights},
+            'state': 'frozen' if roster.get('frozen') else _member(roster, user)['state']})
     return rows
 
 
@@ -764,8 +853,11 @@ def member_company_ids(user):
     """The ids of the same startups, read without holding any of them. Every look at the profile asks for this."""
     if not enabled() or not _valid_user(user):
         return []
-    rosters = OrganizationContentConfig.objects.filter(pillar_strategy__has_key=KEY).exclude(
+    rosters = _my_rosters(user).exclude(
         organization__founder_companies__membership_policy=VibeRaisingCompany.SHARED_ACCESS
+    ).exclude(organization__founder_companies__closed_at__isnull=False).exclude(
+        pillar_strategy__startup_profile_details__researchDraft=True,
+        pillar_strategy__startup_profile_details__researchDraft__isnull=False,
     ).order_by('pk').values_list(f'pillar_strategy__{KEY}', flat=True)
     saved = [mapping(roster.get('company')) for roster in map(mapping, rosters) if roster.get('version') == 1 and _member(roster, user)]
     return [company['id'] for company in saved if company.get('id')]

@@ -439,6 +439,13 @@ def apply_company_domain_change(company: VibeRaisingCompany, new_domain, *, user
     if user is not None and not domain_is_available_to(user, normalized_new):
         raise CompanyDomainClaimedError(claimed_organization(normalized_new))
 
+    # A revision-aware website must be corrected via its own guarded command.
+    # Otherwise a Settings or raising edit could leave the old lookup active.
+    from .website_address import _details
+    if "websiteRevision" in _details(organization):
+        raise CompanyDomainChangeBlocked(company, organization.domain, normalized_new,
+                                         summarize_organization_data(organization))
+
     target_exists = Organization.objects.filter(domain=normalized_new).exclude(pk=organization.pk).exists()
     exclusive = not (
         VibeRaisingCompany.objects.filter(organization=organization).exclude(pk=company.pk).exists()
@@ -757,7 +764,7 @@ def ensure_company_organization(company: VibeRaisingCompany) -> Organization | N
 
 
 @transaction.atomic
-def apply_shared_startup_details(*, user, company: VibeRaisingCompany, data: dict) -> Organization | None:
+def apply_shared_startup_details(*, user, company: VibeRaisingCompany, data: dict, bind=True) -> Organization | None:
     from founder_tools.profile_fields import validate_profile_fields, save_profile_details
 
     data = validate_profile_fields(data)
@@ -896,7 +903,8 @@ def apply_shared_startup_details(*, user, company: VibeRaisingCompany, data: dic
         startup_profile.save(update_fields=startup_update_fields)
 
     save_profile_details(organization, data, config=config)
-    bind_user_to_startup(user=user, organization=organization, role="founder", is_default_for_gmail=True)
+    if bind:
+        bind_user_to_startup(user=user, organization=organization, role="founder", is_default_for_gmail=True)
     return organization
 
 
@@ -936,6 +944,13 @@ def seed_new_company_founder_and_author(*, user, company: VibeRaisingCompany) ->
             config.authors = [author]
             config.default_author_id = author["id"]
             config.save(update_fields=["authors", "default_author_id", "updated_at"])
+
+
+def read_founder_profile(user) -> VibeRaisingProfile:
+    """An unsaved default supports passive account reads without Slack reconciliation."""
+    return VibeRaisingProfile.objects.filter(user=user).first() or VibeRaisingProfile(
+        user=user, role=VibeRaisingProfile.ROLE_FOUNDER,
+    )
 
 
 def get_or_create_founder_profile(user) -> VibeRaisingProfile:

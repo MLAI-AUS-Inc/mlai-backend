@@ -1177,6 +1177,18 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "MY_STARTUP_INTAKE_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "MY_STARTUP_INTAKE_LOOKUP_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -1259,6 +1271,12 @@
     },
     {
       "name": "MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "MY_STARTUP_WEBSITE_RESEARCH_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"

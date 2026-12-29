@@ -276,7 +276,7 @@ def latest_profile_suggestions(organization):
     """Recover evidence from this startup's saved scans without activating policy."""
     from copy import deepcopy
     from workflow_runs.models import ContentFactoryRun
-    runs = ContentFactoryRun.objects.filter(organization=organization, domain=organization.domain, workflow="startup_autofill").order_by("-created_at")[:10]
+    runs = ContentFactoryRun.objects.filter(organization=organization, domain=organization.domain, workflow="startup_autofill").exclude(run_request__has_key="intake_lookup_id").order_by("-created_at")[:10]
     for run in runs:
         result = run.result if isinstance(run.result, dict) else {}
         sources = [result, result.get("result", {})]
@@ -332,7 +332,7 @@ def record_suggestion_review(strategy, reference, organization, user_id):
     from workflow_runs.models import ContentFactoryRun
     if not isinstance(reference, dict) or reference.get("kind") not in {"audience", "offer"}:
         raise ValueError("Invalid research suggestion reference")
-    run = ContentFactoryRun.objects.filter(organization=organization, domain=organization.domain, workflow="startup_autofill", run_id=reference.get("research_run_id")).first()
+    run = ContentFactoryRun.objects.filter(organization=organization, domain=organization.domain, workflow="startup_autofill", run_id=reference.get("research_run_id")).exclude(run_request__has_key="intake_lookup_id").first()
     if run is None:
         raise ValueError("The original startup research is unavailable")
     result = run.result if isinstance(run.result, dict) else {}

@@ -10,6 +10,40 @@ The current allowlist covers account identity/balance, founder profile/company/a
 
 Company operations require an explicit owned `companyId`/`company_id`. Conflicting query/body aliases are rejected before effects. New-company requests use `createNew: true` and must omit an existing company scope. Profile saves include the ID in the body as well as any transport query. Organization access additionally requires the established organization owner. Account/profile/list routes do not require a selected company.
 
+## Versioned Add and website review
+
+Use the [version 1 Add contract](my-startup-api.md#adding-a-startup-version-1)
+when the account advertises it. Keep `startup_profile_details.publicUrl`,
+`websiteRevision` and the private create receipt separate from the ownership
+domain. An HTTPS public address retains the case-sensitive path and drops
+query and fragment data. A synthetic domain is never a founder-facing URL.
+Preflight and website research cannot establish ownership.
+
+The existing locked `founder_first_profile` state holds lookup identity,
+progress, explicit decisions, confirmation and up to 32 recent save receipts
+for 24 hours. Receipts store digests, never raw keys or a copy of the body.
+The profile revision changes on persisted field edits, confirmation, website
+revision or another save. Progress alone must leave an edited form usable.
+The older journey still exposes only `none`, `running` and `done`.
+
+Bind research to the company, organisation, admitted lookup, attempt, public
+address and website revision. The sweep recovers interrupted submissions.
+One transient retry uses the same logical quota reservation. Discard late
+or mismatched results. Keep proposals out of general run suggestions and
+profile fields until the founder saves. Name, description, target audience,
+problem, context, up to 24 seed terms and 16 competitors are reviewable.
+Keyword suggestions carry no search-volume claim. Explicit removals and
+dismissals survive late delivery. Only send an ABN when changed. Add never
+starts topic generation, orders an article or connects a repository.
+
+An unused, exclusively held company with only provisional setup work may
+correct its site in place. An exclusive, no-site organisation with only
+private unpublished Pulse drafts can save a first available public URL while
+keeping its ownership domain, IDs, drafts and audience. Existing claims,
+ambiguous authority, published work and active integrations require the
+appropriate claim or assisted change flow. Explicit later website setup
+uses the saved address and must still enforce its own authorisation.
+
 ## Shared profile save
 
 `POST founder-tools/companies/` is one atomic profile save. `name` is required; website/domain is optional. Omitted fields retain their saved value. Explicit empty strings or lists clear supported profile fields. Clients should submit only fields the user changed plus the required name and identity fields.

@@ -3144,6 +3144,14 @@ def _content_factory_run_snapshot_unchanged(run: ContentFactoryRun, *, data: dic
     return True
 
 
+def _apply_intake_after_commit(run):
+    """Expose terminal review data without waiting for the next recovery sweep."""
+    from . import startup_first_profile
+
+    if run.status in startup_first_profile._TERMINAL:
+        transaction.on_commit(lambda: startup_first_profile.apply_on_poll(run), robust=True)
+
+
 def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: dict):
     data = sanitize_json_for_postgres(data if isinstance(data, dict) else {})
     data["run_id"] = run_id
@@ -3154,6 +3162,8 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
             .prefetch_related("steps", "steps__attempt_history")
         )
         existing_run = locked_runs.filter(run_id=run_id).first()
+        from .startup_intake_callbacks import pin_snapshot, IntakeSnapshotConflict
+        intake_org = pin_snapshot(data, existing_run)
         created = False
         if existing_run is None:
             # A missing-row lock does not reserve a run id. Validate before
@@ -3167,8 +3177,13 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
                 defaults={
                     "workflow": data["workflow"], "domain": data.get("domain") or "",
                     "status": data["status"], "run_request": data["run_request"],
+                    **({"organization": intake_org} if intake_org is not None else {}),
                 },
             )
+            if not created and intake_org is not None and (
+                    existing_run.organization_id != intake_org.pk or existing_run.workflow != data["workflow"]
+                    or existing_run.run_request.get("client_request_id") != data["run_request"]["client_request_id"]):
+                raise IntakeSnapshotConflict()
         if existing_run.workflow == "startup_monthly_update":
             from startup_updates.execution import validate_execution
             validate_execution(existing_run, data.get("pulse_execution_token"))
@@ -3253,6 +3268,8 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
             existing_run._content_factory_sync_unchanged = True
             from .island_research import refund_empty_or_failed_research
             refund_empty_or_failed_research(existing_run)
+            if intake_org is not None:
+                _apply_intake_after_commit(existing_run)
             return existing_run, False
 
         defaults = _run_fields(data)
@@ -3301,6 +3318,8 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
         # replies must reload newly created/deleted steps and attempt histories;
         # ack replies never traverse this relation and pay no extra query cost.
         getattr(run, "_prefetched_objects_cache", {}).pop("steps", None)
+        if intake_org is not None:
+            _apply_intake_after_commit(run)
 
     from .island_research import refund_empty_or_failed_research
     refund_empty_or_failed_research(run)
@@ -3514,7 +3533,8 @@ def _apply_run_snapshot(run_id, payload, *, ack=False):
             logger.warning("content_factory_editorial_run_conflict run_id=%s workflow=%s guard=%s field=%s",
                 run_id, str(data.get("workflow") or "")[:80], str(exc)[:200],
                 str(getattr(exc, "guard_field", "") or "-")[:80])
-            attached = _attach_p2_editorial_conflict(existing_run, data, ack=ack)
+            attached = (_attach_p2_editorial_conflict(existing_run, data, ack=ack)
+                        if getattr(exc, "allow_attachment", True) else None)
             if attached is not None:
                 return attached
             return Response(

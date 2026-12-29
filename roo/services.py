@@ -673,7 +673,7 @@ class PointsService:
             return account
     
     @staticmethod
-    def get_balance(user: User) -> dict:
+    def get_balance(user: User, *, create=True) -> dict:
         """
         Get the current balance and lifetime stats for a user.
         
@@ -683,7 +683,8 @@ class PointsService:
         Returns:
             Dict with balance, lifetime_earned, lifetime_spent
         """
-        account = PointsService.get_or_create_account(user)
+        account = (PointsService.get_or_create_account(user) if create else
+                   PointsAccount.objects.filter(user=user).first() or PointsAccount(user=user))
         PointsService._ensure_microroo_account(account)
         from .digital_points import spendable_balance
         return {
