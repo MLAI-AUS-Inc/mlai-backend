@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from django.core.cache import cache
 from django.db import connection as database
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
 from django.utils import timezone
 
 from content_factory.github_webhook import process_github_event
@@ -231,6 +231,7 @@ class OwnerApprovalTests(_Owner, TestCase):
 
 @override_settings(**ON)
 class ConcurrentApprovals(_Owner, TransactionTestCase):
+    @skipUnlessDBFeature("has_select_for_no_key_update")
     def test_two_verified_deliveries_claim_one_current_request(self):
         self.ask()
         ready = Barrier(2, timeout=20)
