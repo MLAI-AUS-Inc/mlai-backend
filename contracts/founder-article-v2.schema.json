@@ -8897,6 +8897,21 @@
         "canResearch": {
           "type": "boolean"
         },
+        "siteAddress": {
+          "type": "string"
+        },
+        "needsSiteReview": {
+          "type": "boolean"
+        },
+        "draftSiteIssue": {
+          "type": "string"
+        },
+        "canStartDraft": {
+          "type": "boolean"
+        },
+        "canStartResearch": {
+          "type": "boolean"
+        },
         "firstSuggestion": {
           "anyOf": [
             {

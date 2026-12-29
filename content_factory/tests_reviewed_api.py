@@ -45,6 +45,47 @@ class ReviewedApiTests(TestCase):
     def open(self):
         return self.call("get", "article-workspace/", contract="ReviewedWorkspaceV1")
 
+    def test_paused_orders_preserve_private_work_and_history_for_options_clients(self):
+        self.factory.defaults["HTTP_ACCEPT"] = "application/json, application/vnd.mlai.article-options+json"
+        with patch("content_factory.service_capabilities.reviewed_start_enabled", return_value=False):
+            workspace = self.open()
+        self.assertTrue(workspace["canResearch"])
+        self.assertFalse(workspace["canStartDraft"])
+        self.assertFalse(workspace["canStartResearch"])
+        self.assertEqual(workspace["briefs"][0]["id"], self.brief["id"])
+        self.assertNotIn("points", workspace["researchHint"])
+
+    def test_snapshot_filters_old_site_and_requires_review_before_reuse(self):
+        from .reviewed_inputs import _profile
+        org = self.company.organization
+        session = SimpleNamespace(_context=SimpleNamespace(organization=org),
+                                  company_name=self.company.name, _config=None)
+        website = SimpleNamespace(current=lambda *_: {"requiresConfirmation": ["competitors"]},
+                                  snapshot=lambda *_: {"accepted_profile_revision": 3, "accepted_profile": {
+                                      "public_url": "https://example.org/new", "company_context": "",
+                                      "competitors": [], "seed_keywords": ["approved"]}})
+        with patch.dict("sys.modules", {"content_factory.website_research": website}):
+            changed = _profile(session)
+            self.assertTrue(changed["blocked"])
+            self.assertEqual(changed["companyContext"], "")
+            self.assertEqual(changed["competitors"], [])
+            self.assertEqual(changed["seedKeywords"], ["approved"])
+            website.current = lambda *_: {}
+            original = _profile(session)
+            self.assertNotEqual(changed["siteRevision"], original["siteRevision"])
+            self.assertNotEqual(changed["acceptedProfileRevision"], original["acceptedProfileRevision"])
+
+    def test_site_required_for_writing_does_not_hide_research_or_receipts(self):
+        from .article_briefs import BriefError
+        self.factory.defaults["HTTP_ACCEPT"] = "application/json, application/vnd.mlai.article-options+json"
+        with patch("content_factory.reviewed_orders.require_site_for_writing",
+                   side_effect=BriefError(409, "website_not_connected", "Connect your site.")):
+            workspace = self.open()
+        self.assertFalse(workspace["canStartDraft"])
+        self.assertEqual(workspace["draftSiteIssue"], "website_not_connected")
+        self.assertTrue(workspace["canStartResearch"])
+        self.assertIn("receipts", workspace)
+
     def review(self, product="research"):
         data = {"version": 1, "product": product, "scope": CUSTOM if product == "research" else None,
                 "expectedRevision": 1}

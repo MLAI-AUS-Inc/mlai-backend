@@ -85,7 +85,20 @@ class ReviewedWorkspaceView(_ResearchAccess):
 
         ctx, user = self.context(), request.user
         with locked_briefs(ctx, user) as session:
-            defaults = brief_defaults(session)
+            from content_factory.founder_journey_cohort import organization_has_website
+            from content_factory.reviewed_inputs import _profile
+            from content_factory.reviewed_orders import _first_article, require_site_for_writing
+            profile = _profile(session)
+            defaults = brief_defaults(session, profile=profile)
+            org = session._context.organization
+            address = profile.get("address", org.domain) if organization_has_website(org) else ""
+            site_issue = ""
+            options = "application/vnd.mlai.article-options+json" in request.headers.get("Accept", "")
+            if options:
+                try:
+                    require_site_for_writing(session._config, first=_first_article(org))
+                except BriefError as error:
+                    site_issue = error.payload["code"]
             approved = catalog_payload(session.strategy)["audience_options"]
             readers = []
             for audience in approved:
@@ -111,10 +124,18 @@ class ReviewedWorkspaceView(_ResearchAccess):
         receipts = life.receipts(ctx, user)
         briefs = self.service().list()
         first = _suggestion(ctx) if article_enabled and founder and not briefs and not receipts else None
-        return _result(self.company, briefs=briefs, defaults=defaults, receipts=receipts,
-                       canResearch=founder and research_enabled, firstSuggestion=first,
+        extra = {}
+        hint = f"4 ideas · {cost}"
+        if options:
+            extra = dict(siteAddress=address, draftSiteIssue=site_issue, canStartResearch=founder and research_enabled and bool(address)
+                         and not profile.get("blocked"), canStartDraft=article_enabled and not site_issue and not profile.get("blocked"),
+                         needsSiteReview=bool(profile.get("blocked")))
+            if not extra["canStartResearch"]:
+                hint = "Search paused" if not research_enabled else "Review your website address"
+        return _result(self.company, briefs=briefs, defaults=defaults, receipts=receipts, **extra,
+                       canResearch=founder and (options or research_enabled), firstSuggestion=first,
                        library=life.library(ctx, user, "", 1), enabled=enabled, canUseOneOff=one_off,
-                       readers=readers, firstDraftFree=free, researchHint=f"4 ideas · {cost}",
+                       readers=readers, firstDraftFree=free, researchHint=hint,
                        searchProvider="DataForSEO")
 
 

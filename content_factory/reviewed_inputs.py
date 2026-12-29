@@ -54,9 +54,29 @@ def _profile(session):
         "competitors": org.competitors,
         "excludedCompetitors": saved.get("excludedCompetitors", []),
     }
+    from importlib import import_module
+    try:
+        website = import_module(".website_research", __package__)
+    except ModuleNotFoundError as error:
+        if error.name != f"{__package__}.website_research":
+            raise
+        website = None
+    review = website.current(org, config) if website else saved.get("websiteResearch")
+    if review:
+        snapshot = website.snapshot(org, config) if website else {}
+        approved = snapshot.get("accepted_profile", {})
+        profile = {
+            "companyContext": approved.get("company_context", ""),
+            "seedKeywords": approved.get("seed_keywords", []),
+            "competitors": approved.get("competitors", []),
+            "excludedCompetitors": approved.get("excluded_competitors", []),
+            "websiteRevision": snapshot.get("accepted_profile_revision"),
+            "address": approved.get("public_url", ""),
+            "blocked": not approved or bool(review.get("requiresConfirmation")),
+        }
     version = _version([profile, session.company_name, getattr(details, "target_audience", ""),
                         getattr(details, "problem_solved", "")])
-    site = _version([org.domain, saved.get("siteProfile"), connection and [
+    site = _version([org.domain, profile.get("address"), saved.get("siteProfile"), connection and [
         str(connection.pk), connection.generation, connection.configuration_version, connection.site_url]])
     return {**profile, "acceptedProfileRevision": version, "siteRevision": site}
 
@@ -88,10 +108,11 @@ def _reader_ref(audience):
     return {"mode": "approved", "id": audience["id"], "version": audience["version"], "description": text}
 
 
-def brief_defaults(session):
+def brief_defaults(session, *, profile=None):
     """Offer only local, already approved defaults. A suggestion never approves a profile."""
     country, company = startup_country_and_name(session._context)
-    profile = _profile(session)
+    if profile is None:
+        profile = _profile(session)
     author = resolve_default_author(_authors(session), getattr(session._config, "default_author_id", ""))
     market = {"country": country, "language": "en"}
     result = {"author": _author_ref(author), "voice": _voice(session.strategy)[0],
@@ -233,6 +254,8 @@ def resolve_inputs(session, brief_id, revision, product, scope):
     for field in ("acceptedProfileRevision", "siteRevision"):
         if review[field] is not None and review[field] != profile[field]:
             raise BriefError(409, "profile_changed", "Review the current startup profile and website.")
+    if profile.get("blocked"):
+        raise BriefError(409, "site_changed", "Review your website details before continuing.")
     if product == "article":
         fields = _article_fields(session, review, profile)
     else:
