@@ -136,11 +136,21 @@ def _author_name(config) -> str | None:
 
 def profile_facts(company, organization, config) -> dict:
     """Name, one-liner, target audience, logo and author for the card and the journey."""
-    profile = _startup_profile(organization)
+    from .website_research import current, snapshot
+    if current(organization, config):
+        profile = snapshot(organization, config).get("accepted_profile", {})
+        name = profile.get("name")
+        one_liner = profile.get("short_description")
+        audience = profile.get("target_audience")
+    else:
+        profile = _startup_profile(organization)
+        name = getattr(company, "name", "") or getattr(organization, "name", "")
+        one_liner = getattr(profile, "short_description", "")
+        audience = startup_words.people(getattr(profile, "target_audience", ""))
     return {
-        "name": _clean(getattr(company, "name", "") or getattr(organization, "name", ""), NAME_MAX),
-        "oneLiner": _clean(getattr(profile, "short_description", ""), ONE_LINER_MAX) or None,
-        "targetAudience": _clean(startup_words.people(getattr(profile, "target_audience", "")), AUDIENCE_MAX) or None,
+        "name": _clean(name, NAME_MAX),
+        "oneLiner": _clean(one_liner, ONE_LINER_MAX) or None,
+        "targetAudience": _clean(audience, AUDIENCE_MAX) or None,
         "logoUrl": _https(getattr(company, "avatar_url", None)),
         "authorName": _author_name(config) if config is not None else None,
     }
@@ -154,10 +164,10 @@ def own_words(organization, config=None) -> dict:
     readers of its article to other businesses. {} without a description.
     """
     from .seed_backfill import real_name
-    from .website_research import snapshot
-    reviewed = snapshot(organization, config).get("accepted_profile")
-    if reviewed:
-        affirmed = set(reviewed["affirmed_fields"])
+    from .website_research import current, snapshot
+    if current(organization, config):
+        reviewed = snapshot(organization, config).get("accepted_profile", {})
+        affirmed = set(reviewed.get("affirmed_fields", []))
         if "short_description" not in affirmed or not reviewed["short_description"]:
             return {}
         return {("description" if field == "short_description" else field): _clean(reviewed[field], OWN_WORDS_MAX)
@@ -222,6 +232,10 @@ def audience_for(organization, config, facts) -> dict | None:
     """
     catalog = _catalog(config)
     options = (catalog or {}).get("audience_options") or []
+    if first_profile_state(config).get("websiteResearch"):
+        # An older catalogue entry cannot stand in for a corrected or held reader.
+        reader = (facts or {}).get("targetAudience")
+        options = [item for item in options if reader and item.get("description") == reader]
     approved = [item for item in options if item.get("status") == "approved"]
     if approved:
         chosen = next((item for item in approved if item.get("allow_no_offer")), approved[0])
@@ -710,8 +724,10 @@ def _resolve_topic(press, topics) -> dict:
 def _catalog_audience_with_description(config, description):
     """An approved (else draft) catalogue audience whose description matches, so an unchanged edit reuses it."""
     key = normalise_title(description)
+    reviewed = first_profile_state(config).get("websiteResearch")
     options = [entry for entry in ((_catalog(config) or {}).get("audience_options") or [])
-               if entry.get("status") in {"approved", "draft"} and normalise_title(entry.get("description")) == key]
+               if entry.get("status") in {"approved", "draft"}
+               and (entry.get("description") == description if reviewed else normalise_title(entry.get("description")) == key)]
     return next((entry for entry in options if entry["status"] == "approved"), options[0] if options else None)
 
 
@@ -962,7 +978,9 @@ def with_current_plan(context, user, config, data) -> dict:
     from .editorial_catalog import article_brief_for_catalog, upgrade_superseded_brief
     from .editorial_contract import ArticleEditorialBrief
     from .editorial_default_brief import BRIEF_KEYS, has_brief
-    if not has_brief(data):
+    if not has_brief(data) or first_profile_state(config).get("websiteResearch"):
+        # For reviewed startups, validate the exact brief at admission.
+        # A newer customer must be shown and chosen before it replaces one.
         return data
     for again in (False, True, True):  # For our own change, and for somebody who changes the customers at the same moment.
         if again:

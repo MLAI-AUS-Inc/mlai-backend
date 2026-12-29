@@ -482,6 +482,11 @@ body, a save command and the resulting profile.
   Retry-After. On an unsupported 404/405 keep the old experience. Permission
   failure invalidates private state. Unknown values and network failures
   require a reload and must not be shown as completion.
+  The response has two projections of the same profile fields. `savedValues`
+  is the editable record. `approvedValues` contains the inputs available for
+  new work. Held text is blank, mixed lists keep manual entries, and excluded
+  businesses and their subdomains are filtered out. Dismissing a business
+  also keeps it excluded after a website correction.
 * Company save with `confirmProfile: true` confirms the basic name and
   sentence. A separate company save with `researchReview` commits selected
   changes under the startup lock. The review endpoint resolves suggestion
@@ -493,12 +498,23 @@ body, a save command and the resulting profile.
   additions are invalid. A previous address and affected fields appear in
   `previousSite` and `requiresConfirmation`. Use `reconfirmPrevious: true`
   only after an express decision to carry those fields to the current site.
+  Editing a previously accepted list suggestion replaces its saved value.
+  Repeating an unchanged approval preserves the revision and any idea request.
+  Check `review === "saved"` and `acceptedProfileRevision === profileRevision`
+  after reloading, including when the revision did not increase.
 * POST `vibe-marketing/autofill/` with `draftOnly: true`, `draftMode: true`,
   `companyId`, `siteRevision`, `profileRevision`, an `operationId` and
   `researchAction` of refresh, retry or find_ideas. Use only allowed actions.
   On a successful write, reload the review. The web and mobile review share
   one durable intent. Leaving keeps it active. No cancellation command is
   advertised. A cancelled worker result is terminal.
+  Both the review GET and successful action POST return `topicBatchRunId`
+  as a string or null. `runId` still identifies the website read. Open the
+  returned topic batch with the same company to view progress or results.
+  Only a matching discovery for this organisation, current public URL and
+  profile revision can be returned. Another press returns that same batch
+  without starting a new search. A read can recover a saved dispatch by
+  its original key and never starts work.
 * A zero point website read still checks the balance floor and account waiver.
   A background refusal appears as blocked with balance_required or rate_limited
   and retryAt when available. Existing legacy 402 and 429 paths remain.
@@ -512,6 +528,11 @@ body, a save command and the resulting profile.
   use the original key on explicit retry. Approved context and exclusions
   accompany discovery and article work. Only affirmed statements are eligible
   for first-party evidence.
+  For managed startups, use `website_research.dispatch_snapshot(org, config)`
+  before billing or dispatch. A mismatched site or missing current company
+  raises `site_changed`. An unmanaged startup retains its existing contract.
+  The first-article card and default brief use only matching readers. An
+  explicit brief is validated as supplied, without upgrading its audience.
 
 ### Operations and rollback
 

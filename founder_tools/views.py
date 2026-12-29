@@ -140,7 +140,7 @@ class FounderToolsCompanyView(APIView):
 
     def post(self, request):
         from .one_field_start import one_field_create_requested
-        if startup_intake.requested(request.data):
+        if self._uses_intake(request):
             if not getattr(self, "supports_intake", False):
                 return Response(startup_intake.UNAVAILABLE, status=409)
             startup_intake.validate_request(request)
@@ -157,6 +157,14 @@ class FounderToolsCompanyView(APIView):
         except CompanyDomainClaimedError as exc:
             queue_domain_claim_alert(organization=exc.organization, claimant_user_id=request.user.id)
             return exc.response()
+
+    def _uses_intake(self, request):
+        """Only the original founder endpoint understands unversioned research saves."""
+        data = request.data
+        if getattr(self, "supports_intake", False) or "intakeVersion" in data or "expectedWebsiteRevision" in data:
+            return startup_intake.requested(data)
+        from content_factory.website_research import enabled
+        return startup_intake.requested(data) and not enabled()
 
     def _one_field_create(self, request, *, intake=False):
         """Serialize per profile even without a working cache or after lock expiry."""
@@ -279,7 +287,7 @@ class FounderToolsCompanyView(APIView):
     def _save_company(self, request, data=None):
         profile = get_or_create_founder_profile(request.user)
         from content_factory import startup_intake as intake_flow
-        intake_edit = data is None and startup_intake.requested(request.data)
+        intake_edit = data is None and self._uses_intake(request)
         address, changed = None, False
         if intake_edit:
             data, address = startup_intake.prepare(request.data, creating=False)
@@ -429,7 +437,7 @@ class FounderToolsCompanyView(APIView):
         ensure_company_organization(company)
         apply_shared_startup_details(user=request.user, company=company, data=data, bind=not intake_edit,
                                      confirmed=confirm_profile)
-        if "domain" in plain_fields and not startup_intake.requested(request.data):
+        if "domain" in plain_fields and not self._uses_intake(request):
             from .profile_fields import remember_public_address
             remember_public_address(company.organization, request.data.get("publicUrl") or request.data.get("domain"))
         if first_save:

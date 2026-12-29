@@ -45,6 +45,17 @@ def valid_id(value):
     return isinstance(value, str) and bool(IDENTIFIER.fullmatch(value))
 
 
+def allowed_competitors(values, excluded):
+    """A rejected domain also rules out its www alias and subdomains."""
+    blocked = {host.strip().lower().rstrip(".").removeprefix("www.") for host in excluded}
+    allowed = []
+    for value in values:
+        host = value.strip().lower().rstrip(".").removeprefix("www.")
+        if host and not any(host == other or host.endswith("." + other) for other in blocked):
+            allowed.append(value)
+    return allowed
+
+
 def _value(field, value, domain):
     if field not in LIMITS or not isinstance(value, str) or not 0 < len(value.strip()) <= LIMITS[field]:
         raise ValueError("Check the length and content of the selected fields.")
@@ -124,7 +135,7 @@ def project(result, domain, excluded, *, address=None, market=None):
         refs = [r for r in refs[:12] if valid_id(r) and r in sources] if isinstance(refs, list) else []
         if origin == "captured" and not refs:
             continue
-        if field == "competitors" and (value in excluded or row.get("type", "direct") != "direct"):
+        if field == "competitors" and (not allowed_competitors([value], excluded) or row.get("type", "direct") != "direct"):
             continue
         entry = dict(id=key, field=field, value=value, origin=origin, sourceIds=refs, metric=None,
                      reason=_text(row.get("reason"), 240), evidenceStatus=_text(row.get("evidenceStatus"), 32))
@@ -156,6 +167,8 @@ def merge(review, saved, body):
         return patch.setdefault(field, list(saved.get(field) or []))
 
     def add(field, value):
+        if field not in LISTS and field in patch:
+            raise ValueError("Choose only one value for each profile field.")
         if value == "" and field in ("targetAudience", "companyContext", "problemSolved"):
             patch[field] = ""
             return value
@@ -165,8 +178,6 @@ def merge(review, saved, body):
                 items(field).append(value)
             if field == "competitors":
                 excluded.discard(value)
-        elif field in patch:
-            raise ValueError("Choose only one value for each profile field.")
         else:
             patch[field] = value
         return value
@@ -189,21 +200,31 @@ def merge(review, saved, body):
         seen.add(key)
         field, value = candidates[key]["field"], candidates[key]["value"]
         action = choice.get("action")
+        prior = choices.get(key) or {}
+        if field in LISTS and action in ("edit", "accept", "clear"):
+            # Replace only the value this decision actually saved. A teammate
+            # may have removed it or saved an unrelated manual entry since.
+            previous = prior.get("value") if prior.get("action") == "edit" else value
+            replacement = (choice.get("value") if action == "edit" else value)
+            if action == "clear":
+                discard(field, previous)
+            elif (prior.get("action") in ("accept", "edit") and previous in saved.get(field, [])
+                  and previous != _value(field, replacement, domain)):
+                discard(field, previous)
         choices[key] = {"id": key, "action": action}
         if action == "edit":
             edited = add(field, choice.get("value"))
             choices[key]["value"] = edited
-            if field == "competitors" and edited != value:
+            if field == "competitors" and edited != value and value not in items(field):
                 excluded.add(value)
         elif action == "accept":
             add(field, value)
         elif action == "clear":
             if field in LISTS:
-                discard(field, value)
-            elif field in ("name", "shortDescription") or field in patch:
+                continue
+            if field in ("name", "shortDescription") or field in patch:
                 raise ValueError("Keep the startup's name and one sentence.")
-            else:
-                patch[field] = ""
+            patch[field] = ""
         elif action in ("dismiss", "unsure"):
             if field == "competitors":
                 if action == "dismiss" and value not in saved.get(field, []):

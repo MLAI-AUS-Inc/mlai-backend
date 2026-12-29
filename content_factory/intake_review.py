@@ -158,13 +158,12 @@ def _projection(user, company, config, state, *, compact=False):
         if (address and phase not in ACTIVE and intake.lookup_available(research=True)
                 and (stamp(job.get("retryAt")) or now) <= now):
             actions.append("retry" if phase in ("failed", "blocked", "cancelled") else "refresh")
-    receipt = mapping(job.get("ideaRequest"))
+    from . import website_research
     batch = None
+    approval = approved_review(company, config, state)
+    awaiting_batch = stamp((approval.get("ideaIntent") or {}).get("until"))
     if owner and status == "saved":
-        from . import website_research
-        approval = approved_review(company, config, state)
-        if receipt.get("revision") == revision:
-            batch = receipt.get("topicBatchRunId")
+        batch = website_research._topic_batch(company.organization, config, state, approval)
         if not batch and website_research._can_request(company, user, config, approval):
             actions.append("find_ideas")
     reason = job.get("reason") or ("disabled" if address and not job else None)
@@ -175,7 +174,8 @@ def _projection(user, company, config, state, *, compact=False):
         "reviewVersion": choices.get("version", 0), "phase": phase, "review": status,
         "reason": REASONS.get(reason, "failed") if reason else None,
         "checkedAt": state.get("appliedAt") if current and job else None,
-        "retryAt": job.get("retryAt"), "pollAfterMs": 5000 if phase in ACTIVE else None,
+        "retryAt": job.get("retryAt"), "pollAfterMs": 5000 if phase in ACTIVE or (
+            owner and not batch and awaiting_batch and awaiting_batch > timezone.now()) else None,
         "allowedActions": actions, "costPoints": 0, "confirmed": row["confirmed"],
         "exempt": exempt, "canConfirm": owner and startup_onboarding.enabled(),
         "hasSuggestions": bool(pending), "topicBatchRunId": batch,
@@ -188,6 +188,7 @@ def _projection(user, company, config, state, *, compact=False):
             touchedFields=state.get("reviewedFields", []), previousSite=state.get("previousSite", ""),
             requiresConfirmation=state.get("requiresConfirmation", []),
         )
+        result["approvedValues"] = website_research.approved_values(approval, result["savedValues"])
     return result
 
 
@@ -214,7 +215,7 @@ def read(request, company):
         payload.update(confirmed=row["confirmed"], exempt=exempt, canConfirm=owner and startup_onboarding.enabled(),
                        hasSuggestions=bool(payload["suggestions"]))
         if compact:
-            for key in ("sources", "suggestions", "decisions", "savedValues", "excludedCompetitors", "touchedFields"):
+            for key in ("sources", "suggestions", "decisions", "savedValues", "approvedValues", "excludedCompetitors", "touchedFields"):
                 payload.pop(key, None)
     else:
         payload = _projection(request.user, company, config, state, compact=compact)

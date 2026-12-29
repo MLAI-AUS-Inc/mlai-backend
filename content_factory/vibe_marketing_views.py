@@ -614,7 +614,7 @@ def _charge_roo_points_for_content_island_topic_generation(request, *, context, 
             f"{request.user.pk}:{context.company.pk}:{client_request_id}".encode()).hexdigest()
     def charge(http_proof):
         return _admit_topic_charge(request, context=context, payload=payload, first_topic_batch=first_topic_batch,
-                                   client_request_id=client_request_id, http_proof=http_proof)
+                                   client_request_id=client_request_id, http_proof=http_proof, request_prefix=request_prefix)
 
     if not payload.get("mcp_request_hash") and (first_topic_batch or payload.get("island_research_brief")):
         from .research_http_commands import admit_http
@@ -622,7 +622,7 @@ def _charge_roo_points_for_content_island_topic_generation(request, *, context, 
     return charge(None)
 
 
-def _admit_topic_charge(request, *, context, payload, first_topic_batch, client_request_id, http_proof):
+def _admit_topic_charge(request, *, context, payload, first_topic_batch, client_request_id, http_proof, request_prefix):
     from . import first_article_entitlement as first_article
     domain = context.organization.domain
     cost_points = get_content_factory_research_cost_points(domain, payload.get("requested_topic_count", 4))
@@ -5378,8 +5378,8 @@ def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, 
     require_writable()
     require_unlocked_remote_call()
     if endpoint in ("article", "discovery") and "accepted_profile" not in payload:
-        from .website_research import snapshot
-        payload.update(snapshot(context.organization, config))
+        from .website_research import dispatch_snapshot
+        payload.update(dispatch_snapshot(context.organization, config))
     from .p2_foundation import stamp_run_request
     stamp_run_request(payload, organization=context.organization)
     # Freeze the address before dispatch. This is local provenance only and
@@ -7501,8 +7501,8 @@ def start_article_research(*, user, context, data, request_hash=None, request_pr
     if request_hash:
         payload["mcp_request_hash"] = request_hash
         payload["mcp_company_id"] = str(context.company.pk)
-    from .website_research import snapshot
-    payload.update(snapshot(context.organization, config))
+    from .website_research import dispatch_snapshot
+    payload.update(dispatch_snapshot(context.organization, config))
     if required_revision is not None and payload.get("accepted_profile_revision") != required_revision:
         return Response({"code": "stale_save"}, status=409)
     charged_user, article_request, billing_error = _charge_roo_points_for_content_island_topic_generation(
@@ -7959,9 +7959,12 @@ def start_article_generation(*, user, context, data, request_hash=None, notifica
     # "configured catalog requires a brief" refusal. An explicit brief is
     # validated exactly as before.
     from .editorial_default_brief import start_brief, startup_country_and_name
+    from .website_research import dispatch_snapshot
+    payload.update(dispatch_snapshot(context.organization, config))
     try:
         country, startup_name = startup_country_and_name(context)
-        start = start_brief(config.pillar_strategy, command.data, country=country, startup_name=startup_name)
+        start = start_brief(config.pillar_strategy, command.data, country=country, startup_name=startup_name,
+                            reviewed_reader=payload.get("accepted_profile", {}).get("target_audience"))
     except ValueError as exc:
         return Response({"detail": str(exc), "reason": "plan_changed", "field": "editorialBrief"},
                         status=status.HTTP_400_BAD_REQUEST)
@@ -7992,8 +7995,6 @@ def start_article_generation(*, user, context, data, request_hash=None, notifica
     if _request_value(command.data, "image_source", default=None) == "stock":
         # Started from an AI app that forbids AI images (Claude): stock photos only.
         payload["image_source"] = "stock"
-    from .website_research import snapshot
-    payload.update(snapshot(context.organization, config))
     charged_user, _charge_ledger, article_request, billing_error = _charge_roo_points_for_article(
         command, context=context, payload=payload)
     if billing_error is not None:

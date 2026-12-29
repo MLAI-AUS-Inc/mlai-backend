@@ -74,7 +74,7 @@ def _candidates(approved, preferred_audience_id):
     return preferred + sorted(rest, key=lambda item: not item.get("allow_no_offer"))
 
 
-def default_start_brief(strategy, *, country, startup_name, preferred_audience_id=None) -> StartBrief:
+def default_start_brief(strategy, *, country, startup_name, preferred_audience_id=None, reviewed_reader=None) -> StartBrief:
     """Return the brief a start without one should use, or the single question to ask.
 
     Pure: reads only ``strategy`` and never writes, approves or creates entries.
@@ -88,6 +88,9 @@ def default_start_brief(strategy, *, country, startup_name, preferred_audience_i
     except ValueError:
         return StartBrief("ask", detail=CATALOG_UNREADABLE)
     approved = [item for item in current["audience_options"] if item["status"] == "approved"]
+    if reviewed_reader is not None:
+        # An empty reviewed reader means there is no current reader to default to.
+        approved = [item for item in approved if reviewed_reader and item.get("description") == reviewed_reader]
     if not approved:
         return StartBrief("ask", detail=NO_APPROVED_PROFILE)
     from .editorial_first_audience import _brief
@@ -113,7 +116,7 @@ def has_brief(data) -> bool:
     return hasattr(data, "keys") and any(key in data for key in BRIEF_KEYS)
 
 
-def start_brief(strategy, data, *, country, startup_name) -> StartBrief:
+def start_brief(strategy, data, *, country, startup_name, reviewed_reader=None) -> StartBrief:
     """The brief for one start: the request's own (validated) or the server default.
 
     A brief the request names is validated exactly as before; a ValueError keeps
@@ -123,5 +126,5 @@ def start_brief(strategy, data, *, country, startup_name) -> StartBrief:
     if has_brief(data):
         return StartBrief("brief", brief=article_brief_for_catalog(strategy, data))
     preferred = data.get("audience_id") or data.get("audienceId") if hasattr(data, "get") else None
-    return default_start_brief(strategy, country=country, startup_name=startup_name,
+    return default_start_brief(strategy, country=country, startup_name=startup_name, reviewed_reader=reviewed_reader,
                                preferred_audience_id=preferred if isinstance(preferred, str) else None)
