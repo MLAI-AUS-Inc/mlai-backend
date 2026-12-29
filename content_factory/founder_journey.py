@@ -72,6 +72,7 @@ COPY = {
     "article_writing_no_eta": ("We're writing your article", "{doing}.", "See progress"),
     "article_writing_slow": ("We're writing your article", "{doing}. This one takes a little longer than usual.", "See progress"),
     "done_live": ("Your article is live!", None, "View article"),
+    "private_edits": ("Your latest edits are private", "The earlier version is live on your website.", "Review changes"),
     # Published from its own page, which has the button for whatever there is to do.
     "publishing_article": ("Publishing…", "We'll tell you when it's live.", "Open your article"),
     "publishing_stopped": ("Your article isn't online yet", None, "Open your article"),
@@ -698,6 +699,8 @@ def _published_article(run, article):
     found = progress_of(article) if article is not None else None
     if not found:
         return None
+    if found["state"] == "changed":
+        return _decide("review", "your_turn", "private_edits", action="review_draft", run_id=run.run_id)
     if found["state"] == "live":
         url = _https_or_none(found["link"])
         return _decide("done", "done", "done_live", next_kind="view_article" if url else "view_draft", run_id=run.run_id, url=url)

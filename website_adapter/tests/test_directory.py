@@ -42,6 +42,64 @@ def scope(job):
 
 
 class DirectoryIdentityTests(SimpleTestCase):
+    def test_private_correction_does_not_inherit_the_public_confirmation(self):
+        from content_factory import founder_journey
+        from .. import directory_jobs
+
+        written = Written()
+        article = written.write("Private correction", version="v2")
+        row = SimpleNamespace(article_id=str(article.pk), article_version="v1", imported=False, made={"files": ["news"]},
+                              landed={"directory_verified": "r", "directory_target": "site", "seen_live_at": "earlier"})
+        site = SimpleNamespace(connection=SimpleNamespace(state="connected", State=SimpleNamespace(CONNECTED="connected")),
+                               record=SimpleNamespace(facts={PRIVATE: {}}), newest=lambda name: row, on=[row],
+                               is_live=lambda name: name == queue.of_article(article.pk, row.article_version),
+                               jobs=[], publishing=lambda: [], not_there={}, brings_page=False, left=False,
+                               address=lambda change: ARTICLE, to_open=lambda change: ARTICLE, standing={"state": "ready"})
+        with patch.object(publishing, "Website", return_value=site), patch.object(publishing, "_written", return_value=written), \
+                patch.object(directory_jobs, "target", return_value="site"):
+            edited = publishing.progress(None, article)
+            self.assertEqual((edited["state"], edited["link"]), ("changed", ARTICLE))
+            with patch("founder_articles.website.progress_of", return_value=edited):
+                decision = founder_journey._published_article(SimpleNamespace(run_id="first"), article)
+            self.assertEqual((decision["stage"], decision["state"], decision["runId"]), ("review", "your_turn", "first"))
+            self.assertEqual(decision["action"]["id"], "review_draft")
+            self.assertIn("private", decision["headline"])
+            self.assertIn("earlier version is live", decision["body"])
+            self.assertIsNone(decision["next"])
+            self.assertFalse(founder_journey._makes_way(decision, None, SimpleNamespace(card=True), None))
+            article.version = "v1"
+            self.assertEqual(publishing.progress(None, article)["state"], "live")
+            article.version = "v2"
+            for key in ("directory_verified", "directory_target", "seen_live_at"):
+                with self.subTest(key=key), patch.dict(row.landed, {key: ""}):
+                    checking = publishing.progress(None, article)
+                    self.assertEqual((checking["state"], checking["link"]), ("publishing", ""))
+
+    def test_byline_is_limited_to_the_saved_version_and_day(self):
+        from ..directory_previews import with_title
+
+        item = {"id": "a", "version": "v1", "day": "2026-12-29"}
+        package = {"article_id": "a", "version": "v1", "date": item["day"], "title": "Garden",
+                   "author": {"name": "Ada", "bio": "Private details", "picture": "private"}}
+        self.assertEqual(with_title(item, package), {**item, "title": "Garden", "byline": "Ada"})
+        for key in ("article_id", "version", "date"):
+            self.assertEqual(with_title(item, {**package, key: "other"}), item)
+
+    def test_return_to_draft_names_only_the_selected_saved_version(self):
+        written = Written()
+        saved = written.write("Current title", version="v2")
+        written.write("Unrelated title")
+        site = SimpleNamespace(connection=None, standing={"state": "ready"}, host="", record=None)
+        with patch.object(publishing, "Website", return_value=site), patch.object(publishing, "_written", return_value=written), \
+                patch.object(publishing.shown, "articles_page", return_value=None), \
+                patch.object(publishing.shown, "article", side_effect=lambda site, pk, version, **kw: {"version": version, "state": "changed"}):
+            selected = [str(saved.pk)]
+            result = publishing.read(None, None, only=selected, directory=True)
+            self.assertEqual(result["articles"], {selected[0]: {"state": "changed", "version": "v2", "title": "Current title"}})
+            self.assertNotIn("title", publishing.read(None, None, only=selected)["articles"][selected[0]])
+            with patch.object(written, "package_of", return_value={"title": "Later title", "version": "v3"}):
+                self.assertNotIn("title", publishing.read(None, None, only=selected, directory=True)["articles"][selected[0]])
+
     def test_rendered_style_changes_require_review_but_grant_renewal_does_not(self):
         from .. import directory_jobs
 
@@ -456,6 +514,10 @@ class Decisions(Fixture, TestCase):
         self.assertTrue(all(row.landed.get("seen_live_at") for row in WebsiteChange.objects.all()))
         self.assertEqual(WebsiteJob.objects.filter(kind="publish").count(), 2)
         self.article.title, self.article.version = "Later private edits", "v2"
+        selected = self.app.http.get(PUBLISH, {**self.base, "directory": 1, "article": str(self.article.pk)}).json()
+        item = selected["articles"][str(self.article.pk)]
+        self.assertEqual((item["title"], item["liveVersion"], item["version"]), ("Later private edits", "v1", "v2"))
+        self.assertEqual(publishing.progress(self.connection.organization, self.article)["state"], "changed")
         public = self.get(PUBLISH)["release"]["articles"]
         self.assertEqual(public, [{"id": str(self.article.pk), "version": "v1", "title": "How to save", "day": self.day}])
         removal = self.app.leaving(self.article)["article"]

@@ -400,6 +400,7 @@ class HomeCardTests(_OnNewPath):
                     ({"state": "needs_you", "words": "Press this.", "link": ""}, "your_turn", "Your article isn't online yet", ("action", "review_draft", here)),
                     ({"state": "on_us", "words": "We are on it.", "link": ""}, "working", "Your article isn't online yet", ("next", "view_draft", here)),
                     ({"state": "not_there", "words": "This was closed on GitHub.", "link": ""}, "your_turn", "Your article isn't online", ("action", "review_draft", here)),
+                    ({"state": "changed", "words": "", "link": "https://example.test/blog/trees"}, "your_turn", "Your latest edits are private", ("action", "review_draft", here)),
                     ({"state": "live", "words": "", "link": "https://example.test/blog/trees"}, "done", "Your article is live!", ("next", "view_article", "https://example.test/blog/trees")),
                     ({"state": "live", "words": "", "link": ""}, "done", "Your article is live!", ("next", "view_draft", here)),
                     (None, "your_turn", "Your draft is ready", ("action", "review_draft", here))):
@@ -408,6 +409,8 @@ class HomeCardTests(_OnNewPath):
                     card, (part, kind, link) = self.card(), button
                     self.assertEqual((card["state"], card["headline"], card[part].get("kind") or card[part]["id"], card["runId"]), (state, headline, kind, run.run_id))
                     self.assertEqual(card[part]["url"], link)
+                    if now and now["state"] == "changed":
+                        self.assertEqual((card["stage"], card["body"], card["next"]), ("review", "The earlier version is live on your website.", None))
                     if now and now["words"]:
                         self.assertEqual(card["body"], now["words"])
         progress.side_effect = RuntimeError("the website app is unwell")

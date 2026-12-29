@@ -110,7 +110,8 @@ class ArticleCopyView(_ArticleOf, APIView):
     """The article for the clipboard, for a founder who also puts it somewhere else."""
 
     def get(self, request, article_id):
-        return Response(as_text(self.article(article_id).document))
+        article = self.article(article_id)
+        return Response({**as_text(article.document), "version": publishing.version(article)})
 
 
 class ArticlePageActionView(_ArticleOf, APIView):
@@ -229,7 +230,10 @@ class ArticleBuiltView(_ArticleOf, APIView):
 
     def post(self, request, article_id):
         article = self.article(article_id)
-        website.start_check(article.organization, package_of(article), request.user)
+        package = package_of(article)
+        if not isinstance(request.data, dict) or ("version" in request.data and request.data["version"] != package["version"]):
+            return Response({"detail": "Your article has changed. Review the latest saved version.", "version": package["version"]}, status=409)
+        website.start_check(article.organization, package, request.user)
         return self._answer(article)
 
     def _answer(self, article: Article) -> Response:

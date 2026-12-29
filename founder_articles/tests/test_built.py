@@ -11,7 +11,7 @@ from unittest import mock
 from uuid import uuid4
 
 from django.core.cache import cache
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from google.api_core.exceptions import NotFound
 from rest_framework.test import APIClient
 
@@ -46,6 +46,36 @@ class Storage:
                 raise NotFound(address)
             return self.files[address][0]
         return SimpleNamespace(upload_from_string=keep, download_as_bytes=read, generate_signed_url=lambda **_: f"https://signed.test/{address}")
+
+
+class VersionEvidence(SimpleTestCase):
+    def test_copy_and_preview_identify_the_saved_and_rendered_versions(self):
+        from founder_articles.views import ArticleBuiltView, ArticleCopyView
+
+        saved = SimpleNamespace(pk=uuid4(), number=2, updated_at=None, organization=object(), document=article())
+        request = SimpleNamespace(user=object(), data={})
+        copy, preview = ArticleCopyView(), ArticleBuiltView()
+        preview.request, preview.company = request, SimpleNamespace(pk=1)
+        with mock.patch.object(copy, "article", return_value=saved):
+            response = copy.get(request, saved.pk)
+        current = version(saved)
+        self.assertEqual(response.data["version"], current)
+        self.assertIn(saved.document["title"], response.data["text"])
+        with mock.patch.object(preview, "article", return_value=saved), mock.patch.object(built.website, "start_check") as start:
+            for stale in ("older", None, "", []):
+                request.data = {"version": stale}
+                self.assertEqual(preview.post(request, saved.pk).status_code, 409)
+            start.assert_not_called()
+            request.data = {"version": current}
+            with mock.patch.object(built.website, "tried", return_value={"version": "older"}), \
+                    mock.patch.object(built, "links", return_value=[{"name": "article"}]):
+                result = preview.post(request, saved.pk).data
+                self.assertEqual((result["version"], result["builtVersion"], result["newest"]), (current, "older", False))
+                self.assertEqual(start.call_args.args[1]["version"], current)
+            with mock.patch.object(built.website, "tried", return_value={"version": current}):
+                empty = preview.get(request, saved.pk).data
+                self.assertEqual((empty["builtVersion"], empty["newest"]), ("", False))
+            start.assert_called_once()
 
 
 @override_settings(ROO_API_KEY=KEY)
