@@ -18,32 +18,107 @@ never stored.
 
 ## Connecting
 
-A founder presses Connect GitHub and nothing else. When GitHub sends them back, `back_from_github.came_back` takes the
-repository that belongs to their address: the only one they may write to, or the one that has their address as its
-website, in the settings for its host or as its name. When none has the whole address, the one named like its first word
-is theirs: `yourname` for yourname.vercel.app. `connecting.begin` makes the `WebsiteSetup` row and asks for a
-`connect` job. When nothing says which repository it is, the screen shows the list and they choose once. Nothing in their
-code changes before their first press on Publish. A repository belongs to one startup at a time.
+`POST /api/v1/my-startup/website/github` starts a deliberate website setup. New clients include `version: 1`,
+`requestId`, `expectedTargetRevision` and a `returnIntent` for a known screen or an article this startup may open.
+`existing_installation` asks for sign-in only. `returnTo` accepts `mobile` and `desktop-dev` for native returns.
+Browsers return to the fixed website page. The client reads the result from Website after every return.
 
-`POST /api/v1/my-startup/website/github` gives `authorizationUrl`, the way to GitHub for one trip. With
-`existing_installation` they only sign in there, which is enough where MLAI is installed already. `returnTo` is `mobile` or
-`desktop-dev` for an app, and the website page is where a browser lands. When GitHub doesn't say which account they mean,
-because MLAI is in several, all of them are kept and the repository that is surely theirs decides
-(`back_from_github.which_account`).
+`trips.py` keeps one current attempt per startup and actor, under the organisation lock. The private
+`article_system.github_attempts_v1` and `github_pending_v1` records stay out of worker requests. The launch
+ticket lasts five minutes, GitHub state an hour and an approval request up to 30 days. A new visit supersedes
+the old one. Leaving the startup, stopping the wait or changing the target invalidates outstanding callbacks.
 
-Some founders don't own their organisation on GitHub, so somebody else has to say yes first. GitHub tells us when they did,
-and the work begins without the founder (`back_from_github.let_in`), in the same way: with the one repository that is surely
-theirs and that they may write to. Otherwise they choose the next time they open the page.
+`GET /api/v1/my-startup/website/repositories?github=1` checks the founder's live GitHub identity and lists
+projects accessible to both the person and the App. Incomplete results cannot be selected. Project names,
+rankings, homepage fields and a single available project are suggestions. `back_from_github.automatic` may
+start private preparation for the same verified actor and immutable target, or for a unique full address
+corroborated by the live GitHub Pages deployment and source branch during deliberate setup. Other founders
+choose a project explicitly. Every choice is checked again against the current grant and website revision.
 
-`GET /api/v1/my-startup/website/repositories` is the list to choose from, likeliest first, with one sentence and one button
-for who doesn't find theirs. GitHub is asked as the founder, for as long as their sign-in counts. After that only their own
-account is listed, because an organisation often lets our app see more than each of its people may see.
-
-A trip that brings no website is remembered for a day (`trips.py`), so that the screen says what helps, also to who comes
-back by another way. GitHub sends nobody back when MLAI is installed already and there is nothing to ask.
+For owner approval, automatic pickup requires a known target, an identifiable request and fresh permission
+checks after a matching signed event. Otherwise the founder checks access and chooses the project on return.
+Checking access alone never queues preparation. A GitHub account grant alone never establishes a website or
+publishing permission. Security checks use a separate single-project read grant.
 
 `/api/v1/my-startup/website`, for the web app, the desktop app and the phone. `GET` says where the website stands. `POST`
 is every press on that screen and gives the same answer, with `detail` when it can't be taken.
+
+### GitHub connection version 1
+
+Keep `WEBSITE_GITHUB_CONNECTION_V1=0` until all API instances understand the versioned input. Deploy the worker
+with `CONTENT_FACTORY_DIRECTORY_V1_ENABLED=1` and check for `github_v1`, `directory_v1` and `withdrawal_v1` on its claims
+before enrolling a site. The switch applies to the whole API instance. Use a separate test environment for the
+first cohort. Existing sites without proof need a fresh check. No migration is needed.
+
+Request `?github=1&directory=1` on the Website read. An absent `githubAccess` means a legacy response. The
+viewer-specific version 1 object carries `targetRevision`, optional `attemptId`, `publicUrl`, `returnIntent`,
+`access`, `phase`, `actor`, `action` and optional approval details. A missing descriptor after negotiation, an
+unknown version or an unsupported action cannot justify a write. The Website screen alone reads the project's
+private details and current pictures. Scope cache entries to the account and company. Never use an OAuth
+return query or a client cache to establish permission.
+
+`?article=<id>` resolves a return destination without starting a connection. Only a current article in the
+selected organisation can supply a title. A missing or inaccessible draft gives `{"kind":"website","unavailable":true}`.
+Use `canRefresh` to distinguish a pending local check from a new sign-in that opens GitHub. A completed
+attempt cannot restore revoked access. `automaticMatch` can identify GitHub Pages or an existing connection.
+Use `actor`, `problem` and the current `action` to distinguish a manager, GitHub owner, developer or MLAI
+follow-up. A null action means there is no setup command for this viewer. `canReplace` controls changing
+projects. `canWithdraw` can also be true for an article publisher whose setup access is restricted.
+
+A versioned launch needs an attempt ID and an authorization URL on the configured API origin. The browser
+route is `/api/v1/community-chat/startups/connect/browser/` with just one `ticket` parameter. If opening fails
+after issue or the response is incomplete, read Website again. Only another deliberate press may request a
+new launch. Legacy clients may still receive a direct GitHub App installation or OAuth authorization URL.
+
+Use a new request ID for each decision. Retries of the identical request return the current projection.
+An example of a correction follows.
+
+```json
+{"company_id":"company-id","version":1,"requestId":"unique-request-id","attemptId":null,
+ "expectedTargetRevision":"current-target-revision","action":"correct","publicUrl":"https://example.org/shop","folder":""}
+```
+
+| Action | Accepted information and effect |
+|---|---|
+| `refresh_access` | Requires the current attempt. Reads current access without authorising or selecting a site. |
+| `stop_waiting` | Requires the current attempt. Cancels the local wait only. |
+| `select` | Re-resolves the viewer's `candidateId`. Optional `folder`, `branch`, `publicUrl` and `note`. A null folder is unknown and an empty string explicitly selects the root. |
+| `correct` | At least one of the same correction fields. A profile change requires an explicit review of the address. Existing tracked changes cannot be silently moved. |
+| `recheck` | Starts a new private check of the same reviewed site. |
+| `confirm_destination` | Requires `directoryRevision` and fresh independent deployment evidence for an inconclusive comparison. It grants no design or publication approval. |
+
+The public profile address can include a path. Editing the publishing address alone never transfers company
+ownership. The server owns the revision, request receipt and scoped confirmation. Recheck role and target after
+provider calls and while taking the binding lock. A manual pause survives loss and recovery of GitHub access.
+Switching off enrolment leaves previously protected jobs on hold and preserves withdrawal and inspection.
+
+### Reviewing and releasing a page
+
+The protected Website, GitHub connection and Publishing reads share `pageStatus` when a page is available
+to this viewer. The object contains `id`, `revision`, site-relative `path`, public `url`, `title`, `words`,
+`state`, `canPublish`, `includesPage` and optional `link`, `problem`, `checkedAt` or `updatedAt`. The public URL
+includes a shared host's base path. A proposed URL alone does not show that a page is online.
+
+| State | What a founder can conclude |
+|---|---|
+| `private` | The current private listing is available. A first article can include this new page. |
+| `preview_unavailable` | The current listing could not be shown. A sample article or home screenshot cannot substitute. |
+| `existing` | The site has a listing of its own. No standalone publication is offered. |
+| `queued`, `github_review`, `hosting` | Work is in progress, awaiting GitHub approval or awaiting the public site respectively. |
+| `unverified`, `live` | The change is in the code. Only `live` has a visitor check at the exact current URL. |
+| `blocked`, `removing` | Review the connection or the active removal before publishing again. |
+
+For a protected Publishing request use `articlesPage = pageStatus.id` and `directoryRevision = pageStatus.revision`
+for both a first release and subsequent articles. The response also includes the identical `articlesPage.id`
+and `directoryRevision`. Each checked article has a version-specific `url`. Show the exact addresses first.
+A page-only request needs `private`, `canPublish` and `includesPage`. A request for an article retains its own
+version and layout checks. A stale page or revision requires a fresh decision. Rejections include a safe
+`detail` and a machine-readable `code` such as `page_changed`, `preview_unavailable` or `destination_pending`.
+
+### Legacy Website presses
+
+The following legacy body forms apply to unprotected sites only. Unknown fields and malformed commands are
+rejected before dispatch. They must never fall through to an empty retry.
 
 | Sends | Means |
 |---|---|
@@ -51,7 +126,7 @@ is every press on that screen and gives the same answer, with `detail` when it c
 | `repository` | `owner/name` from the list. It holds the website, and the work begins |
 | `folder` | this folder holds the website (`""` is the top folder). Begins from the start |
 | `note` | what isn't right, in their own words. Begins from the start, and the agent reads it |
-| `address` | the address visitors use. A website that is ready stays ready, and only the address is looked at |
+| `address` | the full public address. A changed target requires fresh preparation. |
 | `branch` | the branch that is on their website. Until they say so, the worker looks which one their host puts online |
 
 ```json
@@ -73,13 +148,19 @@ is every press on that screen and gives the same answer, with `detail` when it c
 - `found` says where articles go, once the website is ready. `pictures` show the home page, the articles page and a sample
   article there, and `pages` are those pages themselves, as `built` has them in [founder-articles.md](founder-articles.md).
   `canStartOver` is false as soon as something of ours is in their code: from then on only a disconnect takes it out.
-- When the live home page isn't the one that this code makes (`facts.live_differs`, from the worker), `words` say so beside "ready" and
-  `other` is `choose_repository`. The letters say it too. Nothing waits for it, and once visitors saw something of ours it is the right code.
-- Whoever is on the startup's team reads all of it, and only its owner can press.
+- A positive mismatch blocks forward publication even after an earlier successful visit. The founder can correct the
+  project or address. An unknown result stays blocked unless eligible for scoped confirmation.
+- Current startup managers also need an appropriate GitHub grant. Limited viewers receive no private project details
+  or sample page links from a protected website.
 
-`shown_website.py` has every sentence and button, and `connecting.py` every press. When access is taken away on GitHub the
-connection is `revoked`, and what waits stays as it is: it goes on when the founder signs in again, or gives access back on
-GitHub itself (`granted.py`, which hears of each change GitHub tells us about). Connecting and checking stop for the day at `WEBSITE_ADAPTER_DAILY_USD`, and our
+`shown_website.py` describes the Website screen and `connecting.py` handles setup actions. Removing access
+changes the connection to `revoked`. For a protected site, restoring access at GitHub alone cannot restart a
+job. A manager must reconnect the original project. Removing a team member or merging accounts retires the
+departing account's pending visits and revokes the website grant it owned. The other account needs its own
+grant. When GitHub reports a change across startups, `granted.py` locks the affected organisations in key
+order before changing their website rows.
+
+Connecting and checking stop for the day at `WEBSITE_ADAPTER_DAILY_USD`, and our
 staff hears about it. The founder reads in about how many hours we begin (`queue.begins_tomorrow`). Publishing goes on. The
 GitHub variable of that name sets the amount with the next release. With `0` both wait until it is raised again.
 
@@ -159,6 +240,9 @@ one about `preview` is asked to stop as soon as a founder pressed a button on an
 stand on its website: all of them, only `?article=<id>`, or with `?article=` none, for a screen that shows the articles page
 alone. `POST` is the press on Publish and gives the same answer.
 Reading needs the right to read the startup, and the press needs the right to publish.
+For protected sites echo the current `directoryRevision` from the publishing read. This applies to the page alone,
+an article, a bundle and updates. It is additional to article version, layout and role checks. A stale or absent
+revision is rejected. The connection flow does not press Publish. Removal follows the original change ledger.
 
 ```json
 {"company_id": "...", "articles": [{"id": "...", "version": "..."}], "articlesPage": "<the id below, or empty>"}
@@ -224,6 +308,16 @@ Reading needs the right to read the startup, and the press needs the right to pu
 `/api/v1/my-startup/leaving`, for the same apps. `GET` gives each way out with the pages it takes away, how far the last
 press is and how the one before ended. `?article=<id>` adds the way out for that article. `POST` is the press: it answers
 202 with the same, and 409 or 403 with `detail`, the sentence to show, and the same.
+
+On a protected site every choice except `stay` also requires the opaque `scope` returned with that choice.
+Send it together with `does`, `pages` and the article ID for one article. Read `list`, `retained`, `words` and
+`button` back to the founder before committing. A retry in `now.buttons` has its own complete choice.
+`scope_changed` requires a new review even when the page count is unchanged. Article publishers without
+management rights may remove only the specific article and see its own progress. The reviewed scope binds
+the site, repository, branch, folder, versions, files, URLs and any affected discovery or research schedules.
+Disconnecting can leave unfinished GitHub requests. It does not uninstall the app. The scoped receipt reports
+actual schedule changes and distinguishes code removal, delayed hosting and confirmed public removal.
+The following examples show the legacy fields.
 
 ```json
 {"company_id": "...", "does": "remove_article", "pages": 2, "article": "<id, for one article>"}
@@ -300,6 +394,23 @@ The owner of one that hasn't begun here takes the same ways out (`older.py`):
 `POST /api/v1/website-adapter/jobs/...`, JSON, with the service key (`X-API-Key`). Every body has `worker`, the name of
 the machine that asks. An answer of 409 means: this job is not yours any more, leave it alone.
 
+A protected forward job includes a server-owned `request.directory_v1` binding to a tenant, connection,
+generation, repository ID, branch, folder, public address and target revision. Publication also requires the
+reviewed revision. The worker reports comparison evidence in `facts.destination` and `facts.comparison`. Only
+the server stores `_github_destination`. Private setup, checks and verification cannot obtain write credentials.
+Revalidate every forward write, including resumed work, with `target_revision` and `directory_revision`.
+Unexpired cached keys alone cannot authorise another change. Consult `website_adapter.github` for opaque
+transition identifiers and bounded outcomes. Avoid logging URLs, signed tickets, project names or article text.
+
+Protected publication also includes `request.reviewed_page` containing the listing ID, a digest of its
+recorded files and addresses, and `new`. The backend stores `_github_private_page` for the reviewed private
+setup and omits that proof from worker input. Both services check the approved row before writing.
+Scoped removals and disconnects require a worker advertising `withdrawal_v1` even with forward rollout
+paused. The worker rechecks the ledger after repository reconciliation and echoes the reviewed scope as
+`withdrawal_revision` on each write-key request. A different echo, current target, page set or authorisation
+stops delivery. A removal can account for the exact pages that its own approved change already removed.
+The API keeps the founder-facing receipt separately from the worker plan.
+
 | Address | Sends | Gets |
 |---|---|---|
 | `claim/` | `kinds` | `{"job": {...}}`, or 204 when there is nothing to do |
@@ -315,8 +426,8 @@ went there, by its id. With both, the page keeps its address and what the founde
 It adds `look_back` for an older website, and to every `connect`, because a setup of the older app that never finished may have
 been merged and nobody wrote that down: `website` (an id that stays the same), `articles_at`, our `articles` (each with
 `article_id`, `title`, `slug`, `address`, `date` and `pull_requests`) and the numbers of all our `pull_requests` in that
-repository. The worker puts what isn't on the list yet on it before anything else. Once a website is ready, and when somebody
-disconnects, it also closes the pull requests of the older app that are still open, and only then asks to write at GitHub.
+repository. The worker reconciles the list with the repository. A private setup only reports unfinished proposals.
+An approved disconnect can close unfinished MLAI proposals on GitHub. The receipt flags cleanup it cannot confirm.
 
 `finish` takes the states `done`, `cancelled`, `needs_founder`, `needs_us`, `later` (look again in `again_in` seconds) and
 `again` (our side failed). Everything in one answer is saved, or nothing. A change whose `id` is known is updated field by
@@ -432,3 +543,171 @@ existing bindings readable.
 To stop new enrolments set the catalogue release variable to `disabled` and deploy. Keep all three capabilities available for existing
 reviews, retries, live checks and removals. If an enhanced job stays queued, check the worker capabilities
 before investigating the lease. Do not clear evidence or change saved versions.
+
+## Private Articles directory review (v1)
+
+This opt-in contract starts after website selection. The older behaviour above
+continues for unenrolled websites. No new model or migration is required.
+
+Enable compatible Content Factory workers first with
+`CONTENT_FACTORY_DIRECTORY_V1_ENABLED=1`. Confirm they advertise `directory_v1`
+and can still process pre-existing work. Drain legacy publications first. Check
+unfinished jobs, outstanding changes, open GitHub proposals and host status.
+Reconcile any external effects before enrolling that site. For a pilot, leave
+global enrolment off and set `ARTICLES_DIRECTORY_ORGANIZATIONS` to the
+comma-separated numeric organization IDs. Use `disabled` to stop new pilot
+admissions. Legacy leases have no review authority on a protected site.
+A job that may have opened a proposal is held for staff, and any confirmed
+branch changes remain recorded for reconciliation. There is no automatic
+conversion to an accepted design or retry under a different actor.
+Turn on `ARTICLES_DIRECTORY_V1_ENABLED`
+only after those workers and both clients are ready. An existing connection
+without matching evidence needs a fresh private check. A ready method, imported
+article or prior branch change cannot grant acceptance. The independent
+`ARTICLES_DIRECTORY_EMPTY_ENABLED` permits a new empty page only after its
+own preview. Both switches default off. To pause public writes, set
+`ARTICLES_DIRECTORY_WRITES_PAUSED=true` on all API instances. This preserves
+evidence, drafts, private reads and visitor checks. Turning off enrolment
+cannot downgrade an enrolled website. Reconcile open changes before resuming.
+
+### Interrupted releases and changed access
+
+The server checks the accepting manager, the manager who confirmed an
+uncertain destination, and the current publisher before authorising new
+writes. If a manager leaves, another current manager can review the same
+private evidence. Reconnects and transfers require a fresh destination check.
+Existing drafts and the branch ledger stay intact. Withdrawal of the reviewed
+page or article retires that release. Historical observations alone cannot
+promote the current destination to verified.
+
+An interrupted delivery can leave a submitted change at GitHub. If writing
+is paused or access to publish has changed, a compatible worker can receive
+the same sealed release with top-level `reconcileOnly: true` and its saved
+provider checkpoint. This requires the same connected repository and target.
+The lease remains read-only even when the pause ends. An open request keeps
+its GitHub link, and records already merged can be reconciled on the original
+rows. No other branch record or website configuration can change on this
+lease. If the installation itself is unavailable, restore access and review
+the old request before proceeding. A visitor-only retry never edits branch
+records or repeats delivery. A feed or sitemap must advertise the real
+article for an article release, or the listing for an empty launch.
+
+### Client contract
+
+For jointly enrolled sites, request `website/?github=1&directory=1` with
+the selected company. `githubDestination` holds the GitHub comparison and
+`githubAccess.targetRevision` identifies the selected destination. A versioned
+`directory` holds the design and publication review. Use its `revision`,
+also returned as `directoryRevision`, when approving that design. The two
+reviews are independent. Check website management and directory publication
+permissions separately. A publisher may have no management access.
+
+Under `/api/v1/my-startup/`, request `?directory=1` on `website/`,
+`publishing/` and `journey/`. Old reads retain their original shape. A
+directory appears only for a selected, protected website. A journey returns
+its unsigned summary and a distinct ETag. Website and Publishing include
+the current selection, comparison, candidate IDs, status, changes, review,
+private previews, public observations and a list of allowed actions.
+Publishing's existing article filter scopes its real previews. Fetch again
+on account changes, return from background, refusals and completed actions.
+
+Website and Publishing include `directory.access`. The role flags
+`canManage` and `canPublish` reflect the current user's grants even when
+work is paused. The optional explanation in `blocker` is an empty string,
+`preparing`, `needs_us`, `disconnecting`, `removing`, `disconnected`, `publishing`, `verification`,
+`paused` or `checking`. For example, `checking` can prevent another
+article preview while a publisher can still publish a different approved
+version. Use these fields to explain missing actions. Only `actions` can
+offer an operation. A missing action alone never proves a lack of permission.
+When `progress.phase=needs_founder`, show the website question and available
+choices even if the design is still being prepared.
+The unsigned journey summary includes no role flags, preview links or titles.
+
+Use the server's offered action. `correct_source` is navigation only.
+`preview_article` uses the existing article built-page POST. The
+`current`, `sample`, `empty` and `real` variants each have their own
+`previewId`, `revision`, `expiresAt` and per-target views at 390 and 1280.
+Each available view can supply a signed image `url`, a built `page`, or
+both. A new read renews the two-hour links. An expired, revoked or
+superseded link returns 410. Use only a real preview for the saved version
+and date when publishing an article.
+
+The private viewer sends `{source: "mlai-built", v: 1, ready: true}` to
+the parent frame or the native `mlaiBuilt` handler when the page script
+runs. A load event by itself can also indicate an expired link. If HTML is
+unavailable, use the successfully loaded image of the same page and width.
+
+Real preview and release `articles[]` include a `title` and, when available,
+an author name in `byline` when the retained package matches the article ID,
+version and day. A newer draft cannot rename an earlier release. Keep these
+fields out of publication requests. The article selected with
+`publishing/?directory=1&article=<id>` carries its current private title
+in `articles[id].title` for the return to the draft.
+
+When a prior public article has private edits, publication progress returns
+`changed` with the proven earlier link. The journey keeps the saved draft as
+the primary action (`review_draft`), so the founder can review their edits.
+The public version remains separate in `liveVersion`. A partial
+release can have an individually proven target with `state=verified`.
+An unsupported positive observation is shown as `unknown`. Check the
+matching role, address and article version before labelling that page
+public. The complete release still requires every expected target.
+
+When removing or disconnecting, show the server's current choices and
+affected pages, including the title from the published version when known.
+Keeping public pages stops future updates, while removal without disconnect
+keeps the website connected. Both leave saved writing in MLAI. Send the
+affected page count back with the chosen action so a change can be caught
+before it takes effect.
+
+Every decision and release requires `company_id`, `directoryRevision`
+and `requestId`. Reuse the exact body after a transport failure. A saved
+private decision returns 200, queued work returns 202, and conflicts return
+409 with a fresh read and explanation. Access checks precede receipt replay.
+
+* Website managers POST `website/directory/` with `action` set to
+  `select` and an offered `candidateId`, `feedback` and a `note` up to
+  1,000 characters, `retry_preview`, `recheck`, `confirm_destination`, or
+  `accept` and the current sample `previewId`. A different site requires
+  correction. An unknown site requires a recheck and exact deployment
+  evidence before a manager can confirm it. Every newly connected design,
+  including reuse, needs a private acceptance. This never publishes.
+* Publishers POST `publishing/` with `intent`, `previewId` and `articles`.
+  Use `with_article` plus `articlesPage` for pending setup and one article,
+  `article` without a page ID for an established list, or explicit `empty`
+  plus `articlesPage` and an empty article array for a new page alone.
+  Include article ID, version, separate editor review where applicable,
+  and the real preview's top-level `day`. A different request cannot add
+  to or replace an existing release.
+* A current publisher can POST `website/directory/` with `action=verify`
+  and the offered `releaseId` to check already landed pages. A missing or
+  partial observation is never a public success. Verification alone does
+  not request a repository token or repeat publication.
+
+### Queue and evidence
+
+Joint jobs require a worker advertising both `github_v1` and `directory_v1`.
+The shared `request.directory_v1` plan has `githubV1` and `directoryV1` set to
+true. On publication, `githubRevision` binds the comparison and `revision`
+binds the approved design. The worker echoes `targetRevision` and `revision`
+as `target_revision` and `directory_revision` when requesting write access.
+Grant validity, publication authority, both reviews and the saved article
+version are rechecked before issuing write access.
+
+The private `WebsiteSetup.facts._directory_v1` key belongs to the server.
+It stores proposal and release references, bounded receipts and the private
+decision. Worker submissions and claims exclude it. The queue binds
+`request.directory_v1` to the connection generation, exact selection and
+server design revision. Any changed authority, scope or unsupported lease
+fails closed. The worker returns `result.directory` on connect and check,
+and `result.directory.release` with visitor observations on publication.
+The release carries its exact intent and target evidence. The server
+checks both ordinary and cache-bypassed views, the list, the article
+version or empty state, and promised navigation and discovery before
+promoting visitor evidence to the article registry. Branch presence alone
+remains the removal ledger's separate `live` state.
+
+Run `website_adapter.tests.test_directory`, `website_adapter.tests.test_directory_recovery`, the website adapter suite,
+and `content_factory.tests_founder_journey_api` against an approved
+disposable PostgreSQL database before rollout. These checks use simulated
+provider and worker replies and do not prove a real host deployment.

@@ -56,7 +56,10 @@ def _slug(value) -> str:
 
 
 def _pushed_at(repo):
-    stamp = parse_datetime(str(repo.get("pushedAt") or repo.get("pushed_at") or ""))
+    try:
+        stamp = parse_datetime(str(repo.get("pushedAt") or repo.get("pushed_at") or ""))
+    except ValueError:
+        return None
     if stamp is not None and timezone.is_naive(stamp):
         stamp = timezone.make_aware(stamp, timezone=datetime_timezone.utc)
     return stamp
@@ -92,7 +95,8 @@ def _score(repo, *, domain, brand, hints, now):
         score += 15
         reasons.append("framework_manifest")
     language = str(repo.get("language") or "").lower()
-    topics = {str(item).lower() for item in repo.get("topics") or [] if isinstance(item, str)}
+    values = repo.get("topics")
+    topics = {item.lower() for item in values if isinstance(item, str)} if isinstance(values, list) else set()
     if language in WEB_LANGUAGES or topics & WEB_TOPICS:
         score += 10
         reasons.append("web_language")
@@ -188,7 +192,7 @@ def host_config_hints(repos, ranked, *, domain, reader=None) -> dict:
                 with _ReadOnlyReader(repo) as read:
                     hint = _probe_one(repo, domain=domain, reader=read)
         except Exception:  # noqa: BLE001 - a hint is advice, never a gate
-            logger.info("website_repository_hint_unavailable repo=%s", full_name)
+            logger.info("website_repository_hint_unavailable")
             continue
         cache.set(key, hint, PROBE_CACHE_SECONDS)
         hints[full_name.lower()] = hint
@@ -226,9 +230,54 @@ class _ReadOnlyReader:
         url = f"https://api.github.com/repos/{quote(_full_name(repo), safe='/')}/contents/{quote(path, safe='/')}"
         accept = "application/vnd.github+json" if not path else "application/vnd.github.raw+json"
         response = http_client.get(url, headers={"Authorization": f"Bearer {self.credential.token}", "Accept": accept,
-                                                 "X-GitHub-Api-Version": "2022-11-28"}, timeout=(3, 8))
+                                                 "X-GitHub-Api-Version": "2022-11-28"}, timeout=(3, 8), allow_redirects=False)
         if response.status_code != 200:
             return None
         if not path:
             return response.json()
         return response.text[:PROBE_MAX_BYTES] if len(response.content or b"") <= PROBE_MAX_BYTES else None
+
+
+def public_address(value):
+    """Return a comparable safe, full website address, retaining case-sensitive paths."""
+    from .connecting import _HOST
+    if (not isinstance(value, str) or not value or len(value) > 2048
+            or any(ch.isspace() or ord(ch) < 32 for ch in value) or "\\" in value):
+        return None
+    try:
+        url = urlsplit(value)
+        if (url.scheme not in ("https", "http") or not url.hostname or not _HOST.fullmatch(url.hostname.rstrip("."))
+                or url.netloc.lower() != url.hostname
+                or url.username is not None or url.password is not None or url.query or url.fragment
+                or url.port is not None or any(piece in (".", "..") for piece in url.path.split("/"))
+                or "%" in url.path or "//" in url.path):
+            return None
+    except ValueError:
+        return None
+    return f"{url.scheme}://{url.hostname.rstrip('.')}{url.path.rstrip('/')}/"
+
+
+def exact_address(repo, address):
+    """A homepage without the correct public path is only a ranking hint."""
+    target = public_address(address)
+    return bool(target and public_address(repo.get("homepage")) == target)
+
+
+def hosted_at(repo, address, token):
+    """Verify a live GitHub Pages deployment against its actual project and branch.
+
+    Other hosts without an independent mapping require the founder to choose.
+    A configuration string, cached hint or repository name is insufficient.
+    """
+    from . import access
+    if not token or not repo.get("has_pages") or not repo.get("default_branch") or repo.get("fork"):
+        return False
+    try:
+        path = f"repos/{quote(_full_name(repo), safe='/')}/pages"
+        page = access._read(access.as_user(token, path, budget=access.ReadBudget(1)))
+    except access.NoAccess:
+        return False
+    source = _mapping(page.get("source"))
+    return (page.get("status") == "built" and source.get("branch") == repo["default_branch"]
+            and source.get("path") == "/" and public_address(page.get("html_url")) == public_address(address)
+            and exact_address(repo, address))

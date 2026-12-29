@@ -18,6 +18,7 @@ import time
 from contextlib import nullcontext
 
 from .website_contract import WebsiteAuthorityError
+from .run_billing_privacy import public_run_payload
 from .run_cancellation import (
     DRAFT_DELETE_KEEPS_STATUSES,
     DRAFT_DELETED_AT_KEY,
@@ -103,7 +104,13 @@ from content_factory.topic_feedback import (
     serialize_topic_feedback,
 )
 from .founder_library_commands import atomic_author_settings
-from content_factory.topic_coverage import AT_WORK, build_topic_coverage_memory, match_covered_topic
+from content_factory.topic_coverage import (
+    AT_WORK,
+    SaidOnce,
+    build_topic_coverage_memory,
+    each_topic_once,
+    match_covered_topic,
+)
 from content_factory.vibe_marketing_workflows import (
     DISCOVERY_WORKFLOWS,
     VIBE_MARKETING_WORKFLOWS,
@@ -330,7 +337,8 @@ def _refresh_article_editorial_payload(*, organization, payload, superseded=None
 def _roo_points_balance_for_user(user) -> int:
     from roo.services import PointsService
 
-    balance_data = PointsService.get_balance(user)
+    # Quoting an article or displaying a journey must not open a wallet.
+    balance_data = PointsService.get_balance(user, create=False)
     try:
         return int(balance_data.get("digital_service_balance_microroo") or 0) // 1_000_000
     except (TypeError, ValueError):
@@ -531,7 +539,7 @@ def _charge_roo_points_for_article(request, *, context, payload: dict):
                     action=CONTENT_FACTORY_ACTION_ARTICLE_GENERATION,
                     cost_points=charge_amount,
                     required_points=charge_amount,
-                    current_balance=_roo_points_balance_for_user(charged_user),
+                    current_balance=_roo_points_balance_for_user(charged_user) if charged_user.pk == request.user.pk else None,
                     billing_status="charged" if charge_amount > 0 else "free",
                     ledger_id=getattr(charge_ledger, "id", None),
                 )
@@ -552,6 +560,12 @@ def _charge_roo_points_for_article(request, *, context, payload: dict):
         # paid for and that is not the free one either.
         return None, None, None, _quoted_price_response(request, cost_points=article_price, ask_again=True)
     except InsufficientRooPointsError as exc:
+        # Older apps treat any 402 as a reason to top up the current account.
+        # Check the server's original payer stamp, even on a legacy exception.
+        if (article_request.get("roo_points_billing_user_id", request.user.pk) != request.user.pk
+                or exc.payload.get("code") == "company_billing_insufficient_points"):
+            from .billing import company_points_refusal
+            return None, None, None, Response(company_points_refusal(), status=status.HTTP_409_CONFLICT)
         return None, None, None, Response(
             getattr(exc, "payload", None) or build_roo_points_payload(
                 domain=domain,
@@ -581,9 +595,6 @@ def _charge_roo_points_for_content_island_topic_generation(request, *, context, 
     """
     from content_factory.service_capabilities import require_writable
     require_writable()
-    from . import first_article_entitlement as first_article
-    domain = context.organization.domain
-    cost_points = get_content_factory_research_cost_points(domain, payload.get("requested_topic_count", 4))
     content_island_slug = str(payload.get("content_island_slug") or "").strip()
     # Bound the slug embedded in the generated id: it lands in Ledger.reference_id AND
     # ContentFactoryJob.client_request_id, both CharField(max_length=100). A long island
@@ -601,6 +612,21 @@ def _charge_roo_points_for_content_island_topic_generation(request, *, context, 
     if scope_request_id:
         client_request_id = request_prefix + hashlib.sha256(
             f"{request.user.pk}:{context.company.pk}:{client_request_id}".encode()).hexdigest()
+    def charge(http_proof):
+        return _admit_topic_charge(request, context=context, payload=payload, first_topic_batch=first_topic_batch,
+                                   client_request_id=client_request_id, http_proof=http_proof, request_prefix=request_prefix)
+
+    if not payload.get("mcp_request_hash") and (first_topic_batch or payload.get("island_research_brief")):
+        from .research_http_commands import admit_http
+        return admit_http(request, context, payload, client_request_id, charge=charge)
+    return charge(None)
+
+
+def _admit_topic_charge(request, *, context, payload, first_topic_batch, client_request_id, http_proof, request_prefix):
+    from . import first_article_entitlement as first_article
+    domain = context.organization.domain
+    cost_points = get_content_factory_research_cost_points(domain, payload.get("requested_topic_count", 4))
+    content_island_slug = str(payload.get("content_island_slug") or "").strip()
     try:
         within_free_batch = int(payload.get("requested_topic_count", 4)) <= first_article.FREE_TOPIC_BATCH_MAX
     except (TypeError, ValueError):
@@ -608,6 +634,18 @@ def _charge_roo_points_for_content_island_topic_generation(request, *, context, 
     # A replay of the granted batch keeps its 0 quote.
     free_batch = (bool(first_topic_batch) and within_free_batch
         and first_article.topic_batch_quote_free(context.organization, request.user, client_request_id))
+    if request_prefix == "approved-ideas:" and not free_batch:
+        return None, None, Response({"code": "offer_unavailable"}, status=409)
+    if free_batch and payload.get("accepted_profile"):
+        from .website_research import current, has_idea_inputs
+        review = current(context.organization)
+        profile = payload["accepted_profile"]
+        scoped = content_island_slug or payload.get("custom_topic_keyword")
+        if (review.get("acceptedProfileRevision") != payload["accepted_profile_revision"]
+                or review.get("review") != "saved"
+                or (not scoped and not has_idea_inputs(profile.get("seed_keywords", []),
+                        profile.get("competitors", []), profile.get("excluded_competitors", [])))):
+            return None, None, Response({"code": "review_required"}, status=409)
     quote_error = _quoted_price_response(request, cost_points=0 if free_batch else cost_points)
     if quote_error is not None:
         return None, None, quote_error
@@ -620,14 +658,20 @@ def _charge_roo_points_for_content_island_topic_generation(request, *, context, 
         "user_last_name": getattr(request.user, "last_name", ""),
         "user_avatar_url": getattr(request.user, "avatar_url", ""),
     }
-    # MCP research has a durable original-input receipt before a worker call.
-    # Existing HTTP clients retain their contract; only explicitly marked MCP
-    # requests enlist the existing outbox in the same Roo spend transaction.
-    durable = bool(payload.get("mcp_request_hash"))
+    # Legacy searches keep their existing settlement policy. Reserve a durable
+    # retry in the same transaction as the grant or charge before dispatch.
+    durable = bool(payload.get("mcp_request_hash")) or http_proof is not None
     # The free grant rolls back with its outbox row, like a spend.
     with transaction.atomic() if durable or free_batch else nullcontext():
         grant = None
         if free_batch:
+            if payload.get("accepted_profile"):
+                from .website_research import _lock
+                _, _, locked = _lock(context.company)
+                if (locked["acceptedProfileRevision"] != payload["accepted_profile_revision"]
+                        or locked["publicUrl"] != payload["accepted_profile"]["public_url"]
+                        or locked["review"] != "saved"):
+                    return None, None, Response({"code": "stale_save"}, status=409)
             grant = first_article.grant_topic_batch(organization=context.organization, user=request.user,
                 client_request_id=client_request_id, requested_topic_count=payload.get("requested_topic_count", 4))
             if grant is None:
@@ -683,9 +727,16 @@ def _charge_roo_points_for_content_island_topic_generation(request, *, context, 
             payload.update(dispatch_outbox_reserved=True,
                 roo_points_requested_by_user_id=request.user.pk,
                 roo_points_billing_user_id=charged_user.pk)
-            reserve_dispatch(organization=context.organization, payload=payload,
-                endpoint="discovery", workflow="auto_discovery",
+            if not payload.get("mcp_request_hash"):
+                payload["mcp_company_id"] = str(context.company.pk)
+            exploration = bool(payload.get("island_research_brief"))
+            row = reserve_dispatch(organization=context.organization, payload=payload,
+                endpoint="island-research" if exploration else "discovery",
+                workflow="island_refresh" if exploration else "auto_discovery",
                 billing_user_id=charged_user.pk, actor_id=actor_id)
+            if http_proof is not None:
+                from .research_http_commands import bind_receipt
+                bind_receipt(row, http_proof)
     return charged_user, article_request, None
 
 
@@ -757,7 +808,13 @@ def _run_belongs_to_context(run, context) -> bool:
 def _latest_runs_for_org(organization, limit=24, *, config=None):
     from .research_workspace import current_research_runs
     from .vibe_marketing_workflows import living_runs
-    rows = ContentFactoryRun.objects.filter(living_runs(), domain=organization.domain, workflow__in=VIBE_MARKETING_WORKFLOWS).exclude(status=ContentFactoryRunStatus.CANCELLED)
+    from django.db.models import Q
+    # Intake runs are private review proposals. A reassigned domain must not
+    # reveal any previous tenant's runs or resurrect retired suggestions.
+    rows = ContentFactoryRun.objects.filter(
+        living_runs(), Q(organization=organization) | Q(organization__isnull=True),
+        domain=organization.domain, workflow__in=VIBE_MARKETING_WORKFLOWS,
+    ).exclude(status=ContentFactoryRunStatus.CANCELLED).exclude(run_request__has_key="intake_lookup_id")
     if config is None:
         config = _get_config(organization)
     rows = current_research_runs(rows, config).order_by("-updated_at")
@@ -778,18 +835,21 @@ def _recent_discovery_topic_runs_for_org(organization, limit=RECENT_DISCOVERY_TO
         status__in=DISCOVERY_TOPIC_CANDIDATE_STATUSES,
     )
     config = config if config is not None else research_config(organization)
+    from .website_research import for_current_profile
+    rows = for_current_profile(rows, organization, config)
     return list(current_research_runs(rows, config).order_by("-updated_at")[:limit])
 
 
-def _active_startup_autofill_run_for_domain(domain):
+def _active_startup_autofill_run_for_domain(domain, *, company):
     cutoff = timezone.now() - STARTUP_AUTOFILL_ACTIVE_REUSE_WINDOW
     return (
         ContentFactoryRun.objects.filter(
-            domain=domain,
+            domain=domain, organization_id=company.organization_id, run_request__company_id=str(company.pk),
             workflow="startup_autofill",
             status__in=RUNNING_RUN_STATUSES,
             updated_at__gte=cutoff,
         )
+        .exclude(run_request__has_key="intake_lookup_id")
         .order_by("-updated_at")
         .first()
     )
@@ -1146,8 +1206,6 @@ def _topic_candidate_from_keyword(keyword, title=""):
     intent = str(keyword.intent or "").replace("_", " ").strip()
     difficulty_source = keyword.difficulty_source or "legacy_default"
     reason_parts = []
-    if keyword.opportunity_index:
-        reason_parts.append(f"Opportunity score {keyword.opportunity_index:g}")
     if keyword.volume:
         reason_parts.append(f"{keyword.volume:,} monthly searches")
     difficulty = difficulty_metrics({"difficulty": keyword.difficulty, "difficulty_source": difficulty_source})
@@ -1385,7 +1443,7 @@ def _canonicalize_topic_pillars(pillars):
     return canonical_pillars
 
 
-def _topic_pillars_from_strategy(config, *, compact=False):
+def _topic_pillars_from_strategy(config, *, compact=False, each_once=False):
     pillars = []
     candidate_limit = 8 if compact else 30
     for index, raw_pillar in enumerate(_pillar_strategy_entries(config)):
@@ -1406,6 +1464,8 @@ def _topic_pillars_from_strategy(config, *, compact=False):
             )
             if candidate
         ]
+        if each_once:
+            candidates = each_topic_once(candidates)
         visual = _pillar_visual(index)
         description = str(raw_pillar.get("description") or raw_pillar.get("summary") or "").strip()
         pillars.append(
@@ -1425,7 +1485,7 @@ def _topic_pillars_from_strategy(config, *, compact=False):
 
 
 def _topic_pillars_from_clusters(
-    organization, config, *, declined_keyword_keys=None, coverage_memory=None, compact=False, titles=None
+    organization, config, *, declined_keyword_keys=None, coverage_memory=None, compact=False, titles=None, each_once=False
 ):
     declined_keyword_keys = declined_keyword_keys or set()
     titles = titles or {}
@@ -1489,6 +1549,8 @@ def _topic_pillars_from_clusters(
             )
         if not candidates:
             continue
+        if each_once:
+            candidates = each_topic_once(candidates)
         visual = _pillar_visual(len(pillars))
         pillars.append(
             {
@@ -1532,7 +1594,7 @@ def _visible_islands_for_pillars(organization):
 
 
 def _topic_pillars_from_islands(
-    organization, config, *, declined_keyword_keys=None, coverage_memory=None, compact=False, titles=None
+    organization, config, *, declined_keyword_keys=None, coverage_memory=None, compact=False, titles=None, each_once=False
 ):
     declined_keyword_keys = declined_keyword_keys or set()
     titles = titles or {}
@@ -1565,6 +1627,8 @@ def _topic_pillars_from_islands(
                     "pillarKeyword": island.pillar_keyword,
                 }
             )
+        if each_once:
+            candidates = each_topic_once(candidates)
         # Unlike the cluster path, an island with zero available candidates is still
         # emitted: the discovery route action resolves a clicked graph node's slug
         # against topicPillars, so a missing entry makes Generate fail outright.
@@ -1586,7 +1650,7 @@ def _topic_pillars_from_islands(
 
 
 def _topic_pillars_for_bootstrap(
-    organization, config, *, declined_keyword_keys=None, coverage_memory=None, compact=False, titles=None
+    organization, config, *, declined_keyword_keys=None, coverage_memory=None, compact=False, titles=None, each_once=False
 ):
     if _content_islands_enabled():
         island_pillars = _topic_pillars_from_islands(
@@ -1596,6 +1660,7 @@ def _topic_pillars_for_bootstrap(
             coverage_memory=coverage_memory,
             compact=compact,
             titles=titles,
+            each_once=each_once,
         )
         if island_pillars:
             return island_pillars
@@ -1606,8 +1671,10 @@ def _topic_pillars_for_bootstrap(
         coverage_memory=coverage_memory,
         compact=compact,
         titles=titles,
+        each_once=each_once,
     )
-    fallback_pillars = cluster_pillars or _topic_pillars_from_strategy(config, compact=compact)
+    fallback_pillars = cluster_pillars or _topic_pillars_from_strategy(
+        config, compact=compact, each_once=each_once)
     # User-created themes remain available even when the automatic graph is off.
     from .custom_islands import custom_island_pillar
     manual_pillars = [custom_island_pillar(island) for island in ContentIsland.objects.filter(
@@ -1697,6 +1764,7 @@ def _stored_keyword_topic_candidates(
     declined_keyword_keys=None,
     coverage_memory=None,
     titles=None,
+    each_once=False,
 ):
     declined_keyword_keys = declined_keyword_keys or set()
     if coverage_memory is None:
@@ -1726,6 +1794,7 @@ def _stored_keyword_topic_candidates(
         .order_by("-opportunity_index", "-volume", "difficulty", "-metrics_updated_at")[:fetch_limit]
     )
     candidates = []
+    said = SaidOnce() if each_once else None
     for keyword in keywords:
         if normalize_topic_feedback_keyword(keyword.keyword) in declined_keyword_keys:
             continue
@@ -1740,7 +1809,10 @@ def _stored_keyword_topic_candidates(
         if not include_written and not keyword.times_selected and not _was_looked_up(keyword):
             continue  # The writer's own words for an article that is gone: nobody chose or researched them as a topic.
         title = (titles or {}).get(normalize_topic_feedback_keyword(keyword.keyword))
-        candidates.append(_apply_topic_coverage_to_candidate(_topic_candidate_from_keyword(keyword, title), coverage_match))
+        candidate = _topic_candidate_from_keyword(keyword, title)
+        if said and not said.is_new(candidate):
+            continue
+        candidates.append(_apply_topic_coverage_to_candidate(candidate, coverage_match))
         if len(candidates) >= limit:
             break
     return candidates
@@ -2046,7 +2118,9 @@ def _topic_candidates_from_runs(
     declined_keyword_keys=None,
     coverage_memory=None,
     written_memory=None,
+    each_once=False,
 ):
+    """The topics of these runs and of the research before them, best first. ``each_once`` leaves out what repeats another."""
     run_candidates = []
     island_order = {}
     preferred_source_run_id = None
@@ -2096,6 +2170,7 @@ def _topic_candidates_from_runs(
         declined_keyword_keys=declined_keyword_keys,
         coverage_memory=coverage_memory,
         titles=_researched_titles(runs),
+        each_once=each_once,
     )
     enriched_run_candidates = _enrich_topic_candidates(
         organization,
@@ -2120,6 +2195,8 @@ def _topic_candidates_from_runs(
     sorted_candidates = _balanced_topic_candidate_order(merged.values(), island_order)
     if preferred_source_run_id:
         sorted_candidates.sort(key=lambda item: item.get("sourceRunId") != preferred_source_run_id)
+    if each_once:
+        sorted_candidates = each_topic_once(sorted_candidates)
     return sorted_candidates[:limit] if limit else sorted_candidates
 
 
@@ -2850,6 +2927,13 @@ def _persist_baseline_snapshot_from_payload(*, organization, run=None, baseline=
         overall_score = int(raw_score) if raw_score is not None else None
     except (TypeError, ValueError):
         overall_score = None
+    # A provider response cannot claim a different project or revision.
+    # Only a matching local dispatch can supply this evidence.
+    baseline = dict(baseline)
+    baseline.pop("startup_website_scope", None)
+    if (run and run.organization_id == organization.pk and run.workflow == "website_baseline"
+            and (scope := _run_mapping(run.run_request).get("startup_website_scope"))):
+        baseline["startup_website_scope"] = scope
     snapshot, _created = WebsiteBaselineSnapshot.objects.update_or_create(
         organization=organization,
         run_id=str((run.run_id if run else baseline.get("runId") or baseline.get("run_id")) or ""),
@@ -3154,7 +3238,8 @@ def _serialize_startup_profile(organization):
         "organizationKind": getattr(profile, "organization_kind", ""),
         "notes": profile.notes,
         "companyAliases": list(profile.company_aliases or []),
-        "domainAliases": list(profile.domain_aliases or []),
+        "domainAliases": [d for d in profile.domain_aliases or []
+                          if not str(d).lower().rstrip(".").endswith(".invalid")],
         "competitorDomains": list(profile.competitor_domains or []),
         "positiveKeywords": list(profile.positive_keywords or []),
     }
@@ -3304,7 +3389,7 @@ def _merge_django_owned_article_result(local_result, remote_result):
     from .p2_foundation import P2_BACKEND_RESULT_KEYS
     local = _run_mapping(local_result)
     # A status poll of a failed run must not erase, or invent, its refund work.
-    backend_keys = SETTLEMENT_RESULT_KEYS | P2_BACKEND_RESULT_KEYS
+    backend_keys = SETTLEMENT_RESULT_KEYS | P2_BACKEND_RESULT_KEYS | {"research_delivery_v1", "reviewed_settlement_v1"}
     merged = {key: value for key, value in _run_mapping(remote_result).items() if key not in backend_keys or key in local}
     for key, value in local.items():
         if key in backend_keys:
@@ -3477,6 +3562,7 @@ COMPACT_DISCOVERY_RESULT_KEYS = {
 }
 
 COMPACT_AUTOFILL_RESULT_KEYS = {
+    "researchReview",
     "adjacentOrganizations",
     "brandName",
     "companyContext",
@@ -3532,6 +3618,7 @@ def _source_looks_like_autofill_payload(source):
             "directCompetitors",
             "competitors",
             "seedKeywords",
+            "researchReview",
             "researchQuality",
         )
     )
@@ -3746,7 +3833,7 @@ def _serialize_run(run, *, context=None, mode="full"):
     blocking_detail = _run_blocking_detail(result)
     humanized_failure_message = _humanized_run_failure_message(run, result)
     content_island = _run_content_island_payload(run)
-    return {
+    return public_run_payload({
         "runId": run.run_id,
         **({"copyId": copy_id} if copy_id else {}),
         **billing_receipt,
@@ -3788,7 +3875,7 @@ def _serialize_run(run, *, context=None, mode="full"):
                                    approval_state=run.approval_state),
         **entitlement_payload(run),
         **cancellation_payload(run.result),
-    }
+    })
 
 
 DAILY_RESEARCH_NEEDS = {
@@ -3826,7 +3913,8 @@ def _daily_research_check(organization, config):
     }
 
 
-_BOOTSTRAP_CACHE_PREFIX = "vibe_bootstrap"
+# Never serve cached run diagnostics from before wallet fields were removed.
+_BOOTSTRAP_CACHE_PREFIX = "vibe_bootstrap:private-billing-v1"
 # Relevant writes change the state fingerprint (including each run's status,
 # approval and delivery phase), so this only bounds the long tail, such as
 # semantic clusters. At 20 s nearly every page open missed and paid the 7-8 s
@@ -4163,6 +4251,7 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
         declined_keyword_keys=left_out_keyword_keys,
         coverage_memory=coverage_memory,
         written_memory=written_memory,
+        each_once=True,
     )
     topic_candidates = _canonicalize_topic_candidate_ids(topic_candidates, namespace="topic")
     lap("topics")
@@ -4173,6 +4262,7 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
         coverage_memory=coverage_memory,
         compact=compact,
         titles=titles,
+        each_once=True,
     )
     topic_pillars = _canonicalize_topic_pillars(topic_pillars)
     lap("pillars")
@@ -4182,12 +4272,16 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
     serialized_runs = [_serialize_run(run, context=context, mode=run_mode) for run in latest_runs]
     lap("runs")
     from .no_website_capabilities import apply_no_website_capabilities
+    from founder_tools.website_address import public_url, website_revision
     daily_research = _daily_research_check(context.organization, config)
     payload = {
         "company": {
             "id": str(context.company.id),
             "name": context.company.name,
             "domain": context.company.domain,
+            **({"publicUrl": public_url(context.organization, config),
+                "websiteRevision": website_revision(context.organization, config)}
+               if website_revision(context.organization, config) else {}),
             "location": context.company.location,
             "abn": context.company.abn,
             "acn": getattr(context.company, "acn", None),
@@ -4713,7 +4807,7 @@ def _persist_web_article_billing_to_job(run, payload) -> None:
         )
 
 
-def _create_local_run(*, workflow, domain, github_repo="", actor_id="", payload=None, remote_data=None, fallback_run_id=""):
+def _create_local_run(*, workflow, domain, github_repo="", actor_id="", payload=None, remote_data=None, fallback_run_id="", intake_org=None):
     remote_data = sanitize_json_for_postgres(remote_data or {})
     payload = sanitize_json_for_postgres(payload or {})
     # A dispatch-key lookup acknowledges identity after a lost response. It is
@@ -4727,9 +4821,26 @@ def _create_local_run(*, workflow, domain, github_repo="", actor_id="", payload=
         # so a later callback/key-lookup can bind it to the real remote run —
         # an invented id can never be reconciled and becomes a ghost.
         run_id = str(fallback_run_id or "").strip() or f"vibe-marketing-{workflow}-{uuid.uuid4().hex[:12]}"
-    run, _created = ContentFactoryRun.objects.get_or_create(
+    from .website_research import run_owner
+    owner = {"organization": intake_org} if intake_org is not None else run_owner(payload, workflow)
+    return _save_run_receipt(owner=owner, payload=payload, workflow=workflow, run_id=run_id, domain=domain,
+                             github_repo=github_repo, actor_id=actor_id, projection=projection, remote_data=remote_data)
+
+
+def _save_run_receipt(*, owner, payload, workflow, run_id, domain, github_repo, actor_id, projection, remote_data):
+    if owner:
+        with transaction.atomic():
+            return _merge_run_receipt(ContentFactoryRun.objects.select_for_update(), owner, payload, workflow,
+                                      run_id, domain, github_repo, actor_id, projection, remote_data)
+    return _merge_run_receipt(ContentFactoryRun.objects, owner, payload, workflow, run_id, domain, github_repo,
+                              actor_id, projection, remote_data)
+
+
+def _merge_run_receipt(rows, owner, payload, workflow, run_id, domain, github_repo, actor_id, projection, remote_data):
+    run, _created = rows.get_or_create(
         run_id=run_id,
         defaults={
+            **owner,
             "workflow": workflow,
             "domain": domain,
             "github_repo": github_repo or "",
@@ -4741,7 +4852,29 @@ def _create_local_run(*, workflow, domain, github_repo="", actor_id="", payload=
             "error": str(projection.get("error") or ""),
         },
     )
+    intake_org = owner.get("organization")
+    if not _created and intake_org is not None:
+        # A callback can win this race. A host can also be reassigned while
+        # delivery is in flight. Never infer tenancy from today's domain.
+        original = run.run_request or {}
+        if (run.organization_id != intake_org.pk or run.workflow != workflow or
+                any(original.get(key) != payload.get(key) for key in
+                    ("client_request_id", "intake_lookup_id", "website_revision", "public_url"))):
+            raise ValueError("Startup lookup scope changed.")
+        # Keep callback progress and supplement only the server-owned request.
+        ContentFactoryRun.objects.filter(pk=run.pk).update(run_request={**original, **payload})
+        run.refresh_from_db()
+        return run
+    if "organization_id" in owner and str(run.organization_id) != str(owner["organization_id"]):
+        raise ValueError("The worker returned a run for another startup.")
     if not _created:
+        if owner:
+            if (run.workflow != workflow or run.domain != domain or
+                    (run.run_request or {}).get("client_request_id") not in (None, payload.get("client_request_id"))):
+                raise ValueError("The returned run belongs to a different request.")
+            # A callback can create the row before the dispatch response. Its snapshot
+            # lacks the backend's quota stamp and submitted draft fingerprint.
+            run.run_request = {**(run.run_request or {}), **payload}
         run.workflow = run.workflow or workflow
         run.domain = run.domain or domain
         run.github_repo = run.github_repo or github_repo or ""
@@ -4750,7 +4883,9 @@ def _create_local_run(*, workflow, domain, github_repo="", actor_id="", payload=
         update_fields = ["workflow", "domain", "github_repo", "slack_user_id", "run_request", "updated_at"]
         # The answer to its order doesn't start an article again that was stopped in the meantime.
         stopped = run.status == ContentFactoryRunStatus.CANCELLED and run.workflow in ARTICLE_WORKFLOWS
-        if projection and not stopped:
+        callback_ahead = owner and (run.status in {"blocked", "cancelled", "failed", "completed", "denied"}
+                                    or (run.status == "running" and projection.get("status") == "queued"))
+        if projection and not stopped and not callback_ahead:
             run.status = _normalize_remote_run_status(remote_data.get("status") or run.status)
             run.current_step = remote_data.get("current_step") or remote_data.get("step") or run.current_step or "queued"
             remote_result = _run_result_from_remote(remote_data)
@@ -5242,8 +5377,17 @@ def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, 
     from content_factory.service_capabilities import require_writable
     require_writable()
     require_unlocked_remote_call()
+    if endpoint in ("article", "discovery") and "accepted_profile" not in payload:
+        from .website_research import dispatch_snapshot
+        payload.update(dispatch_snapshot(context.organization, config))
     from .p2_foundation import stamp_run_request
     stamp_run_request(payload, organization=context.organization)
+    # Freeze the address before dispatch. This is local provenance only and
+    # must not change the worker request or its billing/deduplication key.
+    scope = None
+    if workflow in ("auto_discovery", "website_baseline"):
+        from founder_tools.website_address import site_scope
+        scope = site_scope(config)
     actor_id = founder_actor_id_for_user(context.profile.user)
     remote_config = _content_factory_remote_config()
     remote_data = {}
@@ -5347,6 +5491,11 @@ def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, 
                 # call. Retain the established grace/lookup refund discipline.
                 dispatch_unresolved = True
 
+        from .research_http_commands import receipt_matches
+        if recovered_by_key is not None and not receipt_matches(
+                context.organization, endpoint, workflow, payload, recovered_by_key):
+            recovered_by_key = None
+            dispatch_unresolved = True
         if editorial_rejection is not None and recovered_by_key is None:
             remote_data = _blocked_worker_payload(
                 workflow=workflow,
@@ -5383,6 +5532,8 @@ def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, 
             except (TypeError, ValueError):
                 accepted_payload = {}
             remote_data = accepted_payload if isinstance(accepted_payload, dict) else {}
+            if not receipt_matches(context.organization, endpoint, workflow, payload, remote_data):
+                remote_data = {}
             run_id = str(remote_data.get("run_id") or remote_data.get("job_id") or remote_data.get("task_id") or "").strip()
             remote_run_id = run_id
             logger.info(
@@ -5400,8 +5551,9 @@ def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, 
                 outcome, lookup_payload = _lookup_content_factory_dispatch_by_key(remote_config, dispatch_key)
                 expected_receipt = {"client_request_id": dispatch_key, "domain": context.organization.domain,
                     "workflow": workflow, "endpoint": endpoint}
-                if any(lookup_payload.get(field) is not None and lookup_payload[field] != expected
-                        for field, expected in expected_receipt.items()):
+                if (not receipt_matches(context.organization, endpoint, workflow, payload, lookup_payload)
+                        or any(lookup_payload.get(field) is not None and lookup_payload[field] != expected
+                               for field, expected in expected_receipt.items())):
                     outcome = "unknown"
                 if outcome == "started":
                     observed_id = str(lookup_payload["run_id"]).strip()
@@ -5608,9 +5760,10 @@ def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, 
             domain=context.organization.domain,
             github_repo="" if payload.get("delivery_mode") == "content_only" else config.github_repo or payload.get("github_repo") or "",
             actor_id=actor_id,
-            payload=payload,
+            payload={**payload, "startup_website_scope": scope} if scope else payload,
             remote_data=remote_data,
             fallback_run_id=remote_run_id or dispatch_key,
+            **({"intake_org": context.organization} if workflow == "startup_autofill" and payload.get("intake_lookup_id") else {}),
         )
         if remote_run_id and run.status == "cancelled" and billing_refund_context:
             # The run was stopped before the worker took it. Its cancelled history
@@ -5658,7 +5811,7 @@ def _run_start_payload(run):
         payload["retryable"] = bool(result.get("retryable"))
     if isinstance(result.get("diagnostics"), dict):
         payload["diagnostics"] = result["diagnostics"]
-    return payload
+    return public_run_payload(payload)
 
 
 def _autofill_start_payload(run):
@@ -5668,7 +5821,7 @@ def _autofill_start_payload(run):
     errors = [str(item) for item in raw_errors if item] if isinstance(raw_errors, list) else []
     if error and error not in errors:
         errors.insert(0, error)
-    return {
+    return public_run_payload({
         "run_id": run.run_id,
         "runId": run.run_id,
         "status": run.status,
@@ -5676,7 +5829,7 @@ def _autofill_start_payload(run):
         "errors": errors,
         "costPoints": 0,
         "charged": False,
-    }
+    })
 
 
 def _autofill_start_response(run, *, reused_active_run=False, research_company_id=None):
@@ -6609,6 +6762,9 @@ class VibeMarketingSettingsView(APIView):
         if error_response:
             return error_response
 
+        from . import website_research
+        previous_domain = company.domain
+        website_research.check_edit(company, request.data)
         domain = normalize_company_domain(request.data.get("domain") or company.domain)
         if domain:
             is_admin = bool(
@@ -6620,7 +6776,7 @@ class VibeMarketingSettingsView(APIView):
                 apply_company_domain_change(
                     company,
                     domain,
-                    user=None if is_admin else request.user,
+                    user=None if is_admin and not website_research.enabled() else request.user,
                     confirmed=_request_flag(request, "confirm_domain_change", "confirmDomainChange"),
                 )
             except CompanyDomainChangeBlocked as exc:
@@ -6650,6 +6806,13 @@ class VibeMarketingSettingsView(APIView):
             company.domain = domain
             company.save()
             organization = ensure_company_organization(company)
+            if previous_domain != domain or "publicUrl" in request.data:
+                try:
+                    website_research.record_site(company, request.user, request.data.get("publicUrl"),
+                                                 chat_access=request.path.startswith("/api/v1/my-startup/"))
+                except CompanyDomainChangeBlocked as exc:
+                    transaction.set_rollback(True)
+                    return Response({"code": "company_domain_change_moves_data", "data": exc.data_summary}, status=409)
         else:
             transaction.set_rollback(True)
             return Response({"detail": "Domain is required before saving Vibe Marketing settings."}, status=status.HTTP_400_BAD_REQUEST)
@@ -6780,6 +6943,10 @@ class VibeMarketingAutofillView(APIView):
         if profile.role != profile.ROLE_FOUNDER:
             return Response({"detail": "Only founders can access Vibe Marketing."}, status=status.HTTP_403_FORBIDDEN)
 
+        from .website_research import route_action
+        routed = route_action(request, _company_id_from_request(request))
+        if routed is not None:
+            return routed
         company_name = str(request.data.get("company_name") or request.data.get("companyName") or "").strip()
         domain = normalize_company_domain(request.data.get("domain"))
         draft_mode = _request_flag(request, "draft_mode", "draftMode")
@@ -6793,6 +6960,23 @@ class VibeMarketingAutofillView(APIView):
         from content_factory.startup_first_profile import derive_company_name, first_profile_gate
         first_profile_company, refuse_no_website = first_profile_gate(
             profile, request.data, _company_id_from_request(request))
+        # During rollback the legacy gate may be off, or the owner may be
+        # attaching a website to a manual company. Neither permits a second
+        # chargeable dispatch for a managed first-profile request.
+        candidate = first_profile_company
+        depth = str(request.data.get("researchDepth") or request.data.get("research_depth") or "").strip()
+        if candidate is None and depth == "first_profile" and _company_id_from_request(request):
+            from django.core.exceptions import ValidationError as InvalidCompany
+            try:
+                candidate = membership.companies_for_user(request.user).select_related("organization").filter(
+                    pk=_company_id_from_request(request)).first()
+            except (InvalidCompany, ValueError, TypeError):
+                candidate = None
+        if candidate is not None and candidate.organization_id:
+            from .startup_intake_lookup import legacy_start
+            managed = legacy_start(candidate)
+            if managed is not None:
+                return managed
         if refuse_no_website:
             return Response({"detail": "Add your website first.", "reason": "no_website"},
                             status=status.HTTP_409_CONFLICT)
@@ -6846,6 +7030,16 @@ class VibeMarketingAutofillView(APIView):
                                          "detail": "Select the existing startup to research this website."},
                                         status=status.HTTP_409_CONFLICT)
 
+                if company is not None and company.organization_id:
+                    from .website_research import current as current_review
+                    from urllib.parse import urlsplit
+                    active_review = current_review(company.organization)
+                    if active_review and (not draft_only
+                            or urlsplit(active_review["publicUrl"]).path not in ("", "/")
+                            or active_review["phase"] in ("queued", "running")):
+                        # A legacy domain-only draft cannot safely read a subproject.
+                        return Response({"code": "startup_research_in_progress" if active_review["phase"] in
+                                         ("queued", "running") else "open_website_research"}, status=409)
                 gate_response, gate_balance = _require_roo_points_for_ai_agent(
                     request.user, domain=domain, action="startup_autofill",
                 )
@@ -6921,7 +7115,10 @@ class VibeMarketingAutofillView(APIView):
                     # The founder confirmed this domain change (or it is unchanged):
                     # rename the org in place when safe so connections/runs/updates
                     # follow; a confirmed re-point is logged as stranding.
-                    apply_company_domain_change(company, domain, confirmed=True)
+                    from .website_research import enabled as review_enabled, current as review_state
+                    if domain != company.domain and (review_enabled() or review_state(company.organization)):
+                        return Response({"code": "change_website_in_profile"}, status=409)
+                    apply_company_domain_change(company, domain, user=request.user, confirmed=True)
                     company.name = company_name
                     company.domain = domain
                     if "location" in request.data:
@@ -6963,7 +7160,13 @@ class VibeMarketingAutofillView(APIView):
         organization = context.organization
         config = _get_config(organization)
         actor_id = founder_actor_id_for_user(request.user)
-        active_run = _active_startup_autofill_run_for_domain(organization.domain)
+        active_run = _active_startup_autofill_run_for_domain(organization.domain, company=company)
+        if active_run is not None:
+            prior = active_run.run_request or {}
+            if (active_run.organization_id != organization.pk or str(prior.get("company_id")) != str(company.pk)
+                    or prior.get("slack_user_id") != actor_id or bool(prior.get("draft_only")) != draft_only
+                    or prior.get("research_version") == 1):
+                active_run = None
         if active_run is not None and not draft_only:
             return _autofill_start_response(
                 active_run, reused_active_run=True, research_company_id=company.id
@@ -7209,7 +7412,7 @@ class VibeMarketingBaselineHistoryView(APIView):
         )
 
 
-def start_article_research(*, user, context, data, request_hash=None, request_prefix="vibe-research:"):
+def start_article_research(*, user, context, data, request_hash=None, request_prefix="vibe-research:", required_revision=None):
     """Execute the canonical owned operation for HTTP and MCP transports, and for a startup's first topics."""
     command = ContentCommand(user=user, data=data)
     config = _get_config(context.organization)
@@ -7298,6 +7501,10 @@ def start_article_research(*, user, context, data, request_hash=None, request_pr
     if request_hash:
         payload["mcp_request_hash"] = request_hash
         payload["mcp_company_id"] = str(context.company.pk)
+    from .website_research import dispatch_snapshot
+    payload.update(dispatch_snapshot(context.organization, config))
+    if required_revision is not None and payload.get("accepted_profile_revision") != required_revision:
+        return Response({"code": "stale_save"}, status=409)
     charged_user, article_request, billing_error = _charge_roo_points_for_content_island_topic_generation(
         command,
         context=context,
@@ -7323,7 +7530,7 @@ def start_article_research(*, user, context, data, request_hash=None, request_pr
     )
     if payload.get("custom_topic_keyword") and run.status not in {"failed", "blocked", "cancelled"}:
         from integrations.services.daily_research_policy import record_engagement
-        record_engagement(context.organization, resume=True)
+        record_engagement(context.organization, resume=False)
     response_payload = _run_start_payload(run)
     response_status = status.HTTP_503_SERVICE_UNAVAILABLE if run.status == ContentFactoryRunStatus.BLOCKED else status.HTTP_202_ACCEPTED
     return Response(response_payload, status=response_status)
@@ -7465,7 +7672,8 @@ def _topic_selection_candidates_for_source(organization, config, source_run_id):
         workflow__in=DISCOVERY_WORKFLOWS,
         status__in=DISCOVERY_TOPIC_CANDIDATE_STATUSES,
     )
-    source = current_research_runs(rows, config).first()
+    from .website_research import for_current_profile
+    source = current_research_runs(for_current_profile(rows, organization, config), config).first()
     if source is None:
         return []
     declined = {
@@ -7751,9 +7959,12 @@ def start_article_generation(*, user, context, data, request_hash=None, notifica
     # "configured catalog requires a brief" refusal. An explicit brief is
     # validated exactly as before.
     from .editorial_default_brief import start_brief, startup_country_and_name
+    from .website_research import dispatch_snapshot
+    payload.update(dispatch_snapshot(context.organization, config))
     try:
         country, startup_name = startup_country_and_name(context)
-        start = start_brief(config.pillar_strategy, command.data, country=country, startup_name=startup_name)
+        start = start_brief(config.pillar_strategy, command.data, country=country, startup_name=startup_name,
+                            reviewed_reader=payload.get("accepted_profile", {}).get("target_audience"))
     except ValueError as exc:
         return Response({"detail": str(exc), "reason": "plan_changed", "field": "editorialBrief"},
                         status=status.HTTP_400_BAD_REQUEST)
@@ -7881,7 +8092,7 @@ class VibeMarketingRunView(APIView):
                 run.run_id,
                 run.workflow,
                 run.status,
-                remote_data.get("error"),
+                public_run_payload(remote_data.get("error"), diagnostic=True),
             )
         elif remote_data:
             max_attempts = 3 if connection.vendor == "sqlite" else 1
@@ -7931,7 +8142,7 @@ def cancel_run(*, user, context, run, data):
     remote_data = _call_content_factory_run_action(run_id=run.run_id, action="cancel", payload=payload, workflow=run.workflow)
     if int(remote_data.get("content_factory_status_code") or 0) == 409 or _article_cancel_receipt_conflict(run, remote_data):
         detail = remote_data.get("error") or "Content Factory rejected cancellation for this run."
-        return Response({"detail": detail}, status=status.HTTP_409_CONFLICT)
+        return Response(public_run_payload({"detail": detail}), status=status.HTTP_409_CONFLICT)
     try:
         _cancel_local_article_run(run=run, organization=context.organization, remote_data=remote_data,
             cancellation_reason="owner_cancelled", cancelled_by="owner")

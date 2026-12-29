@@ -5,6 +5,7 @@ from rest_framework.response import Response
 
 from workflow_runs.models import ContentFactoryRun, ContentFactoryStepStatus
 from .island_research import refund_empty_or_failed_research
+from .run_billing_privacy import public_run_payload
 
 
 TERMINAL = {"completed", "failed", "blocked", "denied", "cancelled"}
@@ -32,8 +33,9 @@ def cancel_island_research(*, run, context, payload):
     remote_id = remote.get("run_id") or remote.get("job_id")
     if (remote.get("error") or remote_status not in TERMINAL or remote_id != run.run_id
             or remote.get("workflow", run.workflow) != run.workflow):
-        return Response({"detail": remote.get("error") or "Worker cancellation could not be confirmed. Research status will keep updating.",
-                         "retryable": True}, status=409 if remote.get("content_factory_status_code") == 409 else 502)
+        detail = remote.get("error") or "Worker cancellation could not be confirmed. Research status will keep updating."
+        return Response(public_run_payload({"detail": detail, "retryable": True}),
+                        status=409 if remote.get("content_factory_status_code") == 409 else 502)
 
     if remote_status != "cancelled":
         # Completion can win the race with cancellation. Keep the measured result.

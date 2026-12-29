@@ -428,7 +428,7 @@ class Press(_Startup, TestCase):
         by_hand("06:00", kind="article_edit")
         self.edit(self.one)
         shows("changed", "v3", "Live, without your last changes", live, "Publish changes", "View article")
-        self.assertEqual((hears()["state"], hears()["words"]), ("live", live), "visitors have the one before that")
+        self.assertEqual((hears()["state"], hears()["words"]), ("changed", live), "visitors have the one before that")
 
     def test_a_new_version_comes_with_the_one_that_is_live(self):
         self.app.press(self.one)
@@ -581,7 +581,7 @@ class Press(_Startup, TestCase):
         self.turn("done", changes=[self.live(self.one)])
         self.assertEqual(progress(), ("live", "https://example.test/blog/how-to-pitch"))
         self.edit(self.one)
-        self.assertEqual(progress()[0], "live")
+        self.assertEqual(progress(), ("changed", "https://example.test/blog/how-to-pitch"))
         self.app.press(self.one)
         self.turn("needs_us", problem="needs_a_person")
         self.assertEqual(progress(), ("on_us", "https://example.test/blog/how-to-pitch"))

@@ -73,6 +73,11 @@ class FirstArticleSwitchCommandTests(CardFixture, TransactionTestCase):
         self.assertEqual((len(self.stops), len(self.posted)), (1, 2))
         self.assertEqual(self.debits, [])
 
+    def test_cosmetic_change_is_not_a_replacement(self):
+        response = self.switch(body={**self.body, "customTopic": "CLINIC booking reminders!"})
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertEqual((self.stops, len(self.posted)), ([], 1))
+
     def test_unknown_cancel_keeps_original_attempt_and_never_starts_replacement(self):
         before = list(free_rows(self.org).values())
         with patch.object(views, '_call_content_factory_run_action', return_value={'status': 'cancelled'}):

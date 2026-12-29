@@ -87,6 +87,9 @@ def apply_plan(plan: SeedPlan) -> bool:
         organization = Organization.objects.select_for_update().filter(pk=plan.organization_id).first()
         if organization is None or _seed_list(organization.seed_keywords):
             return False
+        from .website_research import current
+        if current(organization):
+            return False  # A decision to keep no phrases is authoritative.
         organization.seed_keywords = list(plan.seeds)
         organization.save(update_fields=["seed_keywords"])
         # Mirror the first-profile path, but never create a profile row here.

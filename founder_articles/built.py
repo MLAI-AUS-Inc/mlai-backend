@@ -83,6 +83,7 @@ def of_article(article, *, user, company_id) -> Dict[str, Any]:
     else:
         words = NOT_KEPT if state == "done" else NOT_NOW
     return {"state": {"working": "building", "waiting": "waiting"}.get(state, "ready" if pages else "none"), "words": words, "step": found.get("step") or "",
+            "version": now, "builtVersion": (found.get("version") or "") if pages else "",
             "newest": newest, "builtAt": found.get("at") if pages else None, "link": found.get("live") or "", "pages": pages,
             "pollAfterMs": 0 if state != "working" else _LATER if found.get("tomorrow") else _SOON}
 
@@ -96,8 +97,8 @@ def links(kept: Iterable[Mapping[str, str]], site: Mapping[str, str], *, user, c
     for place in places:
         name = "articles" if place == listing else "home" if place == "/" else "article"
         found.append({"name": name, "text": article if article and name == "article" else _ABOUT[name], "place": place, **{
-            each["width"]: _address({"file": each["address"], "width": each["width"], "home": str(site.get("home") or "").rstrip("/"), "places": places},
-                                    user, company_id)
+            each["width"]: _address({"file": each["address"], "width": each["width"], "home": str(site.get("home") or "").rstrip("/"),
+                                      "places": places, **({"directory": each["directory"]} if "directory" in each else {})}, user, company_id)
             for each in kept if each["page"] == place}})
     return sorted(found, key=lambda page: [*_ABOUT].index(page["name"]))
 
@@ -106,7 +107,17 @@ def _address(about: Mapping[str, Any], user, company_id) -> str:
     def signed() -> str:
         token = signing.dumps({**about, "user": user.pk, "company": str(company_id)}, salt=SALT, compress=True)
         return f"/api/v1/my-startup/built-page/{quote(token, safe='')}/"
+    if "directory" in about:
+        return signed()
     return cache.get_or_set(f"founder_articles:built:{user.pk}:{company_id}:{about['file']}", signed, _SAME)
+
+
+def directory_link(snapshot, key, width, home, places, user, company_id):
+    """Issue a fresh, revision-scoped page link independently of the legacy page cache."""
+    token = signing.dumps({"file": snapshot, "directory": key, "user": user.pk, "company": str(company_id),
+                           "width": "computer" if width == _COMPUTER else "phone", "home": home,
+                           "places": places}, salt=SALT, compress=True)
+    return f"/api/v1/my-startup/built-page/{quote(token, safe='')}/"
 
 
 def redeem(token: str, nonce: str) -> Optional[str]:
@@ -121,6 +132,11 @@ def redeem(token: str, nonce: str) -> Optional[str]:
         owner = WebsiteConnection.objects.filter(pk=grant["file"].split("/")[1]).values_list("organization_id", flat=True).first()
         if user is None or owner is None or not may_read(user, grant["company"], owner):
             return None
+        if "directory" in grant:
+            from website_adapter.directory_previews import valid
+            signing.loads(token, salt=SALT, max_age=7200)
+            if not valid(grant, owner):
+                return None
         return shown(files.page_at(grant["file"]), width=grant["width"], home=grant["home"], places=grant["places"], nonce=nonce)
     except (signing.BadSignature, KeyError, IndexError, TypeError, ValueError):
         return None

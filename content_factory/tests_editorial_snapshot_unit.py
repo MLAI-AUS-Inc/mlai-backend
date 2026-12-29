@@ -12,6 +12,7 @@ from .tests_editorial_dispatch_unit import selected_brief  # Isolated dummy sett
 from .dispatch_binding import require_our_article
 from .editorial_run_state import BRIEF_KEYS, EditorialRunConflict, merge_editorial_run_snapshot
 from .website_contract import WebsiteAuthorityError
+from .research_delivery import DELIVERY_KEY
 from .run_state import ACTIVE_RUN_STATUSES, ARTICLE_WORKFLOWS, active_retry_signal, clear_obsolete_active_run_blockers, stale_execution_event, merge_reliability_fields
 from django.db import OperationalError
 from rest_framework import status
@@ -243,7 +244,7 @@ class EditorialSnapshotPersistenceSeamTests(unittest.TestCase):
             "ContentFactoryStepStatus": SimpleNamespace(PENDING="pending"),
             "DURABLE_ACTIVE_RUN_STATUSES": ACTIVE_RUN_STATUSES, "sanitize_json_for_postgres": deepcopy,
             "EditorialRunConflict": EditorialRunConflict, "merge_editorial_run_snapshot": merge_editorial_run_snapshot,
-            "BRIEF_KEYS": BRIEF_KEYS, "deepcopy": deepcopy,
+            "BRIEF_KEYS": BRIEF_KEYS, "DELIVERY_KEY": DELIVERY_KEY, "deepcopy": deepcopy,
             "clear_obsolete_active_run_blockers": clear_obsolete_active_run_blockers,
             "logger": Mock(), "_rebind_billing_job": Mock(), "status": status, "Response": Response,
             "ContentFactoryRunSyncSerializer": ContentFactoryRunSyncSerializer,
@@ -278,7 +279,9 @@ class EditorialSnapshotPersistenceSeamTests(unittest.TestCase):
             method.name = f"_snapshot{'_' * (not name.startswith('_'))}{name}_under_test"
             nodes.append(method)
         bind_tree = ast.parse((root / "dispatch_binding.py").read_text())
-        nodes.extend(n for n in bind_tree.body if isinstance(n, ast.FunctionDef) and n.name in {"bind_dispatch_token_run", "run_is_dispatch_token_keyed", "_merge_provisional_into_real"})
+        nodes.extend(n for n in bind_tree.body if isinstance(n, ast.FunctionDef) and n.name in {
+            "bind_dispatch_token_run", "run_is_dispatch_token_keyed", "_reviewed_signal_allowed", "_merge_provisional_into_real",
+        })
         nodes.insert(0, ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0))
         exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), "snapshot-functions-under-test", "exec"), self.ns)
         self.view = SimpleNamespace(_apply=lambda request, run_id, payload:
@@ -522,6 +525,21 @@ class EditorialSnapshotPersistenceSeamTests(unittest.TestCase):
         self.assertIs(result, real)
         self.assertEqual(real.run_request, token.run_request)
         self.assertNotIn("editorial_brief", real.run_request)
+
+    def test_reviewed_callback_must_match_before_the_dispatch_token_can_move(self):
+        key = "reviewed:" + "a" * 64
+        request = {"client_request_id": key, "reviewed_research": {"version": 1}, "requested_topic_count": 4}
+        token = self.add_row(key, {"workflow": "auto_discovery", "status": "queued", "run_request": request})
+        bind = self.ns["bind_dispatch_token_run"]
+        signal = {"client_request_id": key, "workflow": token.workflow, "domain": token.domain}
+        for changed in ({"domain": "other.test"}, {"run_request": {"requested_topic_count": 1}}):
+            self.assertIsNone(bind(client_request_id=key, remote_run_id="remote-run",
+                                   authenticated_payload={**signal, **changed}))
+        token.save.assert_not_called()
+        self.ns["_rebind_billing_job"].assert_not_called()
+        self.assertIs(bind(client_request_id=key, remote_run_id="remote-run", authenticated_payload=signal), token)
+        self.assertEqual(token.run_request, request)
+        self.ns["_rebind_billing_job"].assert_called_once_with(key, "remote-run")
 
     def test_binding_rename_preserves_request_without_deleting_history(self):
         token = self.add_row("dispatch-key", {**snapshot(), "status": "blocked", "error": "Unconfirmed", "result": {"old": 1}})

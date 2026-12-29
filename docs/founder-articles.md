@@ -34,6 +34,10 @@ web address next doesn't read it (`founder_tools.services._purge_org_marketing_d
   are at work (`runs.being_written`). The pages don't offer them, and a press on one is refused with `topic_written` or
   `topic_at_work`. A topic is free again as soon as the points of its order are back (`unwritten.paid_back`), or its draft was
   deleted. An order that is sent again after a lost answer goes on with its own article.
+- What a founder is shown names each topic once (`topic_coverage.each_topic_once`): "kayak hire Sydney" and "kayaks for hire in
+  Sydney" are one article. A location, direction or audience in the keyword distinguishes choices even if their generated
+  headlines match. The first-article card shows the keywords for those choices. A press is looked up among all eligible
+  IDs, so a list from before still works.
 - The writer gives two articles the same web address now and then. In `WrittenArticle`, where a startup has each address
   once, the later one takes the next that is free, as it does on the website. This older table never holds up a finished
   article: one that gets no row here is written down when it is published.
@@ -54,7 +58,9 @@ web address next doesn't read it (`founder_tools.services._purge_org_marketing_d
 - `ARTICLES_REQUIRE_CONNECTED_WEBSITE` asks the same before every article, also one paid with points (the owner's rule of
   9 November 2026). It is off until the newest apps offer no article then. `start_article_generation` asks
   `content_first_article.require_website` before anything is charged, and answers 409 `website_not_connected` with the words of
-  `website_adapter.before_writing`. A website from before the new setup counts as connected.
+  `website_adapter.before_writing`. With both rules enabled, an active, connected website from before the new setup
+  counts for the first article as well as later ones. Its owner still has to prepare it before previewing a build or
+  publishing. With only the first-article rule enabled, the existing preparation step stays in place.
 - For a few websites we find out only while we get them ready that they take no articles. An article that was ordered in that
   time keeps its draft, and its points or the free article go back within a minute (`nowhere.py`). The home says so. That
   holds for the first try at a startup's website: who tries again knows.
@@ -128,12 +134,12 @@ give it one, it would lie over the words, so it scrolls away with the page (`men
 |---|---|
 | `GET articles` | every article of the startup, newest first, and `canDelete` |
 | `GET articles/<id>` | one article: `page` (`url`, a path on this server that works for 15 minutes, and `key`), `notice` (why the page doesn't look like their website, or nothing), `notes`, `number`, `undo`, `redo`, `working`, `failed`, `version`, `notReady` (why Publish waits: a change is being made, there is nothing to read in it, or places still need a look), `canDelete`, `canOpenBuilt` (there is a website to see it on) |
-| `GET articles/<id>/copy` | the article for the clipboard: `html`, and `text` as Markdown |
+| `GET articles/<id>/copy` | the saved article as `html` and Markdown `text`, plus its exact `version` |
 | `DELETE articles/<id>` | 204, or 409 with `detail` while the website has it. Only the owner may |
 | `POST articles/<id>/page/<verb>` | what the page asks for: `edits`, `undo`, `redo`, `latest`, `change`, `picture` (made for them, or their own) |
 | `POST articles/<id>/prepare` | the founder stopped typing: a connected website starts to build and check the real page |
 | `GET article-page/<token>/` | the page itself. Its address is the permission |
-| `POST articles/<id>/built` | the founder's own website with this article on it, as it was built. The version of now is built when it wasn't |
+| `POST articles/<id>/built` | request a private preview of the saved article. Send the editor's `version` to reject a conflicting save with 409 before any work starts. Older clients can omit it |
 | `GET articles/<id>/built` | the same, and nothing is started |
 | `GET built-page/<token>/` | one page of it. Its address is the permission |
 
@@ -280,6 +286,12 @@ place:
   is opened again.
 
 ## The built website
+
+Both built responses identify the current saved `version` and the displayed
+`builtVersion` (empty when no pages are available). Require `newest` and a
+match to the editor's saved version before using a preview to review a change.
+If the version returned by Copy differs from the editor's version, refresh
+the saved article before copying.
 
 The page above is quick and can be edited, but it is a drawing. What a visitor will find is the founder's own website with
 the article on it, and their website builds that. A worker does it for each finished article, checks the result, and saves

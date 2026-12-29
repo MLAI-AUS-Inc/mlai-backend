@@ -136,11 +136,21 @@ def _author_name(config) -> str | None:
 
 def profile_facts(company, organization, config) -> dict:
     """Name, one-liner, target audience, logo and author for the card and the journey."""
-    profile = _startup_profile(organization)
+    from .website_research import current, snapshot
+    if current(organization, config):
+        profile = snapshot(organization, config).get("accepted_profile", {})
+        name = profile.get("name")
+        one_liner = profile.get("short_description")
+        audience = profile.get("target_audience")
+    else:
+        profile = _startup_profile(organization)
+        name = getattr(company, "name", "") or getattr(organization, "name", "")
+        one_liner = getattr(profile, "short_description", "")
+        audience = startup_words.people(getattr(profile, "target_audience", ""))
     return {
-        "name": _clean(getattr(company, "name", "") or getattr(organization, "name", ""), NAME_MAX),
-        "oneLiner": _clean(getattr(profile, "short_description", ""), ONE_LINER_MAX) or None,
-        "targetAudience": _clean(startup_words.people(getattr(profile, "target_audience", "")), AUDIENCE_MAX) or None,
+        "name": _clean(name, NAME_MAX),
+        "oneLiner": _clean(one_liner, ONE_LINER_MAX) or None,
+        "targetAudience": _clean(audience, AUDIENCE_MAX) or None,
         "logoUrl": _https(getattr(company, "avatar_url", None)),
         "authorName": _author_name(config) if config is not None else None,
     }
@@ -154,6 +164,14 @@ def own_words(organization, config=None) -> dict:
     readers of its article to other businesses. {} without a description.
     """
     from .seed_backfill import real_name
+    from .website_research import current, snapshot
+    if current(organization, config):
+        reviewed = snapshot(organization, config).get("accepted_profile", {})
+        affirmed = set(reviewed.get("affirmed_fields", []))
+        if "short_description" not in affirmed or not reviewed["short_description"]:
+            return {}
+        return {("description" if field == "short_description" else field): _clean(reviewed[field], OWN_WORDS_MAX)
+                for field in ("name", "short_description", "problem_solved", "target_audience") if field in affirmed}
     profile = _startup_profile(organization)
     description = _clean(getattr(profile, "short_description", ""), OWN_WORDS_MAX)
     if not description:
@@ -214,6 +232,10 @@ def audience_for(organization, config, facts) -> dict | None:
     """
     catalog = _catalog(config)
     options = (catalog or {}).get("audience_options") or []
+    if first_profile_state(config).get("websiteResearch"):
+        # An older catalogue entry cannot stand in for a corrected or held reader.
+        reader = (facts or {}).get("targetAudience")
+        options = [item for item in options if reader and item.get("description") == reader]
     approved = [item for item in options if item.get("status") == "approved"]
     if approved:
         chosen = next((item for item in approved if item.get("allow_no_offer")), approved[0])
@@ -418,12 +440,10 @@ def all_topics(*, organization, config, facts, audience=None) -> list[dict]:
     this whole list, so a description topic the card showed still resolves
     after the free topic batch lands.
     """
-    seen, chosen = set(), []
+    chosen = []
     for topic in [*research_topics(organization, config), *description_topics(facts, audience)]:
-        key = normalise_title(topic["title"])
-        if key in seen or repeats_existing_post(topic["title"], config):
+        if repeats_existing_post(topic["title"], config):
             continue
-        seen.add(key)
         chosen.append(topic)
     return _asked_before(chosen, organization)
 
@@ -441,10 +461,12 @@ def _asked_before(topics, organization) -> list[dict]:
     if run is None or not unwritten.over(run):
         return topics
     title = _cut_at_word(" ".join(_article_draft_title_keyword(run)[0].split()), CUSTOM_TOPIC_MAX)
-    known = {_mapping(run.run_request).get("topic_candidate_id") or "", normalise_title(title)} - {""}
-    if not known:
+    selected = _mapping(run.run_request).get("topic_candidate_id")
+    if not selected and not normalise_title(title):
         return topics
-    theirs = [topic for topic in topics if known & {topic["id"], normalise_title(topic["title"])}]
+    theirs = [topic for topic in topics if topic["id"] == selected]
+    if not theirs and normalise_title(title):
+        theirs = [topic for topic in topics if normalise_title(topic["title"]) == normalise_title(title)]
     others = [topic for topic in topics if topic not in theirs]
     if unwritten.topic_at_fault(run):
         return [*others, *theirs]
@@ -457,18 +479,35 @@ def topics_for(*, organization, config, facts, audience=None, running=None) -> l
     The article that is being written (``running``) has its own topic on the card, so the others are ones to change to.
     """
     from founder_articles.runs import being_written
-    from .topic_coverage import build_topic_coverage_memory, match_covered_topic
+    from .topic_coverage import build_topic_coverage_memory, each_topic_once, match_covered_topic
     topics = all_topics(organization=organization, config=config, facts=facts, audience=audience)
-    if [topic["source"] for topic in topics[:TOPIC_COUNT]] == ["research"] * TOPIC_COUNT:
-        return topics[:TOPIC_COUNT]                    # Researched topics with an article were left out before.
-    written = build_topic_coverage_memory(organization, at_work=being_written(organization))
-    now = normalise_title(_mapping(running.run_request).get("topic")) if running is not None else None
+    request = _mapping(running.run_request) if running is not None else {}
+    selected = request.get("topic_candidate_id")
+    by_id = selected and any(topic["id"] == selected for topic in topics)
+    now = normalise_title(request.get("topic"))
 
     def is_running(topic):
-        return normalise_title(topic["title"]) == now
+        return topic["id"] == selected if by_id else bool(now) and normalise_title(topic["title"]) == now
+
+    # A selected idea can be a lower-ranked variation of another. Put it first before reducing the list.
+    if running is not None:
+        topics = sorted(topics, key=is_running, reverse=True)
+    apart = each_topic_once(topics)[:TOPIC_COUNT]
+    if [topic["source"] for topic in apart] == ["research"] * TOPIC_COUNT:
+        return _label_choices(apart)                    # Researched topics with an article were left out before.
+    written = build_topic_coverage_memory(organization, at_work=being_written(organization))
     left = [topic for topic in topics if topic["source"] == "research" or is_running(topic)
             or not match_covered_topic(keyword=topic["title"], memory=written)]
-    return sorted(left, key=is_running, reverse=True)[:TOPIC_COUNT]
+    return _label_choices(each_topic_once(left)[:TOPIC_COUNT])
+
+
+def _label_choices(topics: list[dict]) -> list[dict]:
+    """Show what distinguishes identically titled choices. Keep the saved titles and selection IDs intact."""
+    from collections import Counter
+
+    counts = Counter(topic["title"].casefold() for topic in topics)
+    return [{**topic, "title": topic["keyword"]} if counts[topic["title"].casefold()] > 1 and topic.get("keyword")
+            else topic for topic in topics]
 
 
 def first_topic(*, organization, company, config, facts=None) -> dict | None:
@@ -521,13 +560,13 @@ def require_website(config) -> None:
 def website_gate_open(organization) -> bool:
     """Whether a first article may be written: the gate is off, or the website is connected.
 
-    It may still be on its way: a website is prepared while the article is
-    written. MLAI never hosts founder blogs, so an article needs a website to
-    go to.
+    A new website can be prepared while the article is written. When the
+    every-article rule applies, honour its allowance for older websites here
+    too. Their owners still need to prepare the website before publishing.
     """
     from founder_articles import website
     return (not requires_connected_website() or cohorts.has_connected_website(organization)
-            or website.connected(organization))
+            or website.connected(organization, include_older=every_article_needs_a_website()))
 
 
 def require_connected_website(organization) -> None:
@@ -565,6 +604,18 @@ def card_payload(context, user, config=None, *, include_profile_intake=False) ->
         # "See progress" opens the article that is being written. A founder who
         # had the free one is on a later article by now.
         first_article["runId"] = running.run_id
+        # The ranked pool can move during writing, or omit a custom title.
+        # The confirmation must always name the actual original being stopped.
+        from django.utils import timezone
+        from .founder_journey import switch_topic_admissible, writing_facts
+        if (is_first_article_request(running, company)
+                and writing_facts(running, None, now=timezone.now())["slow"]
+                and switch_topic_admissible(organization, user=user, company=company, run=running, config=config)):
+            original = _clean(_mapping(running.run_request).get("topic"), 1000)
+            if original:
+                same = next((t for t in topics if normalise_title(t["title"]) == normalise_title(original)), None)
+                current = {**(same or {"id": "current:" + str(running.pk), "source": "description"}), "title": original}
+                topics = [current, *(t for t in topics if t is not same)]
     from .article_profile_intake import intake_hint
     intake = intake_hint(config, facts) if include_profile_intake and _first_article_write_allowed(user, organization, config) else {}
     return project_first_article({
@@ -673,8 +724,10 @@ def _resolve_topic(press, topics) -> dict:
 def _catalog_audience_with_description(config, description):
     """An approved (else draft) catalogue audience whose description matches, so an unchanged edit reuses it."""
     key = normalise_title(description)
+    reviewed = first_profile_state(config).get("websiteResearch")
     options = [entry for entry in ((_catalog(config) or {}).get("audience_options") or [])
-               if entry.get("status") in {"approved", "draft"} and normalise_title(entry.get("description")) == key]
+               if entry.get("status") in {"approved", "draft"}
+               and (entry.get("description") == description if reviewed else normalise_title(entry.get("description")) == key)]
     return next((entry for entry in options if entry["status"] == "approved"), options[0] if options else None)
 
 
@@ -925,7 +978,9 @@ def with_current_plan(context, user, config, data) -> dict:
     from .editorial_catalog import article_brief_for_catalog, upgrade_superseded_brief
     from .editorial_contract import ArticleEditorialBrief
     from .editorial_default_brief import BRIEF_KEYS, has_brief
-    if not has_brief(data):
+    if not has_brief(data) or first_profile_state(config).get("websiteResearch"):
+        # For reviewed startups, validate the exact brief at admission.
+        # A newer customer must be shown and chosen before it replaces one.
         return data
     for again in (False, True, True):  # For our own change, and for somebody who changes the customers at the same moment.
         if again:
@@ -1089,6 +1144,7 @@ def _passthrough(response) -> bool:
         return True
     marker = str(_mapping(getattr(response, "data", None)).get("code") or "")
     return response.status_code == 409 and marker in {"roo_points_quote_changed", "roo_points_billing_required",
+                                                       "company_billing_insufficient_points",
                                                        "INSUFFICIENT_ROO_POINTS"}
 
 
@@ -1223,12 +1279,13 @@ def switch_topic(context, user, data, *, idempotency_key=None):
     """
     from content_factory.service_capabilities import require_writable
     require_writable()
-    require_website(_config(context.organization))        # Before the article that is being written is stopped.
+    require_connected_website(context.organization)  # Check both gates before stopping the first article.
     if idempotency_key is not None and applies(context.organization):
         from .first_article_switch_commands import switch_topic_command
         return switch_topic_command(context, user, data, idempotency_key)
     from workflow_runs.models import ContentFactoryRun
-    from .article_publication_evidence import cancellation_receipt
+    from .article_publication_evidence import cancellation_receipt, expected_article_cancellation, publication_state, run_binding
+    from .first_article_switch_commands import check_replacement, safe_to_supersede
     from .first_article_entitlement import entitlement_state, release_entitlement
     from .founder_journey import project_founder_journey
     from .run_cancellation import cancellation_request_fields
@@ -1251,27 +1308,32 @@ def switch_topic(context, user, data, *, idempotency_key=None):
         config = _config(organization)
         prepared = _prepare(context, press, config, audience_override={**press, "audienceId": None,
                                                                          "audienceDescription": None})
+        check_replacement(run, prepared["topic"]["title"])
+        binding = run_binding(run)
+        if not binding:
+            raise FirstArticleRefusal(409, DETAIL_SWITCH_UNAVAILABLE, "not_available")
         brief = _approve(context, user, config, prepared)
 
-        remote = views._call_content_factory_run_action(run_id=run.run_id, action="cancel",
-                                                        payload=cancellation_request_fields("superseded", "system"),
-                                                        workflow=run.workflow)
+        remote = views._call_content_factory_run_action(
+            run_id=run.run_id, action="cancel", workflow=run.workflow,
+            payload={**cancellation_request_fields("superseded", "system"),
+                     "expected_cancellation_v1": expected_article_cancellation(run)})
         remote = remote if isinstance(remote, dict) else {}
-        # Without a clean stop the worker may still be writing: never start a
-        # second free article on top of it.
-        if (remote.get("error") or int(remote.get("content_factory_status_code") or 0) == 409
-                or views._article_cancel_receipt_conflict(run, remote)):
-            raise FirstArticleRefusal(409, DETAIL_SWITCH_UNAVAILABLE, "not_available")
-        try:
-            receipt = cancellation_receipt(run, remote)
-        except (ValueError, TypeError):
-            receipt = None
-        if receipt and receipt.get("delivered_value") is True:
-            # The draft arrived as the founder pressed: the delivery settles the
-            # run and the journey shows it. Never record it as superseded.
-            logger.info("first_article_switch_after_delivery org=%s run=%s", organization.pk, run.run_id)
-            raise FirstArticleRefusal(409, DETAIL_SWITCH_UNAVAILABLE, "not_available")
+        # A status alone cannot release an attempt. A draft may also have
+        # arrived between the founder pressing Switch and the worker replying.
         with transaction.atomic():
+            run = ContentFactoryRun.objects.select_for_update().filter(pk=run.pk, organization=organization).first()
+            if run is None or run_binding(run) != binding or not safe_to_supersede(run):
+                raise FirstArticleRefusal(409, DETAIL_SWITCH_UNAVAILABLE, "not_available")
+            try:
+                receipt = cancellation_receipt(run, remote)
+                status = int(remote.get("content_factory_status_code") or 0)
+            except (ValueError, TypeError, OverflowError):
+                raise FirstArticleRefusal(409, DETAIL_SWITCH_UNAVAILABLE, "not_available")
+            if (remote.get("error") or status >= 400 or not receipt or receipt.get("delivered_value") is not False
+                    or receipt.get("outcome") != "no_article_effect"
+                    or publication_state(run, result=remote) not in {"none", "setup_only"}):
+                raise FirstArticleRefusal(409, DETAIL_SWITCH_UNAVAILABLE, "not_available")
             release_entitlement(organization=organization, run=run, reason="superseded")
             try:
                 views._cancel_local_article_run(run=run, organization=organization, remote_data=remote,

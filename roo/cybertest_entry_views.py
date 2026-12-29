@@ -136,12 +136,41 @@ def workspace_for_company(company, *, provision=True):
         raise EntryError('COMPANY_UNMAPPED', 'This local company has no test workspace mapping.', 409) from exc
 
 
-def authorize(session_id, company_id, *, provision=True):
+def _check_company_rollout(company_id):
+    """Check entry configuration and rollout without touching a workspace."""
     local_origin()
     if getattr(settings, 'CYBERTEST_ENTRY_PRODUCTION_ENABLED', False) and not general_access() and company_id not in production_companies():
         raise EntryError('COMPANY_UNAVAILABLE', 'This company is not enabled for security scans.', 403)
     if getattr(settings, 'CYBERTEST_ENTRY_STAGING_ENABLED', False) and company_id not in staging_companies():
         raise EntryError('COMPANY_UNAVAILABLE', 'This company is not enabled for the test workspace.', 403)
+
+def dashboard_security_companies(user, companies):
+    """Preview allowed entry for owner rows, without creating bindings or sessions."""
+    eligible = set()
+    for company in companies:
+        if not company.profile_id or company.profile.user_id != user.pk:
+            continue
+        try:
+            _check_company_rollout(str(company.pk))
+            if not getattr(settings, 'CYBERTEST_PERSISTENT_BINDINGS_ENABLED', False):
+                workspace_for_company(company, provision=False)
+            eligible.add(company.pk)
+        except EntryError:
+            continue
+    if eligible and getattr(settings, 'CYBERTEST_PERSISTENT_BINDINGS_ENABLED', False):
+        rows = CybertestCompanyBinding.objects.filter(company_id__in=eligible).values_list(
+            'company_id', 'is_active', 'verified_at')
+        usable, existing = set(), set()
+        for key, active, verified in rows:
+            existing.add(key)
+            if active and verified is not None:
+                usable.add(key)
+        return usable | (eligible - existing if general_access() else set())
+    return eligible
+
+
+def authorize(session_id, company_id, *, provision=True):
+    _check_company_rollout(company_id)
     session = CommunityChatAccountSession.objects.select_related('user').filter(pk=session_id).first()
     if not _valid_session(session, timezone.now()):
         raise EntryError('ACCESS_REVOKED', 'Your MLAI session expired. Sign in again.', 401)
@@ -279,7 +308,15 @@ class GitHubView(EntryErrors, ServiceView):
         data = request.data if isinstance(request.data, dict) else None
         if data is None or set(data) not in ({'grant'}, {'grant', 'repository_id', 'repository'}):
             raise EntryError('INVALID_ENTRY', 'Invalid GitHub request.')
-        identity = authority().inspect(data['grant'])
+        import hashlib
+        service = authority()
+        actor = service.inspect(data["grant"])
+        identity = {**actor,
+                    "github_selection_key": "cybertest:github:" + hashlib.sha256(data["grant"].encode()).hexdigest()}
         if 'repository_id' in data:
-            return Response(cybertest_github.read_token(identity, data['repository_id'], data['repository']))
-        return Response(cybertest_github.connection(identity))
+            result = cybertest_github.read_token(identity, data['repository_id'], data['repository'])
+        else:
+            result = cybertest_github.connection(identity)
+        if service.inspect(data["grant"]) != actor:
+            raise EntryError("ACCESS_REVOKED", "Sign in again to check GitHub access.", 403)
+        return Response(result)

@@ -1,0 +1,40 @@
+{
+  "nonfailure_sites": [
+    {
+      "path": "content_factory/intake_review.py",
+      "function": "__init__",
+      "field": "code",
+      "expression": "reason",
+      "site_sha256": "34695cf3b5955fd921ecf3988f18e4cb35e61e9972d1e801c1d63973ccc5dc62",
+      "adapter": "nonfailure_category",
+      "owner": "backend.startup_intake",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "Review command conflicts use local validation, idempotency and profile version reasons. They cannot change workflow outcomes.",
+      "test": "community_chat.tests.test_startup_dashboard_integration.CombinedDashboardTests.test_path_only_edit_supersedes_old_callback_date_evidence_and_save"
+    },
+    {
+      "path": "content_factory/startup_intake.py",
+      "function": "_error",
+      "field": "code",
+      "expression": "code",
+      "site_sha256": "0d673647a999b66e9a989316c63540842982993c1bab84f286ab7c43c85b84d1",
+      "adapter": "nonfailure_category",
+      "owner": "backend.startup_intake",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "Add startup validates the caller, selected site, edit revision and request body before accepting an edit. These codes describe HTTP refusals only.",
+      "test": "founder_tools.tests_startup_intake.IntakeTests.test_allow_only_provisional_research_and_keep_stale_revision_out"
+    },
+    {
+      "path": "content_factory/startup_intake_lookup.py",
+      "function": "legacy_start",
+      "field": "code",
+      "expression": "'profile_lookup_managed'",
+      "site_sha256": "6c14eaf85208d3bc173d837c7530cd3cec6d0232e73c07f465e6c2b5aecd7112",
+      "adapter": "nonfailure_category",
+      "owner": "backend.startup_intake",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "An earlier client receives HTTP 409 when a startup already owns its website lookup. The existing job remains the sole source of progress.",
+      "test": "content_factory.tests_startup_intake_lookup.LookupTests.test_lost_wake_and_legacy_request_share_one_admission"
+    }
+  ]
+}

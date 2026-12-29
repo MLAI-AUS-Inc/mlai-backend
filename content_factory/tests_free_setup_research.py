@@ -151,13 +151,13 @@ class InsufficientPointsCopyTests(SimpleTestCase):
         for fields, sentence in cases:
             with self.subTest(sentence=sentence):
                 payload = build_roo_points_payload(domain="customer.test", current_balance=4,
-                    account_email="sam@example.test", billing_email="pat@example.test", **fields)
+                    account_email="sam@example.test", **fields)
                 self.assertEqual((payload["error"], payload["detail"], payload["message"]), (sentence,) * 3)
                 text = " ".join((payload["error"], payload["detail"], payload["message"]))
                 self.assertNotIn("@", text)
                 self.assertNotIn("Roo", text)
-                # Keys are unchanged for older clients; the identities stay masked.
-                self.assertEqual((payload["signed_in_account"], payload["billing_account"]), ("s***@example.test", "p***@example.test"))
+                # Both legacy keys describe the requester's own account.
+                self.assertEqual((payload["signed_in_account"], payload["billing_account"]), ("s***@example.test",) * 2)
                 self.assertEqual(payload["error_code"], "INSUFFICIENT_ROO_POINTS")
 
 

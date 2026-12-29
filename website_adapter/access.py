@@ -6,7 +6,9 @@ asked here too, with the founder's own sign-in or with a key that opens none of 
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from time import monotonic
 import logging
 from typing import Any, Dict, List, Mapping, NamedTuple, Sequence
 from urllib.parse import quote
@@ -31,13 +33,18 @@ class NoAccess(Exception):
     """The founder has to connect GitHub again. The words are for our staff. ``missing`` is what they haven't allowed us yet, as
     GitHub calls it."""
 
-    def __init__(self, why: str, missing: Sequence[str] = ()) -> None:
+    def __init__(self, why: str, missing: Sequence[str] = (), *, reason: str = "repository_access") -> None:
+        self.reason = reason
         super().__init__(why)
         self.missing = tuple(missing)
 
 
 class Unavailable(Exception):
     """GitHub or our own key to it does not work now. The founder has nothing to do with it."""
+
+
+class Incomplete(Unavailable):
+    """The inventory was inconsistent or exceeded the bounded read."""
 
 
 class Key(NamedTuple):
@@ -64,21 +71,55 @@ def key_for(connection: WebsiteConnection, *, write: bool, workflows: bool = Fal
         forget(connection.installation_id)
         raise NoAccess(f"GitHub gave no key to {connection.github_repo} ({answer.status_code}): {_said(answer)}")
     made = _read(answer)
-    until = parse_datetime(str(made.get("expires_at") or ""))
-    if not made.get("token") or until is None:
+    granted = made.get("permissions")
+    expected = {**permissions, "metadata": "read"}
+    if (not isinstance(granted, dict) or any(granted.get(k) != mode for k in _NEEDED)
+            or any(expected.get(k) != v for k, v in granted.items())):
+        raise Unavailable("GitHub did not confirm the requested access")
+    projects = made.get("repositories")
+    if projects is not None:
+        if (not isinstance(projects, list) or len(projects) != 1 or not isinstance(projects[0], dict)
+                or connection.repository_id and projects[0].get("id") != connection.repository_id
+                or not connection.repository_id and str(projects[0].get("full_name")).casefold() != connection.github_repo.casefold()):
+            raise Unavailable("GitHub did not confirm a single project")
+    try:
+        until = parse_datetime(str(made.get("expires_at") or ""))
+    except ValueError:
+        until = None
+    now = datetime.now(timezone.utc)
+    if not isinstance(made.get("token"), str) or not made["token"] or not until or not until.tzinfo or until <= now:
         raise Unavailable("GitHub's answer could not be read")
-    return Key(str(made["token"]), max(60, int((until - datetime.now(timezone.utc)).total_seconds())), "workflows" in permissions)
+    return Key(made["token"], int((until - now).total_seconds()), granted.get("workflows") == "write")
 
 
-def _allowed(installation: str) -> Mapping[str, str]:
+def check_write_scope(installation_id) -> None:
+    """Confirm a fresh App grant without ever minting a write credential."""
+    installation = str(installation_id or "")
+    if not installation.isascii() or not installation.isdigit():
+        raise NoAccess("Unknown GitHub installation")
+    allowed = _allowed(installation, fresh=True)
+    missing = [name for name in _NEEDED if allowed.get(name) != "write"]
+    if missing:
+        raise NoAccess("The GitHub App needs more permissions", missing)
+
+
+def _allowed(installation: str, *, fresh=False) -> Mapping[str, str]:
     """What the founder let the app do, as GitHub says it."""
     name = f"website_adapter:allowed:{installation}"
-    if (known := cache.get(name)) is not None:
+    if not fresh and (known := cache.get(name)) is not None:
         return known
+    if fresh:
+        forget(installation)
     answer = _ask("GET", installation)
     if answer.status_code == 404:
         raise NoAccess("The app is not installed there any more")
+    if answer.status_code == 403:
+        raise NoAccess("GitHub restricts this installation")
+    if answer.status_code != 200:
+        raise Unavailable("Could not check this GitHub installation")
     found = _read(answer)
+    if not isinstance(found.get("permissions"), dict) or str(found.get("id")) != str(installation):
+        raise Unavailable("Could not verify this GitHub installation")
     if found.get("suspended_at"):
         raise NoAccess("The installation is suspended")
     allowed = {str(what): str(how) for what, how in (found.get("permissions") or {}).items()}
@@ -100,18 +141,64 @@ def list_key(installation: str) -> str:
     return str(_read(answer).get("token") or "")
 
 
-def listed(token: str, path: str, name: str) -> List[Dict[str, Any]]:
-    """What GitHub shows whoever ``token`` belongs to: a founder who signed in, or our app in one account."""
-    found: List[Dict[str, Any]] = []
+@dataclass
+class ReadBudget:
+    """A single bound across installations, repository pages and permission probes."""
+
+    remaining: int = 24
+    deadline: float = field(default_factory=lambda: monotonic() + 20)
+
+    def take(self):
+        if self.remaining <= 0 or monotonic() >= self.deadline:
+            raise Incomplete("GitHub inventory is incomplete")
+        self.remaining -= 1
+
+
+def as_user(token: str, path: str, *, budget: ReadBudget, **kwargs):
+    """Read only from a fixed GitHub API origin. Never follow provider-supplied URLs."""
+    budget.take()
+    answer = _send("GET", path, _as(token), timeout=(3, 8), **kwargs)
+    if answer.status_code != 200:
+        reason = {401: "sign_in", 403: "restricted", 404: "missing_scope"}.get(answer.status_code)
+        if not reason:
+            raise Unavailable("GitHub could not confirm access")
+        raise NoAccess("GitHub did not confirm access", reason=reason)
+    return answer
+
+
+def listed(token: str, path: str, name: str, *, budget=None) -> List[Dict[str, Any]]:
+    """Require consistent counts, identity and pagination before returning a complete list."""
+    budget = budget or ReadBudget()
+    found, ids, total = [], set(), None
     for page in range(1, _PAGES + 1):
-        answer = _send("GET", path, _as(token), params={"per_page": 100, "page": page})
-        if answer.status_code != 200:
-            raise NoAccess(f"GitHub shows nothing at {path} ({answer.status_code}): {_said(answer)}")
-        rows = _read(answer).get(name) or []
-        found += [each for each in rows if isinstance(each, dict)]
-        if len(rows) < 100:
+        answer = as_user(token, path, budget=budget, params={"per_page": 100, "page": page})
+        data = _read(answer)
+        rows, count = data.get(name), data.get("total_count")
+        if not isinstance(rows, list) or len(rows) > 100:
             break
-    return found
+        if count is not None and (type(count) is not int or count < 0):
+            break
+        if page == 1:
+            total = count
+        if count != total or total is not None and (total > 100 * _PAGES or len(found) + len(rows) > total):
+            break
+        for row in rows:
+            identifier = row.get("id") if isinstance(row, dict) else None
+            if type(identifier) is not int or identifier < 1 or identifier in ids:
+                raise Incomplete("GitHub inventory changed while reading it")
+            ids.add(identifier)
+        found.extend(rows)
+        # GitHub may supply a Link header, total_count, or both. Never follow
+        # that URL with a credential. Advance on the same fixed endpoint only.
+        link = getattr(answer, "headers", {}).get("Link", "")
+        more = isinstance(link, str) and ('rel="next"' in link or "rel=next" in link)
+        if more and (not rows or total == len(found)):
+            break
+        if not more and (total == len(found) or total is None and len(rows) < 100):
+            return found
+        if not rows:
+            break
+    raise Incomplete("GitHub inventory is incomplete")
 
 
 def first_branch(token: str, repository: str) -> str:
@@ -146,11 +233,12 @@ def _ask(method: str, path: str, **request: Any) -> Any:
 
 def _send(method: str, path: str, headers: Mapping[str, str], **request: Any) -> Any:
     try:
-        answer = http_client.request(method, _API + path, headers=headers, timeout=(3, 20), **request)
+        answer = http_client.request(method, _API + path, headers=headers, timeout=request.pop("timeout", (3, 20)), allow_redirects=False, **request)
     except OSError as failed:
         raise Unavailable(type(failed).__name__) from failed
     status = answer.status_code
-    slow = status == 429 or status == 403 and (answer.headers.get("Retry-After") or answer.headers.get("X-RateLimit-Remaining") == "0")
+    headers = getattr(answer, "headers", {})
+    slow = status == 429 or status == 403 and (headers.get("Retry-After") or headers.get("X-RateLimit-Remaining") == "0")
     if status >= 500 or slow:
         logger.error("website_adapter_github_unavailable status=%s", status)
         raise Unavailable(f"GitHub answered {status}")

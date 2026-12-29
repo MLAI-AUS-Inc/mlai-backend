@@ -231,7 +231,9 @@ class AnotherDesign(TestCase):
         job = self.worker.claim()
         self.assertEqual(job["request"], {"preview": True})
         self.assertTrue(self.worker.beat(job).json()["go_on"])
-        later(minutes=11)
+        # Move the other queue forward while the active worker still has its lease.
+        from django.utils import timezone
+        WebsiteJob.objects.filter(connection=self.elsewhere, kind=WebsiteJob.PUBLISH).update(not_before=timezone.now())
         self.assertFalse(self.worker.beat(job).json()["go_on"], "now somebody can")
 
     def test_a_design_from_another_folder_is_not_kept(self):

@@ -1,154 +1,161 @@
-"""The repositories that a founder can choose their website from, and what happens when they take one.
-
-An organisation often lets our app see more than each of its people may see. So GitHub is asked as the founder, for as long
-as their sign-in there counts, which is eight hours. After that we only know for sure about their own account.
-"""
+"""Fresh GitHub choices for the selected startup and one verified identity."""
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
-from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional
 
 from django.db import transaction
 from django.utils import timezone
+from django.utils.crypto import salted_hmac
 
 from content_factory.article_placements import leave_behind
 from content_factory.models import OrganizationContentConfig
 from content_factory.website_models import WebsiteConnection
-from integrations.models import GitHubInstallation
 from integrations.services import github_callback_reasons as github
-from integrations.services.github_installations import upsert_github_installation, user_github_installations
+from integrations.services.github_installations import upsert_github_installation
 from integrations.services.github_owner_requests import clear_request
-
 from organizations.models import Organization
 
-from . import access, connecting, ending, older, trips
+from . import access, authority, connecting, ending, inventory, likely, older, trips
 from .connecting import CantConnect
-from .likely import rank_repositories
-from .shown import Button, button
+from .shown import button
 
 logger = logging.getLogger(__name__)
 
 AWAY = "GitHub doesn't answer right now. Try again in a minute."
-_GIVE, _SIGN_IN = button("Give access", "connect"), button("Sign in to GitHub", "sign_in")
-_NOT_LISTED = "Not in the list? Give MLAI access to it on GitHub."
-_NONE = "We can't see your website's code on GitHub yet. Give MLAI access to it."
-_SIGN_IN_FOR_MORE = "Not in the list? Sign in to GitHub again, and we show you all of them."
-_SIGN_IN_FIRST = "GitHub wants you to sign in again before we can show what you have there."
-_NOT_SEEN = "We can't see {name} on GitHub. Give MLAI access to it, then choose it again."
-_NOT_OPENED = "We can't open {name} on GitHub. Give MLAI access to it, then choose it again."
-_NOT_CHANGED = "MLAI may not change the code in {name} yet. Accept the new permissions of the MLAI app on GitHub, then choose it again."
+_SIGN_IN = button("Sign in to GitHub", "sign_in")
+_GIVE = button("Give access", "connect")
+_ISSUES = {
+    "unavailable": AWAY,
+    "incomplete": "GitHub could only show part of the list. Check again or narrow the projects in GitHub.",
+    "sign_in": "Sign in to GitHub again to see your projects.",
+    "restricted": "Your organisation restricts GitHub access. Check your sign-in with its owner.",
+    "suspended": "The MLAI app is suspended on this GitHub account. Ask the owner to restore access.",
+    "app_permissions": "The MLAI app needs permission to change website files and open changes. Ask the GitHub owner.",
+    "read_only": "You can only read some projects. Ask the owner for permission to change the website.",
+    "archived": "Archived or disabled projects cannot be connected. Choose an active project.",
+    "missing_scope": "Check that the MLAI app has access to the project on GitHub.",
+}
 
 
-# --- what there is -------------------------------------------------------------------------------------------------
-
-class Seen(NamedTuple):
-    """Each repository is as GitHub describes it, with its ``installationId``, its ``account`` and the ``login`` that sees it."""
-
-    repositories: List[Dict[str, Any]]
-    all: bool                               # No when GitHub shows the rest only after they signed in again.
-
-
-def seen(user) -> Seen:
-    """Every repository that a founder may change and that our app may open. Raises ``access.Unavailable``."""
-    users: Dict[str, List[GitHubInstallation]] = {}         # Some have one GitHub user at work and another at home.
-    for each in user_github_installations(user):
-        users.setdefault(each.github_user_name, []).append(each)
-    found, everything = {}, True
-    for login, accounts in users.items():
-        rows, whole = _as_them(login, accounts)
-        found.update((each["full_name"].casefold(), {**each, "login": login}) for each in rows if each.get("full_name") and not each.get("archived"))
-        everything = everything and whole
-    return Seen(list(found.values()), everything)
+def keep(user, found, **signed_in):
+    """Store only installations confirmed in the current user's inventory."""
+    # The registry is shared across startups. Take the same row locks in the
+    # same order for concurrent callbacks, regardless of GitHub's page order.
+    for key, account in sorted(found.installations.items()):
+        row = upsert_github_installation(user=user, installation_id=key, account_login=account["login"],
+                                         account_type=str(account.get("type") or ""), github_user_name=found.login, **signed_in)
+        found.grant = (row.pk, row.updated_at)
 
 
-def _as_them(login: str, accounts: List[GitHubInstallation]) -> Tuple[List[Dict[str, Any]], bool]:
-    """What one GitHub user can choose from, and whether that is all of it."""
-    if token := _newest_token(accounts):
-        try:
-            return github.push_candidates(shown_to(token)), True
-        except access.NoAccess:                     # They took it back on GitHub.
-            pass
-    own = [each for each in accounts if login and each.account_login.casefold() == login.casefold()]
-    return [row for each in own for row in _by_our_app(each)], len(own) == len(accounts)
+def _candidate_id(organization, user, company_id, attempt, row, revision):
+    """Bind the opaque choice to its viewer, attempt, grant, project and branch."""
+    identity = (str(organization.pk), str(user.pk), str(company_id), attempt.get("attemptId"), revision,
+                row["githubUserId"], row["installationId"], row["id"], row["full_name"], row.get("default_branch"))
+    return salted_hmac("github-candidate-v1", repr(identity), algorithm="sha256").hexdigest()
 
 
-def shown_to(token: str) -> List[Dict[str, Any]]:
-    """What GitHub shows a founder who signed in, in all accounts that have our app."""
-    found: List[Dict[str, Any]] = []
-    for each in access.listed(token, "user/installations", "installations"):
-        try:
-            rows = access.listed(token, f"user/installations/{each.get('id')}/repositories", "repositories")
-        except access.NoAccess:                     # Our app is suspended in this account.
-            continue
-        found += _in(rows, each.get("id"), each.get("account") or {})
+def _visible(organization, user, company_id, attempt):
+    authority.require_manager(organization, user, company_id)
+    found = inventory.saved(user, expected_id=attempt.get("githubUserId"), expected_login=attempt.get("login"))
+    authority.require_manager(organization, user, company_id)
+    # User/installation reads may span several pages. A different account,
+    # revoked request or replacement trip can win while the provider replies.
+    latest = trips.current(organization, user, company_id)
+    if any(latest.get(key) != attempt.get(key) for key in ("attemptId", "phase", "githubUserId", "login")):
+        raise CantConnect(trips.STALE)
+    from .connection_events import record
+    record("inventory", organization=organization.pk, user=user.pk, attempt=attempt.get("attemptId"),
+           outcome="complete" if found.complete else "incomplete")
     return found
 
 
-def _by_our_app(account: GitHubInstallation) -> List[Dict[str, Any]]:
-    """Everything in a founder's own account is theirs, so there our app can answer for them."""
-    try:
-        rows = access.listed(access.list_key(account.installation_id), "installation/repositories", "repositories")
-    except access.NoAccess:                         # It isn't there any more.
-        return []
-    return _in(rows, account.installation_id, {"login": account.account_login, "type": account.account_type})
+def read(organization, user, *, github=False, company_id=None) -> Dict[str, Any]:
+    """Only eligible names in legacy results. Opt-in adds evidence, completeness and identity."""
+    attempt = trips.current(organization, user, company_id)
+    found = _visible(organization, user, company_id, attempt)
+    if not github and found.outcome == "unavailable":
+        raise access.Unavailable(AWAY)
+    target = authority.public_url(organization)
+    ranked = likely.rank_repositories(found.repositories, domain=target, brand=organization.name or "")
+    by_name = {row["full_name"]: row for row in found.repositories}
+    message = next((words for problem, words in _ISSUES.items() if problem in found.issues), None)
+    words = message or ("Not in the list? Give MLAI access to it on GitHub." if ranked
+                        else "We can't see your website's code on GitHub yet. Give MLAI access to it.")
+    # A legacy client cannot mark a partial row read-only.
+    answer = {"repositories": [row["fullName"] for row in ranked] if found.complete else [],
+              "words": words, "button": _GIVE if found.complete else _SIGN_IN}
+    if github:
+        revision = authority.target_revision(organization)
+        items = []
+        for item in ranked:
+            row = by_name[item["fullName"]]
+            reasons = list(item["reasons"])
+            if likely.exact_address(row, target):
+                reasons.append("homepage_matches_address")
+            items.append({"candidateId": _candidate_id(organization, user, company_id, attempt, row, revision),
+                          "repositoryId": str(row["id"]), "fullName": row["full_name"], "account": row["account"]["login"],
+                          "suggestedAddress": likely.public_address(row.get("homepage")), "branchHint": row.get("default_branch"),
+                          "reasons": reasons, "eligible": found.complete, "autoPrepare": False})
+        answer["inventory"] = {"complete": found.complete, "observedAt": timezone.now().isoformat(),
+                               "items": items, "issues": sorted(found.issues), "login": found.login or None}
+    return answer
 
 
-def _newest_token(accounts: List[GitHubInstallation]) -> str:
-    now = timezone.now()
-    until = {each.github_token_expires_at or now + timedelta(days=1): each.github_user_token_encrypted for each in accounts if each.github_user_token_encrypted}
-    newest = max(until, default=now)
-    return until[newest] if newest > now + timedelta(minutes=1) else ""
+def refresh(organization, user, attempt_id, company_id=None):
+    """Check access without granting, launching, selecting or queuing a job."""
+    attempt = trips.require(organization, user, attempt_id, company_id)
+    found = _visible(organization, user, company_id, attempt)
+    if found.outcome == "unavailable":
+        raise CantConnect(AWAY, 503)
+    with trips.locked(organization) as (org, records):
+        row = trips._check(org, user, trips._find(records, user, company_id), attempt_id, company_id)
+        if any(row.get(k) != attempt.get(k) for k in ("phase", "githubUserId", "login", "lastCheckedAt")):
+            raise CantConnect(trips.STALE)
+        if row["phase"] == "waiting_owner" and not found.repositories:
+            row.update(lastCheckedAt=timezone.now().isoformat(), issues=sorted(found.issues))
+            return
+        trips._finish(row, found.outcome, issues=sorted(found.issues),
+                      githubUserId=found.github_id or row.get("githubUserId"), login=found.login or row.get("login"))
 
 
-def _in(rows: Iterable[Mapping[str, Any]], installation: Any, account: Mapping[str, Any]) -> List[Dict[str, Any]]:
-    return [{**each, "installationId": str(installation), "account": account} for each in rows]
-
-
-def keep(user, repositories: Iterable[Mapping[str, Any]], **signed_in: Any) -> None:
-    """Remember the accounts that these are in. That is where our key to a repository comes from later."""
-    for each in {row["installationId"]: row for row in repositories}.values():
-        upsert_github_installation(user=user, installation_id=each["installationId"], account_login=str(each["account"].get("login") or ""),
-                                   account_type=str(each["account"].get("type") or ""), **signed_in)
-
-
-# --- what the screens ask ------------------------------------------------------------------------------------------
-
-def read(organization, user) -> Dict[str, Any]:
-    """The list to choose from, with the likeliest first, one sentence for who doesn't find theirs, and what to press then."""
-    found = seen(user)
-    ranked = rank_repositories(found.repositories, domain=organization.domain or "", brand=organization.name or "")
-    words, press = _below(found)
-    return {"repositories": [each["fullName"] for each in ranked], "words": words, "button": press}
-
-
-def _below(found: Seen) -> Tuple[str, Button]:
-    if found.all:
-        return (_NOT_LISTED if found.repositories else _NONE), _GIVE
-    return (_SIGN_IN_FOR_MORE if found.repositories else _SIGN_IN_FIRST), _SIGN_IN
-
-
-def choose(organization, user, name: str) -> None:
-    """The founder says that this repository holds their website. Raises ``CantConnect`` with the words for them."""
-    name = name.strip()
-    try:
-        theirs = next((each for each in seen(user).repositories if each["full_name"].casefold() == name.casefold()), None)
-    except access.Unavailable:
-        raise CantConnect(AWAY) from None
-    if theirs is None:
-        raise CantConnect(_NOT_SEEN.format(name=name[:200]))
-    keep(user, [theirs], github_user_name=theirs["login"])
+def choose(organization, user, name="", *, candidate_id="", attempt_id="", expected_revision="", company_id=None, **options):
+    """Re-resolve the exact choice and current rights before invoking the single binding path."""
+    attempt = trips.current(organization, user, company_id)
+    if candidate_id and ((attempt.get("attemptId") or "") != (attempt_id or "") or not expected_revision):
+        raise CantConnect(trips.STALE)
+    if attempt.get("phase") in ("cancelled", "expired", "superseded"):
+        raise CantConnect(trips.STALE)
+    if attempt.get("phase") == "connected":
+        attempt_id = ""
+    elif attempt_id:
+        trips.require(organization, user, attempt_id, company_id)
+    expected_revision = expected_revision or authority.target_revision(organization)
+    authority.assert_current(organization, expected_revision)
+    found = _visible(organization, user, company_id, attempt)
+    if not found.complete:
+        if found.outcome == "unavailable":
+            raise CantConnect(AWAY, 503)
+        raise CantConnect(next((words for code, words in _ISSUES.items() if code in found.issues), trips.STALE))
+    if candidate_id:
+        matches = [row for row in found.repositories
+                   if _candidate_id(organization, user, company_id, attempt, row, expected_revision) == candidate_id]
+    else:
+        matches = [row for row in found.repositories if row["full_name"].casefold() == name.strip().casefold()]
+    if len(matches) != 1:
+        raise CantConnect("This project is no longer available. Check your choices again.")
+    row = matches[0]
+    if not attempt_id and attempt.get("phase") in ("choose_project", "waiting_owner", trips.ON_THEIR_WAY):
+        attempt_id = attempt["attemptId"]
     config, _ = OrganizationContentConfig.objects.get_or_create(organization=organization)
     try:
-        take(config, user, theirs, theirs["installationId"])
+        take(config, user, row, row["installationId"], expected_revision=expected_revision, attempt_id=attempt_id,
+             company_id=company_id, observed=attempt, grant=found.grant, **options)
     except access.Unavailable:
-        raise CantConnect(AWAY) from None
+        raise CantConnect(AWAY, 503) from None
     except access.NoAccess as why:
-        logger.warning("website_not_chosen organization=%s why=%s", organization.pk, why)
-        raise CantConnect((_NOT_CHANGED if why.missing else _NOT_OPENED).format(name=theirs["full_name"])) from why
+        raise CantConnect(_ISSUES["app_permissions" if why.missing else "missing_scope"]) from None
 
-
-# --- and then ------------------------------------------------------------------------------------------------------
 
 def linked(config) -> Optional[WebsiteConnection]:
     """The website that this startup has already."""
@@ -156,35 +163,99 @@ def linked(config) -> Optional[WebsiteConnection]:
     return None if known is None or known.state == WebsiteConnection.State.DISCONNECTED else known
 
 
-def take(config, user, repository: Mapping[str, Any], installation_id) -> None:
-    """This repository is their website, so the work on it begins. GitHub said that they may change it, and is asked here
-    whether we may. Raises ``CantConnect``, ``access.NoAccess`` or ``access.Unavailable``."""
-    chosen = WebsiteConnection(organization=config.organization, authorized_by=user, site_url=config.organization.domain, repository_id=repository["id"],
-                               github_repo=str(repository["full_name"]).strip(), installation_id=str(installation_id))
-    key = access.key_for(chosen, write=True)
-    chosen.branch = str(repository.get("default_branch") or "") or access.first_branch(key.token, chosen.github_repo)       # An event has little more than a name.
+def take(config, user, repository: Mapping[str, Any], installation_id, *, observed, grant, expected_revision, company_id,
+         attempt_id="", folder=None, branch="", address="", note="", callback_context=None, automatic_match="") -> None:
+    """One binding path for the picker, a verified callback and owner pickup."""
+    from . import authority
+
+    authority.require_manager(config.organization, user, company_id)
+    url = authority.public_url(config.organization)
+    if not url:
+        raise CantConnect("Add your website address before connecting GitHub.", 400)
+    options = connecting.validate(folder=folder, branch=branch, address=address, note=note)
+    chosen = WebsiteConnection(organization=config.organization, authorized_by=user, site_url=url,
+                               repository_id=repository["id"], github_repo=str(repository["full_name"]).strip(),
+                               installation_id=str(installation_id))
+    identity = {"github_user_id": str(repository.get("githubUserId") or ""), "github_login": str(repository.get("login") or "")}
+    if authority.enabled():
+        identity["automatic_match"] = automatic_match
+    chosen.capabilities = identity
+    access.check_write_scope(chosen.installation_id)
+    key = access.key_for(chosen, write=False)
+    chosen.branch = str(repository.get("default_branch") or "") or access.first_branch(key.token, chosen.github_repo)
     with transaction.atomic():
-        Organization.objects.select_for_update(no_key=True).only("pk").get(pk=config.organization_id)
+        org = Organization.objects.select_for_update(no_key=True).get(pk=config.organization_id)
+        authority.lock_repository(chosen.repository_id, chosen.github_repo)
         config.refresh_from_db()
+        # A founder can add a public project below the host root. Read the
+        # latest address under the lock without treating it as proof of access.
+        from founder_tools.website_address import public_url, website_revision
+        if website_revision(config.organization, config=config):
+            chosen.site_url = public_url(config.organization, config=config)
         known = config.website_connection
+        if known:
+            from .queue import lock
+            lock(known.pk)
+            known.refresh_from_db()
+        authority.require_manager(org, user, company_id)
+        if not authority.enabled() and (authority.protected(known) or
+                trips.current(org, user, company_id).get("protected")):
+            raise CantConnect("Setup is paused. You can return to Website later.")
+        if callback_context is not None:
+            from community_chat.startups.oauth_context import valid_chat_oauth_context
+            if not valid_chat_oauth_context(callback_context, user.pk):
+                raise CantConnect(trips.STALE)
+        authority.assert_current(org, expected_revision)
+        if url != authority.public_url(org):
+            raise CantConnect("The website address changed. Check it and try again.")
+        if attempt_id:
+            trips.require(org, user, attempt_id, company_id=company_id)
+        trips.check_visit(org, user, company_id, observed, github_id=identity["github_user_id"], callback_context=callback_context)
+        if not inventory.same_grant(user, grant, identity["github_login"], lock=True):
+            raise CantConnect(trips.STALE)
         if known and github.same_repository(known, repository):
+            if connecting._taken(chosen):
+                raise connecting.Taken(connecting.Taken.WORDS)
+            changed = (known.installation_id, known.authorized_by_id, known.github_repo) != (
+                chosen.installation_id, user.pk, chosen.github_repo)
+            changed = changed or identity["github_user_id"] != known.capabilities.get("github_user_id", "")
+            known.capabilities = {**known.capabilities, **identity}
+            if changed:
+                connecting.ensure_idle(known)
+                known.generation += 1
             known.repository_id, known.github_repo = chosen.repository_id, chosen.github_repo
             known.installation_id, known.authorized_by = chosen.installation_id, user
-            known.save(update_fields=["repository_id", "github_repo", "installation_id", "authorized_by", "updated_at"])
+            authority.remember(known)
+            known.save(update_fields=["repository_id", "github_repo", "installation_id", "authorized_by",
+                                      "generation", "capabilities", "updated_at"])
             _is_now(config, known)
-            connecting.linked_again(known, user, branch=chosen.branch)
+            connecting.linked_again(known, user, branch=chosen.branch, changed=changed)
+            if options:
+                connecting.press(known, user, **options)
         else:
             if known:
                 connecting.make_room(known)
                 leave_behind(known)
                 ending.let_go(known)
+            authority.remember(chosen, folder_chosen=folder is not None, address_reviewed=True)
+            if folder is not None:
+                chosen.app_root = options["folder"]
+            if branch:
+                chosen.branch = options["branch"]
+            if address:
+                chosen.site_url = options["address"]
             chosen.save()
             ending.follow(chosen)
             older.forget_setup(config)
             _is_now(config, chosen)
-            connecting.begin(chosen, user)
-    clear_request(config)
-    trips.ended(config.organization, github.CONNECTED)
+            initial = {"app_folder" if k == "folder" else k: v for k, v in options.items() if k != "address"}
+            connecting.begin(chosen, user, **initial)
+        from .connection_events import record
+        record("bound", organization=org.pk, user=user.pk, attempt=attempt_id, target=authority.target_revision(org))
+        if attempt_id:
+            trips.ended(org, github.CONNECTED, user=user, company_id=company_id, attempt_id=attempt_id)
+        else:
+            clear_request(config, user=user, company_id=company_id)
 
 
 def _is_now(config, connection: WebsiteConnection) -> None:

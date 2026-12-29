@@ -42,7 +42,7 @@ APPROVED_STAGES = ('signed_up', 'website_entered', 'exited_not_on_github', 'star
 # they are visible rather than invisible.
 PRE_CONNECTION_EVENTS = ('website_check_started', 'content_only_article_started')
 LEAD_EVENTS = ('cms_content_lead',)
-EVENT_KINDS = tuple(dict.fromkeys(STAGES + APPROVED_STAGES + PRE_CONNECTION_EVENTS + LEAD_EVENTS))
+EVENT_KINDS = tuple(dict.fromkeys(STAGES + APPROVED_STAGES + PRE_CONNECTION_EVENTS + LEAD_EVENTS + ("directory_accepted",)))
 BASELINE_WORKFLOWS = ('website_baseline',)
 MAX_COHORT = 20_000
 
@@ -394,6 +394,13 @@ def organization_facts(organization_ids=None, *, using=DEFAULT_DB_ALIAS):
     website_ready = set(WebsiteJob.objects.using(using).filter(
         connection__organization_id__in=list(orgs), kind=WebsiteJob.CONNECT, state=WebsiteJob.DONE).values_list(
         'connection__organization_id', flat=True))
+    # A protected connection is scanned privately. Count visitor verification only after all release targets passed.
+    verified_directories = set(WebsiteJob.objects.using(using).filter(
+        connection__organization_id__in=list(orgs), kind=WebsiteJob.CONNECT, state=WebsiteJob.DONE
+    ).exclude(request__has_key="directory_v1").values_list("connection__organization_id", flat=True))
+    verified_directories.update(WebsiteConnection.objects.using(using).filter(
+        organization_id__in=list(orgs), website_setup__facts___directory_v1__has_key="lastVerified"
+    ).values_list("organization_id", flat=True))
     runs = defaultdict(list)
     for run in ContentFactoryRun.objects.using(using).filter(organization_id__in=list(orgs), workflow__in=(
             tuple(ARTICLE_WORKFLOWS) + BASELINE_WORKFLOWS)).only(
@@ -426,7 +433,7 @@ def organization_facts(organization_ids=None, *, using=DEFAULT_DB_ALIAS):
             'scan_complete': org_id in website_ready,
             'readers_approved': readers_approved(config),
             'author_saved': authors_saved(org, config),
-            'articles_page_verified': org_id in website_ready,
+            'articles_page_verified': org_id in verified_directories,
             'first_article_started': bool(article_runs),
             'draft_ready': has_first_draft(org),
             'published': org_id in published or org_id in live,

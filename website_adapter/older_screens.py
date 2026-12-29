@@ -17,6 +17,12 @@ _ASK = {RECONNECT: "authorize_github", CHOOSE: "choose_repository", ADDRESS: "ad
 def articles_page(connection) -> Dict[str, Any]:
     """The step of the articles page, as ``founder_setup_state`` knows it."""
     now = state_of(connection)
+    if now["state"] == READY:
+        from .directory_jobs import protected, verified_here
+        from .models import WebsiteSetup
+        record = WebsiteSetup.objects.filter(pk=connection.pk).only("facts").first()
+        if protected(record) and not verified_here(record, connection):
+            return {"articlesPage": "ask", "articlesPageAsk": "set_up_articles_page", "askLabel": "Review your Articles page"}
     if now["state"] in _FACT:
         return {"articlesPage": _FACT[now["state"]]}
     if now["state"] == CANNOT:

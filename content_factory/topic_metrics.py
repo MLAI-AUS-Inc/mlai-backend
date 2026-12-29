@@ -231,3 +231,52 @@ def velocity_snapshot_defaults(mapping):
         "period_label": str(metrics["trendPeriodLabel"])[:64],
         "is_estimated": metrics["trendIsEstimated"] is not False,
     }
+
+
+def search_observation(raw, *, query, admitted_at, delivered_at):
+    """Read only a matching provider response from this option, never the legacy volume default."""
+    from calendar import monthrange
+    from datetime import datetime
+
+    missing = {"kind": "unavailable", "reportedByProvider": False, "value": None}
+    evidence = raw.get("search_volume_evidence")
+    if not isinstance(evidence, dict) or evidence.get("source") != "dataforseo_labs":
+        return {**missing, "reason": "provider_unavailable"}
+    if (not isinstance(evidence.get("query"), str) or not isinstance(query, str) or not query.strip()
+            or evidence["query"].strip().casefold() != query.strip().casefold()
+            or evidence.get("unit") != "searches_per_month"):
+        return {**missing, "reason": "query_or_unit_changed"}
+    volume = evidence.get("volume")
+    if (type(volume) is not int or not 0 <= volume <= 9007199254740991
+            or not isinstance(evidence.get("country"), str) or not isinstance(evidence.get("language"), str)
+            or len(evidence["country"]) != 2 or not evidence["country"].isalpha()
+            or not evidence["country"].isupper() or not 2 <= len(evidence["language"]) <= 3
+            or not evidence["language"].isalpha() or not evidence["language"].islower()):
+        return {**missing, "reason": "invalid_measurement"}
+    try:
+        checked = datetime.fromisoformat(evidence["checked_at"])
+        if checked.tzinfo is None or checked > delivered_at:
+            raise ValueError
+    except (KeyError, ValueError, TypeError):
+        return {**missing, "reason": "invalid_check_date"}
+    # A partial month cannot supply an end date for the direct estimate.
+    # Keep the estimate even when the provider has no completed months.
+    history = [
+        row for row in dated_history(evidence.get("monthly_searches"))
+        if "year" in row and (row["year"], row["month"]) < (checked.year, checked.month)
+    ]
+    period = None
+    if history:
+        first, last = history[0], history[-1]
+        last_day = monthrange(last["year"], last["month"])[1]
+        period = {
+            "start": date(first["year"], first["month"], 1).isoformat(),
+            "end": date(last["year"], last["month"], last_day).isoformat(),
+        }
+    return {
+        "kind": "estimate", "provider": evidence["source"], "reportedByProvider": True,
+        "metric": "estimated_monthly_searches", "value": volume, "period": period,
+        "market": {"country": evidence.get("country"), "language": evidence.get("language")},
+        "checkedAt": evidence["checked_at"],
+        "freshness": "current" if admitted_at <= checked and evidence.get("freshness") != "stale" else "stale",
+    }

@@ -101,7 +101,9 @@ def mark_dispatch_delivered(client_request_id, run_id):
 
 def _research_dispatch(row):
     """Identify the supported discovery contract without an article authority bypass."""
-    return row.payload.get("endpoint") == "discovery" and row.payload.get("workflow") == "auto_discovery"
+    return (row.payload.get("endpoint"), row.payload.get("workflow")) in {
+        ("discovery", "auto_discovery"), ("island-research", "island_refresh"),
+    }
 
 
 def refund_dispatch(row, *, reason):
@@ -165,12 +167,31 @@ def _deliver(row):
     # The previous POST may already own a run. Identity lookup precedes both
     # new policy checks and re-dispatch so no second child is created.
     known, existing = _lookup_content_factory_dispatch_by_key(remote, row.client_request_id)
+    reviewed = "reviewed_order_v1" in row.payload
+    if reviewed:
+        from .reviewed_dispatch import callback_delivery, matches
+        if not matches(row, existing):
+            return "awaiting_resolution", "reviewed_identity_unconfirmed", ""
+        callback = callback_delivery(row, known, existing)
+        if callback:
+            return callback
+    if "research_http_command_v1" in row.payload:
+        from .research_http_commands import receipt_matches
+        if not receipt_matches(row.organization, row.payload["endpoint"], row.payload["workflow"], request, existing):
+            return "awaiting_resolution", "research_identity_unconfirmed", ""
+        if known == "unknown":
+            return "pending", "dispatch_outcome_unconfirmed", ""
     if known == "started":
         return _accept_delivery(row, request, existing, recovered=True)
     if known == "rejected":
         return "failed", "dispatch_rejected", ""
     from django.contrib.auth import get_user_model
-    if _research_dispatch(row):
+    if reviewed:
+        from .reviewed_dispatch import recheck
+        if known == "unknown" and (row.attempts > 1 or existing.get("key_status") == "claimed"):
+            return "pending", "dispatch_outcome_unconfirmed", ""
+        recheck(row)
+    elif _research_dispatch(row):
         # Discovery needs only the current owning founder/domain, plus the
         # selected approved audience when one was requested. It never inherits
         # repository permissions or grants editorial/publication approval.
@@ -186,7 +207,14 @@ def _deliver(row):
         if request.get("domain") != row.organization.domain or not current_startup.exists():
             raise WebsiteAuthorityError("research_owner_changed", "The original research startup is no longer available.")
         try:
-            audience = discovery_audience_context(_get_config(row.organization).pillar_strategy, request)
+            config = _get_config(row.organization)
+            if "research_http_command_v1" in row.payload:
+                from .research_workspace import require_research_admission, research_cutoff
+                require_research_admission(config, row.organization, row.client_request_id)
+                cutoff = research_cutoff(config)
+                if cutoff and row.created_at < cutoff:
+                    raise WebsiteAuthorityError("research_scope_invalid", "Start a new search after the reset.")
+            audience = discovery_audience_context(config.pillar_strategy, request)
         except ValueError as exc:
             raise WebsiteAuthorityError("research_audience_changed", "The approved research audience changed.") from exc
         if audience != request.get("research_audience"):
@@ -215,11 +243,22 @@ def _deliver(row):
     run_id = str(body.get("run_id") or body.get("runId") or "") if isinstance(body, dict) else ""
     if state == "delivered":
         return _accept_delivery(row, request, body)
+    if (reviewed or "research_http_command_v1" in row.payload) and state == "failed":
+        # A transport refusal can race a previously accepted POST. Only the
+        # authoritative dispatch key may prove no worker owns the reservation.
+        return _resolve_exhausted_dispatch(row, just_sent=True)
     code = str(body.get("code") or "dispatch_unconfirmed")[:100] if isinstance(body, dict) else "dispatch_unconfirmed"
     return state, code, run_id
 
 
 def _accept_delivery(row, request, body, *, recovered=False):
+    if "reviewed_order_v1" in row.payload:
+        from .reviewed_dispatch import accept
+        return accept(row, body, recovered=recovered)
+    if "research_http_command_v1" in row.payload:
+        from .research_http_commands import receipt_matches
+        if not receipt_matches(row.organization, row.payload["endpoint"], row.payload["workflow"], request, body):
+            return "awaiting_resolution", "research_identity_unconfirmed", ""
     from .vibe_marketing_views import _create_local_run
     from .dispatch_binding import bind_dispatch_token_run
     run_id = str(body.get("run_id") or body.get("runId") or "")
@@ -232,13 +271,29 @@ def _accept_delivery(row, request, body, *, recovered=False):
     return "delivered", "", run_id
 
 
-def _resolve_exhausted_dispatch(row):
+def _resolve_exhausted_dispatch(row, *, just_sent=False):
     """Keep read-only reconciliation alive after the bounded POST budget ends."""
     from .vibe_marketing_views import _content_factory_remote_config, _lookup_content_factory_dispatch_by_key
     remote = _content_factory_remote_config()
     if not remote["enabled"]:
         return "awaiting_resolution", "dispatch_outcome_unconfirmed", ""
     known, body = _lookup_content_factory_dispatch_by_key(remote, row.client_request_id)
+    if "reviewed_order_v1" in row.payload:
+        from .reviewed_dispatch import callback_delivery, matches
+        if not matches(row, body):
+            return "awaiting_resolution", "reviewed_identity_unconfirmed", ""
+        callback = callback_delivery(row, known, body)
+        if callback:
+            return callback
+    if "research_http_command_v1" in row.payload:
+        from .research_http_commands import receipt_matches
+        if not receipt_matches(row.organization, row.payload["endpoint"], row.payload["workflow"],
+                               row.payload["request"], body):
+            return "awaiting_resolution", "research_identity_unconfirmed", ""
+    # Even an authoritative absence can race the POST just attempted.
+    if (just_sent and known == "not_received"
+            and ("reviewed_order_v1" in row.payload or "research_http_command_v1" in row.payload)):
+        return "awaiting_resolution", "dispatch_outcome_unconfirmed", ""
     state = exhausted_dispatch_outcome(known)
     if state == "delivered":
         return _accept_delivery(row, dict(row.payload["request"]), body, recovered=True)
@@ -246,11 +301,13 @@ def _resolve_exhausted_dispatch(row):
         "rejected": "dispatch_rejected"}.get(known, "dispatch_outcome_unconfirmed"), ""
 
 
-def process_dispatch_outbox(*, limit=20, now=None):
+def process_dispatch_outbox(*, limit=20, now=None, only_id=None):
     """Deliver due entries without holding billing or authority locks across HTTP."""
     now = now or timezone.now()
     due = ContentFactoryDispatchOutbox.objects.filter(state__in=["pending", "delivering", "refund_pending", "awaiting_resolution"],
         next_attempt_at__lte=now).order_by("next_attempt_at")
+    if only_id is not None:
+        due = due.filter(pk=only_id)
     from .service_capabilities import writable
     if not writable():
         # Existing owed local refunds still settle; unavailable transports never
@@ -293,16 +350,33 @@ def process_dispatch_outbox(*, limit=20, now=None):
                 state, code = "pending", "dispatch_transport_unavailable"
             if state == "pending" and row.attempts >= MAX_ATTEMPTS:
                 try:
-                    state, code, run_id = _resolve_exhausted_dispatch(row)
+                    state, code, run_id = _resolve_exhausted_dispatch(row, just_sent=True)
                 except Exception:
                     state, code = "awaiting_resolution", "dispatch_outcome_unconfirmed"
         if state == "failed":
             try:
-                refund_dispatch(row, reason=code)
+                if "reviewed_order_v1" in row.payload:
+                    from .reviewed_dispatch import fail_unstarted
+                    state = fail_unstarted(row, reason=code)
+                else:
+                    refund_dispatch(row, reason=code)
             except Exception:
                 state = "refund_pending"
+        delay = 900 if state == "awaiting_resolution" else retry_delay(row.attempts)
+        if state == "pending" and "reviewed_order_v1" in row.payload:
+            from .vibe_marketing_views import CONTENT_FACTORY_DISPATCH_ABSENT_GRACE_SECONDS
+            delay = max(delay, CONTENT_FACTORY_DISPATCH_ABSENT_GRACE_SECONDS)
         applied = ContentFactoryDispatchOutbox.objects.filter(pk=row.pk, updated_at=claimed_at,
             state__in=["delivering", "refund_pending"]).update(state=state, run_id=run_id or row.run_id,
-                last_error=code, next_attempt_at=now + timedelta(seconds=900 if state == "awaiting_resolution" else retry_delay(row.attempts)), updated_at=timezone.now())
+                last_error=code, next_attempt_at=now + timedelta(seconds=delay), updated_at=timezone.now())
         result[state if applied and state in result else "pending"] += 1
+        if applied and state == "delivered" and "reviewed_order_v1" in row.payload and _research_dispatch(row):
+            from .reviewed_lifecycle import settle_reviewed_research
+            from workflow_runs.models import ContentFactoryRun
+            run = ContentFactoryRun.objects.filter(run_id=run_id, organization=row.organization).first()
+            if run:
+                settle_reviewed_research(run)
+    if only_id is None:
+        from .reviewed_lifecycle import reconcile_reviewed_orders
+        reconcile_reviewed_orders(limit=limit)
     return result

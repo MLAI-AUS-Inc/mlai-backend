@@ -70,6 +70,17 @@ class Registry(_Registry, TestCase):
     def setUp(self):
         self.begin()
 
+    def test_directory_adoption_keeps_known_history_without_promoting_other_legacy_timestamps(self):
+        with override_settings(ARTICLES_DIRECTORY_V1_ENABLED=True):
+            registry.follow(self.website.pk)
+            self.assertEqual(self.says(self.one), ("written", None))
+        registry.follow(self.website.pk)
+        before = self.says(self.one)
+        self.assertEqual(before[0], "live")
+        with override_settings(ARTICLES_DIRECTORY_V1_ENABLED=True):
+            registry.follow(self.website.pk)
+            self.assertEqual(self.says(self.one), before)
+
     def test_an_article_is_live_there_once_we_saw_its_page(self):
         WebsiteChange.objects.all().delete()
         self.app.press(self.one)

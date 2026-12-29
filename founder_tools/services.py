@@ -410,6 +410,39 @@ class CompanyDomainChangeBlocked(ValueError):
         )
 
 
+def guard_research_correction(company, domain, *, user):
+    """Only known zero-point setup work can travel with a single, unconnected startup."""
+    organization = company.organization
+    summary = summarize_organization_data(organization)
+    summary["websiteConnections"] = organization.website_connections.exists()
+    summary["articles"] = organization.founder_articles.exists()
+    summary["assistanceRequired"] = True
+    unsafe = (user is None or organization_owner_user_id(organization) != user.pk
+              or organization.founder_companies.exclude(pk=company.pk).exists()
+              or Organization.objects.filter(domain=domain).exclude(pk=organization.pk).exists()
+              or summary["websiteConnections"] or summary["articles"])
+    if not unsafe and summary["articleRuns"] <= 100:
+        # Do not exempt arbitrary free research, user-initiated topics or paid history.
+        for run in organization.content_factory_runs.only("run_request", "workflow"):
+            data = run.run_request or {}
+            if not isinstance(data, dict):
+                break
+            provisional = (run.workflow == "startup_autofill" and data.get("research_depth") == "first_profile"
+                           and data.get("draft_mode") is True and data.get("persist") is False
+                           and str(data.get("company_id")) == str(company.pk)
+                           and str(data.get("organization_id")) == str(organization.pk))
+            system_topics = (run.workflow == "auto_discovery"
+                             and str(data.get("client_request_id", "")).startswith("first-profile-topics:")
+                             and data.get("roo_points_billing_status") == "entitled")
+            if not ((provisional or system_topics) and data.get("roo_points_cost") == 0
+                    and data.get("roo_points_authorized") is True):
+                break
+        else:
+            if not organization_has_material_data({**summary, "articleRuns": 0}):
+                return
+    raise CompanyDomainChangeBlocked(company, organization.domain, domain, summary)
+
+
 def apply_company_domain_change(company: VibeRaisingCompany, new_domain, *, user=None, confirmed=False) -> str:
     """Migrate-or-guard a company's move to a new domain.
 
@@ -439,13 +472,27 @@ def apply_company_domain_change(company: VibeRaisingCompany, new_domain, *, user
     if user is not None and not domain_is_available_to(user, normalized_new):
         raise CompanyDomainClaimedError(claimed_organization(normalized_new))
 
+    # A revision-aware website must be corrected via its own guarded command.
+    # Otherwise a Settings or raising edit could leave the old lookup active.
+    from .website_address import _details
+    if "websiteRevision" in _details(organization):
+        raise CompanyDomainChangeBlocked(company, organization.domain, normalized_new,
+                                         summarize_organization_data(organization))
+
     target_exists = Organization.objects.filter(domain=normalized_new).exclude(pk=organization.pk).exists()
     exclusive = not (
         VibeRaisingCompany.objects.filter(organization=organization).exclude(pk=company.pk).exists()
     )
 
+    from content_factory.website_research import enabled, current
+    enrolled = bool(current(organization))
+    guarded = enabled() or enrolled
+    if enrolled and not enabled():
+        raise CompanyDomainChangeBlocked(company, organization.domain, normalized_new, {"assistanceRequired": True})
+    if guarded:
+        guard_research_correction(company, normalized_new, user=user)
     if not target_exists and exclusive:
-        if company.membership_policy == VibeRaisingCompany.SHARED_ACCESS:
+        if not guarded and company.membership_policy == VibeRaisingCompany.SHARED_ACCESS:
             summary = summarize_organization_data(organization)
             if organization_has_material_data(summary):
                 raise CompanyDomainChangeBlocked(company, organization.domain, normalized_new, summary)
@@ -757,7 +804,7 @@ def ensure_company_organization(company: VibeRaisingCompany) -> Organization | N
 
 
 @transaction.atomic
-def apply_shared_startup_details(*, user, company: VibeRaisingCompany, data: dict) -> Organization | None:
+def apply_shared_startup_details(*, user, company: VibeRaisingCompany, data: dict, bind=True, review_save=False, confirmed=False) -> Organization | None:
     from founder_tools.profile_fields import validate_profile_fields, save_profile_details
 
     data = validate_profile_fields(data)
@@ -896,7 +943,11 @@ def apply_shared_startup_details(*, user, company: VibeRaisingCompany, data: dic
         startup_profile.save(update_fields=startup_update_fields)
 
     save_profile_details(organization, data, config=config)
-    bind_user_to_startup(user=user, organization=organization, role="founder", is_default_for_gmail=True)
+    if not review_save:
+        from content_factory.website_research import record_edit
+        record_edit(company, data, config, confirmed=confirmed)
+    if bind:
+        bind_user_to_startup(user=user, organization=organization, role="founder", is_default_for_gmail=True)
     return organization
 
 
@@ -936,6 +987,13 @@ def seed_new_company_founder_and_author(*, user, company: VibeRaisingCompany) ->
             config.authors = [author]
             config.default_author_id = author["id"]
             config.save(update_fields=["authors", "default_author_id", "updated_at"])
+
+
+def read_founder_profile(user) -> VibeRaisingProfile:
+    """An unsaved default supports passive account reads without Slack reconciliation."""
+    return VibeRaisingProfile.objects.filter(user=user).first() or VibeRaisingProfile(
+        user=user, role=VibeRaisingProfile.ROLE_FOUNDER,
+    )
 
 
 def get_or_create_founder_profile(user) -> VibeRaisingProfile:

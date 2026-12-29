@@ -78,9 +78,22 @@ class _Thing(NamedTuple):
 
 def article(website: "Website", article_id: str, version: str, *, not_ready: str, may: bool) -> Dict[str, Any]:
     name, live = queue.of_article(article_id, version), website.newest(article_id)
-    thing = _Thing(name, live, website.is_live(name), live and view("View article", website.to_open(live)),
+    from .directory_jobs import protected, visible as verified
+    visible = live and verified(website, live)
+    thing = _Thing(name, live, website.is_live(name), view("View article", website.to_open(live)) if visible else None,
                    button("See that page", "articles_page") if website.brings_page else None, not_ready, waits(website, article_id))
-    return {"version": version, "liveVersion": live.article_version if live and not website.left else "", **_as_sent(thing, _of(website, thing), may)}
+    live_version = live.article_version if visible and not website.left else ""
+    sent = _as_sent(thing, _of(website, thing), may)
+    if protected(website.record):
+        if sent["state"] == CHANGED and live_version and live_version != version:
+            sent["label"] = "Earlier version live · Latest edits private"
+        elif sent["state"] == NEEDS_YOU and any(name in job.about and job.problem == "needs_review_on_github" for job in website.publishing()):
+            sent["label"] = "Waiting for approval"
+        elif sent["state"] == PUBLISHING and (sent["button"] or {}).get("does") == "articles_page":
+            sent["label"] = "Checking the public page"
+        elif not live_version and sent["label"] == _LABELS[CHANGED]:
+            sent["label"] = "Awaiting public check"
+    return {"version": version, "liveVersion": live_version, **sent}
 
 
 def articles_page(website: "Website", *, may: bool) -> Optional[Dict[str, Any]]:
@@ -89,7 +102,11 @@ def articles_page(website: "Website", *, may: bool) -> Optional[Dict[str, Any]]:
     row = website.setup or next((row for row in reversed(website.on) if row.kind == WebsiteChange.SETUP), None)
     if row is None:
         return None
-    if website.brings_page and website.lists_its_own:           # Nothing to publish or to take off. What we add goes in with an article.
+    from .directory_jobs import protected, verified_here
+    if protected(website.record) and not website.brings_page and not verified_here(website.record, website.connection):
+        return {"id": str(row.pk), "state": READY, "label": "Awaiting public check", "words": "Check this page under Website.",
+                "button": button("Review website", "articles_page"), "other": None}
+    if not protected(website.record) and website.brings_page and website.lists_its_own:           # Nothing to publish or to take off. What we add goes in with an article.
         return {"id": str(row.pk), "state": LIVE, "label": _LABELS[LIVE], "words": "", "button": view("View your articles page", website.to_open(row)), "other": None}
     live = None if website.brings_page else row
     thing = _Thing(queue.of_setup(row.pk), live, live is not None, live and view("View your articles page", website.to_open(live)))
@@ -136,6 +153,10 @@ def _of(website: "Website", thing: _Thing) -> _Shown:
     page = queue.id_in(thing.name) == "setup"           # There is only one. When a worker has to mend it on its way, it gets another name.
     if job := next((job for job in publishing if thing.name in job.about or page and not job.problem), None):
         return on_its_way(website, job, name=thing.name, view=thing.view)
+    if thing.live:
+        from .directory_jobs import visible
+        if not visible(website, thing.live):
+            return PUBLISHING, "The change is in your website's code. Its public pages still need checking.", button("Check website", "articles_page"), None
     if thing.is_live:
         return LIVE, "" if _was_there(thing.live) else f"It is in your website's code. {not_seen(website.facts)}", thing.view, None
     older = None if thing.waits else thing.view         # Nobody finds a page there yet.

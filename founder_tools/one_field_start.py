@@ -51,7 +51,7 @@ LOCK_SECONDS = 30
 REPLAY_WAIT_SECONDS = 10.0
 REPLAY_POLL_SECONDS = 0.1
 _IGNORED_KEYS = ("firstProfile", "first_profile", "timezone", "useAnyway", "use_anyway", "notDuplicate",
-                 "not_duplicate")
+                 "not_duplicate", "publicUrl", "siteRevision", "expectedProfileRevision", "researchReview")
 WEBSITE_REQUIRED = {"detail": "Enter your website's address, like yourstartup.com.", "reason": "website_required"}
 WEBSITE_NOT_FOUND = {"detail": "We couldn't find a website at this address. Check the spelling, or use it anyway.",
                      "reason": "website_not_found"}
@@ -117,7 +117,10 @@ def check_website(data):
                 preflight = website_preflight.cached_check(host)
             except Exception:  # noqa: BLE001 - our fault is never the founder's
                 logger.warning("founder_company_create_preflight_failed", exc_info=True)
-    if not website_required() or not str(data.get("domain") or "").strip():
+    intake = data.get("intakeVersion") == 1
+    if intake and preflight and (preflight.get("check") or {}).get("outcome") == "not_public":
+        return dict(WEBSITE_REQUIRED), None
+    if (not intake and not website_required()) or not str(data.get("domain") or "").strip():
         return None, preflight  # No website yet: prepare_body asks for the one sentence instead.
     host = host_of(domain)
     if not host or host.endswith(".invalid"):
@@ -126,7 +129,8 @@ def check_website(data):
         return dict(WEBSITE_REQUIRED), None
     if (preflight and preflight.get("reachable") == "no" and (preflight.get("check") or {}).get("outcome") == "nxdomain"
             and not _truthy(data.get("useAnyway", data.get("use_anyway")))):
-        return {**WEBSITE_NOT_FOUND, "suggestion": preflight.get("suggestion")}, preflight
+        return {**WEBSITE_NOT_FOUND, "suggestion": preflight.get("suggestion"),
+                **({"canUseAnyway": True} if intake else {})}, preflight
     return None, preflight
 
 
@@ -172,8 +176,16 @@ def prepare_body(data, preflight=None):
         body["shortDescription"] = description
     else:
         body.pop("shortDescription", None)
-    name = " ".join(str(body.get("name") or "").split())
+    name = str(body.get("name") or "").strip()
+    if data.get("intakeVersion") != 1:
+        name = " ".join(name.split())
     derived = None
+    if isinstance(data.get("publicUrl"), str) and preflight:
+        try:
+            if urlsplit(data["publicUrl"]).path not in ("", "/"):
+                preflight = None  # A host homepage can describe a different project.
+        except ValueError:
+            preflight = None
     if not name and domain:
         from content_factory.startup_first_profile import derive_company_name
         suggested = preflight.get("suggestedName") if isinstance(preflight, dict) and preflight.get("normalised") == domain else None
@@ -217,6 +229,14 @@ def acquire_create_lock(user_id, key_sha) -> bool:
     except Exception:  # noqa: BLE001 - the profile row lock still serialises creates
         logger.warning("founder_company_create_lock_unavailable", exc_info=True)
         return True
+
+
+def in_progress(user_id, key_sha):
+    """Return a cache hint only. A cache miss is never proof of a failed save."""
+    try:
+        return bool(cache.get(_lock_key(user_id, key_sha)))
+    except Exception:
+        return False
 
 
 def release_create_lock(user_id, key_sha) -> None:

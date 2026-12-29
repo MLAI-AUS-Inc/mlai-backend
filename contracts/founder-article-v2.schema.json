@@ -1146,6 +1146,103 @@
         "setup": {
           "$ref": "#/$defs/FounderSetupState"
         },
+        "directory": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "revision": {
+              "type": "string",
+              "maxLength": 160
+            },
+            "kind": {
+              "type": "string",
+              "maxLength": 160
+            },
+            "review": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "maxLength": 160
+                }
+              },
+              "required": [
+                "state"
+              ]
+            },
+            "release": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "maxLength": 160
+                }
+              },
+              "required": [
+                "state"
+              ]
+            },
+            "progress": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "phase": {
+                  "type": "string",
+                  "maxLength": 160
+                },
+                "actor": {
+                  "type": "string",
+                  "maxLength": 160
+                }
+              },
+              "required": [
+                "phase",
+                "actor"
+              ]
+            },
+            "comparison": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "maxLength": 160
+                }
+              },
+              "required": [
+                "state"
+              ]
+            },
+            "destination": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "list": {
+                  "type": "string",
+                  "maxLength": 4096
+                }
+              },
+              "required": [
+                "list"
+              ]
+            }
+          },
+          "required": [
+            "version",
+            "revision",
+            "kind",
+            "review",
+            "release",
+            "progress",
+            "comparison",
+            "destination"
+          ]
+        },
         "onboarding": {
           "type": "object",
           "additionalProperties": false,
@@ -4397,58 +4494,114 @@
       ]
     },
     "FounderCompanyBilling": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "balance": {
-          "type": "integer",
-          "minimum": 0
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "balance": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "setupPoints": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "articlePoints": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "signedInAccount": {
+              "type": "string",
+              "maxLength": 1000
+            },
+            "billingAccount": {
+              "type": "string",
+              "maxLength": 1000
+            },
+            "companyBillingEnabled": {
+              "type": "boolean"
+            },
+            "billingFounderIsYou": {
+              "const": true
+            },
+            "canPrepare": {
+              "type": "boolean"
+            },
+            "canGenerate": {
+              "type": "boolean"
+            },
+            "otherFounderHasPoints": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "balance",
+            "setupPoints",
+            "articlePoints",
+            "signedInAccount",
+            "billingAccount",
+            "companyBillingEnabled",
+            "billingFounderIsYou",
+            "canPrepare",
+            "canGenerate",
+            "otherFounderHasPoints"
+          ],
+          "x-wire-project": true
         },
-        "setupPoints": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "articlePoints": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "signedInAccount": {
-          "type": "string",
-          "maxLength": 1000
-        },
-        "billingAccount": {
-          "type": "string",
-          "maxLength": 1000
-        },
-        "companyBillingEnabled": {
-          "type": "boolean"
-        },
-        "billingFounderIsYou": {
-          "type": "boolean"
-        },
-        "canPrepare": {
-          "type": "boolean"
-        },
-        "canGenerate": {
-          "type": "boolean"
-        },
-        "otherFounderHasPoints": {
-          "type": "boolean"
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "balance": {
+              "type": "null"
+            },
+            "setupPoints": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "articlePoints": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "signedInAccount": {
+              "type": "string",
+              "maxLength": 1000
+            },
+            "billingAccount": {
+              "const": "Company points"
+            },
+            "companyBillingEnabled": {
+              "const": true
+            },
+            "billingFounderIsYou": {
+              "const": false
+            },
+            "canPrepare": {
+              "type": "boolean"
+            },
+            "canGenerate": {
+              "type": "boolean"
+            },
+            "otherFounderHasPoints": {
+              "const": false
+            }
+          },
+          "required": [
+            "balance",
+            "setupPoints",
+            "articlePoints",
+            "signedInAccount",
+            "billingAccount",
+            "companyBillingEnabled",
+            "billingFounderIsYou",
+            "canPrepare",
+            "canGenerate",
+            "otherFounderHasPoints"
+          ],
+          "x-wire-project": true
         }
-      },
-      "required": [
-        "balance",
-        "setupPoints",
-        "articlePoints",
-        "signedInAccount",
-        "billingAccount",
-        "companyBillingEnabled",
-        "billingFounderIsYou",
-        "canPrepare",
-        "canGenerate",
-        "otherFounderHasPoints"
-      ],
-      "x-wire-project": true
+      ]
     },
     "FounderCompanyBillingResponse": {
       "type": "object",
@@ -6939,6 +7092,1967 @@
         "protectedRunIds"
       ],
       "x-wire-project": true
+    },
+    "BriefMarketV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "country": {
+          "type": "string",
+          "pattern": "^[A-Z]{2}$"
+        },
+        "language": {
+          "type": "string",
+          "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$",
+          "maxLength": 32
+        },
+        "city": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "country",
+        "language"
+      ]
+    },
+    "BriefReaderV1": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "const": "article_only"
+            },
+            "description": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 280
+            }
+          },
+          "required": [
+            "mode",
+            "description"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "const": "approved"
+            },
+            "description": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 280
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "mode",
+            "description",
+            "id",
+            "version"
+          ]
+        }
+      ]
+    },
+    "BriefEndingV1": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "const": "none"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            }
+          },
+          "required": [
+            "mode",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "const": "offer"
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "url": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "mode",
+            "label",
+            "url",
+            "id",
+            "version"
+          ]
+        }
+      ]
+    },
+    "ArticleBriefChangesV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "initialIdea": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32768
+        },
+        "reviewTitle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "writerNotes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 10000
+        },
+        "privateNotes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32768
+        },
+        "selection": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "runId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "candidateId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "resultRevision": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "runId",
+                "candidateId",
+                "resultRevision"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reader": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BriefReaderV1"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "researchMarket": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BriefMarketV1"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "articleMarket": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BriefMarketV1"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "author": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "name",
+                "id",
+                "version"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "voice": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "label",
+                "id",
+                "version"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ending": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BriefEndingV1"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outline": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "maxItems": 50
+        },
+        "acceptedProfileRevision": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "siteRevision": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": []
+    },
+    "ArticleBriefCreateV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "changes": {
+          "$ref": "#/$defs/ArticleBriefChangesV1"
+        }
+      },
+      "required": [
+        "version",
+        "changes"
+      ]
+    },
+    "ArticleBriefSaveV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "changes": {
+          "$ref": "#/$defs/ArticleBriefChangesV1"
+        }
+      },
+      "required": [
+        "version",
+        "expectedRevision",
+        "changes"
+      ]
+    },
+    "ArticleBriefDiscardV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "version",
+        "expectedRevision"
+      ]
+    },
+    "PrivateArticleBriefV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "initialIdea": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32768
+        },
+        "reviewTitle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "writerNotes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 10000
+        },
+        "privateNotes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32768
+        },
+        "selection": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "runId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "candidateId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "resultRevision": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "originalTitle": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32768
+                },
+                "query": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 32768
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "runId",
+                "candidateId",
+                "resultRevision",
+                "originalTitle",
+                "query"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reader": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BriefReaderV1"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "researchMarket": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BriefMarketV1"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "articleMarket": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BriefMarketV1"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "author": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "name",
+                "id",
+                "version"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "voice": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "label",
+                "id",
+                "version"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ending": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BriefEndingV1"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outline": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "maxItems": 50
+        },
+        "acceptedProfileRevision": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "siteRevision": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "organizationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "companyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "companyName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 255
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "visibility": {
+          "const": "author_only"
+        },
+        "savedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "activeOperations": {
+          "type": "array",
+          "items": false,
+          "maxItems": 0
+        }
+      },
+      "required": [
+        "initialIdea",
+        "reviewTitle",
+        "writerNotes",
+        "privateNotes",
+        "selection",
+        "reader",
+        "researchMarket",
+        "articleMarket",
+        "author",
+        "voice",
+        "ending",
+        "outline",
+        "acceptedProfileRevision",
+        "siteRevision",
+        "id",
+        "ownerId",
+        "organizationId",
+        "companyId",
+        "companyName",
+        "revision",
+        "visibility",
+        "savedAt",
+        "activeOperations"
+      ]
+    },
+    "ArticleBriefResponseV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "brief": {
+          "$ref": "#/$defs/PrivateArticleBriefV1"
+        }
+      },
+      "required": [
+        "version",
+        "brief"
+      ]
+    },
+    "ArticleBriefListV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "briefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PrivateArticleBriefV1"
+          },
+          "maxItems": 100
+        }
+      },
+      "required": [
+        "version",
+        "briefs"
+      ]
+    },
+    "ArticleBriefDiscardedV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "discarded": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "discardedAt": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "id",
+            "revision",
+            "discardedAt"
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "discarded"
+      ]
+    },
+    "ArticleBriefConflictV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "code": {
+          "const": "brief_changed"
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "currentRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "differences": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "field": {
+                "enum": [
+                  "initialIdea",
+                  "reviewTitle",
+                  "writerNotes",
+                  "privateNotes",
+                  "selection",
+                  "reader",
+                  "researchMarket",
+                  "articleMarket",
+                  "author",
+                  "voice",
+                  "ending",
+                  "outline",
+                  "acceptedProfileRevision",
+                  "siteRevision"
+                ]
+              }
+            },
+            "required": [
+              "field"
+            ]
+          },
+          "maxItems": 14
+        },
+        "actions": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "const": "compare"
+            },
+            {
+              "const": "save_copy"
+            }
+          ],
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "required": [
+        "version",
+        "code",
+        "detail",
+        "expectedRevision",
+        "currentRevision",
+        "differences",
+        "actions"
+      ]
+    },
+    "SearchObservationV1": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "estimate"
+            },
+            "reportedByProvider": {
+              "const": true
+            },
+            "provider": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "metric": {
+              "const": "estimated_monthly_searches"
+            },
+            "value": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "market": {
+              "$ref": "#/$defs/BriefMarketV1"
+            },
+            "checkedAt": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "freshness": {
+              "enum": [
+                "current",
+                "stale"
+              ]
+            },
+            "period": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "start": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
+                    "end": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    }
+                  },
+                  "required": [
+                    "start",
+                    "end"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "reportedByProvider",
+            "provider",
+            "metric",
+            "value",
+            "market",
+            "checkedAt",
+            "freshness"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "unavailable"
+            },
+            "reportedByProvider": {
+              "const": false
+            },
+            "value": {
+              "const": null
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "market": {
+              "$ref": "#/$defs/BriefMarketV1"
+            },
+            "checkedAt": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "kind",
+            "reportedByProvider",
+            "value",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "ArticleResearchResultV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "candidateId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "resultRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "origin": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "observation": {
+          "$ref": "#/$defs/SearchObservationV1"
+        },
+        "difficulty": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selectableAtDelivery": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "qualifiesAtDelivery": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selectableNow": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "deliveryReason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "runId",
+        "candidateId",
+        "resultRevision",
+        "query",
+        "title",
+        "origin",
+        "observation",
+        "difficulty",
+        "selectableAtDelivery",
+        "qualifiesAtDelivery",
+        "selectableNow",
+        "reason"
+      ]
+    },
+    "ArticleResearchDeliveryV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "enum": [
+            "complete",
+            "partial",
+            "suggestions_only",
+            "empty",
+            "unresolved"
+          ]
+        },
+        "requested": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8
+        },
+        "qualifying": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 8
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "suggestions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8
+        },
+        "carryovers": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8
+        },
+        "classifiedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "policy": {
+          "const": "manual_topic_v1"
+        },
+        "classificationFrozen": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "state",
+        "requested",
+        "qualifying",
+        "policy",
+        "classificationFrozen"
+      ]
+    },
+    "ArticleResearchResponseV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "research": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "runId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "state": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "results": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ArticleResearchResultV1"
+              }
+            },
+            "delivery": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ArticleResearchDeliveryV1"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "version",
+            "runId",
+            "state",
+            "results",
+            "delivery"
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "research"
+      ]
+    },
+    "ReviewedSearchScopeV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "general",
+            "custom",
+            "saved_theme"
+          ]
+        },
+        "requestedTopicCount": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8
+        },
+        "market": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "country": {
+              "type": "string",
+              "pattern": "^[A-Z]{2}$"
+            },
+            "language": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16
+            }
+          },
+          "required": [
+            "country",
+            "language"
+          ]
+        },
+        "seed": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "themeSlug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "kind",
+        "requestedTopicCount",
+        "market"
+      ]
+    },
+    "ReviewedQuoteRequestV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "product": {
+          "enum": [
+            "article",
+            "research"
+          ]
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewedSearchScopeV1"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "expectedRevision",
+        "product",
+        "scope"
+      ]
+    },
+    "ReviewedOrderRequestV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "product": {
+          "enum": [
+            "article",
+            "research"
+          ]
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewedSearchScopeV1"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quoteId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        },
+        "clientRequestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+        }
+      },
+      "required": [
+        "version",
+        "expectedRevision",
+        "product",
+        "scope",
+        "quoteId",
+        "clientRequestId"
+      ]
+    },
+    "ReviewedControlRequestV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "action": {
+          "enum": [
+            "stop",
+            "switch"
+          ]
+        },
+        "replacement": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 160
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clientRequestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+        }
+      },
+      "required": [
+        "version",
+        "action",
+        "replacement",
+        "clientRequestId"
+      ]
+    },
+    "ReviewedLibraryRequestV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "query": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000
+        }
+      },
+      "required": [
+        "version",
+        "query",
+        "page"
+      ]
+    },
+    "ReviewedQuoteV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "quoteId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 8192
+        },
+        "briefId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "product": {
+          "enum": [
+            "article",
+            "research"
+          ]
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewedSearchScopeV1"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expiresAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "allowed": {
+          "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "payer": {
+          "enum": [
+            "personal",
+            "company",
+            "free"
+          ]
+        },
+        "payerLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "price": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "available": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "minimumBalance": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "free": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "quoteId",
+        "briefId",
+        "revision",
+        "product",
+        "scope",
+        "expiresAt",
+        "allowed",
+        "reason",
+        "payer",
+        "payerLabel",
+        "price",
+        "available",
+        "minimumBalance",
+        "free"
+      ]
+    },
+    "ReviewedReceiptV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+        },
+        "briefId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "product": {
+          "enum": [
+            "article",
+            "research"
+          ]
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "queued",
+            "working",
+            "waiting",
+            "unavailable",
+            "ready",
+            "partial",
+            "failed",
+            "stopped",
+            "stopping"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32768
+        },
+        "updatedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "price": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "payerLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "settlement": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "articleId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "articleRevision": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "canStop": {
+          "type": "boolean"
+        },
+        "canSwitch": {
+          "type": "boolean"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 32768
+          },
+          "maxItems": 100
+        },
+        "refundPending": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "refunded": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "qualifying": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 8
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requested": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 8
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stopConsequence": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 32768
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "phase": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32768
+        },
+        "queuePosition": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "etaSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "clientRequestId",
+        "briefId",
+        "revision",
+        "product",
+        "runId",
+        "state",
+        "title",
+        "updatedAt",
+        "price",
+        "payerLabel",
+        "settlement",
+        "articleId",
+        "articleRevision",
+        "canStop",
+        "canSwitch",
+        "issues",
+        "refundPending",
+        "refunded",
+        "qualifying",
+        "requested",
+        "stopConsequence"
+      ]
+    },
+    "ReviewedLibraryV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "legacy",
+                  "research",
+                  "article"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "title": {
+                "type": "string",
+                "minLength": 0,
+                "maxLength": 32768
+              },
+              "updatedAt": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "revision": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "title",
+              "updatedAt",
+              "revision"
+            ]
+          },
+          "maxItems": 20
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "partial": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "total",
+        "items",
+        "hasMore",
+        "partial"
+      ]
+    },
+    "ReviewedWorkspaceV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "companyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "briefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PrivateArticleBriefV1"
+          },
+          "maxItems": 100
+        },
+        "defaults": {
+          "$ref": "#/$defs/ArticleBriefChangesV1"
+        },
+        "receipts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReviewedReceiptV1"
+          },
+          "maxItems": 500
+        },
+        "library": {
+          "$ref": "#/$defs/ReviewedLibraryV1"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "canUseOneOff": {
+          "type": "boolean"
+        },
+        "canResearch": {
+          "type": "boolean"
+        },
+        "siteAddress": {
+          "type": "string"
+        },
+        "needsSiteReview": {
+          "type": "boolean"
+        },
+        "draftSiteIssue": {
+          "type": "string"
+        },
+        "canStartDraft": {
+          "type": "boolean"
+        },
+        "canStartResearch": {
+          "type": "boolean"
+        },
+        "firstSuggestion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArticleBriefChangesV1"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "readers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BriefReaderV1"
+          },
+          "maxItems": 500
+        },
+        "firstDraftFree": {
+          "type": "boolean"
+        },
+        "researchHint": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32768
+        },
+        "searchProvider": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32768
+        }
+      },
+      "required": [
+        "version",
+        "companyId",
+        "briefs",
+        "defaults",
+        "receipts",
+        "library",
+        "enabled",
+        "canUseOneOff",
+        "canResearch",
+        "firstSuggestion",
+        "readers",
+        "firstDraftFree",
+        "researchHint",
+        "searchProvider"
+      ]
+    },
+    "ReviewedQuoteResponseV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "companyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "quote": {
+          "$ref": "#/$defs/ReviewedQuoteV1"
+        }
+      },
+      "required": [
+        "version",
+        "companyId",
+        "quote"
+      ]
+    },
+    "ReviewedReceiptResponseV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "companyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "receipt": {
+          "$ref": "#/$defs/ReviewedReceiptV1"
+        }
+      },
+      "required": [
+        "version",
+        "companyId",
+        "receipt"
+      ]
+    },
+    "ReviewedLibraryResponseV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "companyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "library": {
+          "$ref": "#/$defs/ReviewedLibraryV1"
+        }
+      },
+      "required": [
+        "version",
+        "companyId",
+        "library"
+      ]
+    },
+    "ReviewedFeedbackV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "candidateId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "resultRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "dismiss": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "version",
+        "candidateId",
+        "resultRevision",
+        "dismiss"
+      ]
     }
   }
 }

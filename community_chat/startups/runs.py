@@ -95,6 +95,7 @@ def run_summary(run, user) -> dict:
 
 
 class RunsView(ChatStartupAccess, APIView):
+    passive_session_read = True
     startup_read_bucket = "poll"
 
     def get(self, request):
@@ -110,7 +111,7 @@ class RunsView(ChatStartupAccess, APIView):
                 raise ValidationError({"since": "Use an ISO 8601 time with a timezone."})
             since = max(parsed, timezone.now() - timedelta(days=366))
         organization = self.company.organization
-        runs = _light_runs(organization, since)
+        runs = _light_runs(organization, since) if organization else []
         return Response({"runs": [run_summary(run, request.user) for run in runs]})
 
 

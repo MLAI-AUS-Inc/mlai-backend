@@ -74,7 +74,8 @@ def profile_details(organization, strategy=None):
     value = (_strategy(organization) if strategy is None else strategy).get(PROFILE_KEY)
     if not isinstance(value, dict):
         return {}
-    return {key: deepcopy(value[key]) for key in ("founderProfiles", "hasRevenue") if key in value}
+    return {key: deepcopy(value[key]) for key in ("founderProfiles", "hasRevenue", "publicUrl", "websiteRevision")
+            if key in value}
 
 
 def save_profile_details(organization, data, *, config=None):
@@ -178,3 +179,38 @@ def save_company_branding(company, user, avatar_url):
         config.save(update_fields=["pillar_strategy", "updated_at"])
     company.avatar_url = avatar_url or None
     company.save(update_fields=["avatar_url", "updated_at"])
+
+
+def remember_public_address(organization, typed):
+    """Preserve a submitted publishing path only after the profile has accepted its host.
+
+    Older settings screens echo only the company host. Such an echo must not erase an
+    already saved project path. Website corrections have their own explicit command.
+    """
+    from urllib.parse import urlsplit
+
+    from content_factory.models import OrganizationContentConfig
+    from organizations.models import Organization
+    from website_adapter import authority
+    from website_adapter.connecting import CantConnect, _public
+    from .services import normalize_company_domain
+
+    if not organization or not authority.enabled() or not isinstance(typed, str) or not typed.strip():
+        return
+    try:
+        public = _public(typed)
+    except CantConnect:
+        return
+    with transaction.atomic():
+        org = Organization.objects.select_for_update().get(pk=organization.pk)
+        if normalize_company_domain(public) != normalize_company_domain(org.domain) or org.domain.endswith(".invalid"):
+            return
+        config, _ = OrganizationContentConfig.objects.select_for_update().get_or_create(organization=org)
+        strategy = dict(config.pillar_strategy or {})
+        current = dict(strategy.get(PROFILE_KEY) or {})
+        old = current.get("publicUrl", "")
+        if old == public or (old and not urlsplit(public).path and normalize_company_domain(old) == normalize_company_domain(public)):
+            return
+        current.update(publicUrl=public, websiteRevision=current.get("websiteRevision", 0) + 1)
+        config.pillar_strategy = {**strategy, PROFILE_KEY: current}
+        config.save(update_fields=["pillar_strategy", "updated_at"])

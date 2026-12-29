@@ -1949,3 +1949,38 @@ class ArticleVoiceReshape(models.Model):
                 fields=["installation"], condition=models.Q(state__in=("queued", "sending", "waiting")),
                 name="one_active_voice_reshape_per_agent"),
         ]
+
+
+class PrivateArticleBrief(models.Model):
+    """One author's unfinished article request, independent of orders and catalogue approvals.
+
+    A discard erases the contents and the body digest. The key digest remains
+    to prevent a delayed creation request from bringing the text back.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name="+")
+    company = models.ForeignKey("founder_tools.VibeRaisingCompany", on_delete=models.CASCADE, related_name="+")
+    create_key_hash = models.CharField(max_length=64)
+    create_body_hash = models.CharField(max_length=64, null=True)
+    revision = models.PositiveBigIntegerField(default=1)
+    content = models.JSONField(default=dict)
+    saved_at = models.DateTimeField(default=timezone.now)
+    discarded_at = models.DateTimeField(null=True)
+
+    class Meta:
+        db_table = "content_factory_private_article_brief"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["owner", "organization", "company", "create_key_hash"],
+                name="cf_private_brief_create",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["owner", "organization", "company", "-saved_at", "id"],
+                condition=models.Q(discarded_at__isnull=True),
+                name="cf_private_brief_active",
+            ),
+        ]

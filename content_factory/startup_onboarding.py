@@ -13,8 +13,8 @@ A startup is *unconfirmed* (the journey asks ``confirm_profile``) when:
 - the setting is on;
 - it has no ``confirmedAt``;
 - it never had an article run and has no website connection; and
-- it was created at or after ``MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT``, or it
-  has no one-liner yet.
+- it uses versioned intake, was created at or after
+  ``MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT``, or has no one-liner yet.
 """
 from __future__ import annotations
 
@@ -75,7 +75,7 @@ def is_unconfirmed(organization, *, config, connection, one_liner: str) -> bool:
     """Whether this startup should be asked to check its details (see the module docstring)."""
     if not enabled() or organization is None or is_confirmed(config) or connection is not None:
         return False
-    if one_liner:
+    if one_liner and not _first_profile(config).get("intakeCreated"):
         launch = launched_at()
         created = getattr(organization, "created_at", None)
         if launch is None or created is None or created < launch:
@@ -113,6 +113,15 @@ def confirm(organization, user=None) -> dict | None:
 def read_status(config, has_website: bool) -> str:
     """``none`` | ``running`` | ``done`` for the first website read."""
     state = _first_profile(config)
+    if state.get("intakeVersion"):
+        status = _mapping(state.get("lookup")).get("state")
+        if not has_website or status in ("complete", "partial"):
+            return "done"
+        return "running" if status in ("pending", "running") else "none"
+    if review := state.get("websiteResearch"):
+        if review["phase"] in ("queued", "running"):
+            return "running"
+        return "done" if review["phase"] == "ready" or not has_website else "none"
     if state.get("appliedRunId") or state.get("appliedAt"):
         return "done"
     if state.get("runId"):
@@ -135,7 +144,7 @@ def website_facts(config, has_website: bool) -> dict:
 
 def search_terms(organization, config) -> list[str]:
     """Seed keywords, only when the website read's research found them (never name-derived guesses)."""
-    if _first_profile(config).get(SEED_SOURCE_KEY) != "research":
+    if _first_profile(config).get("websiteResearch") or _first_profile(config).get(SEED_SOURCE_KEY) != "research":
         return []
     terms = []
     for value in getattr(organization, "seed_keywords", None) or []:

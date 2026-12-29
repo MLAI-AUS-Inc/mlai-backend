@@ -82,6 +82,7 @@ class FounderCompanySerializer(serializers.ModelSerializer):
         value = super().to_representation(instance)
         organization = instance.organization if instance.organization_id else None
         value.update(_serialize_startup_profile(organization, self._settings_of(instance)) or {})
+        value["organizationDomain"] = _display_domain(value["organizationDomain"], value)
         value["avatar_url"] = value["avatarUrl"]
         if instance.membership_policy == VibeRaisingCompany.SHARED_ACCESS:
             value["accessPolicy"] = "shared"
@@ -144,10 +145,11 @@ class FounderProfileSerializer(serializers.ModelSerializer):
         fields = ["role", "organizationName", "activeCompanyId", "companies"]
 
     def get_activeCompanyId(self, obj):
-        allowed = self._startup_companies(obj)
+        allowed = self.startup_companies(obj)
         return str(obj.active_company_id) if any(company.pk == obj.active_company_id for company in allowed) else None
 
-    def _startup_companies(self, obj):
+    def startup_companies(self, obj):
+        """Reuse the exact visible rows and prefetched facts for opt-in projections."""
         if not hasattr(self, "_startup_company_rows"):
             from .services import user_may_use_organization
 
@@ -159,7 +161,7 @@ class FounderProfileSerializer(serializers.ModelSerializer):
         return self._startup_company_rows
 
     def get_companies(self, obj):
-        return FounderCompanySerializer(self._startup_companies(obj), many=True).data
+        return FounderCompanySerializer(self.startup_companies(obj), many=True).data
 
 
 class FounderProfileUpsertSerializer(AliasInputSerializer):
@@ -218,7 +220,7 @@ class FounderCompanyUpsertSerializer(AliasInputSerializer):
     # Onboarding v3 "Looks right": the owner confirms the name and one-liner, so
     # a late website read can no longer change them. Ignored while the setting is off.
     confirmProfile = serializers.BooleanField(required=False, default=False)
-    name = serializers.CharField()
+    name = serializers.CharField(max_length=255)
     domain = serializers.CharField(allow_blank=True, allow_null=True, required=False)
     abn = serializers.CharField(allow_blank=True, allow_null=True, required=False)
     acn = serializers.CharField(allow_blank=True, allow_null=True, required=False)
@@ -274,6 +276,13 @@ class FounderActiveCompanySerializer(AliasInputSerializer):
     companyId = serializers.UUIDField()
 
 
+def _display_domain(domain, profile):
+    """Intake clients see only a public address, never the internal tenant key."""
+    if "websiteRevision" in (profile or {}) and str(domain).lower().endswith(".invalid"):
+        return None
+    return domain
+
+
 def serialize_founder_bootstrap(user, profile):
     companies = visible_companies(membership.companies_for_user(user))
     active_company = companies.filter(pk=profile.active_company_id).first() or companies.order_by("created_at", "name").first()
@@ -311,7 +320,7 @@ def serialize_founder_bootstrap(user, profile):
         "linkedOrganization": (
             {
                 "id": active_company.organization_id,
-                "domain": active_company.organization.domain,
+                "domain": _display_domain(active_company.organization.domain, linked_startup_profile),
                 "name": active_company.organization.name,
                 "companyLinkedInUrl": active_company.organization.company_linkedin_url,
                 "competitors": active_company.organization.competitors,
@@ -350,7 +359,7 @@ def _serialize_startup_profile(organization, strategy=None):
         "targetAudience": people(getattr(profile, "target_audience", "")),
         "notes": profile.notes,
         "companyAliases": list(profile.company_aliases or []),
-        "domainAliases": list(profile.domain_aliases or []),
+        "domainAliases": [domain for domain in profile.domain_aliases or [] if _display_domain(domain, extra)],
         "competitorDomains": list(profile.competitor_domains or []),
         "positiveKeywords": list(profile.positive_keywords or []),
     }

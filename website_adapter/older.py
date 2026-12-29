@@ -56,8 +56,13 @@ def begins_here(connection) -> bool:
 def forget_setup(config) -> None:
     """What the older setup saved about the code of a website goes when that website begins here, and when another one takes its
     place. The writer still reads it, and would go by code that isn't there any more."""
+    from .trips import KEY, PENDING
+    # A website reset discards old detector output, never another member's handoff.
+    system = OrganizationContentConfig.objects.select_for_update().values_list("article_system", flat=True).get(pk=config.pk) or {}
     for name in _SAVED:
         setattr(config, name, config._meta.get_field(name).get_default())
+    if KEY in system:
+        config.article_system = {KEY: system[KEY], PENDING: system.get(PENDING, {})}
     config.article_path_pattern = config.registry_path = ""             # Their defaults are places in MLAI's own code.
     config.save(update_fields=[*_SAVED, "article_path_pattern", "registry_path", "updated_at"])
     for saved in (GeneratedComponent, ComponentMapping):

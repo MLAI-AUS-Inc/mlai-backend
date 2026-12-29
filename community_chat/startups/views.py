@@ -1,4 +1,6 @@
 """Narrow Chat-session facade; shared founder views own domain mutations."""
+from uuid import UUID
+
 from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Q
@@ -15,7 +17,7 @@ from community_chat.throttles import StartupThrottleMixin
 from founder_tools.membership import companies_for_user
 from founder_tools.models import VibeRaisingCompany
 from founder_tools.serializers import FounderProfileSerializer
-from founder_tools.services import get_or_create_founder_profile
+from founder_tools.services import get_or_create_founder_profile, user_may_use_organization
 from founder_tools.views import FounderToolsCompanyView, FounderToolsActiveCompanyView
 from integrations.api_views_connectors import ConnectorSourcesStatusView
 from integrations.services.external_connectors import ConnectorConfigurationError
@@ -63,6 +65,17 @@ class ChatStartupAccess(StartupThrottleMixin):
                 )
             except (ValueError, TypeError, DjangoValidationError):
                 raise NotFound("Startup not found.")
+            supplied = [value for source in (request.query_params, request.data)
+                        for key in ("companyId", "company_id")
+                        for value in (source.getlist(key) if hasattr(source, "getlist") else [source.get(key)])
+                        if value]
+            try:
+                if any(UUID(str(value)) != self.company.pk for value in supplied):
+                    raise ValidationError({"companyId": "Request startup selections do not match."})
+            except ValueError:
+                raise ValidationError({"companyId": "Choose a valid startup."}) from None
+            if self.company.organization_id and not user_may_use_organization(request.user, self.company.organization):
+                raise NotFound("Startup not found.")
             run_id = kwargs.get("run_id")
             if run_id:
                 runs = ContentFactoryRun.objects.filter(workflow=founder.STARTUP_UPDATE_WORKFLOW)
@@ -82,11 +95,15 @@ class ChatStartupAccess(StartupThrottleMixin):
 
 
 class BootstrapView(ChatStartupAccess, APIView):
+    passive_session_read = True
     startup_read_bucket = "bootstrap"
     requires_company = False
 
     def get(self, request):
-        profile = get_or_create_founder_profile(request.user)
+        from community_chat.startup_dashboard import read_profile
+
+        profile = (read_profile(request.user) if request.query_params.get("dashboard") == "1"
+                   else get_or_create_founder_profile(request.user))
         from startup_updates.pulse_notifications import enabled as pulse_notices_enabled
         from founder_tools import update_viewers
         capabilities = {"manual": True, "generation": True, "community": True, "public": True,
@@ -101,7 +118,7 @@ class BootstrapView(ChatStartupAccess, APIView):
         return Response({
             "enabled": True, "accountId": str(request.user.community_chat_profile_id),
             "relayUrl": settings.COMMUNITY_CHAT_RELAY_URL,
-            "profile": FounderProfileSerializer(profile).data,
+            "profile": FounderProfileSerializer(profile, context={"startup_owner_only": True}).data,
             "capabilities": capabilities,
         })
 
@@ -124,10 +141,14 @@ class ActiveCompanyView(ChatStartupAccess, FounderToolsActiveCompanyView):
 
 
 class UpdatesView(ChatStartupAccess, founder.VibeRaisingMonthlyUpdateView):
+    passive_session_read = True
+
     def get(self, request):
         # An update with nothing ever saved is a placeholder from a draft
         # that is waiting, running, failed or was cancelled. The runs list
         # reports that state; listing it here would make the month look done.
+        if not self.company.organization_id:
+            return Response({"updates": [], "nextOffset": None})
         drafts = MonthlyUpdateDraft.objects.filter(organization=self.company.organization).exclude(
             current_revision__isnull=True, published_revision__isnull=True,
         ).select_related(
@@ -142,8 +163,13 @@ class UpdatesView(ChatStartupAccess, founder.VibeRaisingMonthlyUpdateView):
         except (ValueError, TypeError, DjangoValidationError):
             raise ValidationError({"offset": "Use a nonnegative integer."})
         rows = list(drafts[offset:offset + 51])
-        return Response({"updates": [update_payload(row, user=request.user) for row in rows[:50]],
-            "nextOffset": offset + 50 if len(rows) > 50 else None})
+        payload = {"updates": [update_payload(row, user=request.user) for row in rows[:50]],
+                   "nextOffset": offset + 50 if len(rows) > 50 else None}
+        if request.query_params.get("dashboard") == "1" and offset == 0:
+            from community_chat.startup_dashboard import reporting_timezone
+            if zone := reporting_timezone(self.company.organization):
+                payload["reportingTimezone"] = zone
+        return Response(payload)
 
     def post(self, request):
         # Every save is a draft. Completion/rewards occur on exact-version approval.
@@ -153,6 +179,8 @@ class UpdatesView(ChatStartupAccess, founder.VibeRaisingMonthlyUpdateView):
 
 
 class UpdateView(ChatStartupAccess, APIView):
+    passive_session_read = True
+
     def delete(self, request, update_id):
         delete_update(organization=self.company.organization, update_id=update_id,
             revision_id=request.data.get("revisionId"), revision_hash=request.data.get("revisionHash"))

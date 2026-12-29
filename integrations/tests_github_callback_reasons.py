@@ -28,7 +28,7 @@ from content_factory.website_models import WebsiteConnection
 from integrations import http_client
 from integrations.services import github_callback_reasons as reasons
 from integrations.services.github_connections import GITHUB_OAUTH_STATE_SALT, build_github_oauth_state
-from website_adapter import access
+from website_adapter import access, trips
 from website_adapter.models import WebsiteJob
 
 FRONTEND = "https://chat.example"
@@ -50,6 +50,7 @@ BAD_TICKET = b"This connection link expired or was already used. Start again in 
 def _json(payload, status=200):
     response = MagicMock()
     response.status_code = status
+    response.headers = {}
     response.json.return_value = payload
     if status >= 400:
         response.raise_for_status.side_effect = http_client.exceptions.HTTPError(str(status), response=response)
@@ -63,7 +64,9 @@ def _query(response):
 
 
 TOKEN = {"access_token": "synthetic-access", "refresh_token": "synthetic-refresh", "expires_in": 3600}
-USER = {"login": "founder"}
+USER = {"login": "founder", "id": 456}
+INSTALLATION = {"id": 77, "account": {"login": "founder", "type": "User"},
+                "permissions": {"contents": "write", "pull_requests": "write"}}
 
 
 def _repo(name, number=4242, *, push=True, admin=False):
@@ -81,15 +84,19 @@ class CallbackReasonTestBase(TestCase):
         cache.clear()
         self.client = Client()
         self.new = make_new_journey_org(domain="banksia.studio")
+        self.address = "https://" + self.new.organization.domain
 
     def chat_state(self, built, *, domain=None, return_url=None, native=False):
         company = built.company
         if return_url is None:
             return_url = (f"mlaichat://connections?company_id={company.pk}&provider=github" if native
                           else f"{FRONTEND}/my-startup/website?company_id={company.pk}")
+        self.address = "https://" + built.organization.domain
+        launch = trips.start(built.organization, built.owner, company.pk, "session", {}, deliberate=True)
+        trips.advance(built.organization, built.owner, company.pk, "session", launch)
         return build_github_oauth_state(
             domain=domain or built.organization.domain, slack_user_id=f"user:{built.owner.pk}", return_url=return_url,
-            chat_context={"user_id": built.owner.pk, "chat_company_id": str(company.pk), "chat_session_id": "session",
+            chat_context={**launch, "user_id": built.owner.pk, "chat_company_id": str(company.pk), "chat_session_id": "session",
                           "organization_id": built.organization.pk})
 
     @contextmanager
@@ -98,17 +105,21 @@ class CallbackReasonTestBase(TestCase):
         with ExitStack() as stack:
             stack.enter_context(patch("community_chat.startups.oauth_context.valid_chat_oauth_context", return_value=True))
             stack.enter_context(patch("integrations.services.slack.SlackService.send_dm"))
-            stack.enter_context(patch("website_adapter.back_from_github.host_config_hints", return_value={}))
+            stack.enter_context(patch("website_adapter.access.check_write_scope"))
             self.key = stack.enter_context(patch("website_adapter.access.key_for", side_effect=key, return_value=access.Key("a-key", 3600)))
             self.post = stack.enter_context(patch.object(http_client, "post", side_effect=post if isinstance(post, list) else None,
                                                           return_value=post if not isinstance(post, list) else None))
-            self.get = stack.enter_context(patch.object(http_client, "get", side_effect=get))
-            stack.enter_context(patch.object(http_client, "request", side_effect=OSError("nothing else is asked in these tests")))
+            self.get = stack.enter_context(patch.object(http_client, "request", side_effect=get))
             yield
 
     def callback(self, params, *, post=None, get=None, key=None):
         post = _json(TOKEN) if post is None else post
-        get = [_json(USER), _json(_repos("founder/banksia-studio"))] if get is None else get
+        if get is None:
+            repo = {**_repo("founder/banksia-studio"), "homepage": self.address, "has_pages": True}
+            get = [_json(USER), _json({"installations": [INSTALLATION]}), _json({"repositories": [repo]}),
+                   _json({"status": "built", "html_url": self.address, "source": {"branch": "trunk", "path": "/"}})]
+        elif len(get) >= 2 and not isinstance(get[1], Exception) and "repositories" in get[1].json.return_value:
+            get = [get[0], _json({"installations": [INSTALLATION]}), *get[1:]]
         with self.github(post=post, get=get, key=key):
             return self.client.get(reverse("github_callback"), params)
 
@@ -155,8 +166,8 @@ class CallbackBranchTests(CallbackReasonTestBase):
             ("user fetch offline", {}, None, [timeout], reasons.UNAVAILABLE),
             ("user fetch refused", {}, None, [_json({}, status=401)], reasons.AUTHORIZATION_FAILED),
             ("repository access refused", {}, None, [_json(USER), _json({}, status=403)], reasons.REPOSITORY_ACCESS),
-            ("repository listing malformed", {}, None, [_json(USER), _json({"repositories": "x"})], reasons.REPOSITORY_ACCESS),
-            ("no push repository", {}, None, [_json(USER), _json(_repos("founder/banksia-studio", push=False))], reasons.NO_REPO),
+            ("repository listing malformed", {}, None, [_json(USER), _json({"repositories": "x"})], reasons.UNAVAILABLE),
+            ("no push repository", {}, None, [_json(USER), _json(_repos("founder/banksia-studio", push=False))], reasons.REPOSITORY_ACCESS),
             ("several repositories", {}, None, [_json(USER), _json(_repos("founder/one", "founder/two"))], reasons.MULTIPLE_REPOS),
         ]
         for label, extra, post, get, expected in cases:
@@ -165,6 +176,30 @@ class CallbackBranchTests(CallbackReasonTestBase):
                 response = self.callback(self.params(self.chat_state(self.new), **extra), post=post, get=get)
                 self.assertReason(response, expected)
         self.assertFalse(WebsiteConnection.objects.exists())
+
+    def test_a_session_revoked_during_repository_lookup_cannot_save_a_grant(self):
+        from integrations.models import GitHubInstallation
+        params = self.params(self.chat_state(self.new))
+        with self.github(post=_json(TOKEN), get=[
+                _json(USER), _json({"installations": [INSTALLATION]}), _json(_repos("founder/site"))]), \
+                patch("community_chat.startups.oauth_context.valid_chat_oauth_context", side_effect=[True, True, False]):
+            response = self.client.get(reverse("github_callback"), params)
+        self.assertEqual(response["Location"], FIXED_ROUTE)
+        self.assertFalse(GitHubInstallation.objects.filter(user=self.new.owner).exists())
+        self.assertFalse(WebsiteConnection.objects.exists())
+        self.assertFalse(WebsiteJob.objects.exists())
+
+    def test_a_revocation_during_token_issue_cannot_start_a_private_job(self):
+        params = self.params(self.chat_state(self.new))
+        repo = {**_repo("founder/site"), "homepage": self.address, "has_pages": True}
+        with self.github(post=_json(TOKEN), get=[
+                _json(USER), _json({"installations": [INSTALLATION]}), _json({"repositories": [repo]}),
+                _json({"status": "built", "html_url": self.address, "source": {"branch": "trunk", "path": "/"}})]), \
+                patch("community_chat.startups.oauth_context.valid_chat_oauth_context", side_effect=[True, True, True, False, False]):
+            response = self.client.get(reverse("github_callback"), params)
+        self.assertEqual(response["Location"], FIXED_ROUTE)
+        self.assertFalse(WebsiteConnection.objects.exists())
+        self.assertFalse(WebsiteJob.objects.exists())
 
     def test_what_our_own_key_says_comes_back_too(self):
         for why, expected in ((access.NoAccess("not allowed", ["contents"]), reasons.REPOSITORY_ACCESS),
@@ -185,8 +220,8 @@ class CallbackBranchTests(CallbackReasonTestBase):
         self.assertReason(response, reasons.STARTUP_CHANGED)
 
     def test_owned_elsewhere_never_reveals_the_other_owner(self):
-        self.new.config.connected_slack_user_id = "user:someone-else-entirely"
-        self.new.config.save(update_fields=["connected_slack_user_id"])
+        from website_adapter.tests.support import founder, website
+        website(founder("other"), repository_id=4242, github_repo="founder/banksia-studio")
         response = self.callback(self.params(self.chat_state(self.new)))
         self.assertReason(response, reasons.OWNED_ELSEWHERE)
         self.assertNotIn("someone-else", response["Location"])
@@ -199,14 +234,15 @@ class CallbackBranchTests(CallbackReasonTestBase):
         self.post.assert_not_called()
 
     def test_missing_installation_resolves_from_user_installations(self):
-        get = [_json(USER), _json({"installations": [{"id": 11}, {"id": 77}]}),
-               _json(_repos("founder/unrelated")), _json(_repos("founder/banksia-studio")),
-               _json(_repos("founder/banksia-studio"))]
+        get = [_json(USER), _json({"installations": [{**INSTALLATION, "id": 11, "account": {"login": "agency"}}, INSTALLATION]}),
+               _json({"repositories": [_repo("agency/unrelated", 789)]}),
+               _json({"repositories": [{**_repo("founder/banksia-studio"), "homepage": "https://banksia.studio", "has_pages": True}]}),
+               _json({"status": "built", "html_url": "https://banksia.studio", "source": {"branch": "trunk", "path": "/"}})]
         response = self.callback(self.params(self.chat_state(self.new), installation_id=None), get=get)
         self.assertReason(response, reasons.CONNECTED)
-        urls = [call.args[0] for call in self.get.call_args_list]
+        urls = [call.args[1] for call in self.get.call_args_list]
         self.assertIn("https://api.github.com/user/installations", urls)
-        self.assertEqual(urls[-1], "https://api.github.com/user/installations/77/repositories")
+        self.assertIn("https://api.github.com/user/installations/77/repositories", urls)
         self.assertBegun(self.new)
 
     def test_missing_installation_without_any_gives_no_repo(self):
@@ -215,7 +251,7 @@ class CallbackBranchTests(CallbackReasonTestBase):
         self.assertReason(response, reasons.NO_REPO)
 
     def test_the_whole_list_is_read_before_one_is_taken(self):
-        first, whole = _repos("founder/banksia-studio"), _repos("founder/banksia-studio", "other/banksia-studio")
+        first, whole = _repos("founder/banksia-studio"), {"repositories": [_repo("founder/other", 990)]}
         for second, reason in ((_json({**whole, "total_count": 2}), reasons.MULTIPLE_REPOS), (_json({}, status=502), reasons.UNAVAILABLE)):
             with self.subTest(reason):
                 response = self.callback(self.params(self.chat_state(self.new)), get=[_json(USER), _json({**first, "total_count": 2}), second])
@@ -235,9 +271,10 @@ class CallbackBranchTests(CallbackReasonTestBase):
         response = self.callback(self.params(state), get=[_json(USER), _json({}, status=403)])
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response["Location"], f"mlaichat://connections?company_id={self.new.company.pk}&provider=github")
-        marker = read_marker(self.new.organization)
-        self.assertEqual(marker["githubReturn"]["reason"], reasons.REPOSITORY_ACCESS)
-        self.assertTrue(marker["githubReturn"]["at"])
+        attempt = trips.current(self.new.organization, self.new.owner, self.new.company.pk)
+        self.assertEqual(attempt["callbackReason"], reasons.REPOSITORY_ACCESS)
+        self.assertTrue(attempt["lastCheckedAt"])
+        self.assertIsNone((read_marker(self.new.organization) or {}).get("githubReturn"))
 
     def test_logs_the_founder_github_callback_line(self):
         with self.assertLogs("integrations.services.github_callback_reasons", level="INFO") as logs:
@@ -268,11 +305,11 @@ class FromBeforeTests(CallbackReasonTestBase):
                 self.assertReason(self.callback(self.params(self.chat_state(older))), reasons.CONNECTED, older)
                 self.assertBegun(older)
 
-    def test_a_trip_that_began_on_an_older_page_ends_there(self):
+    def test_older_page_returns_to_the_fixed_website_route(self):
         """Its address is in what we signed when they left."""
         back = f"{FRONTEND}/my-startup/connections?company_id={self.new.company.pk}&connected=github"
         response = self.callback(self.params(self.chat_state(self.new, return_url=back), code=None))
-        self.assertEqual((response.status_code, response["Location"]), (302, back + "&github=authorization_failed"))
+        self.assertReason(response, reasons.AUTHORIZATION_FAILED)
 
     def test_an_address_that_is_not_ours_is_never_followed(self):
         """Not even when we signed it ourselves."""
@@ -353,8 +390,10 @@ class ConnectBrowserTests(CallbackReasonTestBase):
 
     def ticket(self, built, *, provider="github", return_to=None, age=0):
         session = self.session_for(built.owner)
+        launch = trips.start(built.organization, built.owner, built.company.pk, session.pk, {}, deliberate=True) if (
+            provider == "github" and not built.organization.domain.endswith(".invalid")) else {}
         with patch("time.time", return_value=time.time() - age):
-            return signing.dumps({"uid": built.owner.pk, "company": str(built.company.pk), "session": str(session.pk),
+            return signing.dumps({**launch, "uid": built.owner.pk, "company": str(built.company.pk), "session": str(session.pk),
                                   "provider": provider, "return_to": return_to, "nonce": uuid.uuid4().hex}, salt=connections.SALT)
 
     def browse(self, ticket):
@@ -376,6 +415,37 @@ class ConnectBrowserTests(CallbackReasonTestBase):
                 response = self.browse(_query({"Location": way.data["authorizationUrl"]})["ticket"])
                 self.assertEqual((response.status_code, response["Cache-Control"]), (302, "no-store"))
                 self.assertEqual(signing.loads(_query(response)["state"], salt=GITHUB_OAUTH_STATE_SALT)["return_url"], website)
+
+    def test_generic_connection_can_sign_in_but_never_select_a_website(self):
+        from integrations.models import GitHubInstallation
+        way = self.press(self.new)
+        response = self.browse(_query({"Location": way.data["authorizationUrl"]})["ticket"])
+        state = _query(response)["state"]
+        self.assertReason(self.callback({"state": state, "code": "synthetic", "installation_id": "77"}),
+                          reasons.MULTIPLE_REPOS)
+        self.assertTrue(GitHubInstallation.objects.filter(user=self.new.owner, installation_id="77").exists())
+        self.assertFalse(WebsiteConnection.objects.exists())
+        self.assertFalse(WebsiteJob.objects.exists())
+        self.key.assert_not_called()
+
+    @override_settings(WEBSITE_GITHUB_CONNECTION_V1=True)
+    def test_return_intent_is_bounded_and_never_travels_in_the_ticket(self):
+        from website_adapter import authority
+        base = {"version": 1, "requestId": "one", "expectedTargetRevision": authority.target_revision(self.new.organization)}
+        for invalid in ({"returnIntent": {"kind": "article", "articleId": "invalid"}},
+                        {"returnIntent": {"kind": "website", "url": "https://elsewhere.example"}},
+                        {"returnUrl": "https://elsewhere.example"}, {"version": True}, {"companyId": str(uuid.uuid4())}):
+            self.assertEqual(self.press(self.new, **{**base, **invalid}).status_code, 400)
+        launch = self.press(self.new, returnIntent={"kind": "articles"}, **base)
+        self.assertEqual(set(launch.data), {"authorizationUrl", "attemptId"})
+        ticket = _query({"Location": launch.data["authorizationUrl"]})["ticket"]
+        data = signing.loads(ticket, salt=connections.SALT)
+        self.assertEqual(data["attempt_id"], launch.data["attemptId"])
+        self.assertNotIn("articles", str(data))
+        provider = self.browse(ticket)
+        context = signing.loads(_query(provider)["state"], salt=GITHUB_OAUTH_STATE_SALT)["chat_context"]
+        self.assertNotIn("articles", str(context))
+        self.assertEqual(trips.current(self.new.organization, self.new.owner)["returnIntent"], {"kind": "articles"})
 
     def test_unavailable_branches_redirect(self):
         with override_settings(GITHUB_OAUTH_CLIENT_ID=""):
@@ -412,7 +482,7 @@ class ConnectBrowserTests(CallbackReasonTestBase):
         with override_settings(GITHUB_OAUTH_CLIENT_ID=""):
             response = self.browse(self.ticket(self.new, return_to="mobile"))
         self.assertEqual(response["Location"], f"mlaichat://connections?company_id={self.new.company.pk}&provider=github")
-        self.assertEqual(read_marker(self.new.organization)["githubReturn"]["reason"], reasons.UNAVAILABLE)
+        self.assertEqual(trips.last(self.new.organization, self.new.owner), reasons.UNAVAILABLE)
 
     def test_connect_view_refuses_a_startup_without_a_website(self):
         response = self.press(make_new_journey_org(domain=f"startup-{uuid.uuid4().hex[:8]}.invalid"))
@@ -444,3 +514,20 @@ class MatchingTests(SimpleTestCase):
 
     def test_two_of_one_name_both_match(self):
         self.assertEqual(self.names("banksia.studio", _repo("a/banksia"), _repo("b/banksia")), ["a/banksia", "b/banksia"])
+
+
+@override_settings(**COMMON)
+class FixedReturns(SimpleTestCase):
+    def test_every_outcome_uses_only_the_matching_platform_url(self):
+        company_id = str(uuid.uuid4())
+        self.assertEqual(len(reasons.REASONS), 12)
+        for reason in reasons.REASONS:
+            for mode in (None, "mobile", "desktop-dev"):
+                url = reasons.chat_return_url(company_id=company_id, return_to=mode)
+                response = reasons.redirect_with_reason(reason, organization=None, company_id=company_id, return_url=url)
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(response["Location"], url if mode else f"{url}&github={reason}")
+            for untrusted in (reasons.chat_return_url(company_id=uuid.uuid4(), return_to="mobile"),
+                              "https://chat.example/other?code=example", "https://elsewhere.example"):
+                response = reasons.redirect_with_reason(reason, organization=None, company_id=company_id, return_url=untrusted)
+                self.assertEqual(response["Location"], f"{FRONTEND}/my-startup/website?company_id={company_id}&github={reason}")

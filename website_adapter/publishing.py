@@ -22,7 +22,7 @@ from content_factory.website_models import WebsiteConnection
 from founder_tools.services import organization_owner_user_id
 from founder_tools.startup_team import member_may_publish
 
-from . import older as from_before, presentation, queue, shown
+from . import authority, destination, directory_jobs, directory_page, older as from_before, presentation, queue, shown
 from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .state import LEAVING, NEEDS_YOU, NOT_CONNECTED, READY, standing
@@ -37,9 +37,10 @@ NOT_THERE = "not_there"                 # Somebody published it, that has ended,
 class CantPublish(Exception):
     """Nothing was published. ``words`` are what the founder reads."""
 
-    def __init__(self, words: str, status: int = 409) -> None:
+    def __init__(self, words: str, status: int = 409, *, code="review_required") -> None:
         super().__init__(words)
         self.words, self.status = words, status
+        self.code = "permission_denied" if status == 403 else code
 
 
 def may_publish(user, organization) -> bool:
@@ -55,20 +56,44 @@ def may_publish(user, organization) -> bool:
         return False
 
 
-def read(organization, user, *, only: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+def read(organization, user, *, only: Optional[Sequence[str]] = None, directory: bool = False) -> Dict[str, Any]:
     """Where the articles of a startup, or ``only`` some of them, stand on its website."""
     website = Website(organization)
+    evidence = {}
     if website.connection:
         queue.founder_is_back(website.connection)
     may = may_publish(user, organization)
-    page = shown.articles_page(website, may=may)
-    articles = {str(article.pk): shown.article(website, str(article.pk), _written().version(article), not_ready=_written().not_ready(article), may=may)
-                for article in _articles(organization, only)}
-    return {"website": {**website.standing, "host": website.host}, "canPublish": may, "articlesPage": page, "articles": articles,
+    protected = authority.protected(website.connection)
+    page = None if protected and not directory_jobs.protected(website.record) else shown.articles_page(website, may=may)
+    articles = {}
+    for article in _articles(organization, only):
+        entry = shown.article(website, str(article.pk), _written().version(article), not_ready=_written().not_ready(article), may=may)
+        if directory and only:
+            # The private return route names the selected saved draft, even
+            # when an older version with a different title is already public.
+            saved = _written().package_of(article)
+            if saved["version"] == entry["version"]:
+                entry["title"] = saved["title"]
+        articles[str(article.pk)] = entry
+    if protected and not directory_jobs.protected(website.record):
+        status = directory_page.status(website, may=may)
+        if status:
+            page = directory_page.page_controls(status)
+            evidence = {"directoryRevision": status["revision"], "pageStatus": status}
+        directory_page.article_controls(website, articles, status)
+    if directory_jobs.protected(website.record) and not directory:
+        for entry in [page, *articles.values()]:
+            if entry:
+                for control in ("button", "other"):
+                    if (entry.get(control) or {}).get("does") == "publish":
+                        entry[control] = shown.button("Review website", "articles_page")
+                        entry["words"] = "Open Website in the latest app to review this design before publishing."
+    return {**evidence, "website": {**website.standing, "host": website.host}, "canPublish": may, "articlesPage": page, "articles": articles,
             "pollAfterMs": shown.ask_again_in(website, [page, *articles.values()])}
 
 
-def press(organization, user, *, articles: Sequence[Mapping[str, str]], articles_page: str = "", day: str = "") -> None:
+def press(organization, user, *, articles: Sequence[Mapping[str, str]], articles_page: str = "", day: str = "",
+          company=None, body=None, directory_revision: str = ""):
     """Publish these versions of articles, each ``{"id", "version"}``, and the articles page when it isn't there yet.
     ``articles_page`` is the one the founder saw, and ``day`` the day on their screen, such as 2026-12-24. Without any
     article only that page is published."""
@@ -78,12 +103,11 @@ def press(organization, user, *, articles: Sequence[Mapping[str, str]], articles
         raise CantPublish(f"Publish at most {_MOST_AT_ONCE} articles at a time.", 400)
     # Legacy requests keep the original pre-transaction package path. A pinned
     # document (including a dissolved group) can't pass that path without review.
-    reviewing = any("review" in each for each in articles)
+    reviewing = any("review" in each for each in articles) or bool(articles and authority.protected(connection_of(organization)))
+    reviewing = reviewing or bool(body and any(k in body for k in ("directoryRevision", "intent", "previewId")))
     packages = {} if reviewing else _packages(organization, articles, day, user=user)
     with transaction.atomic():
-        # Lock each article in primary-key order before its website and jobs. The
-        # second read below also sees a deletion that finished while we waited.
-        if reviewing and (written := _written()):
+        if reviewing and articles and (written := _written()):
             list(written.of(organization).order_by("pk").select_for_update(of=("self",)).filter(pk__in=[each["id"] for each in articles]))
         connection = connection_of(organization)
         if connection:
@@ -91,16 +115,42 @@ def press(organization, user, *, articles: Sequence[Mapping[str, str]], articles
         website = Website(organization, locked=True)
         if website.connection != connection:
             raise CantPublish("Your website changed. Review the article before publishing again.")
+        if not may_publish(user, organization):
+            raise CantPublish(shown.NOT_YOURS, 403)
+        directory_requested = body and (
+            "intent" in body or "previewId" in body
+            or ("directoryRevision" in body and not authority.protected(website.connection))
+        )
+        if directory_jobs.protected(website.record) or directory_requested:
+            from . import directory
+            if not company or not body or not body.get("directoryRevision"):
+                raise CantPublish(directory._UPDATE)
+            return directory.publish(website, user, company, body, articles, articles_page, day)
         if reviewing:
-            if not may_publish(user, organization):
-                raise CantPublish(shown.NOT_YOURS, 403)
             packages = _packages(organization, articles, day, user=user, website=website)
         if website.standing["state"] != READY:
             raise CantPublish(shown.website_first(website)[1])
-        if website.brings_page and str(website.setup.pk) != articles_page:
+        if not authority.protected(website.connection) and website.brings_page and str(website.setup.pk) != articles_page:
             raise CantPublish("Your articles page changed since you looked. Look at it once more, then publish.")
         page = {queue.of_setup(website.setup.pk): None} if website.setup else {}
-        _ask(website, packages if articles else page, page, {"by": user.pk, "at": timezone.now().isoformat()}, user)
+        plan, reviewed_page = {}, {}
+        if authority.protected(website.connection):
+            result = destination.review(website.connection, website.record)
+            status = directory_page.status(website, may=True, evidence=result)
+            if not status or status["id"] != articles_page or not directory_revision or directory_revision != result["revision"]:
+                raise CantPublish(directory_page.CHANGED, code="page_changed")
+            if not destination.fresh_grant(website.connection) or destination.blocker(website.connection, website.record):
+                raise CantPublish(destination.BLOCKED, code="destination_pending")
+            if not articles and not status["includesPage"]:
+                raise CantPublish("This website already has an articles page. Publish your article instead.", code="existing_page")
+            if status["state"] == "preview_unavailable":
+                raise CantPublish(directory_page.MISSING, code="preview_unavailable")
+            if not status["canPublish"] and status["state"] != "queued":
+                raise CantPublish(status["words"], code="publication_pending")
+            reviewed_page = {"id": articles_page, "stamp": directory_page.stamp(directory_page.current(website)), "new": status["includesPage"]}
+            plan = destination.scope(website.connection, "publish", directory_revision, confirmed=result["confirmed"])
+        _ask(website, packages if articles else page, page, {"by": user.pk, "at": timezone.now().isoformat()}, user,
+             plan=plan, reviewed_page=reviewed_page)
 
 
 def holds(organization, article_id: str) -> bool:
@@ -112,31 +162,58 @@ def holds(organization, article_id: str) -> bool:
 
 def progress(organization, article) -> Optional[Dict[str, str]]:
     """How far an article is that somebody published, for a screen with room for one line of it: ``state`` is ``publishing``,
-    ``live``, ``needs_you``, ``on_us``, or ``not_there`` when that ended and it isn't on the website. ``words`` says why, and
+    ``live``, ``changed`` for private edits to an earlier public version, ``needs_you``, ``on_us``, or ``not_there``. ``words`` says why, and
     ``link`` opens its page. None while there is only a draft."""
     website, article_id = Website(organization), str(article.pk)
     now, live = shown.article(website, article_id, _written().version(article), not_ready="", may=True), website.newest(article_id)
     asked = [job for job in website.publishing() if article_id in map(queue.id_in, job.about)]
     state, words = now["state"], now["words"]
-    if state == shown.CHANGED:              # As long as no visitor found it, it is as far as what was published before the edit.
-        state, words = shown.on_its_way(website, asked[0])[:2] if shown.waits(website, article_id) else (shown.LIVE, words)
+    if state == shown.CHANGED:
+        if shown.waits(website, article_id):
+            state, words = shown.on_its_way(website, asked[0])[:2]
+        else:
+            # A newer save does not supersede the public copy until a visitor
+            # sees it. Never attach the address of an unconfirmed replacement.
+            earlier = next((row for row in reversed(website.on) if row.article_id == article_id and row.article_version
+                            and shown._was_there(row) and directory_jobs.visible(website, row)), None)
+            if not earlier or website.left:
+                return {"state": shown.PUBLISHING, "words": "The public pages still need checking.", "link": ""}
+            return {"state": shown.LIVE if earlier.article_version == now["version"] else shown.CHANGED,
+                    "words": words, "link": website.address(earlier)}
     if state not in (shown.PUBLISHING, shown.LIVE) and not (asked and state in (NEEDS_YOU, shown.ON_US)):
         return {"state": NOT_THERE, "words": words, "link": ""} if words in shown.ENDED.values() else None
+    if live and not directory_jobs.visible(website, live):
+        if state in (NEEDS_YOU, shown.ON_US):
+            return {"state": state, "words": words, "link": ""}
+        return {"state": shown.PUBLISHING, "words": "The public pages still need checking.", "link": ""}
     return {"state": state, "words": words, "link": website.address(live) if live else ""}
 
 
-def _ask(website: "Website", asked: Dict[str, Any], page: Dict[str, Any], pressed: Mapping[str, Any], user) -> None:
+def _ask(website: "Website", asked: Dict[str, Any], page: Dict[str, Any], pressed: Mapping[str, Any], user, *, plan=None, reviewed_page=None) -> None:
     for job in website.publishing():
+        if directory_jobs.is_design(job.request):
+            raise CantPublish("Finish the current Articles release before requesting another one.")
         if found := asked.keys() & set(job.about):          # It is on its way already, in this very version.
+            if plan and (job.request.get("directory_v1") != plan or job.request.get("reviewed_page") != reviewed_page
+                         or job.asked_by_id != user.pk or not set(job.about) <= set(asked) | set(page)):
+                raise CantPublish("A different change is already in progress. Check its status before publishing.")
             if job.problem:
                 queue.again(job, request={"pressed": pressed}, user=user)
             asked = {name: package for name, package in asked.items() if name not in found}
     asked = {name: package for name, package in asked.items() if not website.is_live(name)}
     if asked:
-        asked = {**_make_way(website, asked), **asked}
+        if plan and any(set(job.about) & (set(asked) | set(page)) and queue.THERE_AGAIN not in job.about
+                        for job in website.publishing()):
+            raise CantPublish("A different change is already in progress. Check its status before publishing.")
+        if not plan:
+            asked = {**_make_way(website, asked), **asked}
+        else:
+            from .connection_events import record
+            record("release_requested", organization=website.connection.organization_id, user=user.pk,
+                   target=plan["targetRevision"])
         queue.ask(website.connection, WebsiteJob.PUBLISH, about=sorted({**asked, **page}), user=user, request={
             "articles": [package for package in asked.values() if package], "setup": str(website.setup.pk) if website.setup else "",
-            "pressed": pressed})
+            "pressed": pressed, **({"directory_v1": plan, "reviewed_page": reviewed_page} if plan else {})})
 
 
 def _make_way(website: "Website", asked: Mapping[str, Any]) -> Dict[str, Any]:
@@ -147,6 +224,8 @@ def _make_way(website: "Website", asked: Mapping[str, Any]) -> Dict[str, Any]:
     ids = set(map(queue.id_in, asked))
     needs_layout = any(package and "presentation" in package for package in asked.values())
     for job in website.publishing():
+        if directory_jobs.is_design(job.request):
+            raise CantPublish("Finish the current Articles release before requesting another one.")
         older = [name for name in job.about if queue.id_in(name) in ids]
         if queue.THERE_AGAIN in job.about:
             if older:
@@ -194,6 +273,9 @@ def _wait_for_visitors(connection_id) -> None:
     connection = WebsiteConnection.objects.select_related("organization").get(pk=connection_id)
     website = Website(connection.organization)
     if website.connection != connection or website.standing["state"] in (NOT_CONNECTED, LEAVING):
+        return
+    if directory_jobs.protected(website.record):
+        # Visitor-only work for a reviewed release is scheduled with its exact saved targets.
         return
     on_its_way = {queue.id_in(name) for job in website.jobs if job.kind != WebsiteJob.CHECK and not queue.is_ending(job) for name in job.about}
     newest = {row.article_id: row for row in website.on}            # Of each article, and of the articles page under no name.

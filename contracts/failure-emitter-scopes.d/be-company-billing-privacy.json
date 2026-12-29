@@ -1,0 +1,28 @@
+{
+  "nonfailure_sites": [
+    {
+      "path": "content_factory/billing.py",
+      "function": "company_points_refusal",
+      "field": "code",
+      "expression": "'company_billing_insufficient_points'",
+      "site_sha256": "ff4186348603915395bcbe7c9a024cc4b50d38519d81f3d39bb2942bb079888a",
+      "adapter": "nonfailure_category",
+      "owner": "backend.company_billing",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "A different payer lacks funds before an article starts. This is a private admission refusal and has no run or worker lifecycle.",
+      "test": "content_factory.tests_company_billing_privacy.CompanyBillingPrivacyTests.test_company_refusal_cannot_offer_a_personal_top_up"
+    },
+    {
+      "path": "content_factory/company_billing.py",
+      "function": "_summary_response",
+      "field": "code",
+      "expression": "'company_billing_private'",
+      "site_sha256": "cc1b7598590172f0cfaa29c0744f4e44ead03497db55f1708e85ebbe4c3d43bb",
+      "adapter": "nonfailure_category",
+      "owner": "backend.company_billing",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "A legacy client cannot represent a private balance. This is a billing read compatibility refusal without an article run.",
+      "test": "content_factory.tests_company_billing_privacy.CompanyBillingPrivacyTests.test_old_clients_never_receive_a_fake_number_or_another_wallet"
+    }
+  ]
+}

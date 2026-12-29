@@ -153,6 +153,34 @@
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
     },
     {
+      "name": "ARTICLES_DIRECTORY_EMPTY_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31",
+      "reason": "Offer publishing a new page without articles only after a separate empty-page preview."
+    },
+    {
+      "name": "ARTICLES_DIRECTORY_ORGANIZATIONS",
+      "default": "",
+      "owner": "platform",
+      "expiry": "2027-03-31",
+      "reason": "Enrol selected organisations in private Articles page review before the wider rollout."
+    },
+    {
+      "name": "ARTICLES_DIRECTORY_V1_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31",
+      "reason": "Enable private Articles page review for all websites once compatible workers and clients are ready."
+    },
+    {
+      "name": "ARTICLES_DIRECTORY_WRITES_PAUSED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31",
+      "reason": "Pause public website changes during rollout while preserving drafts, private reads and visitor checks."
+    },
+    {
       "name": "ARTICLES_DISPATCH_RELIABILITY_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -1153,7 +1181,31 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "MY_STARTUP_ARTICLE_BRIEFS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "MY_STARTUP_ARTICLE_ONLY_READER_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "MY_STARTUP_REVIEWED_OPERATIONS",
+      "default": "research,article,switch",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "MY_STARTUP_REVIEWED_ORDERS_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -1179,6 +1231,18 @@
     },
     {
       "name": "MY_STARTUP_IDEMPOTENT_PROFILE_SAVE_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "MY_STARTUP_INTAKE_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "MY_STARTUP_INTAKE_LOOKUP_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -1266,6 +1330,12 @@
     },
     {
       "name": "MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "MY_STARTUP_WEBSITE_RESEARCH_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -1579,6 +1649,12 @@
       "owner": "platform",
       "expiry": "permanent",
       "reason": "Provider-specific operational control for pausing private Pulse delivery while retaining profile access."
+    },
+    {
+      "name": "WEBSITE_GITHUB_CONNECTION_V1",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
     },
     {
       "name": "WEBSITE_ADAPTER_DAILY_USD",

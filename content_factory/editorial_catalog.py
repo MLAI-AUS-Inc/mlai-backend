@@ -304,7 +304,7 @@ def discovery_audience_context(strategy, payload):
     current = catalog_payload(strategy)
     version = payload.get("expectedEditorialCatalogVersion", payload.get("expected_editorial_catalog_version"))
     if type(version) is not int or version != current["editorial_catalog_version"]:
-        raise CatalogConflict("Customer profiles changed. Reload before researching ideas.")
+        raise CatalogConflict("Your audience changed. Reload the page before researching ideas.")
     audience = next((a for a in current["audience_options"] if a["id"] == identity and a["status"] == "approved"), None)
     if audience is None:
         raise ValueError("Choose an approved customer profile for research")

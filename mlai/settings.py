@@ -1428,6 +1428,7 @@ ARTICLES_FOUNDER_ALERT_THREADS_ENABLED = _env_is_true('ARTICLES_FOUNDER_ALERT_TH
 ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED = _env_is_true('ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED', not _RUNNING_TESTS)
 # What connecting websites and checking articles may cost in one day, for all startups together, in US dollars. Over it
 # they wait until the next day and our staff hears about it. Publishing and taking things out go on.
+WEBSITE_GITHUB_CONNECTION_V1 = _env_is_true("WEBSITE_GITHUB_CONNECTION_V1", False)
 WEBSITE_ADAPTER_DAILY_USD = float(os.getenv('WEBSITE_ADAPTER_DAILY_USD', '100'))
 CONTENT_AUTOMATION_ACTION_MAX_AGE_SECONDS = int(
     os.getenv('CONTENT_AUTOMATION_ACTION_MAX_AGE_SECONDS', str(14 * 24 * 60 * 60))
@@ -2952,6 +2953,10 @@ COMMUNITY_CHAT_INVITE_TOKENS_ENABLED = _env_is_true("COMMUNITY_CHAT_INVITE_TOKEN
 MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED = _env_is_true("MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED", False)
 COMMUNITY_CHAT_REVIEW_CLEARED_EMAIL_ENABLED = _env_is_true("COMMUNITY_CHAT_REVIEW_CLEARED_EMAIL_ENABLED", False)
 COMMUNITY_CHAT_DEVICE_AUTH_V2_ENABLED = _env_is_true("COMMUNITY_CHAT_DEVICE_AUTH_V2_ENABLED", False)
+
+# Versioned Add startup. Enable automatic reads only with a path-aware worker.
+MY_STARTUP_INTAKE_ENABLED = _env_is_true("MY_STARTUP_INTAKE_ENABLED", False)
+MY_STARTUP_INTAKE_LOOKUP_ENABLED = _env_is_true("MY_STARTUP_INTAKE_LOOKUP_ENABLED", False)
 MY_STARTUP_ONE_FIELD_START_ENABLED = _env_is_true("MY_STARTUP_ONE_FIELD_START_ENABLED", False)
 MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED = _env_is_true("MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED", False)
 # New startup onboarding (v3): a "Check your details" step and the journey's
@@ -2960,6 +2965,10 @@ MY_STARTUP_ONBOARDING_V3_ENABLED = _env_is_true("MY_STARTUP_ONBOARDING_V3_ENABLE
 # Startups created at or after this ISO time (with an offset) are asked to
 # confirm their details; older ones only when they have no one-liner.
 MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT = os.getenv("MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT", "").strip()
+ARTICLES_DIRECTORY_ORGANIZATIONS = article_organization_ids(os.getenv("ARTICLES_DIRECTORY_ORGANIZATIONS", ""))
+ARTICLES_DIRECTORY_V1_ENABLED = _env_is_true("ARTICLES_DIRECTORY_V1_ENABLED", False)
+ARTICLES_DIRECTORY_EMPTY_ENABLED = _env_is_true("ARTICLES_DIRECTORY_EMPTY_ENABLED", False)
+ARTICLES_DIRECTORY_WRITES_PAUSED = _env_is_true("ARTICLES_DIRECTORY_WRITES_PAUSED", False)
 ARTICLES_FIRST_ARTICLE_CARD_ENABLED = _env_is_true("ARTICLES_FIRST_ARTICLE_CARD_ENABLED", False)
 # Guided GitHub-first onboarding: a startup writes its first article only once its
 # website is connected through GitHub.
@@ -2992,6 +3001,13 @@ REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["community_chat_invite_resolve"] = COMM
 # P3 founder journey (optional improvements). It never takes part in drafting or
 # in publishing.
 MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED = _env_is_true("MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED", False)
+
+# Private article brief API and worker admission roll out independently.
+MY_STARTUP_ARTICLE_BRIEFS_ENABLED = _env_is_true("MY_STARTUP_ARTICLE_BRIEFS_ENABLED", False)
+MY_STARTUP_ARTICLE_ONLY_READER_ENABLED = _env_is_true("MY_STARTUP_ARTICLE_ONLY_READER_ENABLED", False)
+MY_STARTUP_REVIEWED_ORDERS_ENABLED = _env_is_true("MY_STARTUP_REVIEWED_ORDERS_ENABLED", False)
+MY_STARTUP_REVIEWED_OPERATIONS = os.getenv("MY_STARTUP_REVIEWED_OPERATIONS", "research,article,switch")
+
 
 # Startup shared access and email invites (held until their security sign-off).
 MY_STARTUP_EMAIL_INVITES_ENABLED = _env_is_true("MY_STARTUP_EMAIL_INVITES_ENABLED", False)
@@ -3028,6 +3044,7 @@ ARTICLES_STAFF_ESCALATION_LADDER_ENABLED = _env_is_true("ARTICLES_STAFF_ESCALATI
 # My Startup one-field create re-checks it. Staged rollout, code default off:
 # off, the endpoint answers 404 and clients keep today's website step.
 MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED = _env_is_true("MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED", False)
+MY_STARTUP_WEBSITE_RESEARCH_ENABLED = _env_is_true("MY_STARTUP_WEBSITE_RESEARCH_ENABLED", False)
 
 # Articles: let a founder's own agent (a ChatGPT Dot) reshape the tone of an
 # article while Content Factory writes it (content_factory/article_voice_reshape.py).

@@ -267,7 +267,9 @@ class TeamTests(TransactionTestCase):
             self.assertFalse(own['otherFounderHasPoints'])
             teams.update_member(organization=self.org, user=self.owner, member_id=row['memberId'], rights={'billing': True})
             granted = billing_summary(self.org, self.member)
-            self.assertEqual((granted['balance'], granted['companyBillingEnabled'], granted['billingFounderIsYou']), (20, True, False))
+            self.assertEqual((granted['balance'], granted['companyBillingEnabled'], granted['billingFounderIsYou']), (None, True, False))
+            self.assertTrue(granted['canGenerate'])
+            self.assertFalse(granted['otherFounderHasPoints'])
             self.assertEqual(granted['billingAccount'], 'Company points')
             self.assertNotIn(self.owner.email, json.dumps(granted))
             teams.update_member(organization=self.org, user=self.owner, member_id=row['memberId'], rights={'billing': False})
@@ -437,6 +439,7 @@ class TeamTests(TransactionTestCase):
         for response in [refused, result]:
             self.assertEqual(response['Cache-Control'], 'private, no-store')
 
+    @override_settings(MY_STARTUP_ARTICLE_BRIEFS_ENABLED=True, MY_STARTUP_REVIEWED_ORDERS_ENABLED=True)
     def test_T5_every_facade_view_method_uses_the_single_member_allowlist(self):
         from rest_framework.response import Response
         from community_chat import my_startup_views as views, my_startup_urls

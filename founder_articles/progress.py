@@ -66,6 +66,20 @@ def doing(run) -> str:
     return next((line["copy"]["headline"] for line in lines(run) if line["status"] == "running"), "")
 
 
+def confirmed_phase(run) -> str:
+    """The latest reported activity, without inferring a first phase from an empty step list."""
+    if wait := held_up(run):
+        return wait
+    if run.status != "running":
+        return ""
+    step = run.current_step
+    if step.startswith(("draft_section:", "ground_section:")):
+        step = "assemble_article"
+    if run.steps.filter(status="running").exists():
+        return doing(run)
+    return next((words for _, words, names in LINES if step in names), "")
+
+
 def moves(doing: str) -> bool:
     """Whether that is something that happens to an article, and not what it waits for."""
     return any(doing == words for _, words, _ in LINES)

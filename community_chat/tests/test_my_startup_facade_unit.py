@@ -134,7 +134,7 @@ class MyStartupFacadeTests(SimpleTestCase):
         from django.core import signing
         from community_chat.startups import connections
         from website_adapter import founder_views as website
-        with patch.object(website.trips, "begins") as begins:
+        with patch("website_adapter.trips.start", return_value={"attempt_id": "attempt", "launch_id": "launch"}) as begins:
             for asked, existing in (({}, False), ({"existing_installation": True, "githubRepo": "other/unrelated"}, True)):
                 response = self.call(website.GitHubView, method="post", data=asked)
                 self.assertEqual(response.status_code, 200)
@@ -144,13 +144,14 @@ class MyStartupFacadeTests(SimpleTestCase):
                                  (7, COMPANY, "chat-session", "github"))
                 self.assertIs(data.get("existing_installation", False), existing)
                 self.assertNotIn("unrelated", str(data))  # Which repository it is comes from GitHub, never from the app.
-                begins.assert_called_with(self.company.organization)
+                begins.assert_called_with(self.company.organization, self.user, self.company.pk, "chat-session", asked, deliberate=True)
+                self.assertEqual(data["attempt_id"], "attempt")
 
     def test_existing_installation_uses_the_same_chat_state_and_default_callback(self):
         from urllib.parse import parse_qs, urlsplit
         from community_chat.startups import connections
         from integrations.services import github_connections as github
-        ticket = {"uid": 7, "company": COMPANY, "session": "chat-session", "provider": "github"}
+        ticket = {"uid": 7, "company": COMPANY, "session": "chat-session", "provider": "github", "attempt_id": "attempt", "launch_id": "launch"}
         with self.settings(GITHUB_OAUTH_CLIENT_ID="public-id", GITHUB_OAUTH_CLIENT_SECRET="synthetic",
                            COMMUNITY_CHAT_FRONTEND_URL="https://chat.example.test"), \
              patch.object(connections, "consume_ticket", return_value=ticket), \
@@ -158,7 +159,7 @@ class MyStartupFacadeTests(SimpleTestCase):
              patch.object(connections.CommunityChatAccountSession.objects, "select_related") as sessions, \
              patch.object(connections, "_valid_session", return_value=True), \
              patch.object(connections, "companies_for_user") as companies, \
-             patch("founder_tools.services.ensure_company_organization", return_value=self.company.organization), \
+             patch("website_adapter.trips.advance"), \
              patch("founder_tools.services.founder_actor_id_for_user", return_value="user:7"), \
              patch.object(github, "build_github_oauth_state", return_value=Obj(raw="signed+/=state")) as state:
             sessions.return_value.filter.return_value.first.return_value = Obj(pk="chat-session", user=self.user)
@@ -255,34 +256,28 @@ class MyStartupFacadeTests(SimpleTestCase):
 
 
 class ExistingInstallationChoiceTests(SimpleTestCase):
-    def test_lookup_failure_preserves_older_callback_copy(self):
-        from integrations.services import github_callback_reasons as reasons
-        for context, expected in (({}, reasons.NO_REPO), ({"existing_installation": True}, reasons.UNAVAILABLE)):
-            callback = reasons.ChatCallback(oauth_state=Obj(chat_context=context))
-            self.assertEqual(callback.installation_failure(reasons.UNAVAILABLE), expected)
-            self.assertEqual(callback.installation_failure(reasons.MULTIPLE_REPOS), reasons.MULTIPLE_REPOS)
+    def test_lookup_failure_never_reports_a_complete_empty_inventory(self):
+        from website_adapter.inventory import Inventory
+        self.assertEqual(Inventory().incomplete("unavailable").outcome, "unavailable")
+        self.assertEqual(Inventory().outcome, "no_repo")
 
     def test_repeated_fork_names_and_partial_inventory_do_not_choose_the_first_installation(self):
-        from integrations.services import github_callback_reasons as reasons
-        def response(**fields):
-            result = MagicMock()
-            result.json.return_value = fields
-            return result
-        def site(owner):
-            return {"full_name": owner + "/banksia-studio", "permissions": {"push": True}}
-        installs = response(installations=[{"id": 41}, {"id": 42}])
-        first = response(repositories=[site("personal")])
+        from website_adapter import inventory
+        from website_adapter.tests.test_inventory import grants, installation, listed, repo, reply
+
+        first, second = installation(41, "personal"), installation(42, "company")
+        mine, other = listed(repo(1), count=1), listed(repo(2, "company"))
+        mine.json()["repositories"][0]["full_name"] = "personal/banksia-studio"
+        other.json()["repositories"][0]["full_name"] = "company/banksia-studio"
         cases = [
-            ([installs, first, response(repositories=[])], ("41", None)),
-            ([installs, first, response(repositories=[site("company")])], (None, reasons.MULTIPLE_REPOS)),
-            ([installs, first, RuntimeError()], (None, reasons.UNAVAILABLE)),
-            ([installs, first, response(repositories=[], total_count=1)], (None, reasons.UNAVAILABLE)),
-            ([response(installations=[])], (None, reasons.NO_REPO)),
-            ([response(installations=[{"id": 9}])], ("9", None)),
-            ([response(installations=[{"id": 41}], total_count=2),
-              response(installations=[{"id": 42}], total_count=2), first,
-              response(repositories=[site("company")])], (None, reasons.MULTIPLE_REPOS)),
+            ([*grants(first, second), mine, listed()], "multiple_repos"),
+            ([*grants(first, second), mine, other], "multiple_repos"),
+            ([*grants(first, second), mine, reply({}, status=502)], "unavailable"),
+            ([*grants(first, second), mine, listed(count=1)], "unavailable"),
+            (grants(), "no_repo"),
+            ([grants()[0], reply({"installations": [first], "total_count": 2}),
+              reply({"installations": [second], "total_count": 2}), mine, other], "multiple_repos"),
         ]
         for sequence, expected in cases:
-            with self.subTest(expected=expected), patch("integrations.http_client.get", side_effect=sequence):
-                self.assertEqual(reasons.installation_choice("user-grant", "banksia.studio"), expected)
+            with self.subTest(expected=expected), patch("integrations.http_client.request", side_effect=sequence):
+                self.assertEqual(inventory.resolve("user-grant").outcome, expected)

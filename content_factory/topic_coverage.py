@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any, Dict, Iterable, List, Optional
@@ -131,6 +132,65 @@ def topic_content_tokens(value: Any) -> frozenset[str]:
         if len(token) > 1 and token not in GENERIC_TOPIC_TOKENS
     ]
     return frozenset(tokens)
+
+
+def _one_of(word: str) -> str:
+    """The word for one of it: "studios" is "studio". Good enough to compare two topics, never to show."""
+    if len(word) < 4 or word == "news" or word.endswith(("ss", "us", "is")):
+        return word
+    if word.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+    return word[:-1] if word.endswith("s") else word
+
+
+def _what_it_is_about(value: Any) -> tuple[str, ...]:
+    """Compare display choices without losing non-English names, single letters or travel direction."""
+    text = unicodedata.normalize("NFC", str(value or "").casefold())
+    words = re.findall(r"[^\W_]+", text)
+    parts = []
+    for word in words:
+        if word == "to" and parts:
+            parts.append(word)
+        elif word == "ai":
+            parts.extend(("artificial", "intelligence"))
+        elif word not in GENERIC_TOPIC_TOKENS:
+            parts.append(_one_of(word))
+    # Word order normally doesn't matter. Sydney to Tokyo and Tokyo to Sydney are different journeys.
+    return tuple(parts) if "to" in parts else tuple(sorted(set(parts)))
+
+
+class SaidOnce:
+    """Leaves out a topic that says what an earlier one of a list said already.
+
+    "Kayak hire Sydney", "kayaks for hire in Sydney" and "how to hire a kayak in Sydney" are one article: whoever writes
+    one of them loses the others, because it covers them. A place or a reader more is another topic. For what a founder
+    is shown only. What they press is looked up among all topics, so that a list from before still works.
+    """
+
+    def __init__(self):
+        self._said: set[tuple[str, ...]] = set()
+
+    def is_new(self, candidate: Dict[str, Any]) -> bool:
+        # A shared headline alone cannot erase a keyword's audience or location. Use a title
+        # as the comparison key only when the candidate has no meaningful keyword.
+        about = _what_it_is_about(candidate.get("keyword"))
+        if not about:
+            about = _what_it_is_about(candidate.get("title"))
+        elif "rental" in about and "hire" in _what_it_is_about(candidate.get("title")):
+            # Equate hire and rental only when the candidate's own headline uses hire.
+            about = tuple(sorted((set(about) - {"rental"}) | {"hire"})) if "to" not in about else about
+        if not about:
+            return True
+        if about in self._said:
+            return False
+        self._said.add(about)
+        return True
+
+
+def each_topic_once(candidates: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The topics in their order, without those that repeat an earlier one."""
+    said = SaidOnce()
+    return [candidate for candidate in candidates if said.is_new(candidate)]
 
 
 def canonical_topic_content(value: Any) -> str:

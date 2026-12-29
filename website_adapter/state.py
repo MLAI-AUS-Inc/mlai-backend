@@ -24,7 +24,7 @@ def standing(connection) -> Tuple[Dict[str, Any], Optional[WebsiteJob]]:
     """The same, and the job that it is about."""
     if connection is None or connection.state == WebsiteConnection.State.DISCONNECTED:
         return _is(NOT_CONNECTED), None
-    setup = WebsiteSetup.objects.filter(connection=connection).only("facts", "method_version").first()
+    setup = WebsiteSetup.objects.filter(connection=connection).defer("look").first()
     host = str(setup.facts.get("host") or "") if setup else ""
     if setup and connection.state == WebsiteConnection.State.REVOKED:
         return _is(NOT_CONNECTED, **said("reconnect_github")), None
@@ -37,8 +37,15 @@ def standing(connection) -> Tuple[Dict[str, Any], Optional[WebsiteJob]]:
     if held_up := next((job for job in jobs if job.problem in WHOLE_WEBSITE), None):
         return _of(held_up, host, at_work=READY), held_up
     if setup.method_version:
+        from .destination import blocker
+
+        if words := blocker(connection, setup):
+            return _is(NEEDS_YOU, words=words, action={"text": "Check your website", "does": "choose_website", "link": ""}), None
         return _is(READY), None
     connecting = last_connect(connection)
+    if connecting and connecting.state == WebsiteJob.DONE and connecting.result.get("directory"):
+        # A private directory choice can remain open while the founder drafts.
+        return _is(READY), None
     return (_of(connecting, host, at_work=GETTING_READY) if connecting else _is(NOT_CONNECTED)), connecting
 
 

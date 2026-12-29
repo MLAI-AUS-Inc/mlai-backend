@@ -22,7 +22,7 @@ class _Before(_Founder):
 
     def setUp(self):
         super().setUp()
-        GitHubInstallation.objects.update(github_user_name="ada", account_login="ada")
+        GitHubInstallation.objects.update(github_user_name="ada", account_login="ada", github_user_token_encrypted="of-the-founder")
         self.github = GitHub("ada")
         self.github.repository("ada/site", 42)
         self.site = self.older(self.user, self.company)
@@ -87,8 +87,14 @@ class NeverReady(_Before):
                 WebsiteConnection.objects.update(state=state)
                 now = self.app.website()
                 self.assertEqual((now["newPath"], now["title"] == "Let's get your website ready"), (True, state != "revoked"))
-                self.assertEqual(self.app.connect(self.github), "connected")
-                self.assertEqual((self.begun().pk, self.connection.state), (self.site.pk, "connected"))
+                # A legacy connection has no verified GitHub identity. It cannot silently bind.
+                self.assertEqual(self.app.connect(self.github), "multiple_repos")
+                self.assertFalse(WebsiteJob.objects.exists())
+                self.assertEqual(self.app.choose(self.github, "ada/site").status_code, 202)
+                if state == "paused":
+                    self.assertEqual((self.connection.state, self.jobs()), ("paused", []))
+                else:
+                    self.assertEqual((self.begun().pk, self.connection.state), (self.site.pk, "connected"))
 
     def test_they_choose_it_again_or_another_one(self):
         self.assertEqual(self.app.choose(self.github, "ada/site").status_code, 202)
@@ -123,7 +129,9 @@ class NeverReady(_Before):
     def test_after_a_disconnect_the_older_way(self):
         WebsiteConnection.objects.filter(pk=self.site.pk).update(state="disconnected")
         self.assertEqual((self.app.website()["title"], self.app.website()["website"]), ("Connect your website", None))
-        self.assertEqual(self.app.connect(self.github), "connected")
+        self.assertEqual(self.app.connect(self.github), "multiple_repos")
+        self.assertFalse(WebsiteJob.objects.exists())
+        self.assertEqual(self.app.choose(self.github, "ada/site").status_code, 202)
         self.assertEqual(self.begun().pk, self.site.pk)
 
     def test_very_old_ones_that_only_have_a_name(self):
@@ -133,7 +141,10 @@ class NeverReady(_Before):
         self.assertEqual(self.app.say().status_code, 202, "two that have no number are not the same one")
         self.begun()
         self.assertEqual(self.app.choose(self.github, "ada/site").status_code, 202)
-        self.assertEqual((self.begun().pk, self.connection.repository_id), (self.site.pk, 42))
+        self.assertEqual((self.connection.pk, self.connection.repository_id), (self.site.pk, 42))
+        self.assertEqual(self.jobs(), [("connect", "cancelled"), ("connect", "queued")],
+                         "replace the legacy unverified request with one for the verified identity")
+        self.assertEqual(self.app.website()["state"], "getting_ready")
 
 
 @override_settings(**ON)

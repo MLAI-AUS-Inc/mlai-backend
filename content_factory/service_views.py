@@ -176,6 +176,14 @@ def _worker_article_admission_response(request):
     capabilities = article_capabilities(domain=domain)
     # Every article is written for MLAI Chat. What asks for anything else is from before.
     allowed = explicit_portable_request(data) and capabilities.get('canGeneratePortableDraft')
+    if data.get('article_only_reader') == '1':
+        # Only the scoped worker admission can opt in. Never change an older
+        # client's strict capabilities object or implicitly approve a customer.
+        from .reviewed_article import can_use_article_only_reader
+        if not allowed or not can_use_article_only_reader(context, user):
+            return Response({'code': 'article_only_reader_unavailable'}, status=403,
+                            headers={'Cache-Control': 'private, no-store'})
+        capabilities = {**capabilities, 'canUseArticleOnlyReader': True}
     body = {'domain': context.organization.domain, 'github_repo': '', 'articleCapabilities': capabilities,
             'delivery_mode': 'content_only',
             'expected_source_sha': str(data.get('expected_source_sha') or data.get('source_sha') or data.get('repo_head_sha') or '').lower()}
@@ -320,12 +328,16 @@ class ContentFactoryOrgConfigView(APIView):
         from .content_first_article import own_words
         from .editorial_first_audience import market
         from .website_contract import safe_template_seed
+        from .website_research import dispatch_snapshot
+        reviewed = dispatch_snapshot(org, config)
+        approved = reviewed.get("accepted_profile", {})
         response_data = {
+            **reviewed,
             'org_id': org.id,
             'org_name': org.name,
             'domain': org.domain,
-            'competitors': org.competitors,
-            'seed_keywords': org.seed_keywords,
+            'competitors': approved.get("competitors", org.competitors),
+            'seed_keywords': approved.get("seed_keywords", org.seed_keywords),
             'connected_slack_user_id': config.connected_slack_user_id if config else None,
             'default_timezone': config.default_timezone if config else "",
             'daily_discovery_enabled': config.daily_discovery_enabled if config else False,
@@ -335,7 +347,7 @@ class ContentFactoryOrgConfigView(APIView):
             'resource_prompt': safe_template_seed(config.resource_prompt)[0] if config else None,
             'template_status': {field: safe_template_seed(getattr(config, field))[1]
                 for field in ('article_template', 'design_guide', 'resource_prompt')} if config else {},
-            'company_context': config.company_context if config else None,
+            'company_context': approved.get("company_context", config.company_context if config else None),
             # The founder's own description, apart from the overview above that we make
             # ourselves: content-factory lets an article name what the startup offers with it.
             'startup': own_words(org, config),
@@ -898,7 +910,7 @@ def _sync_generation_callback_to_run(*, data: dict, run_status: str, step_status
         return None
     # First signal carrying the real run id: bind any provisional local run
     # still keyed by this callback's dispatch token (lost-response dispatch).
-    bind_dispatch_token_run(client_request_id=data.get("client_request_id"), remote_run_id=run_id)
+    bind_dispatch_token_run(client_request_id=data.get("client_request_id"), remote_run_id=run_id, authenticated_payload=data)
 
     step_key = str(
         data.get("failed_step")
@@ -1201,7 +1213,7 @@ class ContentFactoryCallbackView(APIView):
             organization = Organization.objects.filter(domain=data.get("domain") or "").first()
             if organization and not accepts_research_write(research_config(organization), run_id):
                 return Response({"status": "ignored_retired_research", "run_id": run_id})
-        bind_dispatch_token_run(client_request_id=data.get("client_request_id"), remote_run_id=run_id)
+        bind_dispatch_token_run(client_request_id=data.get("client_request_id"), remote_run_id=run_id, authenticated_payload=data)
         try:
             version = execution_version(data)
         except ValueError as exc:
@@ -1937,7 +1949,7 @@ class SEOKeywordResearchFeedbackView(APIView):
 
         if selected_keyword:
             from integrations.services.daily_research_policy import record_engagement
-            record_engagement(org, resume=True)
+            record_engagement(org, resume=False)
         return Response({
             'shown_updated': shown_count,
             'selected_updated': selected_count,
@@ -2958,7 +2970,7 @@ def _merge_django_owned_run_result(existing_result, incoming_result):
     from .p2_foundation import P2_BACKEND_RESULT_KEYS
     existing = existing_result if isinstance(existing_result, dict) else {}
     incoming = incoming_result if isinstance(incoming_result, dict) else {}
-    backend_merge_keys = {"article_cancellation_v1", *SETTLEMENT_RESULT_KEYS, *P2_BACKEND_RESULT_KEYS,
+    backend_merge_keys = {"article_cancellation_v1", "research_delivery_v1", "reviewed_settlement_v1", *SETTLEMENT_RESULT_KEYS, *P2_BACKEND_RESULT_KEYS,
         # R7 backend records (snapshot drift counter, run event log).
         "snapshot_drift_v1", "run_events_v1"}
     # Backend-authored receipts a worker snapshot never replaces: a non-empty local
@@ -3007,7 +3019,24 @@ def _merge_django_owned_run_request(existing_request, incoming_request, *, drift
     immutable = set(SCOPE_FIELDS) | {"delivery_mode", "requested_delivery_mode", "delivery_mode_confirmed"}
     existing = deepcopy(existing_request) if isinstance(existing_request, dict) else {}
     incoming = incoming_request if isinstance(incoming_request, dict) else {}
-    incoming = {key: value for key, value in incoming.items() if key not in P2_BACKEND_REQUEST_KEYS}
+    # The founder's instructions originate only in the accepted request. Worker
+    # snapshots cannot invent or replace them, including during reconciliation.
+    backend_request_keys = P2_BACKEND_REQUEST_KEYS | {"reviewed_instructions", "reviewed_research", "settlement_policy"}
+    if existing.get("reviewed_research"):
+        backend_request_keys |= {
+            "requested_topic_count", "preferred_audience_id", "expected_editorial_catalog_version",
+            "custom_topic_seed", "custom_topic_title", "custom_topic_keyword", "custom_topic_context",
+            "content_island", "content_island_slug", "content_island_name", "content_island_keyword",
+            "content_island_context", "research_audience", "request_source", "daily_topic_policy",
+            "notification_context", "requested_by_slack_user_id", "slack_user_id",
+        }
+    if existing.get("reviewed_instructions"):
+        backend_request_keys |= {
+            "topic", "target_keyword", "source_run_id", "topic_candidate_id", "custom_title",
+            "author_id", "default_author_name", "default_author_profile", "context", "article_voice", "saved_article",
+            "requested_by_slack_user_id", "slack_user_id",
+        }
+    incoming = {key: value for key, value in incoming.items() if key not in backend_request_keys}
     merged = {key: deepcopy(value) for key, value in incoming.items()
               if (not existing or key not in immutable or key in existing)
               and (not key.startswith("roo_points_") or key in existing)}
@@ -3018,6 +3047,11 @@ def _merge_django_owned_run_request(existing_request, incoming_request, *, drift
         return None if value == "" else value
 
     for key, value in existing.items():
+        if key in {"accepted_profile", "accepted_profile_revision"} or (
+                existing.get("research_version") == 1 and key in {"company_id", "organization_id", "client_request_id",
+                    "public_url", "site_revision", "research_version", "research_depth", "draft_only", "draft_mode", "persist"}):
+            merged[key] = deepcopy(value)
+            continue
         if key in immutable:
             if key in incoming and (refuses(key, value, incoming[key], drift, path="run_request.") if drift is not None
                                     else canonical_bytes(unset_as_none(incoming[key])) != canonical_bytes(unset_as_none(value))):
@@ -3029,7 +3063,7 @@ def _merge_django_owned_run_request(existing_request, incoming_request, *, drift
             if key in incoming and (refuses(key, value, incoming[key], drift, path="run_request.") if drift is not None
                                     else incoming[key] != value):
                 raise EditorialRunConflict("Worker snapshots cannot change backend billing history")
-        elif key not in P2_BACKEND_REQUEST_KEYS:
+        elif key not in backend_request_keys:
             continue
         merged[key] = deepcopy(value)
     return merged
@@ -3144,6 +3178,14 @@ def _content_factory_run_snapshot_unchanged(run: ContentFactoryRun, *, data: dic
     return True
 
 
+def _apply_intake_after_commit(run):
+    """Expose terminal review data without waiting for the next recovery sweep."""
+    from . import startup_first_profile
+
+    if run.status in startup_first_profile._TERMINAL:
+        transaction.on_commit(lambda: startup_first_profile.apply_on_poll(run), robust=True)
+
+
 def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: dict):
     data = sanitize_json_for_postgres(data if isinstance(data, dict) else {})
     data["run_id"] = run_id
@@ -3154,6 +3196,8 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
             .prefetch_related("steps", "steps__attempt_history")
         )
         existing_run = locked_runs.filter(run_id=run_id).first()
+        from .startup_intake_callbacks import pin_snapshot, IntakeSnapshotConflict
+        intake_org = pin_snapshot(data, existing_run)
         created = False
         if existing_run is None:
             # A missing-row lock does not reserve a run id. Validate before
@@ -3162,13 +3206,20 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
             # also locks that existing/race-winning row before reconciliation.
             data = merge_editorial_run_snapshot(None, data)
             data["run_request"] = _merge_django_owned_run_request({}, data.get("run_request"))
+            from .website_research import run_owner
             existing_run, created = locked_runs.get_or_create(
                 run_id=run_id,
                 defaults={
+                    **run_owner(data["run_request"], data["workflow"]),
                     "workflow": data["workflow"], "domain": data.get("domain") or "",
                     "status": data["status"], "run_request": data["run_request"],
+                    **({"organization": intake_org} if intake_org is not None else {}),
                 },
             )
+            if not created and intake_org is not None and (
+                    existing_run.organization_id != intake_org.pk or existing_run.workflow != data["workflow"]
+                    or existing_run.run_request.get("client_request_id") != data["run_request"]["client_request_id"]):
+                raise IntakeSnapshotConflict()
         if existing_run.workflow == "startup_monthly_update":
             from startup_updates.execution import validate_execution
             validate_execution(existing_run, data.get("pulse_execution_token"))
@@ -3181,6 +3232,10 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
             if isinstance(data.get("result"), dict) and "_pulse_execution" in (existing_run.result or {}):
                 data["result"]["_pulse_execution"] = existing_run.result["_pulse_execution"]
         original_request = existing_run.run_request if isinstance(existing_run.run_request, dict) else {}
+        if original_request.get("research_version") == 1:
+            if (data["workflow"] != existing_run.workflow or data.get("domain") != existing_run.domain
+                    or str(existing_run.organization_id) != str(original_request.get("organization_id"))):
+                raise EditorialRunConflict("Website research identity changed.")
         from .portable_drafts import portable_run_update_allowed
         from .website_contract import connection_contract
         if original_request.get("delivery_mode") == "content_only" and not connection_contract(original_request):
@@ -3252,7 +3307,13 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
         if not created and _content_factory_run_snapshot_unchanged(existing_run, data=data, step_states=step_states):
             existing_run._content_factory_sync_unchanged = True
             from .island_research import refund_empty_or_failed_research
-            refund_empty_or_failed_research(existing_run)
+            if (existing_run.run_request or {}).get("settlement_policy") == "manual_topic_v1":
+                # The delivery classifier takes the startup lock before the run lock.
+                transaction.on_commit(lambda: refund_empty_or_failed_research(existing_run))
+            else:
+                refund_empty_or_failed_research(existing_run)
+            if intake_org is not None:
+                _apply_intake_after_commit(existing_run)
             return existing_run, False
 
         defaults = _run_fields(data)
@@ -3301,6 +3362,8 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
         # replies must reload newly created/deleted steps and attempt histories;
         # ack replies never traverse this relation and pay no extra query cost.
         getattr(run, "_prefetched_objects_cache", {}).pop("steps", None)
+        if intake_org is not None:
+            _apply_intake_after_commit(run)
 
     from .island_research import refund_empty_or_failed_research
     refund_empty_or_failed_research(run)
@@ -3514,7 +3577,8 @@ def _apply_run_snapshot(run_id, payload, *, ack=False):
             logger.warning("content_factory_editorial_run_conflict run_id=%s workflow=%s guard=%s field=%s",
                 run_id, str(data.get("workflow") or "")[:80], str(exc)[:200],
                 str(getattr(exc, "guard_field", "") or "-")[:80])
-            attached = _attach_p2_editorial_conflict(existing_run, data, ack=ack)
+            attached = (_attach_p2_editorial_conflict(existing_run, data, ack=ack)
+                        if getattr(exc, "allow_attachment", True) else None)
             if attached is not None:
                 return attached
             return Response(
@@ -3543,6 +3607,10 @@ def _apply_run_snapshot(run_id, payload, *, ack=False):
     )
     from .first_article_entitlement import settle_entitlement_for_run
     settle_entitlement_for_run(run)
+    if (run.workflow == "startup_autofill" and (run.run_request or {}).get("research_version") == 1
+            and run.organization_id and _is_terminal_run_status(run.status)):
+        from .website_research_jobs import wake_after_commit
+        wake_after_commit(run.organization_id)
     if run.status == ContentFactoryRunStatus.COMPLETED:
         from content_factory.vibe_marketing_views import _persist_completed_article_memory_if_possible
         from startup_updates.completion import record_completion
