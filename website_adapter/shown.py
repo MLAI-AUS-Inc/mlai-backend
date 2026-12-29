@@ -78,11 +78,22 @@ class _Thing(NamedTuple):
 
 def article(website: "Website", article_id: str, version: str, *, not_ready: str, may: bool) -> Dict[str, Any]:
     name, live = queue.of_article(article_id, version), website.newest(article_id)
-    from .directory_jobs import visible as verified
+    from .directory_jobs import protected, visible as verified
     visible = live and verified(website, live)
     thing = _Thing(name, live, website.is_live(name), view("View article", website.to_open(live)) if visible else None,
                    button("See that page", "articles_page") if website.brings_page else None, not_ready, waits(website, article_id))
-    return {"version": version, "liveVersion": live.article_version if visible and not website.left else "", **_as_sent(thing, _of(website, thing), may)}
+    live_version = live.article_version if visible and not website.left else ""
+    sent = _as_sent(thing, _of(website, thing), may)
+    if protected(website.record):
+        if sent["state"] == CHANGED and live_version and live_version != version:
+            sent["label"] = "Earlier version live · Latest edits private"
+        elif sent["state"] == NEEDS_YOU and any(name in job.about and job.problem == "needs_review_on_github" for job in website.publishing()):
+            sent["label"] = "Waiting for approval"
+        elif sent["state"] == PUBLISHING and (sent["button"] or {}).get("does") == "articles_page":
+            sent["label"] = "Checking the public page"
+        elif not live_version and sent["label"] == _LABELS[CHANGED]:
+            sent["label"] = "Awaiting public check"
+    return {"version": version, "liveVersion": live_version, **sent}
 
 
 def articles_page(website: "Website", *, may: bool) -> Optional[Dict[str, Any]]:
