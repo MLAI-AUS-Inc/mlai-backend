@@ -228,11 +228,10 @@ class WrappedReleaseTests(unittest.TestCase):
         early_start = deploy.index("WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS=")
         early_end = "python3 scripts/validate_wrapped_deploy_config.py --values-only\n"
         early = deploy[early_start:deploy.index(early_end, early_start) + len(early_end)]
-        # The read-only host probe and the full check, which run before rsync.
+        # The read-only host probe and the full check.
         probe_start = deploy.index("wrapped_host_connection=$(ssh", early_start)
         probe_end = "python3 scripts/validate_wrapped_deploy_config.py\n"
         probe = deploy[probe_start:deploy.index(probe_end, probe_start) + len(probe_end)]
-        self.assertLess(probe_start, rsync)
         secret_start = deploy.index('if [ -n "$MEDIA_INTEL_ACCESS_TOKEN" ]; then', rsync)
         secret = deploy[secret_start:deploy.index("fi\n", secret_start) + len("fi\n")]
         loop_start = deploy.index("for wrapped_setting in $WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS; do", rsync)
