@@ -599,7 +599,7 @@ service and the Wrapped worker both read:
 | `MEDIA_INTEL_BASE_URL` | Repository variable | Lowercase HTTPS origin, with no path or trailing slash. Must be set together with `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` |
 | `MEDIA_INTEL_WORKSPACE_ID` | Repository variable | Must be set together with `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` |
 | `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` | Repository variable | Must equal `MEDIA_INTEL_WORKSPACE_ID` |
-| `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` | Repository variable | 2 or 3 comma-separated lowercase HTTPS origins, with no paths or spaces. The second must equal `MEDIA_INTEL_BASE_URL`. The first must equal the host's `DEFAULT_BACKEND_URL`, which the deploy cannot check |
+| `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` | Repository variable | 2 or 3 comma-separated lowercase HTTPS origins, with no paths or spaces. The second must equal `MEDIA_INTEL_BASE_URL`. The first must equal `https://api.mlai.au`, the `DEFAULT_BACKEND_URL` the deploy sets on the host |
 | `COMMUNITY_CHAT_WRAPPED_AU_BUCKET` | Repository variable | A GCS bucket name of 3 to 63 lowercase letters, digits, dots and hyphens |
 | `MEDIA_INTEL_ACCESS_TOKEN` | Repository secret | A media-intel personal access token (`mi_pat_…`) |
 

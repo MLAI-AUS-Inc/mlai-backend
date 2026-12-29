@@ -95,6 +95,9 @@ python3 scripts/validate_articles_deploy_config.py
 # values keep the host's own, so a release never switches shows off or clears a
 # working connection by omission.
 WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS="COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED MEDIA_INTEL_BASE_URL MEDIA_INTEL_WORKSPACE_ID COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE COMMUNITY_CHAT_WRAPPED_AU_ORIGINS COMMUNITY_CHAT_WRAPPED_AU_BUCKET"
+# The host's backend origin, which the first Wrapped Australian origin must name.
+DEFAULT_BACKEND_URL="https://api.mlai.au"
+export DEFAULT_BACKEND_URL
 for wrapped_setting in $WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS; do
     printf -v "$wrapped_setting" '%s' "${!wrapped_setting:-}"
     export "$wrapped_setting"
@@ -1016,7 +1019,7 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
     # MLAI Chat remains a separately required credentialed origin.
     upsert_env_value CORS_ALLOWED_ORIGINS "https://mlai.au,https://www.mlai.au,https://ops.mlai.au,https://chat.mlai.au"
     upsert_env_value CSRF_TRUSTED_ORIGINS "https://mlai.au,https://www.mlai.au,https://api.mlai.au,https://ops.mlai.au,https://chat.mlai.au"
-    upsert_env_value DEFAULT_BACKEND_URL "https://api.mlai.au"
+    upsert_env_value DEFAULT_BACKEND_URL "$DEFAULT_BACKEND_URL"
     upsert_env_value DEFAULT_FRONTEND_URL "https://mlai.au"
     upsert_env_value COMMUNITY_CHAT_API_AUDIENCE "https://api.mlai.au"
     upsert_env_value COMMUNITY_CHAT_FRONTEND_URL "https://chat.mlai.au"

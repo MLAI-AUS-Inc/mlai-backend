@@ -513,11 +513,11 @@ class DeployedSettingsTests(SimpleTestCase):
             "COMMUNITY_CHAT_WRAPPED_AU_BUCKET": MI_SETTINGS["COMMUNITY_CHAT_WRAPPED_AU_BUCKET"],
         }
         script = """
-import json, sys
+import os
 from unittest.mock import patch
 with patch('dotenv.load_dotenv', return_value=False), patch('socket.socket.connect', side_effect=AssertionError('No network')):
     from scripts.validate_wrapped_deploy_config import validate
-    validate(json.loads(sys.argv[1]))
+    validate(dict(os.environ))
     from django.conf import settings
     from community_chat import media_intel_shows as mi
     assert settings.COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED is True
@@ -525,7 +525,7 @@ with patch('dotenv.load_dotenv', return_value=False), patch('socket.socket.conne
 """
         root = Path(__file__).resolve().parents[2]
         result = subprocess.run(
-            [sys.executable, "-c", script, json.dumps(release)], cwd=root, check=False,
+            [sys.executable, "-c", script], cwd=root, check=False,
             env={"PATH": os.defpath, "APP_ENV": "test", "APP_RELEASE": "synthetic-settings-test", "DEBUG": "true",
                  "SECRET_KEY": "synthetic-settings-test", "DATABASE_URL": "sqlite:///:memory:",
                  "DJANGO_SETTINGS_MODULE": "mlai.settings", "DEFAULT_BACKEND_URL": MI_SETTINGS["DEFAULT_BACKEND_URL"],

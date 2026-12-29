@@ -10,19 +10,21 @@ import unittest
 import yaml
 
 from scripts.validate_wrapped_deploy_config import (
-    ACCESS_TOKEN, AU_BUCKET, AU_ORIGINS, AU_WORKSPACE, BASE_URL, KEYS, SECRET_KEYS, SWITCH, VALUE_KEYS, WORKSPACE,
-    validate, validate_single,
+    ACCESS_TOKEN, AU_BUCKET, AU_ORIGINS, AU_WORKSPACE, BACKEND_URL, BASE_URL, KEYS, SECRET_KEYS, SWITCH, VALUE_KEYS,
+    WORKSPACE, validate as validate_deploy, validate_single,
 )
 
 
 ROOT = Path(__file__).resolve().parents[1]
+# Production's API origin, which the host serves as DEFAULT_BACKEND_URL.
+BACKEND = "https://api.mlai.au"
 # Synthetic values only; the token has the real mi_pat_ shape but no meaning.
 TOKEN = "mi_pat_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v"
 CONNECTION = {
     BASE_URL: "https://media-intel.example.test",
     WORKSPACE: "00000000-0000-4000-8000-00000000ws01",
     AU_WORKSPACE: "00000000-0000-4000-8000-00000000ws01",
-    AU_ORIGINS: "https://api.example.test,https://media-intel.example.test,https://files.media-intel.example.test",
+    AU_ORIGINS: f"{BACKEND},https://media-intel.example.test,https://files.media-intel.example.test",
     AU_BUCKET: "wrapped-au.example.test",
     ACCESS_TOKEN: TOKEN,
 }
@@ -34,9 +36,13 @@ HOST = ("REDIS_URL=redis://synthetic\n"
         f"{BASE_URL}=https://host.example.test\n"
         f"{WORKSPACE}=host-workspace\n"
         f"{AU_WORKSPACE}=host-workspace\n"
-        f"{AU_ORIGINS}=https://api.example.test,https://host.example.test\n"
+        f"{AU_ORIGINS}={BACKEND},https://host.example.test\n"
         f"{AU_BUCKET}=host-bucket\n"
         f"{ACCESS_TOKEN}=mi_pat_hosthosthosthosthosthosthosthosthosthos\n")
+
+
+def validate(release):
+    validate_deploy({BACKEND_URL: BACKEND, **release})
 
 
 class WrappedDeployValidationTests(unittest.TestCase):
@@ -78,12 +84,21 @@ class WrappedDeployValidationTests(unittest.TestCase):
         for release in ({BASE_URL: base},
                         {AU_ORIGINS: origins},
                         {BASE_URL: "https://moved.example.test", AU_ORIGINS: origins},
-                        {BASE_URL: base, AU_ORIGINS: f"{base},https://api.example.test"}):
+                        {BASE_URL: base, AU_ORIGINS: f"{base},{BACKEND}"}):
             with self.subTest(release=release), self.assertRaises(ValueError) as caught:
                 validate(release)
             self.assertNotIn("example.test", str(caught.exception))
         validate({BASE_URL: base, AU_ORIGINS: origins})
-        validate({BASE_URL: base, AU_ORIGINS: f"https://api.example.test,{base}"})
+
+    def test_the_first_australian_origin_must_be_the_deployed_backend(self):
+        base = CONNECTION[BASE_URL]
+        for backend, origins in ((BACKEND, f"https://mlai.au,{base}"), ("", f"{BACKEND},{base}"),
+                                 ("https://staging.example.test", f"{BACKEND},{base}")):
+            with self.subTest(backend=backend, origins=origins), self.assertRaises(ValueError) as caught:
+                validate_deploy({BACKEND_URL: backend, BASE_URL: base, AU_ORIGINS: origins})
+            self.assertNotIn("mlai.au", str(caught.exception))
+            self.assertNotIn("example.test", str(caught.exception))
+        validate({BASE_URL: base, AU_ORIGINS: f"{BACKEND},{base}"})
 
     def test_malformed_values_fail_without_echoing_them(self):
         for key, value in ((SWITCH, "1"), (SWITCH, "TRUE"), (SWITCH, "yes"), (SWITCH, "true\nsensitive"),
@@ -190,7 +205,9 @@ class WrappedReleaseTests(unittest.TestCase):
                           {SWITCH: "true", **WITHOUT_AU_PINS},
                           {BASE_URL: "https://moved.example.test"},
                           {BASE_URL: "https://moved.example.test", WORKSPACE: "moved", AU_WORKSPACE: "moved"},
-                          {AU_ORIGINS: "https://api.example.test,https://moved.example.test"}):
+                          {AU_ORIGINS: f"{BACKEND},https://moved.example.test"},
+                          {SWITCH: "true", **CONNECTION,
+                           AU_ORIGINS: f"https://mlai.au,{CONNECTION[BASE_URL]}"}):
             with self.subTest(variables=sorted(variables)):
                 result, text = self.release(HOST, variables)
                 self.assertNotEqual(result.returncode, 0)
@@ -199,7 +216,7 @@ class WrappedReleaseTests(unittest.TestCase):
 
     def test_moving_the_connection_origin_installs_its_matcher_pin_with_it(self):
         moved = {BASE_URL: "https://moved.example.test",
-                 AU_ORIGINS: "https://api.example.test,https://moved.example.test"}
+                 AU_ORIGINS: f"{BACKEND},https://moved.example.test"}
         result, text = self.release(HOST, moved)
         self.assertEqual(result.returncode, 0, result.stderr)
         for key, value in moved.items():

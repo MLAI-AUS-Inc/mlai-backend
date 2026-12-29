@@ -22,6 +22,8 @@ AU_WORKSPACE = "COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE"
 AU_ORIGINS = "COMMUNITY_CHAT_WRAPPED_AU_ORIGINS"
 AU_BUCKET = "COMMUNITY_CHAT_WRAPPED_AU_BUCKET"
 ACCESS_TOKEN = "MEDIA_INTEL_ACCESS_TOKEN"
+# Not carried by a release: deploy.sh pins it for the host.
+BACKEND_URL = "DEFAULT_BACKEND_URL"
 
 # Repository variables, installed by scripts/upsert_env_value_from_stdin.sh.
 VALUE_KEYS = (SWITCH, BASE_URL, WORKSPACE, AU_WORKSPACE, AU_ORIGINS, AU_BUCKET)
@@ -81,6 +83,8 @@ def validate(environment: dict[str, str]) -> None:
     # connection origin and its pin travel together.
     if (values[BASE_URL] or values[AU_ORIGINS]) and values[AU_ORIGINS].split(",")[1:2] != [values[BASE_URL]]:
         raise ValueError(f"{AU_ORIGINS} must be set together with {BASE_URL}, and its second origin must equal it")
+    if values[AU_ORIGINS] and values[AU_ORIGINS].split(",")[0] != environment.get(BACKEND_URL, ""):
+        raise ValueError(f"The first {AU_ORIGINS} origin must equal the deployed {BACKEND_URL}")
     # The release that turns automatic shows on carries the connection and pins they use.
     if values[SWITCH] == "true":
         missing = [key for key in (BASE_URL, WORKSPACE, ACCESS_TOKEN, AU_ORIGINS, AU_BUCKET) if not values[key]]
