@@ -648,7 +648,9 @@ is set on the host, Wrapped uses the shared `MEDIA_INTEL_*` connection. The
 pins must then describe it. Moving to a new media-intel origin means changing
 `MEDIA_INTEL_BASE_URL` and `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` in the same
 release. A release that changes one without the other stops before it
-writes anything.
+writes anything. `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED=true` needs the
+shared variables, the secret and all three Australian pins in the same
+release.
 
 When any dedicated setting is set on the host, Wrapped uses the dedicated
 connection, and the shared one serves only the admin stat sheet exporter
