@@ -126,7 +126,8 @@ class WrappedSelfServeTests(TestCase):
             self.assertFalse(self.status()["available"])
             self.assertEqual(self.start().status_code, 404)
         self.assertEqual((WrappedRequest.objects.count(), self.bucket.names()), (0, []))
-        self.assertTrue(self.status()["available"])
+        self.assertTrue(wrapped.in_audience(self.ada))
+        self.assertFalse(self.status()["available"])  # Do not offer the retired picker on an older phone.
 
     def test_pilot_audience_is_the_allowlist_committee_and_volunteers(self):
         committee = User.objects.create(email="cal@example.test", slack_id="UCAL")
@@ -613,7 +614,7 @@ class WrappedSelfServeTests(TestCase):
         body = response.data
         self.assertEqual((body["state"], body["name"], body["stats"], body["badges"], body["video"]),
                          ("withdrawn", "", [], [], None))
-        self.assertEqual((body["share"]["public"], body["share"]["url"], body["available"]), (False, None, True))
+        self.assertEqual((body["share"]["public"], body["share"]["url"], body["available"]), (False, None, False))
         self.assertEqual((self.bucket.names(), WrappedCleanup.objects.count()), ([], 0))
         self.assertEqual(self.client.get(f"/wrapped/{code}").status_code, 404)
         gone = WrappedRequest.objects.get(pk=first.pk)
@@ -736,7 +737,9 @@ class WrappedSelfServeTests(TestCase):
         self.assertEqual((making.state, making.selfie), ("making", None))
         status = self.status()
         self.assertEqual(status["failure"]["code"], "photo_expired")
-        self.assertIn("photo was deleted", status["failure"]["message"])
+        self.assertIn("upload expired", status["failure"]["message"])
+        self.assertEqual(status["state"], "needs_attention")
+        self.assertTrue(status["available"])
         self.assertTrue(WrappedEvent.objects.filter(request=waiting, kind="photo_deleted", detail__reason="deadline").exists())
 
         # A photo deleted at its deadline was never judged, so sending it again is not a failed try.

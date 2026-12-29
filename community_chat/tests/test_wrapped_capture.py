@@ -98,6 +98,7 @@ class GrantTests(SimpleTestCase):
 
     def test_home_offer_needs_a_real_checkin_and_approved_storage_for_capture(self):
         self.assertTrue(wrapped.status(self.user, load=False)["seasonal"])
+        self.assertTrue(wrapped.status(self.user, load=False)["available"])
         with patch.object(capture.wrapped_storage, "approved_bucket", return_value=False):
             self.assertEqual(self.call(views.WrappedCaptureView, CHOICES).status_code, 503)
         self.eligible.return_value = set()

@@ -88,7 +88,7 @@ FAILURE_MESSAGES = {
     "claimed": "Someone else's Wrapped already uses these photos, so the MLAI team is taking a look.",
     "could_not_start": "We couldn't start your Wrapped, so the MLAI team is taking a look.",
     "photo_unusable": "We couldn't use that photo. Repeat the camera check with only your face in view.",
-    "photo_expired": "We didn't get to your Wrapped in time, so your photo was deleted. Repeat the camera check to continue.",
+    "photo_expired": "Your upload expired before we could make your video. You can delete this request below.",
     "not_found_in_photos": "We couldn't find you in this year's event photos.",
     "could_not_make": "We couldn't make your Wrapped. You can try again.",
 }
@@ -304,8 +304,12 @@ def status(user, row=None, *, load=True):
             and not str(getattr(settings, "COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL", "") or "").strip()):
         state = State.NEEDS_ATTENTION
         label = "Your earlier upload is waiting for manual review. Your video hasn’t started. You can delete it below."
+    if state == State.NEEDS_PHOTO and row.failure_code == "photo_expired" and not can_capture:
+        state = State.NEEDS_ATTENTION
+        label = FAILURE_MESSAGES["photo_expired"]
     return {
-        "available": can_start,
+        # Clients with an upload picker use available as their only launch gate.
+        "available": can_start and (live or can_capture),
         "seasonal": bool(can_start and (
             can_capture or (live and row.year == year() and row.consent_version == CONSENT_VERSION
                             and state in (*POLL, State.READY) and wrapped_capture.enabled())

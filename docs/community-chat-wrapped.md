@@ -48,7 +48,7 @@ as described under Rollout.
 A legacy manual request waiting on an unsent new-request alert with no
 notification channel appears as `needs_attention` to members. Its progress
 label explains that rendering has not started. It remains queued for the
-operator and can still be withdrawn.
+operator and can still be withdrawn. An expired upload that cannot restart also shows an explanation and the delete action, without claiming cleanup has already finished.
 
 Clients must treat any state they do not know as a working state: show the
 progress label and keep polling. `working` and `poll_after_seconds` in the
@@ -156,7 +156,7 @@ last year's back into reach.
 
 | Field | Notes |
 | --- | --- |
-| `available` | Whether the rollout allows opt-in or turning sharing on. Check `photo.live_capture` separately. Keep controls to stop sharing or delete an existing request even outside the rollout. |
+| `available` | With no active request, true only if the member can start a camera check. With an active request, whether sharing may be enabled. Check `photo.live_capture` separately. Keep controls to stop sharing or delete an existing request even outside the rollout. |
 | `seasonal` | Show the Wrapped hero in place of the welcome card on Community home for eligible members, including those continuing this season’s video. Missing or false keeps the usual welcome. |
 | `year` | The year of the request this status describes. With no live request, the Wrapped year the backend is serving. |
 | `state` | One of the states above. |
