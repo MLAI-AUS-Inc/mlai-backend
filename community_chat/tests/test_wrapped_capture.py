@@ -327,7 +327,8 @@ class ScopeTests(SimpleTestCase):
                 patch.object(maker.mi, "get_show", return_value=allowed):
             self.assertEqual(maker._protected(self.row, self.candidates, NOW), "queued")
         self.assertEqual(self.row.show["approved"], [{"event": "hack night", "date": "2026-05"}])
-        self.assertTrue(maker._still_allowed(self.row, self.row.show["approved"]))
+        with patch.object(access, "attendance", return_value=ELIGIBLE):
+            self.assertTrue(maker._still_allowed(self.row, self.row.show["approved"]))
         with patch.object(access, "attendance", return_value=set()):
             self.assertFalse(maker._still_allowed(self.row, self.row.show["approved"]))
             self.assertEqual(maker._protected(self.row, {"show_id": PERSON_B, "state": "ready"}, NOW), "failed")
