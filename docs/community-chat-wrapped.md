@@ -297,7 +297,9 @@ The upload has its own consent notice and version (`wrapped-au-upload-2`),
 which describes the uploaded selfie rather than a camera check. The request
 row, its `started` or `photo_sent` event and the member's
 `wrapped_photo_match` consent record carry that version. The camera check
-keeps `wrapped-au-3`. Both versions authorise the automatic match and render;
+keeps `wrapped-au-3`. Both versions authorise the automatic match and render,
+as do requests already recorded under the earlier `wrapped-au-2` and
+`wrapped-au-upload-1` (see [Automatic event matching](#automatic-event-matching));
 `wrapped-au-1` still does not. A request started under one version can be
 retried through either path, but each retry carries the consent version of
 the path it uses, so switching paths always takes fresh consent to that
