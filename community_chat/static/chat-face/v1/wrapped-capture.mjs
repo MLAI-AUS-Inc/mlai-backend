@@ -53,18 +53,19 @@ export class WrappedCapture {
   }
 
   observe(source, result, now) {
-    const face = measure(result);
+    const face = measure(result, source.height / source.width);
     const m = this.motion;
     const { stage, remaining } = m;
-    // Skip full profiles and keep the selected portrait close to straight on.
-    const easeBack =
-      stage === 1 && face && Math.abs(face.yaw - m.baseline) > 0.4;
-    const recenter = stage === 2 && face && Math.abs(face.yaw) > 0.12;
-    const hint = m.update(
-      easeBack || recenter ? null : face,
-      now,
-      result.faceLandmarks.length > 1,
-    );
+    // A profile or a slow return to centre is still an observation. Never
+    // sample it, but don't turn a visible face into a tracking gap either.
+    let holdHint = null;
+    if (stage === 1 && face) {
+      const swing = (face.yaw - m.baseline) * (m.left ? 1 : -1);
+      if (swing > 0.4) holdHint = "Turn a little less";
+    }
+    if (stage === 2 && face && Math.abs(face.yaw) > 0.12)
+      holdHint = "Face forward again";
+    const hint = m.update(face, now, result.faceLandmarks.length > 1, holdHint);
     if (m.stage < stage) {
       // Another face, a tracking gap or a timeout invalidates the entire burst.
       this.clear();
@@ -113,7 +114,6 @@ export class WrappedCapture {
         }
       }
     }
-    if (easeBack) return "Turn a little less";
-    return recenter ? "Face forward again" : hint;
+    return hint;
   }
 }

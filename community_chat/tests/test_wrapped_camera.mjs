@@ -149,8 +149,9 @@ async function browser(
       }),
       toDataURL(type, quality) {
         assert.equal(type, "image/jpeg");
-        assert.equal(c.width, 640);
-        assert.equal(c.height, 480);
+        const landscape = video.videoWidth > video.videoHeight;
+        assert.equal(c.width, landscape ? 640 : 480);
+        assert.equal(c.height, landscape ? 480 : 640);
         return (
           "data:image/jpeg;base64," +
           (large || quality > 0.8 ? "A".repeat(131076) : btoa(c.label))
@@ -192,6 +193,7 @@ async function browser(
       getUserMedia: async (options) => {
         opened++;
         assert.equal(options.audio, false);
+        assert.equal(options.video.facingMode, "user");
         if (denied)
           throw Object.assign(new Error(), { name: "NotAllowedError" });
         if (pending) await pending;
@@ -276,7 +278,7 @@ async function browser(
     points[234].x = 0.3;
     points[454].x = 0.7;
     video.result = {
-      faceLandmarks: multiple ? [points, points] : [points],
+      faceLandmarks: yaw === null ? [] : multiple ? [points, points] : [points],
       faceBlendshapes: [
         {
           categories: ["Left", "Right"].map((side) => ({
@@ -435,6 +437,113 @@ test("cancel just before the last frame discards everything and requires another
   assert.equal(tracks.length, 2);
   assert.equal(requests.length, 2);
   assert.equal(el("#title").textContent, "Camera check complete.");
+});
+
+for (const target of ["left", "right"]) {
+  const sign = target === "left" ? 1 : -1;
+  test(`holding a ${target} turn while reading the cue keeps the burst`, async (t) => {
+    const { click, advance, el, requests } = await browser(t, { target });
+    await click();
+    // Slightly off-axis neutral. The raw nose moves opposite the preview.
+    const baseline = -0.05 * sign;
+    await advance(30, "start", baseline);
+    await advance(530, "centre", baseline);
+    assert.match(el("#cue").textContent, new RegExp(target));
+    await advance(90, "wrong", -0.21 * sign);
+    await advance(400, "wrong", -0.22 * sign);
+    assert.match(el("#cue").textContent, new RegExp(target));
+    await advance(110, "slow", 0.06 * sign);
+    await advance(150, "turn", 0.16 * sign);
+    await advance(280, "turned", 0.18 * sign);
+    for (const elapsed of [110, 330, 300, 440, 170]) {
+      await advance(elapsed, "held", 0.2 * sign);
+      assert.equal(el("#cue").textContent, "Face forward again");
+      assert.equal(el("#title").textContent, el("#cue").textContent);
+    }
+    await advance(90, "interrupted", baseline);
+    await advance(180, "still turning", 0.19 * sign);
+    await advance(200, "portrait", baseline);
+    assert.equal(el("#cue").textContent, "Face forward again");
+    await advance(280, "portrait", baseline);
+    assert.equal(el("#cue").textContent, "Blink once");
+    await advance(60, "ready", baseline);
+    await advance(80, "blink", baseline, 0.9);
+    await advance(80, "open", baseline);
+    assert.deepEqual(requests[1].frames.map(atob), [
+      "centre",
+      "turned",
+      "portrait",
+      "blink",
+      "open",
+    ]);
+  });
+
+  test(`a fast ${target} overshoot is tracked but cannot end the turn hold`, async (t) => {
+    const { click, centre, advance, el, requests } = await browser(t, {
+      target,
+    });
+    await click();
+    await centre();
+    await advance(60, "too brief", 0.2 * sign);
+    for (let i = 0; i < 4; i++) {
+      await advance(240, "profile", 0.44 * sign);
+      assert.equal(el("#cue").textContent, "Turn a little less");
+    }
+    await advance(80, "back in range", 0.24 * sign);
+    await advance(180, "still too brief", 0.21 * sign);
+    assert.notEqual(el("#cue").textContent, "Face forward again");
+    await advance(80, "held", 0.21 * sign);
+    assert.equal(el("#cue").textContent, "Face forward again");
+    assert.equal(requests.length, 1);
+  });
+}
+
+for (const mode of ["gap", "no face", "invalid pose", "timeout"]) {
+  test(`${mode} still discards the old turn before retry`, async (t) => {
+    const { click, centre, advance, el, requests, complete } = await browser(t);
+    await click();
+    await centre();
+    await advance(100, "first", 0.2);
+    await advance(270, "stale", 0.2);
+    if (mode === "gap") await advance(660, "late", 0.2);
+    if (mode === "no face" || mode === "invalid pose") {
+      for (let i = 0; i < 4; i++)
+        await advance(200, "lost", mode === "no face" ? null : NaN);
+    }
+    if (mode === "timeout") {
+      for (let i = 0; i < 50; i++) await advance(500, "held", 0.2);
+    }
+    await advance(50, "after reset");
+    assert.equal(el("#cue").textContent, "Look straight ahead");
+    assert.equal(requests.length, 1);
+    await complete();
+    assert.deepEqual(requests[1].frames.map(atob), [
+      "centre",
+      "turned",
+      "sharp",
+      "closed0",
+      "open0",
+    ]);
+  });
+}
+
+test("a rotated camera recalibrates and never mixes frame sizes", async (t) => {
+  const { click, centre, advance, el, complete, requests } = await browser(t);
+  await click();
+  await centre();
+  await advance(120, "turn", 0.2);
+  await advance(260, "old size", 0.2);
+  Object.assign(el("#camera-video"), { videoWidth: 1080, videoHeight: 1440 });
+  await advance(120, "rotated");
+  assert.equal(el("#cue").textContent, "Look straight ahead");
+  await complete();
+  assert.deepEqual(requests[1].frames.map(atob), [
+    "centre",
+    "turned",
+    "sharp",
+    "closed0",
+    "open0",
+  ]);
 });
 
 test("a second face resets even a partly completed burst", async (t) => {
