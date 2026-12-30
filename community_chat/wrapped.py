@@ -51,7 +51,7 @@ CONSENT = {
     "title": "Make my Wrapped",
     "items": [{
         "key": "photo_match", "required": True,
-        "text": "Use my camera shots to find me in photos from events where I checked in "
+        "text": "Use my camera shots to find me in photos from MLAI events "
                 "and automatically make my private video.",
     }],
     "notice": "The camera check helps us see you’re a real person. We send one shot to our photo "
@@ -64,7 +64,7 @@ UPLOAD_CONSENT = {
     "title": "Make my Wrapped",
     "items": [{
         "key": "photo_match", "required": True,
-        "text": "Use the selfie I upload to find me in photos from events where I checked in "
+        "text": "Use the selfie I upload to find me in photos from MLAI events "
                 "and automatically make my private video.",
     }],
     "notice": "We send your selfie to our photo matching service, which must confirm it discarded the photo "
@@ -452,7 +452,7 @@ def start(user, *, capture, photo, consent_version, photo_match, client_id="", p
         photo.close()
 
     # The matcher has acknowledged disposal before we get here.
-    # A cancellation, new grant or lost check-in during matching wins.
+    # A cancellation or new grant during matching wins.
     with transaction.atomic():
         _lock_user(user)
         row = current(user, lock=True)

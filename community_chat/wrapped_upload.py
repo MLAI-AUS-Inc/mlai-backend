@@ -4,7 +4,7 @@ The member uploads a JPEG or PNG on the Wrapped screen. It is checked and
 re-encoded in memory, then goes to media-intel's disposable photo match
 exactly as the live camera check's verified frame does (``wrapped.start``):
 the same Australian destination checks, discard confirmation, matching, show
-start, attempt limit and attendance check. Nothing here writes the photo to
+start and attempt limit. Nothing here writes the photo to
 the database, a bucket, a worker queue or a temporary file.
 
 Without the camera check nothing shows the photo is of the member, so anyone
@@ -23,7 +23,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.files.uploadhandler import MemoryFileUploadHandler
 from django.views.decorators.debug import sensitive_variables
 
-from . import media_intel_shows, wrapped, wrapped_attendance, wrapped_capture
+from . import media_intel_shows, wrapped, wrapped_capture
 
 CONTENT_TYPES = {"JPEG": "image/jpeg", "PNG": "image/png"}
 # Checked from the header, before any pixel is decoded.
@@ -49,12 +49,8 @@ def enabled():
     return switched_on() and not wrapped_capture.enabled()
 
 
-def _has_check_in(user):
-    return bool(wrapped_attendance.attendance(user, wrapped.year()))
-
-
 def eligible(user):
-    return enabled() and _has_check_in(user)
+    return enabled()
 
 
 def authorise_commit(user, row, previous):
@@ -148,10 +144,6 @@ def submit(user, data, files, *, client_id="", platform=""):
         raise wrapped.WrappedError("upload_unavailable", UNAVAILABLE, 503)
     if wrapped_capture.enabled():
         raise wrapped.WrappedError("upload_unavailable", CAMERA_INSTEAD, 409)
-    if not _has_check_in(user):
-        raise wrapped.WrappedError(
-            "upload_unavailable", f"We couldn’t find an MLAI event check-in for you in {wrapped.year()}.", 409,
-        )
     if set(data) - FIELDS or set(files) != {"photo"} or len(files.getlist("photo")) != 1:
         raise wrapped._invalid()
     if data.get("consent_version") != CONSENT_VERSION:

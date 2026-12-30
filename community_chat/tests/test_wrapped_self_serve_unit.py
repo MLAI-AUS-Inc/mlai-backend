@@ -153,7 +153,8 @@ class WrappedContractTests(SimpleTestCase):
     def test_consent_explains_only_the_camera_check(self):
         item, = wrapped.CONSENT["items"]
         self.assertEqual((item["key"], item["required"]), ("photo_match", True))
-        self.assertIn("where I checked in", item["text"])
+        self.assertIn("photos from MLAI events", item["text"])
+        self.assertNotIn("checked in", item["text"])
         self.assertIn("automatically make my private video", item["text"])
         for phrase in ("real person", "matching service", "discarded", "face profile",
                        "private by default", "delete", "audit records", "shared copies"):

@@ -47,7 +47,7 @@ class UploadTests(SimpleTestCase):
         self.enterContext(patch.object(wrapped, "reachable", side_effect=lambda *a, **k: self.row))
         self.enterContext(patch.object(wrapped, "display_name", return_value="Ada"))
         self.enterContext(patch.object(upload.media_intel_shows, "approved_matcher", return_value=True))
-        self.attendance = self.enterContext(patch.object(access, "attendance", return_value=ELIGIBLE))
+        self.year_events = self.enterContext(patch.object(access, "year_events", return_value=ELIGIBLE))
         # wrapped.start's database writes.
         self.enterContext(patch.object(wrapped.transaction, "atomic", side_effect=contextlib.nullcontext))
         self.enterContext(patch.object(wrapped, "_lock_user"))
@@ -110,7 +110,6 @@ class UploadTests(SimpleTestCase):
             self.assertEqual((status["available"], status["seasonal"]), (False, False))
             self.assertEqual((status["photo"]["upload"], status["photo"]["content_types"]), (False, []))
             self.assert_refused(self.post(), 503, "upload_unavailable")
-        self.attendance.assert_not_called()
 
     def test_the_camera_check_wins_when_both_paths_are_switched_on(self):
         row = self.media_intel_answer({"state": "needs_photo", "reason": "no_face"})
@@ -220,12 +219,12 @@ class UploadTests(SimpleTestCase):
             response = self.post()
         self.assertEqual(response.status_code, 201, response.data)
 
-    def test_lost_check_in_refuses_before_any_photo_is_read(self):
-        self.attendance.return_value = set()
+    def test_no_event_check_in_is_needed_to_start(self):
+        self.year_events.return_value = set()
+        self.assertTrue(wrapped.status(self.user, load=False)["photo"]["upload"])
         response = self.post()
-        self.assert_refused(response, 409, "upload_unavailable")
-        self.assertIn("check-in for you in 2026", response.data["detail"])
-        self.assertFalse(wrapped.status(self.user, load=False)["photo"]["upload"])
+        self.assertEqual(response.status_code, 201, response.data)
+        self.year_events.assert_not_called()
 
     def test_outside_the_rollout_is_unavailable(self):
         with self.settings(COMMUNITY_CHAT_WRAPPED_AUDIENCE="allowlist", COMMUNITY_CHAT_WRAPPED_ACCOUNT_IDS=""):
@@ -296,15 +295,6 @@ class UploadTests(SimpleTestCase):
         self.begin.assert_not_called()
         self.assertEqual(self.saved, [])
 
-    def test_check_in_lost_during_the_match_never_starts(self):
-        def lose_check_in(image):
-            self.attendance.return_value = set()
-            return "query-1"
-
-        self.match.side_effect = lose_check_in
-        response = self.post()
-        self.assertEqual((response.status_code, response.data["error"]), (409, "request_changed"))
-        self.begin.assert_not_called()
 
     def test_retries_keep_the_attempt_limit(self):
         self.row = WrappedRequest(user_id=18, year=2026, state="needs_photo", maker=MEDIA_INTEL,
