@@ -70,9 +70,109 @@ test("losing a face or finding a second face resets progress", () => {
     check.update(sample(), 0);
     check.update(sample(), 560);
     assert.equal(check.stage, 1);
-    check.update(null, many ? 600 : 1300, many);
+    check.update(null, many ? 600 : 2100, many);
     assert.equal(check.stage, 0);
   }
+});
+
+// Wrapped's limits: no full profiles, and a portrait close to straight on.
+const wrapped = { farthest: 0.4, straight: 0.12 };
+
+/** Play [ms, yaw] segments at 30 fps, easing linearly from the previous yaw. */
+function play(check, segments, { from = 0, yaw = 0, gap = () => false } = {}) {
+  let now = from;
+  for (const [ms, to] of segments) {
+    const start = yaw;
+    for (let t = 33; t <= ms; t += 33) {
+      now += 33;
+      yaw = start + ((to - start) * t) / ms;
+      check.update(gap(now) ? null : sample(yaw), now);
+    }
+  }
+  return now;
+}
+
+for (const side of ["right", "left"]) {
+  const sign = side === "left" ? 1 : -1;
+  const turn = (yaw) => sign * yaw;
+  const facing = (check) => play(check, [[600, 0]]);
+
+  test(`a natural ${side} turn held while the member reacts does not restart`, () => {
+    for (const options of [wrapped, {}]) {
+      const check = new MotionCheck(side === "left" ? 1 : 0, options);
+      const now = facing(check);
+      assert.equal(check.stage, 1);
+      // Ease into a 30° turn, then keep it for a normal reaction time after
+      // the prompt changes before coming back.
+      play(check, [[300, turn(0.3)], [800, turn(0.3)]], { from: now });
+      assert.equal(check.stage, 2);
+      assert.equal(check.instruction, "Face forward again");
+      play(check, [[350, 0], [400, 0]], { from: now + 1100, yaw: turn(0.3) });
+      assert.equal(check.stage, 3);
+    }
+  });
+
+  test(`turning ${side} past the limit waits instead of restarting`, () => {
+    const check = new MotionCheck(side === "left" ? 1 : 0, wrapped);
+    let now = facing(check);
+    now = play(check, [[300, turn(0.5)], [1200, turn(0.5)]], { from: now });
+    assert.equal(check.stage, 1);
+    assert.equal(check.update(sample(turn(0.5)), now + 33), "Turn a little less");
+    // The first frame back within the limit completes the hold under way.
+    check.update(sample(turn(0.38)), now + 66);
+    assert.equal(check.stage, 2);
+  });
+
+  test(`a ${side} turn that only ever overshoots never counts`, () => {
+    const check = new MotionCheck(side === "left" ? 1 : 0, wrapped);
+    const now = facing(check);
+    for (let t = 33; t <= 2000; t += 33)
+      check.update(sample(turn(0.55)), now + t);
+    assert.equal(check.stage, 1);
+  });
+
+  test(`a brief tracking loss during a ${side} turn pauses, a long one restarts`, () => {
+    for (const [lost, stage] of [
+      [900, 3],
+      [1800, 0],
+    ]) {
+      const check = new MotionCheck(side === "left" ? 1 : 0, wrapped);
+      const now = facing(check);
+      const gap = (t) => t > now + 300 && t <= now + 300 + lost;
+      const end = play(check, [[300, turn(0.3)], [lost + 400, turn(0.3)]], {
+        from: now,
+        gap,
+      });
+      play(check, [[350, 0], [400, 0]], { from: end, yaw: turn(0.3) });
+      assert.equal(check.stage, stage, `lost for ${lost}ms`);
+    }
+  });
+
+  test(`a face that leaves the frame guide while turned ${side} is not a lost face`, () => {
+    const check = new MotionCheck(side === "left" ? 1 : 0, wrapped);
+    let now = facing(check);
+    now = play(check, [[300, turn(0.3)]], { from: now });
+    const far = { ...sample(turn(0.3)), width: 0.07 };
+    for (let t = 33; t <= 1500; t += 33)
+      assert.equal(check.update(far, now + t), "Come a little closer");
+    assert.equal(check.stage, 1);
+    play(check, [[300, turn(0.3)]], { from: now + 1500, yaw: turn(0.3) });
+    assert.equal(check.stage, 2);
+  });
+}
+
+test("the return must finish close to straight on, not just near the baseline", () => {
+  const check = new MotionCheck(0, wrapped);
+  check.update(sample(0.1), 0);
+  check.update(sample(0.1), 560);
+  assert.equal(check.stage, 1);
+  play(check, [[300, -0.1], [300, -0.1]], { from: 560, yaw: 0.1 });
+  assert.equal(check.stage, 2);
+  // Within 0.085 of the baseline, but 0.17 off the camera axis.
+  for (let t = 33; t <= 2000; t += 33) check.update(sample(0.17), 1160 + t);
+  assert.equal(check.stage, 2);
+  play(check, [[100, 0.1], [300, 0.1]], { from: 3160, yaw: 0.17 });
+  assert.equal(check.stage, 3);
 });
 test("no eyes, no score or more than one face does not measure a blink", () => {
   assert.equal(measure({ faceLandmarks: [] }), null);

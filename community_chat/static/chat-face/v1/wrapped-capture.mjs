@@ -37,7 +37,11 @@ function sharpness(source, face) {
 /** Select a frame at each transition of the shared signup motion tracker. */
 export class WrappedCapture {
   constructor({ target, blinks }) {
-    this.motion = new MotionCheck(target === "left" ? 1 : 0);
+    // Skip full profiles and keep the selected portrait close to straight on.
+    this.motion = new MotionCheck(target === "left" ? 1 : 0, {
+      farthest: 0.4,
+      straight: 0.12,
+    });
     this.motion.count = this.motion.remaining = blinks;
     this.portrait = document.createElement("canvas");
     this.clear();
@@ -56,15 +60,7 @@ export class WrappedCapture {
     const face = measure(result);
     const m = this.motion;
     const { stage, remaining } = m;
-    // Skip full profiles and keep the selected portrait close to straight on.
-    const easeBack =
-      stage === 1 && face && Math.abs(face.yaw - m.baseline) > 0.4;
-    const recenter = stage === 2 && face && Math.abs(face.yaw) > 0.12;
-    const hint = m.update(
-      easeBack || recenter ? null : face,
-      now,
-      result.faceLandmarks.length > 1,
-    );
+    const hint = m.update(face, now, result.faceLandmarks.length > 1);
     if (m.stage < stage) {
       // Another face, a tracking gap or a timeout invalidates the entire burst.
       this.clear();
@@ -113,7 +109,6 @@ export class WrappedCapture {
         }
       }
     }
-    if (easeBack) return "Turn a little less";
-    return recenter ? "Face forward again" : hint;
+    return hint;
   }
 }

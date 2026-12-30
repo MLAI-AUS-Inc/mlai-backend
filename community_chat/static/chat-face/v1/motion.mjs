@@ -50,11 +50,25 @@ export function shadesPose(at, templeDepth) {
   return [x, y, width, height, angle, bridge];
 }
 
+// How long the tracker may lose the face before the check starts over.
+// Long enough to ride out a dropped detection at the far end of a turn.
+const LOST_MS = 1500;
+
 /** Local face tracking state. Images and landmarks stay in this browser. */
 export class MotionCheck {
-  constructor(random = crypto.getRandomValues(new Uint8Array(1))[0]) {
+  /**
+   * `farthest` caps how far the turn may go before it stops counting, and
+   * `straight` how far from the camera axis the return may finish. A face
+   * outside either limit is still tracked: it waits instead of restarting.
+   */
+  constructor(
+    random = crypto.getRandomValues(new Uint8Array(1))[0],
+    { farthest = Infinity, straight = Infinity } = {},
+  ) {
     this.left = Boolean(random & 1);
     this.count = random & 2 ? 2 : 1;
+    this.farthest = farthest;
+    this.straight = straight;
     this.reset();
   }
 
@@ -97,11 +111,14 @@ export class MotionCheck {
   update(face, now, multiple = false) {
     if (this.stage === 4) return this.instruction;
     if (
-      (this.lastSeen !== null && now - this.lastSeen > 650) ||
+      (this.lastSeen !== null && now - this.lastSeen > LOST_MS) ||
       (this.started !== null && now - this.started > 25000) ||
       multiple
     )
       this.reset();
+    // Only a missing face is a tracking gap. One that is turned, too far
+    // away or off-centre is still the same person, so it just pauses the step.
+    if (face) this.lastSeen = now;
     if (
       !face ||
       face.width < 0.085 ||
@@ -114,7 +131,6 @@ export class MotionCheck {
       if (!face) return "Bring your face into view";
       return face.width < 0.085 ? "Come a little closer" : "Centre your face";
     }
-    this.lastSeen = now;
     const offset = face.yaw - this.baseline;
     if (this.stage === 0) {
       this.hold(Math.abs(face.yaw) < 0.11 && face.open, now, 520);
@@ -123,9 +139,19 @@ export class MotionCheck {
         this.baseline = face.yaw;
       }
     } else if (this.stage === 1) {
-      this.hold((this.left ? offset : -offset) > 0.135, now, 250);
+      const turn = this.left ? offset : -offset;
+      // Past the limit, keep any hold under way but never finish on this
+      // frame, so the turn is only ever taken within the limit.
+      if (turn > this.farthest) return "Turn a little less";
+      this.hold(turn > 0.135, now, 250);
     } else if (this.stage === 2) {
-      this.hold(Math.abs(offset) < 0.085 && face.open, now, 260);
+      this.hold(
+        Math.abs(offset) < 0.085 &&
+          Math.abs(face.yaw) < this.straight &&
+          face.open,
+        now,
+        260,
+      );
     } else if (Math.abs(offset) > 0.14) {
       this.shut = null;
       this.ready = false;

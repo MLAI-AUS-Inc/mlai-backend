@@ -269,8 +269,9 @@ async function browser(
     points[1].x = 0.5 + 0.2 * yaw;
     points[234].x = 0.3;
     points[454].x = 0.7;
+    // A null yaw is a frame where the tracker found no face.
     video.result = {
-      faceLandmarks: multiple ? [points, points] : [points],
+      faceLandmarks: yaw === null ? [] : multiple ? [points, points] : [points],
       faceBlendshapes: [
         {
           categories: ["Left", "Right"].map((side) => ({
@@ -412,6 +413,85 @@ for (const [target, blinks] of [
     assert.equal(requests.length, 2);
   });
 }
+
+for (const target of ["right", "left"]) {
+  const sign = target === "left" ? 1 : -1;
+  for (const [name, turn, expected] of [
+    [
+      // Hold a 30° turn for a normal reaction time after the prompt changes.
+      "a natural turn held while the member reacts",
+      [
+        [100, "turning", 0.15],
+        [100, "turning", 0.3],
+        ...Array(8).fill([100, "turned", 0.3]),
+        [100, "returning", 0.2],
+        [100, "returning", 0.13],
+      ],
+      "turned",
+    ],
+    [
+      // Overshoot past the limit, then ease back when asked.
+      "a fuller turn that eases back when asked",
+      [
+        [100, "turning", 0.2],
+        ...Array(10).fill([100, "profile", 0.5]),
+        [100, "eased", 0.38],
+        ...Array(6).fill([100, "returning", 0.3]),
+      ],
+      "eased",
+    ],
+    [
+      // The tracker drops the face for most of a second at the far end.
+      "a brief tracking loss mid-turn",
+      [
+        [100, "turning", 0.3],
+        ...Array(9).fill([100, "lost", null]),
+        [100, "found", 0.3],
+        [300, "held", 0.3],
+        ...Array(5).fill([100, "returning", 0.3]),
+      ],
+      "held",
+    ],
+  ]) {
+    test(`${name} to the ${target} completes without starting over`, async (t) => {
+      const { click, centre, advance, el, requests } = await browser(t, {
+        target,
+      });
+      await click();
+      await centre();
+      const cues = new Set();
+      for (const [ms, label, yaw] of turn) {
+        await advance(ms, label, yaw === null ? null : sign * yaw);
+        cues.add(el("#cue").textContent);
+      }
+      await advance(150, "sharp");
+      await advance(270, "blurred");
+      await advance(80, "ready");
+      await advance(120, "partly", 0, 0.5);
+      await advance(40, "closed0", 0, 0.95);
+      await advance(80, "open0");
+      assert.ok(!cues.has("Look straight ahead"), [...cues].join(" | "));
+      assert.deepEqual(
+        requests[1]?.frames,
+        ["centre", expected, "sharp", "closed0", "open0"].map((s) => btoa(s)),
+      );
+      assert.equal(el("#title").textContent, "Camera check complete.");
+    });
+  }
+}
+
+test("losing the face for longer than a moment still starts the check over", async (t) => {
+  const { click, centre, advance, complete, el, requests } = await browser(t);
+  await click();
+  await centre();
+  await advance(100, "turning", 0.3);
+  for (let i = 0; i < 18; i++) await advance(100, "lost", null);
+  await advance(100, "found", 0.3);
+  assert.equal(el("#cue").textContent, "Look straight ahead");
+  assert.equal(requests.length, 1);
+  await complete();
+  assert.equal(requests[1].frames.length, 5);
+});
 
 test("cancel just before the last frame discards everything and requires another start", async (t) => {
   const { click, complete, el, tracks, requests } = await browser(t);
