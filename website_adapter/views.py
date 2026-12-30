@@ -11,7 +11,7 @@ from rest_framework.views import APIView
 from content_factory.website_models import WebsiteConnection
 from core.permissions import HasRooApiKey
 
-from . import access, authority, changes, destination, files, inventory, older, queue
+from . import access, authority, changes, destination, files, inventory, legacy_host, older, queue
 from .models import WebsiteChange, WebsiteJob
 
 _MOST_BYTES = 48 * 1024 * 1024
@@ -103,6 +103,8 @@ class ContentsView(_Worker):
 
     def post(self, request, job_id):
         job, ids = queue.held(job_id, self.worker), self.said.get("ids")
+        if legacy_host.MARK in job.request and ids != [job.request["setup"]]:
+            raise queue.Lost
         if not isinstance(ids, list) or not ids:
             raise changes.NotAllowed("Say which changes")
         rows = WebsiteChange.objects.filter(connection_id=job.connection_id, pk__in=[changes.name_of(each) for each in ids])
@@ -132,7 +134,10 @@ class TokenView(_Worker):
         try:
             if protected and write and not inventory.revalidate(job.connection):
                 return Response({"problem": "reconnect_github", "words": "Check GitHub access before publishing."})
-            if protected and not write and queue.THERE_AGAIN not in job.about:
+            if legacy_host.MARK in job.request:
+                if write or not legacy_host.current(job):
+                    raise queue.Lost
+            elif protected and not write and queue.THERE_AGAIN not in job.about:
                 from .models import WebsiteSetup
                 setup = WebsiteSetup.objects.filter(pk=job.connection_id).defer("look").first()
                 if job.stop or not destination.eligible(job, job.connection, setup):
@@ -151,6 +156,8 @@ class FilesView(_Worker):
 
     def post(self, request, job_id):
         job, name, jpeg, page = queue.held(job_id, self.worker), *(str(self.said.get(each) or "") for each in ("name", "jpeg", "page"))
+        if legacy_host.MARK in job.request:
+            raise queue.Lost
         return Response(files.keep(job, name, jpeg=jpeg, page=page))
 
 
