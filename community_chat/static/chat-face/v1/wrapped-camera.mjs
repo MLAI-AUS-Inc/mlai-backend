@@ -65,6 +65,13 @@ async function step(payload = {}) {
     if (!res.ok || result?.error) {
       if (result?.error === "invalid_or_expired_check")
         throw new Error("expired");
+      if (
+        result?.error === "private_match_unavailable" ||
+        result?.error === "check_unavailable" ||
+        result?.error === "wrapped_unavailable"
+      )
+        throw new Error("unavailable");
+      if (result?.error === "check_failed") throw new Error("check_failed");
       if (res.status === 429) throw new Error("limited");
       if (res.status >= 500) throw new Error("network");
       throw new Error("invalid");
@@ -145,6 +152,13 @@ function expire() {
   );
 }
 
+function unavailable() {
+  finish(
+    "Wrapped is temporarily unavailable.",
+    "Your camera is off. Try again later from MLAI Chat.",
+  );
+}
+
 function cancel() {
   if (!session) return;
   clearCapture();
@@ -210,6 +224,7 @@ async function load() {
     );
   } catch (err) {
     if (!ticket) return;
+    if (err.message === "unavailable") return unavailable();
     if (err.message === "invalid" || err.message === "expired") {
       expire();
     } else {
@@ -397,17 +412,17 @@ async function send(id) {
     if (data.close_tab === true) window.close();
   } catch (err) {
     if (state !== "sending") return;
-    if (err.message === "invalid" || err.message === "expired") {
+    if (err.message === "unavailable") return unavailable();
+    if (err.message === "expired") return expire();
+    if (err.message === "check_failed") {
       finish(
-        err.message === "expired"
-          ? "This camera check has ended."
-          : "We couldn’t confirm your photos.",
+        "We couldn’t confirm your photos.",
         "Return to Wrapped in MLAI Chat for a new camera check. Try even lighting with only your face in view.",
       );
     } else {
       finish(
         "Check your Wrapped in MLAI Chat.",
-        "We couldn’t confirm the result. If Wrapped hasn’t started, request a new camera check.",
+        "We couldn’t tell if your video started. Check your progress before trying again.",
       );
     }
   }
