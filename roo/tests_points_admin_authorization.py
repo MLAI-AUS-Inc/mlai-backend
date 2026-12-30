@@ -7,7 +7,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from .models import PointsAdmin
 from .permissions import is_points_super_admin
-from .views import PointsAdminViewSet
+from .views import CoworkingViewSet, PointsAdminViewSet
 
 
 @override_settings(
@@ -120,3 +120,122 @@ class PointsAdminAuthorizationTests(SimpleTestCase):
         self.assertFalse(is_points_super_admin('UOTHER', 'TDEV'))
         self.assertFalse(is_points_super_admin('UDEVADMIN'))
         self.assertTrue(is_points_super_admin('UDEVADMIN', 'TDEV'))
+
+
+@override_settings(
+    ROO_API_KEY='test-roo', INTERNAL_API_KEY='test-internal', MLAI_API_KEY='test-website',
+    COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID='TMLAI', POINTS_BOOTSTRAP_ADMIN_SLACK_IDS=['UACTOR'],
+)
+class CoworkingRosterTests(SimpleTestCase):
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.admins = self.enterContext(patch('roo.permissions.PointsAdmin.objects'))
+        self.users = self.enterContext(patch('core.models.User.objects'))
+        self.links = self.enterContext(patch('integrations.models.CommunityBridgeIdentityLink.objects'))
+        self.direct = self.admins.select_related.return_value.filter.return_value.first
+        self.direct.return_value = PointsAdmin(slack_user_id='UACTOR', role='committee')
+        self.users.filter.return_value.first.return_value = None
+        self.link = self.links.select_related.return_value.filter.return_value.first
+        self.link.return_value = None
+        self.account_role = self.admins.filter.return_value.values_list.return_value.first
+        self.account_role.return_value = 'committee'
+        self.user = SimpleNamespace(pk=1, community_chat_profile_id='profile', slack_id=None, is_active=True)
+
+    def lookup(self, key='test-roo', team='TMLAI'):
+        request = self.factory.get('/api/v1/points/admins/UACTOR/', {
+            'purpose': 'coworking_checkin', 'slack_team_id': team,
+        }, HTTP_X_API_KEY=key)
+        return PointsAdminViewSet.as_view({'get': 'retrieve'})(request, slack_user_id='UACTOR')
+
+    def book(self, action='book', key='test-roo', **overrides):
+        from django.utils.timezone import now
+
+        body = {'admin_slack_user_id': 'UACTOR', 'date': now().date().isoformat()}
+        if action == 'book_many':
+            body['target_slack_user_ids'] = ['UTARGET', 'UOTHER']
+        else:
+            body['slack_user_id'] = 'UTARGET'
+        request = self.factory.post('/', {**body, **overrides}, format='json', HTTP_X_API_KEY=key)
+        return CoworkingViewSet.as_view({'post': action})(request)
+
+    def test_current_role_is_read_each_time_and_only_for_roo(self):
+        for key in ('test-internal', 'test-website'):
+            self.assertIn(self.lookup(key).status_code, (401, 403))
+            self.assertIn(self.book(key=key).status_code, (401, 403))
+        self.direct.assert_not_called()
+        for active, role in ((True, 'committee'), (False, 'committee'), (True, 'admin')):
+            self.direct.return_value.is_active = active
+            self.direct.return_value.role = role
+            response = self.lookup()
+            self.assertEqual(response.status_code, 200 if active else 404)
+            self.assertEqual(response['Cache-Control'], 'private, no-store')
+            if active:
+                self.assertEqual(response.data, {'role': role, 'slack_user_id': 'UACTOR', 'is_active': True})
+        self.assertEqual(self.direct.call_count, 3)
+        self.account_role.assert_not_called()
+
+    def test_role_granted_before_slack_link_follows_the_account(self):
+        self.direct.return_value = None
+        self.assertEqual(self.lookup().status_code, 404)
+        self.user.slack_id = 'UACTOR'
+        self.users.filter.return_value.first.return_value = self.user
+        self.assertEqual(self.lookup().data['role'], 'committee')
+        self.users.filter.assert_called_with(slack_id='UACTOR')
+        self.admins.filter.assert_called_once_with(user=self.user, slack_user_id='account:profile', is_active=True)
+        self.account_role.return_value = None
+        self.assertEqual(self.lookup().status_code, 404)
+
+    def test_verified_bridge_link_is_workspace_scoped_and_conflicts_deny(self):
+        self.direct.return_value = None
+        self.link.return_value = SimpleNamespace(user_id=1, user=self.user)
+        self.assertEqual(self.lookup(team='TOTHER').status_code, 404)
+        self.assertEqual(self.lookup(team='').status_code, 404)
+        self.link.assert_not_called()
+        self.assertEqual(self.lookup().data['role'], 'committee')
+        self.links.select_related.return_value.filter.assert_called_once_with(
+            slack_workspace_id='TMLAI', slack_user_id='UACTOR', verified_at__isnull=False,
+            revoked_at__isnull=True, user__isnull=False,
+        )
+        self.user.is_active = False
+        self.assertEqual(self.lookup().status_code, 404)
+        self.user.is_active = True
+        self.user.slack_id = 'UOTHER'
+        self.assertEqual(self.lookup().status_code, 404)
+        self.user.slack_id = None
+        self.users.filter.return_value.first.return_value = SimpleNamespace(pk=2)
+        self.assertEqual(self.lookup().status_code, 404)
+        self.account_role.assert_called_once()
+
+    @patch('roo.views._book_coworking_user')
+    @patch('roo.views.PointsService.get_user_by_slack_id')
+    def test_removal_blocks_new_charges_even_after_an_earlier_grant(self, target, commit):
+        from rest_framework.response import Response
+
+        commit.return_value = Response({}, status=201)
+        self.assertEqual(self.lookup().status_code, 200)
+        self.direct.return_value.is_active = False
+        self.assertEqual(self.book().status_code, 403)
+        self.assertEqual(self.book('book_many').status_code, 403)
+        self.assertEqual(self.book(target_profile_id='22222222-2222-2222-2222-222222222222').status_code, 403)
+        self.direct.return_value.is_active = True
+        self.direct.return_value.role = 'partner'
+        self.assertEqual(self.book().status_code, 403)
+        target.assert_not_called()
+        commit.assert_not_called()
+        self.direct.return_value.role = 'admin'
+        self.assertEqual(self.book().status_code, 201)
+        target.assert_called_once_with('UTARGET')
+        self.assertEqual(commit.call_args.kwargs['created_by_slack_id'], 'UACTOR')
+        self.assertIs(commit.call_args.kwargs['user'], target.return_value)
+
+    @patch('roo.views._coworking_operation_receipt')
+    @patch('roo.views._coworking_replay_response')
+    @patch('roo.views._book_coworking_user')
+    def test_revocation_does_not_repeat_or_undo_a_committed_booking(self, commit, replay, receipt):
+        from rest_framework.response import Response
+
+        self.direct.return_value.is_active = False
+        receipt.return_value = ('operation', 'fingerprint', object())
+        replay.return_value = Response({'operation_replayed': True})
+        self.assertTrue(self.book().data['operation_replayed'])
+        commit.assert_not_called()

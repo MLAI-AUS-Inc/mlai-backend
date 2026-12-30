@@ -19,6 +19,8 @@ from django.db import transaction
 
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStatus
 from content_factory.editorial_run_state import BRIEF_KEYS, merge_editorial_run_snapshot
+from content_factory.research_delivery import DELIVERY_KEY
+from content_factory.vibe_marketing_workflows import ARTICLE_WORKFLOWS, RETIRED_WORKFLOWS
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +35,30 @@ def run_is_dispatch_token_keyed(run) -> bool:
     return bool(token and token == str(run.run_id or "").strip())
 
 
-def bind_dispatch_token_run(*, client_request_id, remote_run_id):
+def _reviewed_signal_allowed(run, payload):
+    """A reviewed callback may only attach to its own durable, unrefunded reservation."""
+    saved = run.run_request if run and isinstance(run.run_request, dict) else {}
+    incoming = payload.get("run_request") if isinstance(payload.get("run_request"), dict) else {}
+    keys = (saved.get("client_request_id"), incoming.get("client_request_id"), payload.get("client_request_id"))
+    if not any(str(value or "").startswith("reviewed:") for value in keys):
+        return True
+    if (not run or not (saved.get("reviewed_research") or saved.get("reviewed_instructions"))
+            or any(key and key != keys[0] for key in keys)
+            or (run.status == ContentFactoryRunStatus.FAILED and run.current_step == "dispatch_failed")):
+        return False
+    workflows = ARTICLE_WORKFLOWS if run.workflow in ARTICLE_WORKFLOWS else {run.workflow}
+    for source in (payload, incoming):
+        if (source.get("domain") and source["domain"] != run.domain
+                or source.get("workflow") and (not isinstance(source["workflow"], str)
+                                               or source["workflow"] not in workflows)):
+            return False
+    return all(incoming[key] == saved.get(key) for key in (
+        "reviewed_instructions", "reviewed_research", "source_run_id", "topic_candidate_id",
+        "requested_topic_count", "content_island_slug", "custom_topic_keyword",
+    ) if key in incoming)
+
+
+def bind_dispatch_token_run(*, client_request_id, remote_run_id, authenticated_payload=None):
     """Bind the provisional run keyed by ``client_request_id`` to ``remote_run_id``.
 
     Returns the bound run, or None when there is nothing to bind. When a run
@@ -55,17 +80,16 @@ def bind_dispatch_token_run(*, client_request_id, remote_run_id):
             )
             if token_run is None or not run_is_dispatch_token_keyed(token_run):
                 return None
-            from .run_ownership import owner_receipt
-            if owner_receipt(token_run) is not None:
-                # The admitted router validates scope/version before binding.
-                # This legacy helper may neither clear nor delete its history.
+            # A proven unstarted reviewed request has already been released or
+            # refunded. A late callback cannot turn it into new work.
+            if not _reviewed_signal_allowed(token_run, authenticated_payload or {}):
+                return None
+            # A frozen receipt names the run and its candidates. Rebinding it
+            # would either erase evidence or associate it with the wrong run.
+            if isinstance(token_run.result, dict) and DELIVERY_KEY in token_run.result:
                 return None
             existing_real = ContentFactoryRun.objects.select_for_update().filter(run_id=real).first()
             if existing_real is not None:
-                if owner_receipt(existing_real) is not None:
-                    # An old callback/lookup cannot turn its separate legacy
-                    # token into input for an already admitted canonical row.
-                    return None
                 real_org = getattr(existing_real, "organization_id", None)
                 token_org = getattr(token_run, "organization_id", None)
                 if ((real_org is not None and token_org is not None and real_org != token_org)
@@ -82,14 +106,15 @@ def bind_dispatch_token_run(*, client_request_id, remote_run_id):
                 _rebind_billing_job(token, real)
                 return existing_real
             token_run.run_id = real
-            # The provisional record carries a blocked "dispatch unconfirmed"
-            # verdict; reset to queued so the next remote sync/callback is
-            # authoritative (local FAILED/BLOCKED otherwise refuses remote
-            # RUNNING states).
-            token_run.status = ContentFactoryRunStatus.QUEUED
-            token_run.current_step = "queued"
-            token_run.error = ""
-            token_run.result = {}
+            if token_run.status != ContentFactoryRunStatus.CANCELLED:
+                # The provisional record carries a blocked "dispatch unconfirmed"
+                # verdict; reset to queued so the next remote sync/callback is
+                # authoritative (local FAILED/BLOCKED otherwise refuses remote
+                # RUNNING states). One that was stopped stays stopped.
+                token_run.status = ContentFactoryRunStatus.QUEUED
+                token_run.current_step = "queued"
+                token_run.error = ""
+                token_run.result = {}
             token_run.save(update_fields=["run_id", "status", "current_step", "error", "result", "updated_at"])
         logger.warning(
             "content_factory_dispatch_token_bound token=%s run_id=%s workflow=%s",
@@ -131,7 +156,8 @@ def reserve_portable_dispatch_intent(*, organization, workflow, actor_id, payloa
                 "current_step": "queued", "run_request": intent,
             })
         saved = run.run_request or {}
-        identity_fields = ("client_request_id", "topic", "target_keyword", "source_run_id", "author_id", "editorial_brief")
+        identity_fields = ("client_request_id", "topic", "target_keyword", "source_run_id", "author_id", "editorial_brief",
+                           "reviewed_instructions")
         if (not key or not original_portable_run(run) or run.organization_id != organization.pk
                 or run.workflow not in {"article_generation", "direct_generate", "confirmed_topic"}
                 # A worker snapshot may omit its observational Slack identity.
@@ -153,6 +179,13 @@ def bind_portable_dispatch_snapshot(*, remote_run_id, payload):
         return None
     with transaction.atomic():
         original = ContentFactoryRun.objects.select_for_update().filter(run_id=key).first()
+        if (original and original.workflow == "auto_discovery" and original.run_request.get("reviewed_research")
+                and key.startswith("reviewed:") and original.run_request.get("dispatch_pending_resolution")
+                and payload.get("domain") == original.domain and payload.get("workflow") == original.workflow
+                and _reviewed_signal_allowed(original, payload)):
+            # The first research snapshot may also beat the POST acknowledgement.
+            return bind_dispatch_token_run(client_request_id=key, remote_run_id=remote_run_id,
+                                           authenticated_payload=payload)
         if not portable_dispatch_snapshot_allowed(original, remote_run_id, payload):
             return None
         existing = ContentFactoryRun.objects.select_for_update().filter(run_id=remote_run_id).first()
@@ -169,13 +202,27 @@ def bind_portable_dispatch_snapshot(*, remote_run_id, payload):
         return bound
 
 
+def require_our_article(run, payload):
+    """What the writer says about an article counts only when we asked for that article, and only as we asked for it.
+
+    Every article is reserved here before the writer hears of it. A run that we don't know was changed, paid back or
+    deleted meanwhile, and the writer stops on this refusal.
+    """
+    from .portable_drafts import original_portable_run, portable_run_update_allowed
+    from .website_contract import WebsiteAuthorityError
+    if run is None:
+        ours = payload.get("workflow") not in ARTICLE_WORKFLOWS | RETIRED_WORKFLOWS
+    else:
+        ours = (run.workflow not in ARTICLE_WORKFLOWS or not original_portable_run(run)
+                or portable_run_update_allowed(run, payload))
+    if not ours or not _reviewed_signal_allowed(run, payload):
+        raise WebsiteAuthorityError("portable_dispatch_intent_changed", "This draft request is no longer current. Start a new reviewed attempt.")
+
+
 def _merge_provisional_into_real(token_run, real_run) -> None:
     """Copy what only the provisional record knows (the dispatch payload with
     its billing lineage) onto the callback-materialized run, without touching
     remote-authoritative fields."""
-    from .run_ownership import owner_receipt, RunOwnershipConflict
-    if owner_receipt(token_run) is not None or owner_receipt(real_run) is not None:
-        raise RunOwnershipConflict("Legacy dispatch merging cannot mutate admitted history.")
     update_fields = []
     token_request = token_run.run_request if isinstance(token_run.run_request, dict) else {}
     real_request = real_run.run_request if isinstance(real_run.run_request, dict) else {}
@@ -183,7 +230,14 @@ def _merge_provisional_into_real(token_run, real_run) -> None:
         key in request and request[key] is not None
         for request in (token_request, real_request) for key in BRIEF_KEYS
     )
-    if has_editorial_decision:
+    reviewed = token_request.get("reviewed_instructions") or token_request.get("reviewed_research")
+    if reviewed:
+        from .editorial_run_state import EditorialRunConflict
+        if (real_request.get("client_request_id") not in (None, "", token_request["client_request_id"])
+                or (real_run.workflow and token_run.workflow != real_run.workflow
+                    and not {real_run.workflow, token_run.workflow} <= ARTICLE_WORKFLOWS)):
+            raise EditorialRunConflict("The worker run does not belong to the reviewed order")
+    if has_editorial_decision or reviewed:
         snapshot = merge_editorial_run_snapshot(
             {"workflow": token_run.workflow, "domain": token_run.domain, "run_request": token_request},
             {"workflow": real_run.workflow or token_run.workflow,
@@ -192,6 +246,9 @@ def _merge_provisional_into_real(token_run, real_run) -> None:
         # Preserve token-only dispatch/billing context as well as remote-only
         # fields, after checking the immutable brief and key for conflicts.
         merged_request = {**deepcopy(token_request), **snapshot["run_request"]}
+        if reviewed:
+            from .service_views import _merge_django_owned_run_request
+            merged_request = _merge_django_owned_run_request(token_request, merged_request)
         merged_request.pop("editorialBrief", None)
         if merged_request != real_run.run_request:
             real_run.run_request = merged_request

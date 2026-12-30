@@ -14,8 +14,16 @@ from core.observability import _before_send, _before_send_transaction, _env_floa
 
 
 class BeforeSendScrubbingTests(SimpleTestCase):
+    def test_team_invite_previews_confirmation_and_status_stay_out_of_traces_and_errors(self):
+        for suffix in ("invitations/example/accept/", "requests/status/", "join/", "invite-link/"):
+            event = {"request": {"url": "https://api.example/api/v1/my-startup/team/" + suffix}}
+            self.assertIsNone(_before_send(event, {}))
+            self.assertIsNone(_before_send_transaction(event, {}))
+
     def test_private_connector_and_dm_errors_and_traces_stay_local(self):
-        for path in ("/mcp/grok-routine", "/api/v1/agent-runtime/installations/id/conversation/channel/",
+        for path in ("/integrations/callback/github", "/api/v1/community-chat/startups/connect/browser/",
+                     "/api/v1/my-startup/website/github", "/api/v1/my-startup/website/repositories",
+                     "/api/v1/roo/cybertest/entry/github/", "/mcp/grok-routine", "/api/v1/agent-runtime/installations/id/conversation/channel/",
                      "/api/v1/agent-runtime/installations/id/link/step/"):
             with self.subTest(path=path):
                 event = {"request": {"url": "https://api.example" + path},

@@ -151,11 +151,9 @@ class WebsiteConnectionOperation(models.Model):
 
 
 class WebsiteReadiness(models.Model):
-    """The stored answer to "can this website take articles?" (website readiness record).
+    """What the older website setup kept as its answer to "can this website take articles?".
 
-    Written by ``content_factory.website_readiness.record`` only, from saved
-    facts and the outcome of named checks; readers never recompute it. ``legacy``
-    keeps today's computed answer beside it for the shadow comparison.
+    Nothing reads or writes it any more: ``website_adapter`` keeps its own record of a website.
     """
 
     class State(models.TextChoices):
@@ -189,7 +187,7 @@ class WebsiteReadiness(models.Model):
 
 
 class WebsiteCheckEvent(models.Model):
-    """One append-only line of a website's readiness history: what ran, on which commit, and what changed."""
+    """One line of the older website setup's history: what ran, on which commit, and what changed. Nothing adds to it any more."""
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     connection = models.ForeignKey(WebsiteConnection, on_delete=models.CASCADE, related_name="check_events")

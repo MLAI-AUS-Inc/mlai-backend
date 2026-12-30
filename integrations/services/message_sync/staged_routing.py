@@ -267,12 +267,13 @@ def _route_channel(grant, authority, channel_id, parked, *, reset_history, profi
     # A stable cycle start lets a deferred member/profile page resume next turn.
     started_at = datetime.fromtimestamp(parked["staged_at"] or time.time(), tz=dt_timezone.utc)
     with conversation_progress(authority, channel_id, kind, started_at):
-        # Live events bypass the recency probe; history import keeps its window.
+        # The fresh conversations.info response may omit latest. Leave activity
+        # unknown instead of spending another request on the same optional hint.
         conversation = dm._discover_conversation(
             grant, authority, _bounded_details(details), profile_cache=profiles(),
             force_backfill=False, reset_history=reset_history,
             activity_seconds=dm._slack_conversation_activity_seconds(details),
-            recent_activity=True,
+            activity_already_probed=True, recent_activity=True,
         )
     if conversation is None:
         dm._discard_staged_events_for_channel(authority, channel_id)

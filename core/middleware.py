@@ -11,10 +11,13 @@ from django.http import HttpResponse, JsonResponse
 from django.utils.cache import patch_vary_headers
 
 logger = logging.getLogger(__name__)
+STARTUP_TEAM_PREFIX = "/api/v1/my-startup/team/"
 SENSITIVE_QUERY_PARAMETERS = {
     "access_token",
     "client_secret",
     "code",
+    "error_description",
+    "error_uri",
     "id_token",
     "refresh_token",
     "state",
@@ -101,15 +104,43 @@ class DesktopAuthCorsMiddleware:
         return response
 
 
+def _team_log_path(path):
+    for section in ("invitations/", "requests/"):
+        prefix = STARTUP_TEAM_PREFIX + section
+        if path.startswith(prefix) and path not in {prefix, prefix + "status/"}:
+            return prefix + "<redacted>"
+    return path
+
+
+class StartupTeamRequestFilter(logging.Filter):
+    """Keep invitation and request references out of Django's HTTP error logs."""
+
+    def filter(self, record):
+        path = getattr(getattr(record, "request", None), "path", "")
+        if path.startswith(STARTUP_TEAM_PREFIX):
+            record.msg = "Startup team request status=%s path=%s"
+            record.args = (getattr(record, "status_code", None), _team_log_path(path))
+        return True
+
+
 def safe_request_path(request) -> str:
-    """Return a log-safe request path with OAuth credentials redacted."""
+    """Return a log-safe path, omitting public Wrapped capabilities and OAuth credentials."""
+
+    if getattr(request, "path", "").startswith("/wrapped/"):
+        return "/wrapped/<redacted>"
+
+    if request.path.startswith(STARTUP_TEAM_PREFIX):
+        return _team_log_path(request.path)
 
     if request.path.startswith("/api/v1/auth/"):
         return request.path
-
     full_path = request.get_full_path()
     try:
         parsed = urlsplit(full_path)
+        # Handoff URLs can contain arbitrary provider error text, personal
+        # installation IDs and credentials. Log only the route and typed outcome.
+        if parsed.path.rstrip("/").endswith(("/integrations/callback/github", "/startups/connect/browser")):
+            return parsed.path
         query = [
             (key, "[REDACTED]" if key.lower() in SENSITIVE_QUERY_PARAMETERS else value)
             for key, value in parse_qsl(parsed.query, keep_blank_values=True)

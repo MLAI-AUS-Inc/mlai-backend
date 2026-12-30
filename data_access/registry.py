@@ -22,7 +22,6 @@ from roo.models import (
     PointsAdmin,
     PointsPurchase,
     PointsRequest,
-    QuestProgress,
     RewardsCatalog,
     RewardRedemption,
     Task,
@@ -351,14 +350,6 @@ RESOURCES = {
         simple_fields("id", "slack_user_id", "channel_id", "posted_at", searchable=("slack_user_id", "channel_id")),
         (self_slack_policy("slack_user_id"),) + POINTS_ADMIN_NO_PARTNER_ALL,
         default_order_by=("-posted_at",),
-    ),
-    "quest_progress": model_resource(
-        "quest_progress",
-        QuestProgress,
-        "Roo quest progress by Slack user.",
-        simple_fields("id", "slack_user_id", "quest_id", "current_count", "completed", "first_progress_at", "completed_at", "created_at", "updated_at", searchable=("slack_user_id", "quest_id")),
-        (self_slack_policy("slack_user_id"),) + POINTS_ADMIN_NO_PARTNER_ALL,
-        default_order_by=("-updated_at",),
     ),
     "vibe_raising_profiles": model_resource(
         "vibe_raising_profiles",

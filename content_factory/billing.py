@@ -11,7 +11,6 @@ FREE_CONTENT_FACTORY_DOMAINS = {"mlai.au"}
 INSUFFICIENT_ROO_POINTS_ERROR_CODE = "INSUFFICIENT_ROO_POINTS"
 CONTENT_FACTORY_ACTION_ARTICLE_GENERATION = "article_generation"
 CONTENT_FACTORY_ACTION_CONTENT_ISLAND_TOPIC_GENERATION = "content_island_topic_generation"
-FREE_SETUP_ACTIONS = frozenset({"prepare", "repo_scan", "content_factory_scan", "article_system_setup", "website_verify"})
 # Startup research a new founder needs before any article. Free only behind
 # ARTICLES_FREE_SETUP_RESEARCH_ENABLED, and capped per account per day.
 FREE_SETUP_RESEARCH_ACTIONS = frozenset({"startup_autofill", "website_baseline"})
@@ -25,15 +24,14 @@ FREE_SETUP_RESEARCH_WINDOW_SECONDS = 24 * 60 * 60
 def free_setup_actions() -> frozenset:
     """Return the AI actions that skip the 6-point balance floor.
 
-    Setup work is always free. Startup autofill and the website baseline join
-    it only while ARTICLES_FREE_SETUP_RESEARCH_ENABLED is on, because Content
-    Factory refuses a 'free' authorization for them until it accepts one.
+    Startup autofill and the website baseline, and only while
+    ARTICLES_FREE_SETUP_RESEARCH_ENABLED is on.
     """
     from django.conf import settings
 
     if getattr(settings, "ARTICLES_FREE_SETUP_RESEARCH_ENABLED", False):
-        return FREE_SETUP_ACTIONS | FREE_SETUP_RESEARCH_ACTIONS
-    return FREE_SETUP_ACTIONS
+        return FREE_SETUP_RESEARCH_ACTIONS
+    return frozenset()
 
 
 def normalized_account_key(user) -> str:
@@ -148,17 +146,6 @@ def record_free_setup_use(user, action: str, *, now: Optional[float] = None) -> 
         cache.set(key, [*recent, current], timeout=FREE_SETUP_RESEARCH_WINDOW_SECONDS)
 
 
-def enforce_free_setup_daily_cap(user, action: str, *, now: Optional[float] = None) -> None:
-    """Check the cap and record one use (a run that is certain to start)."""
-    check_free_setup_daily_cap(user, action, now=now)
-    record_free_setup_use(user, action, now=now)
-
-
-def get_content_factory_setup_cost_points(domain: Optional[str]) -> int:
-    """Website preparation and its verification steps are free for every company."""
-    return 0
-
-
 def mask_billing_email(email: str) -> str:
     """Identify an account without exposing its complete email address."""
     local, separator, host = str(email or "").partition("@")
@@ -265,6 +252,12 @@ def build_research_minimum_balance_payload(*, domain: Optional[str], current_bal
     return payload
 
 
+def company_points_refusal() -> dict:
+    """Return a company payment refusal without a wallet, top-up or personal shortfall."""
+    return {"code": "company_billing_insufficient_points",
+            "detail": "Ask a founder to check company points before starting this article."}
+
+
 def build_roo_points_payload(
     *,
     domain: Optional[str],
@@ -274,8 +267,8 @@ def build_roo_points_payload(
     cost_points: Optional[int] = None,
     account_email: str = "",
     other_founder_has_points: bool = False,
-    billing_email: str = "",
 ) -> dict:
+    """Build the legacy 402 response for the requester's own wallet only."""
     normalized_domain = normalize_content_factory_domain(domain)
     required = (
         int(required_points)
@@ -291,9 +284,8 @@ def build_roo_points_payload(
         required = cost
     balance = int(current_balance or 0)
     account = mask_billing_email(account_email)
-    payer = mask_billing_email(billing_email) if billing_email else account
-    # Founder copy names the numbers only. The masked account and payer stay
-    # in their own keys for older clients and are never part of the sentence.
+    # Preserve both account keys for older clients. A company shortfall must
+    # never use this response, which offers a personal top-up.
     if cost > 0 and action == CONTENT_FACTORY_ACTION_CONTENT_ISLAND_TOPIC_GENERATION:
         message = f"Finding topics uses {cost} {_points(cost)}. You have {balance}."
     elif cost > 0:
@@ -315,7 +307,7 @@ def build_roo_points_payload(
         "action": action,
         "retryable": False,
         "signed_in_account": account,
-        "billing_account": payer,
+        "billing_account": account,
         "other_founder_has_points": bool(other_founder_has_points),
     }
 

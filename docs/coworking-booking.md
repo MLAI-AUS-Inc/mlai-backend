@@ -1,5 +1,34 @@
 # Roo coworking booking contract
 
+## Checking in other members
+
+Manage the roster in MLAI Chat under **Admin → Users and teams**. Roo checks
+the sender's current active Points Admin role on every request. Admins,
+committee members and portfolio leads may check in other people. A report-only
+partner, a team assignment alone or a bootstrap ID alone cannot do so.
+Removing a role blocks the next request without changing existing bookings.
+
+Roo calls `GET /api/v1/points/admins/{slack_id}/?purpose=coworking_checkin&slack_team_id={team}`
+with its dedicated service key and the signed event's sender and workspace.
+The response contains only `slack_user_id`, `role` and `is_active`, or a 404
+when the role cannot be verified. Both responses disable caching.
+An existing Slack role record takes precedence, including deactivation.
+For grants made before Slack was linked, the configured Roo workspace can
+resolve an active account's `account:<profile_id>` record through its Slack ID
+or a verified, unrevoked bridge link. Conflicts deny access. This lookup
+does not change any identity or grant other Points permissions.
+
+For delegated Slack bookings Roo sends `admin_slack_user_id` alongside the
+attendee's `slack_user_id` on `POST /api/v1/points/coworking/book/`, including
+queued retries. The backend checks current authority before a new booking
+and attributes it to the requester. Self-bookings omit the admin field.
+The operation identity stays tied to the attendee and date so previously
+committed receipts can be recovered without charging again after a removal.
+Group and profile check-ins use the same roster policy.
+
+Release the backend before Roo so all workers recognise the requester field.
+No data migration or roster import is needed.
+
 ## Coworking report access from a shared chat
 
 `GET /api/v1/points/coworking/report/` retains existing active admin/partner
@@ -25,6 +54,25 @@ roo.tests_coworking_report_access` and block database/network access.
 The backend owns coworking capacity, pricing, points charging, and booking
 idempotency. Roo calls `POST /api/v1/points/coworking/book/` with the Slack
 member ID and requested date.
+
+## Arcade coworking days
+
+An unused [Arcade](mlai-arcade.md) coworking pass automatically covers the
+member's next otherwise paid desk, including a discounted one. This applies to
+Chat, Roo and admin check-ins. Personalised availability quotes show
+`arcade_pass: true` and a cost of zero. Each date is an alternative for the
+same pass. A quote does not reserve a seat or consume a prize.
+
+The booking service checks the member, date, existing booking and capacity
+before it redeems one pass against the new booking UUID in the same transaction.
+The desk uses ordinary capacity (`booking_source: "points"`), records the
+covered price as `original_points_cost` and records zero `points_cost` and
+purchased allocation. The receipt reports `arcade_pass: true`. No wallet debit
+is created. A replay returns the original booking.
+
+Cancellation before the usual cutoff returns the same pass once. Later
+cancellation does not return it. The wallet refund flag stays false and
+`refund_amount` stays zero in both cases.
 
 ## Slack account resolution
 

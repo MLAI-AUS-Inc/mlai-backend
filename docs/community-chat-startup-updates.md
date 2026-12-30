@@ -5,11 +5,71 @@ Implemented locally on 20 September 2026. This is a gated integration, not evide
 See [Monthly updates and additional copies](startup-monthly-groups.md) for the current
 monthly identity, archive pagination, preserved versions and connector boundaries.
 
+## Pulse recovery and drafting agents
+
+Release the backend before Chat. These changes reuse existing run, installation and
+connector fields. No schema change or regeneration of past updates is required.
+
+- On Start, an explicit month wins. Otherwise Pulse prefers unfinished private work.
+  A publication stays readable while a replacement is in progress. The runs list
+  checks the saved revision, membership, connector pins and retry budget. A failed
+  attempt marked `superseded` has no scheduled retry and cannot cancel a newer edit.
+  Acknowledge dismisses an ended attempt. Cancel stops the selected execution.
+- Linear reports connection health separately from `importState`. The latter can be
+  `importing`, `rate_limited`, `interrupted` or `unknown`. Respect `importRetryAt`
+  and `importPollSeconds`. Only show Retry import for `canRetryImport`. Send
+  `POST sources/linear/retry/` with the startup and selected `connectionId`, then
+  return the latest opaque `continuation` while `more` is true. Each page rechecks
+  account, project selection and worker ownership. An interrupted collection keeps
+  the last complete sync and project receipts. Skipping a tool affects this working
+  copy only. Retrying an import never creates or publishes an update.
+- Roo reads the selected sources. The personal-agent menu identifies installations
+  by ID, including distinct bots with the same name. ChatGPT Dot, Grok, Muse and
+  Claude Duet use the connected identity and private profile. Review binds the
+  recipient, channel, `native_pulse_binding_revision`, startup, month, draft revision,
+  notes, selected files and source choices. A changed pairing or draft requires a
+  fresh request. Selection alone sends nothing. If the endpoint is unavailable, stop
+  without sending a DM.
+- `toolScope` on `agent-draft-reply/` says what the agent may use. `own_apps` ("Draft
+  with <agent>") asks it to search the apps connected to it, read only, and to list
+  every app it tried in `coverageNotes`. `brief_only` keeps it to the startup context,
+  reviewed notes and file text; clients that send no `toolScope` showed the founder
+  that narrower promise, so they keep it. In both, MLAI's own connector credentials
+  and records stay out of the handoff.
+- Each request is one `PulseAgentRequest` row (ids and state only, never message
+  text). The scheduler (`run_agent_scheduler --native`, stage `pulse_agent_requests`)
+  reads the answer when no page is open: 6 hours for ChatGPT and Grok, 24 for Muse
+  and Claude Duet, whose inbox is only read when the founder opens them. Ownership,
+  the startup, the private room and the exact pairing are rechecked every time. A
+  new request for the month replaces the open one. `GET agent-draft-reply/?month=`
+  returns the latest request, so a reloaded page shows its progress.
+- An `own_apps` answer replaces every section (earlier text stays in the revision
+  history). An answer with no highlights and no app sources is not saved. If the
+  founder edited meanwhile, theirs stays and the agent's becomes a separate private
+  draft. Xero and Stripe figures connected to MLAI refresh while the agent writes and
+  join the same revision when ready. `agentProvenance.mentions_amounts` marks text
+  that contains money amounts. With `PULSE_RUN_NOTIFICATIONS_ENABLED`, a finished or
+  stopped request sends the founder one MLAI message and email.
+- The global `PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED` flag controls private drafting.
+  With it enabled, `PULSE_AGENT_APPS_DISABLED` can hold back individual routes
+  (comma-separated `openai-dot`, `grok-bot`, `meta-muse`, `claude-duet`). Keep
+  unverified routes on hold during rollout. This does not affect picture access.
+  Installations report `native_pulse_available`, `native_pulse_delivery` and
+  `native_pulse_unavailable_reason` so the menu can explain the current state.
+- Dot can supply its private connected profile picture. A linked Grok routine or
+  paired Muse or Claude Duet may return `_meta["mlai/agentPicture"]` on an
+  authenticated reply for a matching pending request. Use raw base64, at most
+  32,768 characters (24 KiB decoded), for a single-frame JPEG, PNG, WebP or GIF
+  up to 1024 pixels per side. Null clears the cached picture. The private picture
+  cache expires in 24 hours and is scoped to owner, installation and pairing.
+  A custom signed picture takes precedence. Absent or invalid photos fall back to
+  the agent identity. The app never fetches arbitrary image URLs from a reply.
+
 ## Experience and scope
 
 The React desktop/browser Pulse screen now opens **Startups**. `/pulse` remains the route so existing profile-panel links continue to work. Flutter is unchanged. The default journey is My startup → Add/select startup → Write or generate → Save and review → Approve privately or publish to Community updates. Monthly periods default to the current month in the startup's timezone. The setup form includes timezone and currency; website is optional. Separate staff review, weekly scheduling, notification delivery, and a mobile port are outside this increment.
 
-Every request for startup-specific data must carry an explicit owned `company_id` (query) or `companyId` (JSON). Requests cannot fall back to the account's active startup. Account/community changes discard late client responses, and the backend independently checks ownership. The community reader is available to authenticated MLAI Chat accounts and reads approved community publications only.
+Every request for startup-specific data must carry an explicit owned `company_id` (query) or `companyId` (JSON). Requests cannot fall back to the account's active startup. Account/community changes discard late client responses, and the backend independently checks ownership. The shared feed requires an authenticated MLAI Chat account and checks the audience of each approved revision.
 
 ## API
 
@@ -29,7 +89,10 @@ All paths are under `/api/v1/community-chat/startups/`. Except the signed browse
 | `updates/` | GET/POST | Owner archive (50 per page, `offset`); save requires `saveMode: draft` |
 | `updates/<id>/` | GET | Current owner revision and community preview; `version=published` reads approved revision |
 | `updates/<id>/publish/` | POST | Requires `reviewed: true`, exact revision ID/hash and saved audience |
-| `community/` | GET | Approved community and public revisions with matching hash/disclosure receipt; 50 per page |
+| `community/` | GET | Approved updates this viewer may read, with matching hash and audience receipt, 50 per page |
+| `community/<id>/` | GET | Single readable publication, otherwise 404 |
+| `community/startups/<org id>/` | GET | Visible history and count, or 404 when empty |
+| `community/featured/` | GET | Ranked readable Community and Public updates, excluding Private |
 | `public/<id>/` | GET/HEAD | Anonymous read-only HTML for the exact approved public revision; private/community/draft updates return 404 |
 | `generate/` | POST | Explicit company, targetMonth, selected inputSources, optional notes/document IDs |
 | `runs/active/`, `runs/<id>/`, `runs/<id>/results/` | GET | Existing persisted run contract, restricted to this company's domain |
@@ -410,7 +473,7 @@ allowlisting and API-key confirmation. This is not evidence of deployed
 provider approval, live credential persistence or native OS callback delivery.
 
 
-## Three sharing audiences — 30 September 2026
+## Three sharing audiences
 
 The draft and exact-revision approval APIs accept `audienceVisibility` as
 `public`, `community`, or `just_me` (also their single-item array form). Public
@@ -427,15 +490,52 @@ allowlisted narrative and selected-metric projection as the community preview;
 source documents, raw evidence, provider identifiers, and private analysis are
 excluded. Narrative is rendered as escaped text dot points, including multiline
 points; arbitrary HTML is never rendered. Anonymous users cannot comment or
-edit. Existing community comments continue to use the member-authenticated relay.
+edit. Signed-in members can discuss Public posts in the open relay.
 
-`community` remains accessible only through MLAI Chat member sessions. `just_me`
-remains owner-scoped. Approving either of these audiences after a public version
-or deleting the update revokes its anonymous link immediately. Merely saving a
-new draft preserves the previous approved version until another approval. Public
-responses are `no-store`, disable indexing, and honor the same rollout flag.
-No schema changes or migrations are required. These are local source changes;
-compatible backend and frontend deployment is required before public links work.
+`community` means **MLAI Committee & Mentors**. The startup team can read its
+own posts. Other readers need an active committee assignment linked to their
+account (`PointsAdmin.role=committee`) or an active approved `MentorProfile`.
+A volunteer level, staff flag, admin assignment, invitation to Private updates
+or pending application does not grant this access. The API checks membership
+on each request before pagination, ranking, counting or attaching people.
+This applies to existing and new posts without rewriting approvals or rewards.
+
+`just_me` remains the default. Private updates are available in the team's
+workspace and through existing explicit viewer and group grants. Only invited
+readers receive `sharedWith: "you"` in their feed. Both restricted audiences
+return `commentsEnabled: false`. Open relay rooms cannot enforce these audiences.
+
+Approving a restricted version or deleting a post revokes its anonymous link.
+A saved draft leaves the last approved version in place. Responses use
+`no-store`. Existing read throttles apply. A best-effort cache counter warns
+with `pulse_bulk_read` when one account receives 150 restricted rows in five
+minutes, including repeat reads. Logs contain the account ID, count and window,
+without update identifiers or content. The counter makes no access decisions.
+
+### Closing legacy Pulse discussions
+
+The API change takes effect on rollout. Older comments live separately in open
+relay rooms. Closing them requires an authorised maintenance window. No schema
+migration or new founder approval is needed.
+
+1. Back up the relay. Pause publication and disable the startup surface via
+   `COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED`. Drain all relay instances and
+   subscriptions for the cutover. Deploy the restricted reader before clients.
+2. Supply `PULSE_CUTOVER_RELAY_DSN` only to the operator process. Run
+   `python manage.py secure_pulse_discussions --community-id <uuid>`. This
+   read-only inventory checks the configured relay host, tenant, canonical room
+   IDs and names. It selects previously Community-approved updates except those
+   currently approved for Public. Review the IDs and digest for that tenant.
+3. With explicit approval, repeat the same command with
+   `--apply-digest <reviewed-digest>`. A changed room list aborts the transaction.
+   It archives the selected rooms as private and ends their memberships while
+   retaining messages. A later Public approval does not reopen an archived room.
+   Repeat the inventory and confirm it is empty. Remove the operator credential.
+4. Restart the relay, enable the updated clients and restore the startup surface.
+   Check an ordinary account, a committee member, a mentor, the startup team and
+   a Private invitee. Verify old rooms are inaccessible and Public discussions
+   still work. If validation fails, keep the affected surface disabled. Copies
+   people previously downloaded cannot be recalled.
 
 Database-free verification covers the three audience values, exact public
 approval, selective metric disclosure, generation audience persistence, anonymous
@@ -627,3 +727,16 @@ installed desktop and mobile apps reject other parameters; the app refreshes
 and finds the source not connected. Adding `error` there needs those parsers
 to accept it first.
 
+
+## Optional OpenAI grading of a saved Pulse update
+
+GET on updates/<id>/grade/ returns the local rubric or already-stored feedback.
+An empty POST from an older client also avoids network calls. The response
+includes revisionId, revisionHash and aiConsentVersion. Offer a separate
+choice only when the version equals pulse-openai-grade-v1 and both revision
+fields match the draft on screen. Send one POST containing aiConsent set to
+that version plus the exact revisionId and revisionHash after confirmation.
+Cancel, refresh, timeout and scheduled sweeps never start a new model review.
+Model failure leaves the rule-based score available. Publication is independent
+of the choice. Deploy server behaviour first. An older server without GET
+will leave the card hidden in the new client.

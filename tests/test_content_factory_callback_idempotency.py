@@ -15,7 +15,7 @@ from unittest.mock import patch
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from rest_framework import status
-from tests.website_fixtures import WebsiteBoundAPIClient as APIClient
+from rest_framework.test import APIClient
 
 from content_factory.models import ContentFactoryCallbackEvent
 from workflow_runs.models import (
@@ -31,21 +31,18 @@ def _utc(*args):
     return datetime(*args, tzinfo=datetime_timezone.utc)
 
 
-def _setup_progress_payload(run_id, *, step, event_id=None, emitted_at=None):
+def _stopped_payload(run_id, *, step, event_id=None, emitted_at=None):
+    """The message about a research that stopped in ``step``."""
     payload = {
-        "event_type": "article_system_setup_progress",
+        "event_type": "generation_failed",
         "job_id": run_id,
         "run_id": run_id,
-        "workflow": "article_system_setup",
+        "workflow": "auto_discovery",
         "domain": "mlai.au",
-        "github_repo": "MLAI-AUS-Inc/mlai-au",
-        "status": "running",
-        "current_step": step,
-        "article_system_setup": {
-            "status": "running",
-            "setup_run_id": run_id,
-            "current_step": step,
-        },
+        "status": "failed",
+        "failed_step": step,
+        "error_code": "INSUFFICIENT_SOURCE_SUPPORT",
+        "error": "Too few sources could be read.",
     }
     if event_id is not None:
         payload["event_id"] = event_id
@@ -67,17 +64,18 @@ class ContentFactoryCallbackGuardTestCase(TestCase):
         settings.INTERNAL_API_KEY = self.api_key
         self.client.credentials(HTTP_X_API_KEY=self.api_key)
         from organizations.models import Organization
-        from content_factory.models import OrganizationContentConfig
-        org = Organization.objects.create(name="Synthetic callback", domain="mlai.au")
-        config = OrganizationContentConfig.objects.create(organization=org)
-        self.client.bind_fixture(config, repo="MLAI-AUS-Inc/mlai-au")
+        self.organization = Organization.objects.create(name="Synthetic callback", domain="mlai.au")
+
+    def article(self, run_id, **fields):
+        """An article that a founder of ours has written, kept in MLAI Chat."""
+        return ContentFactoryRun.objects.create(
+            run_id=run_id, workflow="direct_generate", organization=self.organization, domain="mlai.au",
+            run_request={"delivery_mode": "content_only", "delivery_mode_confirmed": True, "saved_article": True}, **fields)
 
 
 class CallbackEventIdIdempotencyTests(ContentFactoryCallbackGuardTestCase):
     def test_delayed_failure_is_stopped_before_handler_or_refund(self):
-        run = ContentFactoryRun.objects.create(run_id="recovered-article", workflow="direct_generate",
-            organization=self.client.website_fixture.organization, run_request=self.client._bound_payload({}),
-            status="running", result={"generation": 2, "state_version": 50})
+        run = self.article("recovered-article", status="running", result={"generation": 2, "state_version": 50})
         payload = {"event_type": "generation_failed", "event_id": "delayed-failure", "job_id": run.run_id,
             "status": "failed", "generation": 1, "state_version": 999, "refundable": True,
             "error": "Old failure", "emitted_at": "2099-01-01T00:00:00Z"}
@@ -92,7 +90,7 @@ class CallbackEventIdIdempotencyTests(ContentFactoryCallbackGuardTestCase):
 
     def test_dedupe_storage_failure_defers_before_side_effects(self):
         from django.db import OperationalError
-        payload = _setup_progress_payload("dedupe-unavailable", step="prepare_branch", event_id="outage")
+        payload = _stopped_payload("dedupe-unavailable", step="collect_sources", event_id="outage")
         with patch("content_factory.models.ContentFactoryCallbackEvent.objects.get_or_create", side_effect=OperationalError("unavailable")), \
              patch("content_factory.service_views.ContentFactoryCallbackView._dispatch_callback_event") as handler:
             response = self.client.post(CALLBACK_URL, payload, format="json")
@@ -101,9 +99,7 @@ class CallbackEventIdIdempotencyTests(ContentFactoryCallbackGuardTestCase):
 
     def test_new_generation_can_replace_failed_snapshot_without_pending_intent(self):
         from content_factory.service_views import _sync_content_factory_run_snapshot, _serialize_content_factory_run
-        run = ContentFactoryRun.objects.create(run_id="versioned-snapshot", workflow="direct_generate",
-            organization=self.client.website_fixture.organization, run_request=self.client._bound_payload({}),
-            status="failed", result={"generation": 1, "state_version": 90})
+        run = self.article("versioned-snapshot", status="failed", result={"generation": 1, "state_version": 90})
         payload = {"workflow": "direct_generate", "status": "running", "generation": 2,
             "state_version": 1, "failure": {}, "recovery": {"state": "consumed"}}
         run, _ = _sync_content_factory_run_snapshot(run_id=run.run_id, data=payload, step_states={})
@@ -115,9 +111,9 @@ class CallbackEventIdIdempotencyTests(ContentFactoryCallbackGuardTestCase):
 
     def test_duplicate_event_id_returns_200_without_reprocessing(self):
         event_id = "f0e1d2c3b4a5968778695a4b3c2d1e0f"
-        payload = _setup_progress_payload(
-            "setup-dedupe-1",
-            step="prepare_branch",
+        payload = _stopped_payload(
+            "research-dedupe-1",
+            step="collect_sources",
             event_id=event_id,
             emitted_at="2026-06-10T00:00:00+00:00",
         )
@@ -126,16 +122,16 @@ class CallbackEventIdIdempotencyTests(ContentFactoryCallbackGuardTestCase):
 
         self.assertEqual(first.status_code, status.HTTP_200_OK)
         self.assertEqual(first.json()["status"], "received")
-        run = ContentFactoryRun.objects.get(run_id="setup-dedupe-1")
-        self.assertEqual(run.current_step, "prepare_branch")
+        run = ContentFactoryRun.objects.get(run_id="research-dedupe-1")
+        self.assertEqual(run.current_step, "collect_sources")
         marker = ContentFactoryCallbackEvent.objects.get(event_id=event_id)
-        self.assertEqual(marker.job_id, "setup-dedupe-1")
-        self.assertEqual(marker.event_type, "article_system_setup_progress")
+        self.assertEqual(marker.job_id, "research-dedupe-1")
+        self.assertEqual(marker.event_type, "generation_failed")
         self.assertEqual(marker.emitted_at, _utc(2026, 6, 10, 0, 0, 0))
 
         # Local state has moved on since the first delivery; a replay of the
         # acknowledged event must not roll it back.
-        run.current_step = "await_review"
+        run.current_step = "finalize"
         run.save(update_fields=["current_step", "updated_at"])
 
         replay = self.client.post(CALLBACK_URL, payload, format="json")
@@ -144,31 +140,31 @@ class CallbackEventIdIdempotencyTests(ContentFactoryCallbackGuardTestCase):
         self.assertEqual(replay.json()["status"], "duplicate")
         self.assertEqual(replay.json()["event_id"], event_id)
         run.refresh_from_db()
-        self.assertEqual(run.current_step, "await_review")
+        self.assertEqual(run.current_step, "finalize")
         self.assertEqual(ContentFactoryCallbackEvent.objects.filter(event_id=event_id).count(), 1)
 
     def test_payload_without_event_id_processes_every_delivery(self):
-        first_payload = _setup_progress_payload("setup-legacy-1", step="prepare_branch")
+        first_payload = _stopped_payload("research-legacy-1", step="collect_sources")
         first = self.client.post(CALLBACK_URL, first_payload, format="json")
         self.assertEqual(first.status_code, status.HTTP_200_OK)
         self.assertEqual(first.json()["status"], "received")
 
-        second_payload = _setup_progress_payload("setup-legacy-1", step="create_pull_request")
+        second_payload = _stopped_payload("research-legacy-1", step="rank_topics")
         second = self.client.post(CALLBACK_URL, second_payload, format="json")
         self.assertEqual(second.status_code, status.HTTP_200_OK)
         self.assertEqual(second.json()["status"], "received")
 
-        run = ContentFactoryRun.objects.get(run_id="setup-legacy-1")
-        self.assertEqual(run.current_step, "create_pull_request")
+        run = ContentFactoryRun.objects.get(run_id="research-legacy-1")
+        self.assertEqual(run.current_step, "rank_topics")
         self.assertIsNone(run.last_event_emitted_at)
         self.assertFalse(ContentFactoryCallbackEvent.objects.exists())
 
     def test_processing_failure_releases_event_id_so_retry_reprocesses(self):
         event_id = "retry-after-failure-1"
-        payload = _setup_progress_payload("setup-failure-1", step="prepare_branch", event_id=event_id)
+        payload = _stopped_payload("research-failure-1", step="collect_sources", event_id=event_id)
 
         with patch(
-            "content_factory.service_views._sync_article_system_setup_callback_to_run",
+            "content_factory.service_views._sync_generation_callback_to_run",
             side_effect=RuntimeError("transient processing failure"),
         ):
             failed = self.client.post(CALLBACK_URL, payload, format="json")
@@ -180,7 +176,7 @@ class CallbackEventIdIdempotencyTests(ContentFactoryCallbackGuardTestCase):
 
         self.assertEqual(retry.status_code, status.HTTP_200_OK)
         self.assertEqual(retry.json()["status"], "received")
-        self.assertTrue(ContentFactoryRun.objects.filter(run_id="setup-failure-1").exists())
+        self.assertTrue(ContentFactoryRun.objects.filter(run_id="research-failure-1").exists())
         self.assertTrue(ContentFactoryCallbackEvent.objects.filter(event_id=event_id).exists())
 
     def test_duplicate_unknown_event_type_is_still_deduped(self):
@@ -210,8 +206,8 @@ class CallbackClaimLeaseTests(ContentFactoryCallbackGuardTestCase):
     """
 
     def test_successful_processing_stamps_processed_at(self):
-        payload = _setup_progress_payload(
-            "lease-ok-1", step="prepare_branch", event_id="evt-lease-ok-1"
+        payload = _stopped_payload(
+            "lease-ok-1", step="collect_sources", event_id="evt-lease-ok-1"
         )
 
         response = self.client.post(CALLBACK_URL, payload, format="json")
@@ -229,11 +225,11 @@ class CallbackClaimLeaseTests(ContentFactoryCallbackGuardTestCase):
         ContentFactoryCallbackEvent.objects.create(
             event_id="evt-lease-live-1",
             job_id="lease-live-1",
-            event_type="article_system_setup_progress",
+            event_type="generation_failed",
             claimed_at=timezone.now() - timedelta(seconds=30),
         )
-        payload = _setup_progress_payload(
-            "lease-live-1", step="prepare_branch", event_id="evt-lease-live-1"
+        payload = _stopped_payload(
+            "lease-live-1", step="collect_sources", event_id="evt-lease-live-1"
         )
 
         response = self.client.post(CALLBACK_URL, payload, format="json")
@@ -251,11 +247,11 @@ class CallbackClaimLeaseTests(ContentFactoryCallbackGuardTestCase):
         ContentFactoryCallbackEvent.objects.create(
             event_id="evt-lease-dead-1",
             job_id="lease-dead-1",
-            event_type="article_system_setup_progress",
+            event_type="generation_failed",
             claimed_at=timezone.now() - timedelta(seconds=601),
         )
-        payload = _setup_progress_payload(
-            "lease-dead-1", step="prepare_branch", event_id="evt-lease-dead-1"
+        payload = _stopped_payload(
+            "lease-dead-1", step="collect_sources", event_id="evt-lease-dead-1"
         )
 
         response = self.client.post(CALLBACK_URL, payload, format="json")
@@ -263,7 +259,7 @@ class CallbackClaimLeaseTests(ContentFactoryCallbackGuardTestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["status"], "received")
         run = ContentFactoryRun.objects.get(run_id="lease-dead-1")
-        self.assertEqual(run.current_step, "prepare_branch")
+        self.assertEqual(run.current_step, "collect_sources")
         marker = ContentFactoryCallbackEvent.objects.get(event_id="evt-lease-dead-1")
         self.assertIsNotNone(marker.processed_at)
 
@@ -272,12 +268,12 @@ class CallbackClaimLeaseTests(ContentFactoryCallbackGuardTestCase):
         ContentFactoryCallbackEvent.objects.create(
             event_id="evt-lease-done-1",
             job_id="lease-done-1",
-            event_type="article_system_setup_progress",
+            event_type="generation_failed",
             claimed_at=stamp,
             processed_at=stamp,
         )
-        payload = _setup_progress_payload(
-            "lease-done-1", step="prepare_branch", event_id="evt-lease-done-1"
+        payload = _stopped_payload(
+            "lease-done-1", step="collect_sources", event_id="evt-lease-done-1"
         )
 
         response = self.client.post(CALLBACK_URL, payload, format="json")
@@ -293,10 +289,10 @@ class CallbackClaimLeaseTests(ContentFactoryCallbackGuardTestCase):
         ContentFactoryCallbackEvent.objects.create(
             event_id="evt-lease-legacy-1",
             job_id="lease-legacy-1",
-            event_type="article_system_setup_progress",
+            event_type="generation_failed",
         )
-        payload = _setup_progress_payload(
-            "lease-legacy-1", step="prepare_branch", event_id="evt-lease-legacy-1"
+        payload = _stopped_payload(
+            "lease-legacy-1", step="collect_sources", event_id="evt-lease-legacy-1"
         )
 
         response = self.client.post(CALLBACK_URL, payload, format="json")
@@ -310,11 +306,11 @@ class CallbackClaimLeaseTests(ContentFactoryCallbackGuardTestCase):
         ContentFactoryCallbackEvent.objects.create(
             event_id="evt-lease-ttl-1",
             job_id="lease-ttl-1",
-            event_type="article_system_setup_progress",
+            event_type="generation_failed",
             claimed_at=timezone.now() - timedelta(seconds=90),
         )
-        payload = _setup_progress_payload(
-            "lease-ttl-1", step="prepare_branch", event_id="evt-lease-ttl-1"
+        payload = _stopped_payload(
+            "lease-ttl-1", step="collect_sources", event_id="evt-lease-ttl-1"
         )
 
         response = self.client.post(CALLBACK_URL, payload, format="json")
@@ -325,22 +321,22 @@ class CallbackClaimLeaseTests(ContentFactoryCallbackGuardTestCase):
 
 
 class CallbackEmittedAtStalenessTests(ContentFactoryCallbackGuardTestCase):
-    def test_stale_setup_callback_does_not_overwrite_newer_state(self):
-        newer = _setup_progress_payload(
-            "setup-stale-1",
-            step="verify_directory_build",
+    def test_stale_callback_does_not_overwrite_newer_state(self):
+        newer = _stopped_payload(
+            "research-stale-1",
+            step="rank_topics",
             event_id="evt-newer-1",
             emitted_at="2026-06-10T01:00:05+00:00",
         )
         response = self.client.post(CALLBACK_URL, newer, format="json")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        run = ContentFactoryRun.objects.get(run_id="setup-stale-1")
-        self.assertEqual(run.current_step, "verify_directory_build")
+        run = ContentFactoryRun.objects.get(run_id="research-stale-1")
+        self.assertEqual(run.current_step, "rank_topics")
         self.assertEqual(run.last_event_emitted_at, _utc(2026, 6, 10, 1, 0, 5))
 
-        late_retry = _setup_progress_payload(
-            "setup-stale-1",
-            step="prepare_branch",
+        late_retry = _stopped_payload(
+            "research-stale-1",
+            step="collect_sources",
             event_id="evt-older-1",
             emitted_at="2026-06-10T01:00:00+00:00",
         )
@@ -349,44 +345,44 @@ class CallbackEmittedAtStalenessTests(ContentFactoryCallbackGuardTestCase):
         # 200 so the sender does not keep retrying the stale event.
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         run.refresh_from_db()
-        self.assertEqual(run.current_step, "verify_directory_build")
+        self.assertEqual(run.current_step, "rank_topics")
         self.assertEqual(run.last_event_emitted_at, _utc(2026, 6, 10, 1, 0, 5))
 
     def test_newer_emitted_at_applies_and_advances_watermark(self):
-        first = _setup_progress_payload(
-            "setup-order-1",
-            step="prepare_branch",
+        first = _stopped_payload(
+            "research-order-1",
+            step="collect_sources",
             event_id="evt-order-a",
             emitted_at="2026-06-10T01:00:00+00:00",
         )
         self.client.post(CALLBACK_URL, first, format="json")
-        second = _setup_progress_payload(
-            "setup-order-1",
-            step="verify_directory_build",
+        second = _stopped_payload(
+            "research-order-1",
+            step="rank_topics",
             event_id="evt-order-b",
             emitted_at="2026-06-10T01:00:05+00:00",
         )
         self.client.post(CALLBACK_URL, second, format="json")
 
-        run = ContentFactoryRun.objects.get(run_id="setup-order-1")
-        self.assertEqual(run.current_step, "verify_directory_build")
+        run = ContentFactoryRun.objects.get(run_id="research-order-1")
+        self.assertEqual(run.current_step, "rank_topics")
         self.assertEqual(run.last_event_emitted_at, _utc(2026, 6, 10, 1, 0, 5))
 
     def test_legacy_payload_without_emitted_at_still_syncs(self):
-        stamped = _setup_progress_payload(
-            "setup-mixed-1",
-            step="prepare_branch",
+        stamped = _stopped_payload(
+            "research-mixed-1",
+            step="collect_sources",
             event_id="evt-stamped-1",
             emitted_at="2026-06-10T01:00:05+00:00",
         )
         self.client.post(CALLBACK_URL, stamped, format="json")
 
-        legacy = _setup_progress_payload("setup-mixed-1", step="create_pull_request")
+        legacy = _stopped_payload("research-mixed-1", step="rank_topics")
         response = self.client.post(CALLBACK_URL, legacy, format="json")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        run = ContentFactoryRun.objects.get(run_id="setup-mixed-1")
-        self.assertEqual(run.current_step, "create_pull_request")
+        run = ContentFactoryRun.objects.get(run_id="research-mixed-1")
+        self.assertEqual(run.current_step, "rank_topics")
         # The unstamped payload must not clear the watermark.
         self.assertEqual(run.last_event_emitted_at, _utc(2026, 6, 10, 1, 0, 5))
 
@@ -473,39 +469,6 @@ class GenerationCallbackStalenessTests(TestCase):
         self.assertEqual(run.last_event_emitted_at, _utc(2026, 6, 10, 2, 0, 10))
 
 
-class ScanCallbackStalenessTests(TestCase):
-    def test_stale_scan_callback_skips_mutation(self):
-        from content_factory.service_views import _sync_scan_callback_to_run
-
-        newer = {
-            "run_id": "scan-stale-1",
-            "job_id": "scan-stale-1",
-            "workflow": "repo_scan",
-            "domain": "mlai.au",
-            "github_repo": "MLAI-AUS-Inc/mlai-au",
-            "emitted_at": "2026-06-10T03:00:10+00:00",
-        }
-        run = _sync_scan_callback_to_run(data=newer, approval_required=False)
-        self.assertEqual(run.status, ContentFactoryRunStatus.COMPLETED)
-        self.assertEqual(run.last_event_emitted_at, _utc(2026, 6, 10, 3, 0, 10))
-
-        stale = {
-            "run_id": "scan-stale-1",
-            "job_id": "scan-stale-1",
-            "workflow": "repo_scan",
-            "domain": "mlai.au",
-            "github_repo": "MLAI-AUS-Inc/mlai-au",
-            "emitted_at": "2026-06-10T03:00:00+00:00",
-        }
-        returned = _sync_scan_callback_to_run(data=stale, approval_required=True)
-
-        self.assertEqual(returned.run_id, "scan-stale-1")
-        run.refresh_from_db()
-        # A stale retry must not flip the completed scan back to awaiting confirmation.
-        self.assertEqual(run.status, ContentFactoryRunStatus.COMPLETED)
-        self.assertEqual(run.last_event_emitted_at, _utc(2026, 6, 10, 3, 0, 10))
-
-
 class CallbackEventHelperTests(SimpleTestCase):
     def test_emitted_at_parsing_handles_supported_and_absent_values(self):
         from content_factory.service_views import _callback_event_emitted_at
@@ -562,10 +525,7 @@ class RunEventsCallbackTests(ContentFactoryCallbackGuardTestCase):
 
     def setUp(self):
         super().setUp()
-        self.run = ContentFactoryRun.objects.create(
-            run_id="events-run", workflow="direct_generate", domain="mlai.au",
-            organization=self.client.website_fixture.organization,
-            run_request=self.client._bound_payload({}), status="running", current_step="plan_article")
+        self.run = self.article("events-run", status="running", current_step="plan_article")
 
     def _payload(self):
         return {"event": "run_events", "run_id": self.run.run_id, "job_id": self.run.run_id,
@@ -587,4 +547,3 @@ class RunEventsCallbackTests(ContentFactoryCallbackGuardTestCase):
                          (before.status, before.current_step, before.updated_at))
         # Sequence numbers are the idempotency key; no callback claim row is made.
         self.assertFalse(ContentFactoryCallbackEvent.objects.filter(event_id="run-events-batch-1").exists())
-

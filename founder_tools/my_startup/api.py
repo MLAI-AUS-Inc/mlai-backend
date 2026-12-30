@@ -2,62 +2,28 @@
 
 from uuid import UUID
 
-from django.conf import settings
-from django.http import HttpResponseBadRequest
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.permissions import IsAuthenticated
 
 from community_chat.account_sessions import ACCESS_TOKEN_PREFIX
 from community_chat.authentication import CommunityChatAccountAuthentication
+from community_chat.onboarding import pending_member_access_enabled
 from community_chat.throttles import StartupThrottleMixin
 
-from .links import API_PREFIX, rewrite_payload
-
-
-def pending_member_access_enabled():
-    """Whether a member awaiting review may use My startup. Code default off."""
-    return bool(getattr(settings, "MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED", False))
-
-
-def _pending_member_is_new_journey(user):
-    """Whether a member awaiting review belongs only to the new-journey cohort.
-
-    Every startup the member owns must be ``is_new_journey``. A member with no
-    startup yet is judged by the cohort a startup added now would join, so a
-    founder still on the legacy path (V2 off, or before LAUNCHED_AT) is
-    refused exactly as today.
-    """
-    from content_factory.founder_journey_cohort import NEW_JOURNEY, is_new_journey, new_startup_cohort
-    from founder_tools.membership import companies_for_user
-
-    companies = list(
-        companies_for_user(user).filter(organization__isnull=False)
-        .select_related("organization")
-    )
-    if not companies:
-        return new_startup_cohort() == NEW_JOURNEY
-    return all(is_new_journey(company.organization) for company in companies)
+from .links import rewrite_payload
 
 
 def require_my_startup_access(user):
-    """Admit approved members and, with the switch on, new-journey members awaiting review.
+    """Admit approved members and, with the switch on, members awaiting review.
 
     Decision 9: a name flagged for committee review holds only public posting,
-    so a ``pending_review`` member of the new-journey cohort keeps My startup.
-    A pending member who owns a legacy startup, and incomplete, rejected and
-    suspended members, are refused exactly as ``require_community_access`` does.
+    so a ``pending_review`` member keeps My startup while the founder journey
+    is on. Incomplete, rejected and suspended members are refused exactly as
+    ``require_community_access`` does.
     """
-    from community_chat.models import CommunityMemberProfile
-    from community_chat.onboarding import has_community_access, require_community_access
+    from community_chat.onboarding import account_admission, require_community_access
 
-    if not pending_member_access_enabled():
-        require_community_access(user)
-        return
-    if has_community_access(user):
-        return
-    if CommunityMemberProfile.objects.filter(
-        user=user, status=CommunityMemberProfile.Status.PENDING,
-    ).exists() and _pending_member_is_new_journey(user):
+    if user and pending_member_access_enabled() and account_admission(user).my_startup:
         return
     require_community_access(user)
 
@@ -94,20 +60,6 @@ class MyStartupAuthentication(CommunityChatAccountAuthentication):
 class MyStartupViewMixin(StartupThrottleMixin):
     authentication_classes = (MyStartupAuthentication,)
 
-    def dispatch(self, request, *args, **kwargs):
-        # Preview subresources have no fetch headers: pin their startup in the
-        # URL, then let the original view perform its existing ownership check.
-        scoped_company = kwargs.pop("startup_company_id", None)
-        if scoped_company:
-            requested = request.GET.get("company_id") or request.GET.get("companyId")
-            if requested and str(requested) != str(scoped_company):
-                return HttpResponseBadRequest("Conflicting startup identity.")
-            query = request.GET.copy()
-            query["company_id"] = str(scoped_company)
-            request.GET = query
-            request.META["QUERY_STRING"] = query.urlencode()
-        return super().dispatch(request, *args, **kwargs)
-
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
         # A member awaiting review never reaches billing or purchases: they get
@@ -131,26 +83,8 @@ class MyStartupViewMixin(StartupThrottleMixin):
             company_id = str(UUID(str(company_id))) if company_id else ""
         except ValueError:
             company_id = ""
-        if hasattr(response, "data"):
+        if hasattr(response, "data") and getattr(self, "rewrite_startup_links", True):
             response.data = rewrite_payload(response.data, company_id=company_id)
-        elif (
-            company_id
-            and kwargs.get("run_id")
-            and not getattr(response, "streaming", False)
-        ):
-            content_type = response.get("Content-Type", "").lower()
-            if any(
-                kind in content_type for kind in ("text/", "javascript", "json", "xml")
-            ):
-                run_id = kwargs["run_id"]
-                old = f"/api/v1/vibe-marketing/runs/{run_id}/live-preview/".encode()
-                new = f"{API_PREFIX}companies/{company_id}/vibe-marketing/runs/{run_id}/live-preview/".encode()
-                response.content = response.content.replace(old, new)
-                # The representation was rewritten; upstream validators no
-                # longer describe these bytes.
-                for header in ("ETag", "Content-MD5"):
-                    if header in response:
-                        del response[header]
         response["Cache-Control"] = "private, no-store"
         response["Referrer-Policy"] = "no-referrer"
         return super().finalize_response(request, response, *args, **kwargs)
@@ -162,9 +96,8 @@ def startup_view(view_class, initkwargs=None):
         "CurrentUserView", "CurrentUserBalanceView", "FounderToolsBootstrapView",
         "FounderToolsProfileView", "VibeMarketingBootstrapView",
     }
-    poll_views = {"VibeMarketingRunView", "VibeMarketingResearchAutomationRunStatusView"}
     read_bucket = "bootstrap" if view_class.__name__ in bootstrap_views else (
-        "poll" if view_class.__name__ in poll_views else "read"
+        "poll" if view_class.__name__ == "VibeMarketingRunView" else "read"
     )
     adapted = type(
         f"MyStartup{view_class.__name__}",

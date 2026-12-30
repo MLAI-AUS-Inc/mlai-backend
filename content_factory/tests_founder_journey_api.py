@@ -1,8 +1,8 @@
-"""P1.1: the journey endpoint and the owner opt-in, over HTTP (IF-P1-03, IF-P1-05).
+"""P1.1: the journey endpoint, over HTTP (IF-P1-03).
 
 The journey replaces the dashboard's parallel reads with one poll, so it must
 be cheap to repeat (ETag and 304), stay under the poll bucket for a whole
-session, and leave every legacy startup on today's pages.
+session, and answer every startup the same way, however old it is.
 """
 from unittest.mock import patch
 from uuid import uuid4
@@ -13,6 +13,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from community_chat import my_startup_journey_views as journey_views
 from community_chat.throttles import StartupScopedThrottle
+from founder_tools.models import VibeRaisingCompany
 
 from . import founder_journey as journeys
 from . import founder_journey_cohort as cohorts
@@ -54,31 +55,34 @@ class ApiFixture:
 
 
 class JourneyEndpointTests(ApiFixture, TestCase):
-    def test_flag_off_is_not_found(self):
-        built = make_new_journey_org()
-        response = self.get_journey(built)
-        self.assertEqual((response.status_code, response.data), (404, {"detail": "Not found."}))
-
     @override_settings(**FLAGS)
-    def test_the_five_named_legacy_orgs_short_circuit_with_every_flag_on(self):
+    def test_a_startup_from_before_gets_the_same_journey(self):
+        built = [make_history_free_org()]
         for name in NAMED_LEGACY_ORGS:
-            for marker in (True, False):
-                with self.subTest(name=name, marker=marker):
-                    # The real domain for the marked variant; the unmarked one
-                    # needs its own (domains are unique) and stays legacy by age.
-                    domain = None if marker else f"{uuid4().hex[:6]}-{NAMED_LEGACY_ORGS[name]}"
-                    built = make_named_legacy_org(name, marker=marker, domain=domain)
-                    with patch("content_factory.first_article_entitlement.entitlement_state") as expensive:
-                        response = self.get_journey(built)
-                    self.assertEqual(response.status_code, 200)
-                    self.assertEqual(response.data, journeys.legacy_payload(built.company.pk))
-                    self.assertEqual(response.data["stage"], "legacy")
-                    expensive.assert_not_called()
+            built.append(make_named_legacy_org(name))
+            # Domains are unique, so the one without a marker needs its own.
+            built.append(make_named_legacy_org(name, marker=False, domain=f"{uuid4().hex[:6]}-{NAMED_LEGACY_ORGS[name]}"))
+        for one in built:
+            with self.subTest(domain=one.organization.domain):
+                response = self.get_journey(one)
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual((response.data["cohort"], response.data["contractVersion"]), ("new_journey", 2))
+                self.assertIn(response.data["stage"], {"website", "first_article", "writing", "review", "setup",
+                                                       "publishing", "done"})
+                self.assertRegex(response.data["etag"], r"^[0-9a-f]{32}$")
 
     @override_settings(**FLAGS)
-    def test_a_history_free_org_from_before_launch_is_legacy(self):
-        built = make_history_free_org()
-        self.assertEqual(self.get_journey(built).data["stage"], "legacy")
+    def test_a_startup_without_an_organisation_gets_a_passive_journey(self):
+        built = make_new_journey_org()
+        company = VibeRaisingCompany.objects.create(profile=built.company.profile, name="Early Bird")
+        response = self.call(journey_views.FounderJourneyView, built.owner, company)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual((response.data["companyId"], response.data["next"]["kind"]), (str(company.pk), "add_website"))
+        company.refresh_from_db()
+        self.assertFalse(cohorts.organization_has_website(company.organization))
+        self.assertIsNone(company.organization_id)
+        self.call(journey_views.FounderJourneyView, built.owner, company)
+        self.assertEqual(VibeRaisingCompany.objects.get(pk=company.pk).organization_id, company.organization_id)
 
     @override_settings(**FLAGS)
     def test_private_cache_and_owned_company_only(self):
@@ -89,6 +93,31 @@ class JourneyEndpointTests(ApiFixture, TestCase):
         self.assertEqual(response.data["cohort"], "new_journey")
         stranger = make_new_journey_org()
         self.assertEqual(self.call(journey_views.FounderJourneyView, stranger.owner, built.company).status_code, 404)
+
+    @override_settings(**FLAGS)
+    def test_directory_summary_is_opt_in_and_invalidates_the_journey_etag(self):
+        built = make_new_journey_org()
+        summary = {"version": 1, "revision": "d7", "kind": "new", "review": {"state": "awaiting_review"},
+                   "release": {"state": "none"}, "progress": {"phase": "prepared", "actor": "manager"},
+                   "comparison": {"state": "match"}, "destination": {"list": "https://example.org/studio/news/"}}
+
+        def read(tag):
+            return self.call(journey_views.FounderJourneyView, built.owner, built.company,
+                             data={"company_id": str(built.company.pk), "directory": "1"},
+                             headers={"HTTP_IF_NONE_MATCH": tag})
+
+        with patch("website_adapter.directory.summary_for", return_value=summary) as lookup:
+            old = self.get_journey(built)
+            self.assertNotIn("directory", old.data)
+            lookup.assert_not_called()
+            first = read(old["ETag"])
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(first.data["directory"], summary)
+            lookup.assert_called_once_with(built.organization, user=built.owner, company=built.company)
+            self.assertEqual(read(first["ETag"]).status_code, 304)
+            lookup.return_value = {**summary, "review": {"state": "accepted"}}
+            self.assertEqual(read(first["ETag"]).status_code, 200)
+            self.assertNotIn("directory", self.get_journey(built, HTTP_IF_NONE_MATCH=first["ETag"]).data)
 
     @override_settings(**FLAGS)
     def test_etag_is_stable_and_if_none_match_gives_an_empty_304(self):
@@ -139,50 +168,3 @@ class JourneyEndpointTests(ApiFixture, TestCase):
             # The bucket is real: a burst far faster than pollAfterMs is refused.
             burst = [self.get_journey(built).status_code for _ in range(130)]
         self.assertIn(429, burst)
-
-
-class OptInTests(ApiFixture, TestCase):
-    def opt_in(self, built, user=None):
-        return self.call(journey_views.FounderJourneyOptInView, user or built.owner, built.company, method="post")
-
-    def test_flag_off_is_not_found(self):
-        built = make_history_free_org()
-        self.assertEqual(self.opt_in(built).status_code, 404)
-
-    @override_settings(**FLAGS)
-    def test_owner_opts_in_once_then_409(self):
-        built = make_history_free_org()
-        response = self.opt_in(built)
-        self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(response.data["founderJourney"]["cohort"], "new_journey")
-        self.assertTrue(cohorts.is_new_journey(built.organization))
-        again = self.opt_in(built)
-        self.assertEqual((again.status_code, again.data),
-                         (409, {"detail": "This isn't available for your startup yet.", "reason": "not_available"}))
-
-    @override_settings(**{**FLAGS, "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED": False})
-    def test_unavailable_with_v2_off(self):
-        built = make_history_free_org()
-        response = self.opt_in(built)
-        self.assertEqual((response.status_code, response.data["reason"]), (409, "not_available"))
-        self.assertFalse(cohorts.read_marker(built.organization))
-
-    @override_settings(**FLAGS)
-    def test_a_disabled_org_is_unavailable(self):
-        built = make_history_free_org()
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS=built.organization.domain):
-            self.assertEqual(self.opt_in(built).status_code, 409)
-
-    @override_settings(**FLAGS)
-    def test_a_non_owner_is_refused(self):
-        built = make_history_free_org()
-        other = make_history_free_org()
-        # MyStartupAccess hides other founders' startups (404); the view's own
-        # owner rule answers 403 should that scoping ever widen.
-        self.assertEqual(self.opt_in(built, user=other.owner).status_code, 404)
-        with patch("community_chat.my_startup_views.user_may_use_organization", return_value=True), \
-                patch("founder_tools.services.organization_owner_user_id", return_value=other.owner.pk + 1000):
-            response = self.opt_in(built)
-        self.assertEqual((response.status_code, response.data),
-                         (403, {"detail": "Only the startup owner can do this.", "reason": "owner_only"}))
-        self.assertFalse(cohorts.is_new_journey(built.organization))

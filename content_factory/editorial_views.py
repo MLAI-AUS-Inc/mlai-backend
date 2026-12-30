@@ -14,9 +14,10 @@ from founder_tools.services import get_founder_company_context
 from organizations.models import Organization
 from .models import OrganizationContentConfig
 from .editorial_catalog import (
-    EDIT_FIELDS, OFFER_PAGE_CHECKS_KEY, CatalogConflict, approve_catalog, review_payload, update_catalog,
+    OFFER_PAGE_CHECKS_KEY, CatalogConflict, approve_catalog, review_payload, update_catalog,
 )
 from .editorial_catalog_save import activate_saved_entries
+from .editorial_first_audience import market_of, shown_names
 from .offer_page_checks import offer_page_check_payload, prepare_offer_page_checks, start_offer_page_checks
 
 
@@ -51,6 +52,13 @@ def _lock_catalog_actor(context, user_id, organization):
     return company
 
 
+def _shown(payload, strategy):
+    """The catalogue as an app shows it. Beside what is saved stand advice about the offers' pages, and a whole name for each
+    customer whose saved one breaks off. An app sends neither back."""
+    return {**payload, OFFER_PAGE_CHECKS_KEY: offer_page_check_payload(strategy),
+            "audience_names": shown_names(payload["audience_options"])}
+
+
 def mutate_catalog_response(
     organization_lookup, payload, *, owner_context=None, owner_user_id=None, approving=False,
     command_key=None, command_body=None,
@@ -74,9 +82,7 @@ def mutate_catalog_response(
                 user_id=owner_user_id, key=command_key, body=command_body,
                 action="approve" if approving else "edit")
             if command is not None and command.replay:
-                current = review_payload(strategy)
-                current[OFFER_PAGE_CHECKS_KEY] = offer_page_check_payload(strategy)
-                return Response(current, headers={"Idempotent-Replayed": "true",
+                return Response(_shown(review_payload(strategy), strategy), headers={"Idempotent-Replayed": "true",
                     "X-Catalog-Command-Revision": str(command.previous["catalog_version"])})
             if not approving:
                 payload = dict(payload)
@@ -116,7 +122,7 @@ def mutate_catalog_response(
                 transaction.on_commit(
                     partial(start_offer_page_checks, org.pk, org.domain, pending_checks), robust=True,
                 )
-        response[OFFER_PAGE_CHECKS_KEY] = offer_page_check_payload(updated)
+        response = _shown(response, updated)
         if owner_context is not None:
             # Plan B9: say which in-flight articles keep the earlier wording.
             # Advisory only: the save has committed and is never blocked.
@@ -136,13 +142,6 @@ def mutate_catalog_response(
         return Response({"error": str(exc), "code": "editorial_catalog_conflict"}, status=409)
     except ValueError as exc:
         return Response({"error": str(exc), "code": "invalid_editorial_catalog"}, status=400)
-
-
-def service_catalog_update(domain, data):
-    """Called only after the service API has authenticated its Roo credential."""
-    if set(data) - (EDIT_FIELDS | {"domain"}):
-        return Response({"error": "Save editorial catalog changes separately from other organisation settings"}, status=400)
-    return mutate_catalog_response({"domain": domain}, {key: value for key, value in data.items() if key != "domain"})
 
 
 class EditorialCatalogView(APIView):
@@ -175,8 +174,8 @@ class EditorialCatalogView(APIView):
         config = OrganizationContentConfig.objects.filter(organization=context.organization).first()
         try:
             strategy = config.pillar_strategy if config else {}
-            payload = review_payload(strategy)
-            payload[OFFER_PAGE_CHECKS_KEY] = offer_page_check_payload(strategy)
+            payload = _shown(review_payload(strategy), strategy)
+            payload["country"] = market_of(context)            # What "Where are your readers?" starts with.
             if request.query_params.get("include_suggestions") == "1":
                 payload["research_suggestions"] = latest_profile_suggestions(context.organization)
             return Response(payload)
@@ -231,6 +230,7 @@ class EditorialFirstAudienceView(EditorialCatalogView):
 
 from rest_framework.throttling import UserRateThrottle
 
+
 class EditorialSuggestionThrottle(UserRateThrottle):
     rate = "12/hour"
     scope = "editorial_suggestions"
@@ -276,7 +276,7 @@ def latest_profile_suggestions(organization):
     """Recover evidence from this startup's saved scans without activating policy."""
     from copy import deepcopy
     from workflow_runs.models import ContentFactoryRun
-    runs = ContentFactoryRun.objects.filter(organization=organization, domain=organization.domain, workflow="startup_autofill").order_by("-created_at")[:10]
+    runs = ContentFactoryRun.objects.filter(organization=organization, domain=organization.domain, workflow="startup_autofill").exclude(run_request__has_key="intake_lookup_id").order_by("-created_at")[:10]
     for run in runs:
         result = run.result if isinstance(run.result, dict) else {}
         sources = [result, result.get("result", {})]
@@ -296,7 +296,7 @@ class EditorialArticlesView(EditorialCatalogView):
 
     def get(self, request):
         from django.db.models import Q
-        from .models import WrittenArticle
+        from .article_placements import shown_articles
         from .vibe_marketing_views import _serialize_written_article
         context, error = self._context(request)
         if error is not None:
@@ -305,8 +305,15 @@ class EditorialArticlesView(EditorialCatalogView):
             offset = max(0, int(request.query_params.get("offset", 0)))
         except (ValueError, TypeError):
             return Response({"error": "Invalid page offset"}, status=400)
-        base = WrittenArticle.objects.filter(organization=context.organization)
+        base = shown_articles(context.organization)
         query = base
+        if "written_article_id" in request.query_params:
+            from uuid import UUID
+            try:
+                selected = UUID(request.query_params["written_article_id"])
+            except ValueError:
+                return Response({"error": "Invalid article reference"}, status=400)
+            query = base.filter(pk=selected)
         audience = request.query_params.get("audience_id", "")
         action = request.query_params.get("offer_id", "")
         if audience == "__unknown__":
@@ -332,7 +339,7 @@ def record_suggestion_review(strategy, reference, organization, user_id):
     from workflow_runs.models import ContentFactoryRun
     if not isinstance(reference, dict) or reference.get("kind") not in {"audience", "offer"}:
         raise ValueError("Invalid research suggestion reference")
-    run = ContentFactoryRun.objects.filter(organization=organization, domain=organization.domain, workflow="startup_autofill", run_id=reference.get("research_run_id")).first()
+    run = ContentFactoryRun.objects.filter(organization=organization, domain=organization.domain, workflow="startup_autofill", run_id=reference.get("research_run_id")).exclude(run_request__has_key="intake_lookup_id").first()
     if run is None:
         raise ValueError("The original startup research is unavailable")
     result = run.result if isinstance(run.result, dict) else {}

@@ -10,11 +10,12 @@ from django.test import TransactionTestCase, override_settings, skipUnlessDBFeat
 from django.utils import timezone
 
 from community_chat.models import CommunityChatDevice
-from integrations.models import CommunityBridgeDelivery, SlackChannelMembership
+from integrations.models import BridgeSyncInbox, CommunityBridgeDelivery, SlackChannelMembership
 from integrations.services import slack_dm_mirror as dm, slack_member_access as access
-from integrations.services.message_sync import member_history as member
+from integrations.services.message_sync import member_history as member, runner
+from integrations.services.message_sync.inbox import enqueue_slack_callback, process_inbox_once
 from integrations.services.message_sync.member_callback_authority import CallbackAuthorityChanged, callback_user_fence
-from integrations.services.message_sync.scheduler import BudgetDeferred, LeaseLost
+from integrations.services.message_sync.scheduler import BudgetDeferred, LeaseLost, claim_job, schedule_job
 from integrations.tests_message_sync_member_history_phase4b import Fixture, SETTINGS
 
 
@@ -145,6 +146,94 @@ class CommunityReaderTests(Fixture, TransactionTestCase):
                         {"SLACK_MEMBER_CHANNEL_ALLOWED_IDS": "COTHER"}):
             with override_settings(**changed), self.assertNumQueries(0):
                 self.assertFalse(access.community_source_needs_revalidation(self.channel))
+
+    def pending_reply(self):
+        payload = dict(type="event_callback", team_id="TTEST", api_app_id="AUSER",
+                       event_id="ELIVE", event_time=self.now,
+                       event=dict(type="message", channel="CROOM", channel_type="channel",
+                                  user="UOTHER", ts=f"{self.now}.000001",
+                                  thread_ts=f"{self.now-120}.000001", text="synthetic reply"))
+        inbox_id = enqueue_slack_callback(payload)["receipt_id"]
+        self.assertEqual(process_inbox_once(), 0)
+        inbox = BridgeSyncInbox.objects.get(pk=inbox_id)
+        self.assertEqual((inbox.status, inbox.last_error_code), ("pending", "community_source_pending"))
+        self.assertTrue(inbox.encrypted_payload)
+        self.assertFalse(CommunityBridgeDelivery.objects.exists())
+        return inbox, payload
+
+    def test_live_reply_in_legacy_room_verifies_once_then_delivers_without_history(self):
+        self.channel.destination_workspace_id = ""
+        self.channel.save(update_fields=("destination_workspace_id",))
+        before = self.age_source()
+        inbox, payload = self.pending_reply()
+        self.assertEqual(self.state.jobs.filter(kind="authority").count(), 1)
+        self.assertEqual(runner.process_history_once(seed=False, prefer_live=True), 1)
+        self.assertEqual([c[1] for c in self.calls], ["conversations_info"])
+        self.assertFalse(self.bot_calls)
+        self.channel.refresh_from_db()
+        self.state.refresh_from_db()
+        self.assertGreater(self.channel.slack_seen_at, before)
+        self.assertEqual(self.channel.destination_workspace_id, "")
+        self.assertIsNone(self.state.last_successful_scan_at)
+        self.assertFalse(self.state.jobs.filter(kind="authority").exists())
+        self.assertFalse(CommunityBridgeDelivery.objects.exists())
+        BridgeSyncInbox.objects.filter(pk=inbox.pk).update(available_at=timezone.now())
+        self.assertEqual(process_inbox_once(), 1)
+        inbox.refresh_from_db()
+        self.assertEqual((inbox.status, inbox.encrypted_payload), ("completed", ""))
+        self.assertEqual(enqueue_slack_callback(payload)["status"], "duplicate")
+        self.assertEqual(CommunityBridgeDelivery.objects.get().payload["text"], "synthetic reply")
+
+    def test_repeated_wake_preserves_active_lease_and_provider_retry_deadline(self):
+        before = self.age_source()
+        inbox, _ = self.pending_reply()
+        lease = claim_job(kinds=["authority"])
+        BridgeSyncInbox.objects.filter(pk=inbox.pk).update(available_at=timezone.now())
+        self.assertEqual(process_inbox_once(), 0)
+        self.assertEqual(self.state.jobs.get(kind="authority").lease_token, lease.token)
+        def wait_for_provider(method):
+            raise BudgetDeferred(19)
+        self.member_hook = wait_for_provider
+        self.state.jobs.filter(pk=lease.job_id).update(lease_expires_at=timezone.now())
+        self.assertEqual(runner.process_history_once(seed=False, prefer_live=True), 0)
+        job = self.state.jobs.get(kind="authority")
+        self.assertEqual(job.backoff_seconds, 19)
+        BridgeSyncInbox.objects.filter(pk=inbox.pk).update(available_at=timezone.now())
+        self.assertEqual(process_inbox_once(), 0)
+        self.assertEqual(self.state.jobs.get(kind="authority").due_at, job.due_at)
+        self.assertIsNone(claim_job(kinds=["authority"]))
+        self.channel.refresh_from_db()
+        self.assertEqual(self.channel.slack_seen_at, before)
+        self.assertFalse(CommunityBridgeDelivery.objects.exists())
+
+    def test_live_check_without_reader_stays_pending_without_claiming_history_coverage(self):
+        self.left()
+        before = self.age_source()
+        self.pending_reply()
+        self.assertEqual(runner.process_history_once(seed=False, prefer_live=True), 1)
+        self.state.refresh_from_db()
+        self.channel.refresh_from_db()
+        self.assertEqual(self.channel.slack_seen_at, before)
+        self.assertEqual(self.channel.sync_paused_reason, "no_reader")
+        self.assertGreater(self.state.jobs.get(kind="authority").due_at, timezone.now())
+        self.assertIsNone(self.state.last_successful_scan_at)
+        self.assertEqual(self.calls + self.bot_calls, [])
+
+    def test_live_check_retires_if_already_renewed_and_rejects_a_privacy_change(self):
+        schedule_job(self.state, "authority")
+        self.assertEqual(runner.process_history_once(seed=False, prefer_live=True), 1)
+        self.assertFalse(self.state.jobs.filter(kind="authority").exists())
+        self.assertEqual(self.calls, [])
+        before = self.age_source()
+        self.pending_reply()
+        self.member_info = {"ok": True, "channel": {**self.bot_info["channel"], "is_private": True}}
+        self.assertEqual(runner.process_history_once(seed=False, prefer_live=True), 0)
+        self.channel.refresh_from_db()
+        self.assertEqual(self.channel.slack_seen_at, before)
+        self.assertFalse(self.channel.enabled)
+        self.assertEqual(self.channel.hold_reason, "converted_to_private")
+        self.assertEqual([c[1] for c in self.calls], ["conversations_info"])
+        self.assertFalse(CommunityBridgeDelivery.objects.exists())
 
     def test_stale_readonly_reader_info_renews_before_content_without_posting_authority(self):
         CommunityChatDevice.objects.all().delete()

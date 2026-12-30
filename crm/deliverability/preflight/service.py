@@ -108,10 +108,15 @@ def system_checks(blast, template, now, *, refresh=False):
             or not latest or latest.day > now.date()
             or latest.day < now.date() - timedelta(days=policy.value('CRM_POSTMASTER_MAX_AGE_DAYS'))):
         rate = None
-    status = 'warn' if rate is None else 'block' if rate >= policy.value('CRM_PREFLIGHT_POSTMASTER_BLOCK') else 'warn' if rate >= policy.value('CRM_PREFLIGHT_POSTMASTER_WARN') else 'pass'
+    level, reports = None, 0
+    if rate is not None:
+        from ..monitors.postmaster import spam_evidence
+        level, _, reports = spam_evidence(stream, latest.day, amber=policy.value('CRM_PREFLIGHT_POSTMASTER_WARN'),
+            red=policy.value('CRM_PREFLIGHT_POSTMASTER_BLOCK'))
+    status = 'warn' if rate is None else 'block' if level == 'red' else 'warn' if level or rate >= policy.value('CRM_PREFLIGHT_POSTMASTER_WARN') else 'pass'
     rows.append(content.item('postmaster', status, 'Inbox feedback',
         'The email team has no recent inbox feedback yet.' if rate is None else 'Inbox feedback needs a look.' if status != 'pass' else 'Ready.',
-        group='system', owner_detail={'spam_rate': rate, 'day': latest.day.isoformat() if latest else None}))
+        group='system', owner_detail={'spam_rate': rate, 'reports': reports, 'day': latest.day.isoformat() if latest else None}))
     return rows
 
 

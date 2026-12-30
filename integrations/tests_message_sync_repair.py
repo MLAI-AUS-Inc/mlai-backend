@@ -1,5 +1,6 @@
 """Repair scheduling is bounded and cannot mutate retained delivery authority."""
 from datetime import timedelta
+import hashlib
 from io import StringIO
 import json
 import uuid
@@ -11,6 +12,9 @@ from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
 
 from integrations.models import BridgeSyncJob, BridgeSyncState, CommunityBridgeDelivery, CommunityBridgeReceipt
+from integrations.services.community_bridge.store import (
+    complete_create_delivery, ingest_slack_event, mark_delivery_waiting_for_parent,
+)
 from integrations.tests_message_sync_member_history_phase4b import Fixture, SETTINGS
 
 
@@ -103,6 +107,142 @@ class DurableRepairTests(Fixture, TransactionTestCase):
         self.repair(apply=True, thread_ts=[self.root])
         self.run_page("thread", source=self.root)
         self.assertIn("conversations_replies", [method for _, method, _ in self.calls])
+        self.bot.assert_not_called()
+
+    def test_file_caption_requires_same_verified_public_community_mapping(self):
+        event = {"type": "message", "channel": "CROOM", "channel_type": "channel",
+                 "ts": self.root, "user": "UAUTHOR", "subtype": "file_share",
+                 "text": "Review the draft", "files": [{"id": "FREPORT"}]}
+        for ix, (team, changes) in enumerate((
+            ("TOTHER", {}), ("TTEST", {"slack_seen_at": None}), ("TTEST", {"audience": "members"}),
+            ("TTEST", {"slack_archived": True}), ("TTEST", {"slack_visibility": "private"}),
+        )):
+            with self.subTest(changes=changes):
+                type(self.channel).objects.filter(pk=self.channel.pk).update(
+                    **{"slack_seen_at": timezone.now(), "audience": "community", "slack_archived": False,
+                       "slack_visibility": "public", **changes})
+                ingest_slack_event({"team_id": team, "event_id": f"denied:{ix}", "event": event})
+                self.assertFalse(CommunityBridgeDelivery.objects.filter(channel=self.channel).exists())
+
+    def test_captioned_file_parent_recovers_once_and_wakes_parked_replies(self):
+        parent = {
+            "ts": self.root, "user": "UAUTHOR", "subtype": "file_share", "text": "Review the draft",
+            "files": [{"id": "FREPORT", "mimetype": "application/pdf", "title": "private-draft.pdf",
+                       "url_private": "https://files.slack.com/private-draft.pdf"}],
+        }
+        replies = [
+            {"ts": f"{self.now-30+i}.000001", "thread_ts": self.root, "user": "UREADER", "text": f"Reply {i}"}
+            for i in range(8)
+        ]
+        # The old history scan consumed this identity before file captions were supported.
+        identity = json.dumps(["TTEST", "CROOM", self.root], separators=(",", ":"))
+        digest = hashlib.sha256(identity.encode()).hexdigest()
+        ignored = CommunityBridgeReceipt.objects.create(
+            channel=self.channel, platform="slack", receipt_key=f"sync:create:{digest}",
+            source_channel_id="CROOM", source_message_id=self.root, event_type="file_share",
+            status="ignored", error_text="unsupported_or_ignored_event:subtype:file_share",
+        )
+        original = CommunityBridgeReceipt.objects.values().get(pk=ignored.pk)
+
+        def callback(message):
+            return ingest_slack_event({
+                "team_id": "TTEST", "event_id": f"callback:{message['ts']}",
+                "event": {**message, "type": "message", "channel": "CROOM", "channel_type": "channel"},
+            })
+
+        for reply in replies:
+            delivery = callback(reply)
+            mark_delivery_waiting_for_parent(delivery_id=delivery["delivery_id"], parent_message_id=self.root)
+        children = CommunityBridgeDelivery.objects.filter(channel=self.channel, source_parent_message_id=self.root)
+        self.assertEqual(children.filter(status="waiting_parent").count(), len(replies))
+
+        def provider(authority, conn, method, **kwargs):
+            self.assertIn(method, {"conversations_info", "conversations_replies"})
+            response = self.transport(authority, conn, method, **kwargs)
+            if method == "conversations_replies":
+                self.assertEqual(kwargs["ts"], self.root)
+                response["messages"] = [parent, *replies]
+            return response
+
+        self.repair(apply=True, thread_ts=[self.root])
+        with patch("integrations.services.slack_dm_mirror._invoke_slack_with_locked_connection", side_effect=provider):
+            self.run_page("thread", source=self.root)
+        self.bot.assert_not_called()
+        root = CommunityBridgeDelivery.objects.get(channel=self.channel, source_message_id=self.root)
+        self.assertEqual(root.receipt.receipt_key, f"sync:file-caption:v1:{digest}")
+        self.assertEqual(root.payload["text"], parent["text"])
+        self.assertEqual(root.payload["attachments"], [])
+        self.assertNotIn("private-draft.pdf", json.dumps(root.payload))
+        self.assertEqual(children.filter(status="waiting_parent").count(), len(replies))
+
+        complete_create_delivery(delivery_id=root.pk, destination_message_id="a" * 64,
+                                 destination_channel_id=self.channel.destination_channel_id)
+        self.assertEqual(children.filter(status="pending").count(), len(replies))
+        self.assertEqual(callback(parent)["reason"], "duplicate_source_message")
+        self.assertEqual(self.channel.message_links.get(source_message_id=self.root).destination_message_id, "a" * 64)
+        self.assertEqual(CommunityBridgeDelivery.objects.filter(channel=self.channel).count(), 1 + len(replies))
+        self.assertEqual(CommunityBridgeReceipt.objects.values().get(pk=ignored.pk), original)
+
+    def test_caption_removal_requires_live_original_same_author_and_destination(self):
+        message = {"type": "message", "channel": "CROOM", "channel_type": "channel",
+                   "ts": self.root, "user": "UAUTHOR", "subtype": "file_share",
+                   "text": "Original caption", "files": [{"id": "FREPORT"}]}
+
+        def send(key, event):
+            return ingest_slack_event({"team_id": "TTEST", "event_id": key, "event": event})
+
+        def change(key, **fields):
+            return send(key, {"type": "message", "subtype": "message_changed", "channel": "CROOM",
+                              "channel_type": "channel", "event_ts": f"{self.now-5}.000001",
+                              "message": {**message, "text": "", **fields}})
+
+        send("blank-create", {**message, "text": ""})
+        change("absent")
+        change("absent-nonempty", text="Unlinked edit")
+        self.assertFalse(CommunityBridgeDelivery.objects.exists())
+        root = send("create", message)
+        change("another-author", user="UOTHER")
+        change("shared", is_ext_shared=True)
+        self.assertEqual(CommunityBridgeDelivery.objects.count(), 1)
+        change("removed")
+        change("removed")
+        edit = CommunityBridgeDelivery.objects.get(delivery_type="edit")
+        self.assertEqual(edit.source_message_id, self.root)
+        self.assertEqual(edit.payload["text"], "File caption removed.")
+        self.assertNotIn(message["text"], json.dumps(edit.payload))
+        complete_create_delivery(delivery_id=root["delivery_id"], destination_message_id="a" * 64,
+                                 destination_channel_id=self.channel.destination_channel_id)
+        self.channel.message_links.update(destination_deleted_at=timezone.now())
+        change("deleted")
+        change("deleted-nonempty", text="Invalid restoration")
+        self.assertEqual(CommunityBridgeDelivery.objects.count(), 2)
+
+    def test_history_repairs_missing_caption_removal_once_without_unlinked_placeholders(self):
+        message = {"type": "message", "channel": "CROOM", "channel_type": "channel",
+                   "ts": self.root, "user": "UAUTHOR", "subtype": "file_share",
+                   "text": "Original caption", "files": [{"id": "FREPORT"}]}
+        created = ingest_slack_event({"team_id": "TTEST", "event_id": "parent", "event": message})
+        complete_create_delivery(delivery_id=created["delivery_id"], destination_message_id="b" * 64,
+                                 destination_channel_id=self.channel.destination_channel_id)
+        emptied = {**message, "text": "", "edited": {"ts": f"{self.now-4}.000001"}}
+        blank = {**emptied, "ts": f"{self.now-10}.000001"}
+
+        def provider(authority, conn, method, **kwargs):
+            response = self.transport(authority, conn, method, **kwargs)
+            if method in {"conversations_history", "conversations_replies"}:
+                response["messages"] = [emptied, blank]
+            return response
+
+        with patch("integrations.services.slack_dm_mirror._invoke_slack_with_locked_connection", side_effect=provider):
+            self.run_page("archive")
+            self.run_page("thread", source=self.root)
+        self.assertEqual(CommunityBridgeDelivery.objects.count(), 2)
+        edit = CommunityBridgeDelivery.objects.get(delivery_type="edit")
+        self.assertTrue(edit.source_event_key.startswith("sync:content:"))
+        self.assertEqual(edit.source_message_id, self.root)
+        self.assertEqual(edit.source_revision, emptied["edited"]["ts"])
+        self.assertEqual(edit.payload["text"], "File caption removed.")
+        self.assertEqual(self.channel.message_links.get().destination_message_id, "b" * 64)
         self.bot.assert_not_called()
 
     def test_reader_loss_keeps_scheduled_work_and_never_uses_bot(self):

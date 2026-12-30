@@ -164,6 +164,19 @@ class InviteJoinTests(TestCase):
         joined = [line for line in logs.output if "community_chat_invite_joined" in line]
         self.assertEqual(len(joined), 1)
 
+    @override_settings(MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED=False)
+    def test_workshop_hint_cannot_choose_the_name_or_override_review(self):
+        token = mint_invite_token(intent="startup", cohort="melb", email="other@example.com", name="Priya")
+        response = self.client.put(reverse("community_chat_onboarding"), {
+            "step": "join", "first_name": "Admin", "adult_and_terms": True,
+            "policy_version": "test-v1", "intent": "learn", "invite": token,
+        }, format="json")
+        state = response.data["onboarding"]
+        self.assertEqual((state["first_name"], state["email"]), ("Admin", self.user.email))
+        self.assertEqual(response.data["next"], "home")
+        self.assertEqual(state["status"], "pending_review")
+        self.assertIs(state["can_access_my_startup"], False)
+
     def test_invalid_invite_never_blocks_joining(self):
         with self.assertLogs("community_chat.onboarding", level="INFO") as logs:
             response = self.join("inv1.not-a-token")

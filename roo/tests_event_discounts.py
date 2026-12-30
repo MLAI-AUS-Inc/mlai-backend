@@ -112,6 +112,14 @@ class EventDiscountIntegrationTests(TestCase):
         self.assertEqual(self.account.balance_microroo, 25_000_000)
         self.gateway.create_coupon.assert_not_called()
 
+    def test_reward_label_cannot_surface_an_event_missing_from_public_listings(self):
+        with patch("roo.event_discounts.LumaAttendeeReportService") as calendar:
+            calendar.return_value.list_upcoming_events.return_value = []
+            with self.assertRaises(EventDiscountError) as error:
+                EventDiscountService.quote(user=self.user, event_query=self.offer.reward.name, scope=SCOPE)
+        self.assertEqual(error.exception.code, "offer_unavailable")
+        self.gateway.validate_offer.assert_not_called()
+
     def test_actual_event_title_matches_when_reward_label_is_different(self):
         with patch("roo.event_discounts.LumaAttendeeReportService") as calendar:
             calendar.return_value.list_upcoming_events.return_value = [
@@ -456,6 +464,9 @@ class EventDiscountIntegrationTests(TestCase):
         self.account.digital_balance_microroo = 2_000_000
         self.account.save()
         self.reserve()
+        wallet = PointsService.wallet_summary(self.user)
+        self.assertEqual(wallet["perks_available_microroo"], 15_000_000)
+        self.assertEqual(wallet["tools_available_microroo"], 17_000_000)
         ensure_pricing()
         session, _ = create_account_session(self.user)
         turn, _ = create_turn(
@@ -464,6 +475,9 @@ class EventDiscountIntegrationTests(TestCase):
         )
         self.assertEqual(turn.reserved_microroo, 17_000_000)
         self.assertEqual(PointsService.get_available_microroo(self.user), 0)
+        wallet = PointsService.wallet_summary(self.user)
+        self.assertEqual(wallet["perks_available_microroo"], 0)
+        self.assertEqual(wallet["tools_available_microroo"], 0)
         # The digital part of Coding's reservation cannot block settlement of
         # the general points that were separately held for this event.
         completed = self.process(EventDiscountRedemption.objects.get(user=self.user))

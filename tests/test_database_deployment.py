@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from mlai.database_topology import CA_PATH, validate_external
 from scripts.check_database_deployment import check_running, compose_files, effective_config, validate_services
+from scripts.install_chat_turnstile import install
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "private-db.example.test"
@@ -21,11 +22,26 @@ EXTERNAL = "docker-compose.external-db.yml"
 
 
 class DatabaseDeploymentTests(unittest.TestCase):
-    def render(self, *, database, managed, preexisting=None):
+    def render(self, *, database, managed, preexisting=None, reviews=False, turnstile=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for filename in (BASE, EXTERNAL):
                 shutil.copy(ROOT / filename, root / filename)
+            isolated = root / "runtime.env"
+            muse = root / "muse.env"
+            widget = root / "turnstile.env"
+            (root / BASE).write_text((root / BASE).read_text().replace(
+                "/etc/mlai/private-reviews/runtime.env", str(isolated)).replace(
+                "/etc/mlai/muse-review/runtime.env", str(muse)).replace(
+                "/etc/mlai/chat-turnstile/runtime.env", str(widget)))
+            if turnstile:
+                with patch("scripts.install_chat_turnstile.validate_secret") as validate:
+                    install(f"native-signin\n0x{'a'*22}\n0x{'b'*33}\n", widget)
+                    validate.assert_called_once()
+                self.assertEqual(widget.stat().st_mode & 0o777, 0o600)
+            if reviews:
+                isolated.write_text("AGENT_RUNTIME_WORKER_KEY=fixture-only\n")
+                muse.write_text("MLAI_MCP_MUSE_REVIEW_PASSWORDS=fixture-only\n")
             files = BASE + (":" + EXTERNAL if managed else "")
             (root / ".env").write_text(f"COMPOSE_FILE={files}\nDATABASE_URL={database}\nMLAI_MANAGED_DATABASE_HOST={HOST}\n")
             args = ["docker", "compose", "--profile", "*"]
@@ -36,6 +52,47 @@ class DatabaseDeploymentTests(unittest.TestCase):
             args += ["config", "--format", "json"]
             env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]}
             return json.loads(subprocess.check_output(args, cwd=root, env=env))
+
+    def test_turnstile_credentials_only_reach_both_web_slots(self):
+        config = self.render(database=URL, managed=True, turnstile=True)
+        for name, service in config["services"].items():
+            env = service.get("environment", {})
+            if name in {"web", "web-candidate"}:
+                self.assertTrue(env["TURNSTILE_SECRET"])
+                self.assertEqual(env["TURNSTILE_HOSTNAMES"], "api.mlai.au")
+                self.assertEqual(env["COMMUNITY_CHAT_TURNSTILE_ENABLED"], "true")
+                self.assertEqual(env["COMMUNITY_CHAT_TURNSTILE_LEGACY_NATIVE_SIGNIN"], "true")
+            else:
+                self.assertNotIn("TURNSTILE_SECRET", env)
+
+    @patch("scripts.install_chat_turnstile.HTTPSConnection")
+    def test_turnstile_bad_deploy_preserves_settings_and_rollback_works_offline(self, connect):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "private" / "runtime.env"
+            response = connect.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"success":false,"error-codes":["invalid-input-response"]}'
+            config = f"strict\n0x{'a'*22}\n0x{'b'*33}\n"
+            install(config, path)
+            saved = path.read_text()
+            self.assertIn("COMMUNITY_CHAT_TURNSTILE_LEGACY_NATIVE_SIGNIN=false", saved)
+            response.read.return_value = b'{"success":false,"error-codes":["invalid-input-secret"]}'
+            install(config, path)
+            connect.assert_called_once()
+            for bad in ("native-signin\n\n\n", config.replace("strict", "invalid"),
+                        config.replace("strict", "native-signin"), config + "INJECTED=yes\n"):
+                with self.assertRaises(ValueError):
+                    install(bad, path)
+                self.assertEqual(path.read_text(), saved)
+            install("off\n\n\n", path)
+            self.assertEqual(path.read_text(), "COMMUNITY_CHAT_TURNSTILE_ENABLED=false\n")
+
+    def test_private_reviews_config_reaches_only_web_slots(self):
+        for enabled in (False, True):
+            config = self.render(database=URL, managed=True, reviews=enabled)
+            for key in ("AGENT_RUNTIME_WORKER_KEY", "MLAI_MCP_MUSE_REVIEW_PASSWORDS"):
+                received = {name for name, s in config["services"].items() if key in s.get("environment", {})}
+                self.assertEqual(received, {"web", "web-candidate"} if enabled else set())
 
     def test_local_graph_keeps_database_and_all_existing_dependencies(self):
         config = self.render(database="postgres://u:fixture@db/medhack", managed=False)

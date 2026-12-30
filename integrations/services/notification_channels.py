@@ -646,8 +646,8 @@ def ensure_research_automation_for_org(
     """Ensure the org has one ResearchAutomation backed by its active channels.
 
     If no channel is active yet, attempts a Slack auto-link from the signed-in
-    user. Returns (None, []) when no channel can be established — callers keep
-    the legacy daily-discovery path as fallback in that case.
+    user. Returns (None, []) when no channel can be established: nothing runs
+    then, and the caller says which channel is missing.
     """
     from integrations.services.research_automations import _coerce_timezone
 

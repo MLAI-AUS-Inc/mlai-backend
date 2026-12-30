@@ -3,7 +3,7 @@ from .models import (
     PointsAdmin, Minter, Task, Ledger, PointsAccount, PointsPurchase,
     TaskAssignment, TaskSubmission,
     CoworkingBooking, CoworkingDayCapacity,
-    RewardsCatalog, RewardRedemption, TaskTemplate, QuestProgress,
+    RewardsCatalog, RewardRedemption, TaskTemplate,
     PointsRequest,
 )
 
@@ -292,7 +292,7 @@ class CoworkingBookingSerializer(serializers.ModelSerializer):
         model = CoworkingBooking
         fields = [
             'id', 'user', 'user_email', 'date', 'status', 'points_cost',
-            'booking_source', 'original_points_cost',
+            'booking_source', 'original_points_cost', 'arcade_pass',
             'is_refundable', 'created_at', 'cancelled_at'
         ]
         read_only_fields = [
@@ -302,7 +302,7 @@ class CoworkingBookingSerializer(serializers.ModelSerializer):
     
     def get_is_refundable(self, obj):
         from .services import CoworkingService
-        if obj.status != 'booked' or obj.points_cost <= 0:
+        if obj.status != 'booked' or (obj.points_cost <= 0 and not obj.arcade_pass):
             return False
         return CoworkingService.is_refundable(obj.date)
 
@@ -387,24 +387,3 @@ class PointsBalanceSerializer(serializers.Serializer):
     slack_user_id = serializers.CharField()
     annual_balance = serializers.IntegerField()
     lifetime_balance = serializers.IntegerField()
-
-
-class QuestProgressSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = QuestProgress
-        fields = [
-            'slack_user_id', 'quest_id', 'current_count', 
-            'completed', 'first_progress_at', 'completed_at'
-        ]
-        read_only_fields = ['first_progress_at', 'created_at', 'updated_at']
-
-
-class QuestProgressInputSerializer(serializers.Serializer):
-    slack_user_id = serializers.CharField(max_length=50)
-    quest_id = serializers.CharField(max_length=50)
-    increment_by = serializers.IntegerField(min_value=1, default=1, required=False)
-
-
-class QuestCompleteInputSerializer(serializers.Serializer):
-    slack_user_id = serializers.CharField(max_length=50)
-    quest_id = serializers.CharField(max_length=50)

@@ -46,6 +46,8 @@ from .native_boost import (
 from .coworking_snapshot import build_booking_snapshot
 from .coding import roo_decimal_string
 from .permissions import (
+    FULL_POINTS_ADMIN_ROLES,
+    coworking_checkin_role,
     can_list_committee_candidate_emails,
     can_generate_coworking_reports,
     can_read_coworking_report_in_channel,
@@ -56,6 +58,7 @@ from .permissions import (
     PermissionDeniedError,
 )
 from .committee_candidates import CommitteeCandidateEmailService
+from core.actor_ids import internal_actor_user_id
 from core.models import SlackFounderAccountLink, User
 from core.slack_founder_links import (
     ConflictingSlackFounderLinkError,
@@ -73,15 +76,13 @@ from integrations.services import SlackService
 from community_chat.authentication import CommunityChatAccountAuthentication
 from core.authentication import CustomJWTAuthentication
 
-# Additional imports for Activity & Quests
 import logging
 from django.db import OperationalError, connection, transaction
 from .models import (
     PointsAdmin, Minter, Task, Ledger, PointsAccount,
     TaskSubmission, CoworkingBooking, CoworkingBookingOperation, CoworkingDayCapacity,
     RewardsCatalog, RewardRedemption, TaskTemplate, PointsRequest,
-    # Activity & Quests
-    ChannelFirstPost, QuestProgress
+    ChannelFirstPost,
 )
 from .serializers import (
     PointsAdminSerializer, MinterSerializer, TaskSerializer, LedgerSerializer,
@@ -89,8 +90,6 @@ from .serializers import (
     CoworkingBookingSerializer, CoworkingAvailabilitySerializer,
     CoworkingDayCapacitySerializer, RewardsCatalogSerializer, RewardRedemptionSerializer,
     TaskTemplateSerializer, PointsRequestSerializer,
-    # Quests
-    QuestProgressSerializer, QuestProgressInputSerializer, QuestCompleteInputSerializer
 )
 
 logger = logging.getLogger(__name__)
@@ -316,7 +315,7 @@ def award_first_channel_post_bonus(slack_user_id: str, channel_id: str) -> Tuple
             user=user,
             delta=FIRST_CHANNEL_POST_POINTS,
             source='EVENT',
-            description='Completed quest: First Contact',
+            description=ChannelFirstPost.AWARD_DESCRIPTION,
             created_by_slack_id='SYSTEM',
             idempotency_key=f"first_post_award:{slack_user_id}:{channel_id}",
             reference_type='FIRST_CHANNEL_POST',
@@ -603,7 +602,24 @@ class PointsAdminViewSet(mixins.CreateModelMixin, mixins.UpdateModelMixin, views
         # Only Roo may assert a Slack actor for mutations. Preserve read access.
         if self.action in {'create', 'update', 'partial_update', 'destroy'}:
             return [HasIsolatedRooApiKey()]
+        if self.action == 'retrieve' and self.request.query_params.get('purpose') == 'coworking_checkin':
+            return [HasStrictRooApiKey()]
         return super().get_permissions()
+
+    def retrieve(self, request, *args, **kwargs):
+        if request.query_params.get('purpose') != 'coworking_checkin':
+            return super().retrieve(request, *args, **kwargs)
+        actor = kwargs['slack_user_id']
+        workspace = getattr(settings, 'COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID', '')
+        role = coworking_checkin_role(
+            actor, allow_account_lookup=bool(workspace and request.query_params.get('slack_team_id') == workspace),
+        )
+        response = Response(
+            {'slack_user_id': actor, 'role': role, 'is_active': True} if role else {},
+            status=200 if role else 404,
+        )
+        response['Cache-Control'] = 'private, no-store'
+        return response
 
     def _require_super_admin_requester(self, request):
         requester_slack_id = self._clean_slack_id(
@@ -1306,13 +1322,19 @@ class TaskViewSet(viewsets.ModelViewSet):
 
 
 class UserBalanceViewSet(viewsets.ViewSet):
-    """Get points balance for a user by Slack ID."""
+    """Get points balance for a user by Slack ID, or by MLAI account id (``mlai_user:<id>``)."""
     permission_classes = [HasAPIKey | HasRooApiKey]
 
     def retrieve(self, request, pk=None):
         slack_user_id = pk
         
-        user = PointsService.get_user_by_slack_id(slack_user_id)
+        # A founder without Slack goes by their MLAI account. The article writer
+        # asks with that id before it starts research they have paid for.
+        account_id = internal_actor_user_id(slack_user_id)
+        if account_id is None:
+            user = PointsService.get_user_by_slack_id(slack_user_id)
+        else:
+            user = User.objects.filter(pk=account_id, is_active=True).first()
         if user:
             balance_data = PointsService.get_balance(user)
             available_microroo = PointsService.get_available_microroo(user)
@@ -1364,10 +1386,16 @@ class CurrentUserBalanceView(APIView):
     """Get the authenticated user's current Roo Points balance."""
     permission_classes = [IsAuthenticated]
 
+    passive_read = False
+
     def get(self, request):
         user = request.user
-        balance_data = PointsService.get_balance(user)
-        available_microroo = PointsService.get_available_microroo(user)
+        if self.passive_read:
+            balance_data = PointsService.get_balance(user, create=False)
+            available_microroo = max(balance_data['balance_microroo'] - PointsService._reserved_microroo(user), 0)
+        else:
+            balance_data = PointsService.get_balance(user)
+            available_microroo = PointsService.get_available_microroo(user)
         total_microroo = balance_data['balance_microroo']
         reserved_microroo = max(total_microroo - available_microroo, 0)
         return Response(
@@ -1867,16 +1895,17 @@ class CoworkingViewSet(viewsets.ViewSet):
             check_date = start_date + timedelta(days=i)
             available, capacity = CoworkingService.check_availability(check_date)
             if user is not None:
-                cost_points = CoworkingService.get_coworking_cost(
+                cost_points, arcade_pass = CoworkingService.quote(
                     user=user, booking_date=check_date
                 )
             else:
-                cost_points = standard_cost
+                cost_points, arcade_pass = standard_cost, False
             results.append({
                 'date': check_date.isoformat(),
                 'available_slots': available,
                 'total_capacity': capacity,
                 'cost_points': cost_points,
+                **({'arcade_pass': True} if arcade_pass else {}),
                 'is_bookable': available > 0,
             })
 
@@ -1943,9 +1972,14 @@ class CoworkingViewSet(viewsets.ViewSet):
 
     @action(detail=False, methods=['post'])
     def book(self, request):
-        """Book a coworking day. Users can only book for today."""
+        """Book for the member or check them in on an active admin's behalf."""
         if request.data.get('target_profile_id') not in (None, ''):
             return self._book_for_profile(request)
+        admin_slack_user_id = None
+        if 'admin_slack_user_id' in request.data:
+            admin_slack_user_id = clean_slack_id(request.data.get('admin_slack_user_id'))
+            if not admin_slack_user_id or not HasStrictRooApiKey().has_permission(request, self):
+                return Response({'error': 'Invalid coworking requester'}, status=403)
         slack_user_id = request.data.get('slack_user_id')
         booking_date_str = request.data.get('date')
         slack_channel_id = request.data.get('slack_channel_id')
@@ -1982,6 +2016,11 @@ class CoworkingViewSet(viewsets.ViewSet):
             return Response({'error': str(exc)}, status=status.HTTP_409_CONFLICT)
         if operation_receipt:
             return _coworking_replay_response(operation_receipt)
+
+        # A retry can recover a committed receipt, but a new charge needs
+        # current authority even if the check-in was queued while authorised.
+        if admin_slack_user_id and coworking_checkin_role(admin_slack_user_id) not in FULL_POINTS_ADMIN_ROLES:
+            return Response({'code': 'points_admin_required', 'error': 'Active Points Admin required'}, status=403)
         
         today = timezone.now().date()
         max_date = today + timedelta(days=7)
@@ -2029,7 +2068,7 @@ class CoworkingViewSet(viewsets.ViewSet):
         return _book_coworking_user(
             user=user,
             booking_date=booking_date,
-            created_by_slack_id=slack_user_id,
+            created_by_slack_id=admin_slack_user_id or slack_user_id,
             slack_channel_id=slack_channel_id,
             operation_id=operation_id,
             operation_fingerprint=operation_fingerprint,
@@ -2039,8 +2078,7 @@ class CoworkingViewSet(viewsets.ViewSet):
         """Admin check-in for an MLAI account that has no linked Slack user.
 
         The target is the canonical MLAI Chat profile ID from a verified bridge
-        mention. Unlike Slack-ID bookings (gated by Roo), this path checks the
-        requesting Points Admin here because no Slack identity backs the target.
+        mention. As with delegated Slack bookings, recheck the requesting admin.
         """
         admin_slack_user_id = clean_slack_id(request.data.get('admin_slack_user_id'))
         raw_profile_id = request.data.get('target_profile_id')
@@ -2073,7 +2111,9 @@ class CoworkingViewSet(viewsets.ViewSet):
             )
         except ValueError as exc:
             return Response({'error': str(exc)}, status=status.HTTP_409_CONFLICT)
-        if not is_points_admin(admin_slack_user_id):
+        if coworking_checkin_role(
+            admin_slack_user_id, allow_account_lookup=HasStrictRooApiKey().has_permission(request, self),
+        ) not in FULL_POINTS_ADMIN_ROLES:
             return Response(
                 {
                     'code': 'points_admin_required',
@@ -2186,7 +2226,7 @@ class CoworkingViewSet(viewsets.ViewSet):
                 target_slack_user_ids=target_slack_ids,
             )
 
-        if not is_points_admin(admin_slack_user_id):
+        if coworking_checkin_role(admin_slack_user_id) not in FULL_POINTS_ADMIN_ROLES:
             return Response(
                 {'error': 'Only Roo Points Admins can book coworking for other users'},
                 status=status.HTTP_403_FORBIDDEN,
@@ -3158,7 +3198,13 @@ class SystemAwardView(APIView):
             if target_profile_id:
                 if not HasStrictRooApiKey().has_permission(request, self):
                     return Response({'error': 'Roo service credential required'}, status=403)
-                user = native_reward_user(target_profile_id, points=points, reason=reason, idempotency_key=idempotency_key)
+                if idempotency_key.startswith("meme:chat:"):
+                    from .system_rewards import native_meme_award
+                    user, idempotency_key = native_meme_award(
+                        target_profile_id, points=points, reason=reason, idempotency_key=idempotency_key,
+                    )
+                else:
+                    user = native_reward_user(target_profile_id, points=points, reason=reason, idempotency_key=idempotency_key)
             else:
                 user = get_or_create_user_for_slack_id(target_slack_id)
             User.objects.select_for_update().get(pk=user.pk)
@@ -3338,163 +3384,3 @@ class FirstChannelPostAwardView(APIView):
             response_data['new_balance'] = new_balance
             response_data['points_awarded'] = FIRST_CHANNEL_POST_POINTS
         return Response(response_data, status=status.HTTP_200_OK)
-
-
-# ============================================================
-# Quests Views
-# ============================================================
-
-class QuestProgressView(APIView):
-    """Get quest progress for a user."""
-    authentication_classes = []
-    permission_classes = [HasAPIKey | HasRooApiKey]
-
-    def get(self, request, slack_user_id, quest_id):
-        """GET /api/v1/quests/{slack_user_id}/{quest_id}/"""
-        try:
-            progress = QuestProgress.objects.get(
-                slack_user_id=slack_user_id, 
-                quest_id=quest_id
-            )
-            return Response(QuestProgressSerializer(progress).data)
-        except QuestProgress.DoesNotExist:
-            return Response(
-                {"detail": "No progress found for this quest"},
-                status=status.HTTP_404_NOT_FOUND
-            )
-
-
-class UserQuestProgressView(APIView):
-    """Get all quest progress for a user."""
-    authentication_classes = []
-    permission_classes = [HasAPIKey | HasRooApiKey]
-
-    def get(self, request, slack_user_id):
-        """GET /api/v1/quests/{slack_user_id}/"""
-        queryset = QuestProgress.objects.filter(slack_user_id=slack_user_id)
-        
-        # Optional filter by completion status
-        completed_param = request.query_params.get('completed')
-        if completed_param is not None:
-            completed = completed_param.lower() == 'true'
-            queryset = queryset.filter(completed=completed)
-        
-        quests_data = QuestProgressSerializer(queryset, many=True).data
-        return Response({
-            "slack_user_id": slack_user_id,
-            "quests": quests_data
-        })
-
-
-class QuestIncrementView(APIView):
-    """Increment quest progress."""
-    authentication_classes = []
-    permission_classes = [HasAPIKey | HasRooApiKey]
-
-    def post(self, request):
-        """POST /api/v1/quests/progress/"""
-        serializer = QuestProgressInputSerializer(data=request.data)
-        if not serializer.is_valid():
-            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-        
-        slack_user_id = serializer.validated_data['slack_user_id']
-        quest_id = serializer.validated_data['quest_id']
-        increment_by = serializer.validated_data.get('increment_by', 1)
-        
-        with transaction.atomic():
-            progress, created = QuestProgress.objects.select_for_update().get_or_create(
-                slack_user_id=slack_user_id,
-                quest_id=quest_id,
-                defaults={'current_count': 0}
-            )
-            
-            # Check if already completed
-            if progress.completed:
-                return Response({
-                    "detail": "Quest already completed",
-                    "completed_at": progress.completed_at.isoformat() if progress.completed_at else None
-                }, status=status.HTTP_409_CONFLICT)
-            
-            # Increment count
-            progress.current_count += increment_by
-            progress.save()
-        
-        return Response({
-            "slack_user_id": slack_user_id,
-            "quest_id": quest_id,
-            "current_count": progress.current_count,
-            "completed": progress.completed,
-            "message": "Progress incremented"
-        })
-
-
-class QuestCompleteView(APIView):
-    """Mark a quest as completed."""
-    authentication_classes = []
-    permission_classes = [HasAPIKey | HasRooApiKey]
-
-    def post(self, request):
-        """POST /api/v1/quests/complete/"""
-        serializer = QuestCompleteInputSerializer(data=request.data)
-        if not serializer.is_valid():
-            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-        
-        slack_user_id = serializer.validated_data['slack_user_id']
-        quest_id = serializer.validated_data['quest_id']
-        
-        with transaction.atomic():
-            progress, created = QuestProgress.objects.select_for_update().get_or_create(
-                slack_user_id=slack_user_id,
-                quest_id=quest_id,
-                defaults={'current_count': 0}
-            )
-            
-            # Check if already completed
-            if progress.completed:
-                return Response({
-                    "detail": "Quest already completed",
-                    "completed_at": progress.completed_at.isoformat() if progress.completed_at else None
-                }, status=status.HTTP_409_CONFLICT)
-            
-            # Mark as completed
-            progress.completed = True
-            progress.completed_at = timezone.now()
-            progress.save()
-        
-        return Response({
-            "slack_user_id": slack_user_id,
-            "quest_id": quest_id,
-            "current_count": progress.current_count,
-            "completed": True,
-            "completed_at": progress.completed_at.isoformat(),
-            "message": "Quest marked as completed"
-        })
-
-
-class QuestCompletionStatusView(APIView):
-    """Quick check if a quest is completed."""
-    authentication_classes = []
-    permission_classes = [HasAPIKey | HasRooApiKey]
-
-    def get(self, request, slack_user_id, quest_id):
-        """GET /api/v1/quests/{slack_user_id}/{quest_id}/completed/"""
-        try:
-            progress = QuestProgress.objects.get(
-                slack_user_id=slack_user_id,
-                quest_id=quest_id
-            )
-            if progress.completed:
-                return Response({
-                    "completed": True,
-                    "completed_at": progress.completed_at.isoformat() if progress.completed_at else None
-                })
-            else:
-                return Response({
-                    "completed": False,
-                    "current_count": progress.current_count
-                })
-        except QuestProgress.DoesNotExist:
-            return Response({
-                "completed": False,
-                "current_count": 0
-            })

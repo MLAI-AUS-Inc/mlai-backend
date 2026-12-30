@@ -224,7 +224,8 @@ class GateTests(SimpleTestCase):
     @override_settings(COMMUNITY_CHAT_CRM_ENABLED=True)
     def test_inputs_are_rejected_before_any_database_work(self, _throttle):
         cases = [
-            (views.ContactsView, signed_in(path=PREFIX + "contacts/?sort=oldest"), {}, 400, "invalid_filter"),
+            (views.ContactsView, signed_in(path=PREFIX + "contacts/?attended_event_ids=bad"), {}, 400, "invalid_filter"),
+            (views.ContactsView, signed_in(path=PREFIX + "contacts/?sort=unknown"), {}, 400, "invalid_filter"),
             (views.ContactsView, signed_in(path=PREFIX + "contacts/?limit=x"), {}, 400, "invalid_pagination"),
             (
                 views.ContactDetailView,
@@ -427,6 +428,7 @@ class InputTests(SimpleTestCase):
                 "has_mobile": True,
                 "whatsapp": "",
                 "sort": "recent",
+                "attended_event_ids": (),
                 "segment_id": None,
                 "stars": None,
                 "min_stars": None,
@@ -434,7 +436,10 @@ class InputTests(SimpleTestCase):
             },
         )
         for params in (
-            {"sort": "oldest"},
+            {"sort": "unknown"},
+            {"attended_event_ids": ""},
+            {"attended_event_ids": f"{uuid.uuid4()},bad"},
+            {"attended_event_ids": ",".join(str(uuid.uuid4()) for _ in range(11))},
             {"email_status": "sleeping"},
             {"eligible": "everyone"},
             {"has_mobile": "maybe"},

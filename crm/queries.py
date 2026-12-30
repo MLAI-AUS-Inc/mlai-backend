@@ -59,7 +59,9 @@ INFERRED_CONSENT_DAYS = 730
 DEFAULT_SMS_PREFIXES = ("+614",)
 GUEST_STATUSES = ("going", "waitlist", "pending", "checked_in", "no_show", "all")
 EVENT_SCOPES = ("upcoming", "past")
-CONTACT_SORTS = ("recent", "name", "attended", "engagement")
+CONTACT_SORTS = (
+    "recent", "oldest", "name", "name_desc", "attended", "least_attended", "last_attended", "engagement",
+)
 SEARCH_FIELDS = ("email", "first_name", "last_name", "display_name", "company")
 MAX_SEARCH_TERMS = 5
 MAX_SEARCH_LENGTH = 200
@@ -282,12 +284,16 @@ def sort_contacts(queryset, sort: str):
             F(f"attributes__{ENGAGEMENT_RATING_KEY}__score").desc(nulls_last=True),
             "pk",
         )
-    if sort == "name":
-        return queryset.annotate(sort_name=contact_sort_name()).order_by("sort_name", "pk")
-    if sort == "attended":
-        return queryset.order_by(
-            "-events_attended_count", F("last_attended_at").desc(nulls_last=True), "pk"
-        )
+    if sort in ("name", "name_desc"):
+        field = "sort_name" if sort == "name" else "-sort_name"
+        return queryset.annotate(sort_name=contact_sort_name()).order_by(field, "pk")
+    if sort in ("attended", "least_attended"):
+        field = "-events_attended_count" if sort == "attended" else "events_attended_count"
+        return queryset.order_by(field, F("last_attended_at").desc(nulls_last=True), "pk")
+    if sort == "last_attended":
+        return queryset.order_by(F("last_attended_at").desc(nulls_last=True), "pk")
+    if sort == "oldest":
+        return queryset.order_by("created_at", "pk")
     if sort == "recent":
         return queryset.order_by("-created_at", "-pk")
     raise ValueError(f"Unknown sort {sort!r}.")
@@ -395,6 +401,7 @@ def contacts_queryset(
     has_mobile: Optional[bool] = None,
     whatsapp: str = "",
     segment_q: Optional[Q] = None,
+    attended_event_ids: tuple[str, ...] = (),
     stars: Optional[int] = None,
     min_stars: Optional[int] = None,
     max_stars: Optional[int] = None,
@@ -405,6 +412,15 @@ def contacts_queryset(
     contacts = Contact.objects.all()
     if segment_q is not None:
         contacts = contacts.filter(segment_q)
+    if attended_event_ids:
+        # A contact checked in at several selected events still occupies one row.
+        check_ins = EventRegistration.objects.filter(
+            contact_id=OuterRef("pk"),
+            event_id__in=attended_event_ids,
+            removed_at__isnull=True,
+            checked_in_at__isnull=False,
+        )
+        contacts = contacts.filter(Exists(check_ins))
     search = contact_search_q(text)
     if search is not None:
         contacts = contacts.filter(search)

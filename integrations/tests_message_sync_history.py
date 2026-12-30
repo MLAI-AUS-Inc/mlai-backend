@@ -684,6 +684,25 @@ class RecipientPaginationTests(TransactionTestCase):
 
 
 class PrivateDeliveryFairnessTests(SlackDmIoAuthorityFixture, TransactionTestCase):
+    @override_settings(MESSAGE_SYNC_DM_PRIORITY_ENABLED=True, MESSAGE_SYNC_ENABLED=True)
+    def test_ready_outbound_precedes_imports_and_keeps_send_order(self):
+        from integrations.models import SlackDmMirrorConversation, SlackDmMirrorDelivery
+        from integrations.services import slack_dm_mirror as dm
+        other = SlackDmMirrorConversation.objects.create(
+            grant=self.grant, slack_workspace_id=self.grant.slack_workspace_id,
+            slack_conversation_id="DOUT", status="live",
+        )
+        now = timezone.now()
+        for index, (room, source) in enumerate((
+            (self.conversation, "slack"), (other, "slack"), (other, "buzz"), (other, "buzz"),
+        )):
+            SlackDmMirrorDelivery.objects.create(
+                conversation=room, source_platform=source, source_message_id=str(index),
+                operation="create", encrypted_text="fixture", available_at=now,
+            )
+        claimed = dm._claim_ready_private_delivery_batch(limit=10)
+        self.assertEqual([row.source_message_id for row in claimed], ["2"])
+
     @override_settings(MESSAGE_SYNC_ENABLED=True)
     def test_quota_wait_refunds_turn_without_consuming_an_attempt(self):
         from integrations.models import SlackDmMirrorDelivery, BridgeSyncState

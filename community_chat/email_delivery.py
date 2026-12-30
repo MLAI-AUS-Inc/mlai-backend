@@ -199,7 +199,12 @@ def deliver_email_code(delivery_id):
             )
         else:
             recipient = challenge.user
-        response = send_community_chat_email_code(recipient, code, delivery_id=delivery.id)
+        if challenge.user_id is None and code.startswith("face."):
+            from .face_check import send_signup_link
+
+            response = send_signup_link(recipient.email, challenge, code, delivery.id)
+        else:
+            response = send_community_chat_email_code(recipient, code, delivery_id=delivery.id)
     except InvalidToken:
         logger.error(
             "Chat email-code delivery payload could not be decrypted delivery_id=%s",

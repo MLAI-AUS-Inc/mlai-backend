@@ -36,8 +36,7 @@ class HeartbeatLostRefundTests(SimpleTestCase):
                 patch.object(reconciliation.requests, "post", return_value=SimpleNamespace(status_code=202,
                     json=lambda: {"article_cancellation_v1": receipt})) as remote, \
                 patch.object(reconciliation, "_finalize_run_failure") as fail, \
-                patch.object(service_views, "_serialize_content_factory_run", side_effect=lambda run: {"status": run.status}), \
-                patch("content_factory.website_operations.observe_workflow_status"):
+                patch.object(service_views, "_serialize_content_factory_run", side_effect=lambda run: {"status": run.status}):
             locked.return_value.filter.return_value.first.return_value = self.run
             rows.return_value.update.return_value = 1
             outcome = reconciliation.recover_stalled_run(self.run, base_url="https://worker.fixture.test",

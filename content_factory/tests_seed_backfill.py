@@ -52,7 +52,7 @@ class SeedBackfillTests(TestCase):
         self.named.refresh_from_db()
         self.assertEqual(self.named.seed_keywords, fallback_seed_keywords(
             name="Vyavos", description="Vyavos helps clinics automate patient intake.", audience="Clinic managers"))
-        self.assertEqual(self.named.seed_keywords[0], "vyavos")
+        self.assertEqual(self.named.seed_keywords, ["automate patient intake"])
         self.assertEqual(StartupProfile.objects.get(organization=self.named).positive_keywords, self.named.seed_keywords)
         self.context_only.refresh_from_db()
         self.assertTrue(self.context_only.seed_keywords)

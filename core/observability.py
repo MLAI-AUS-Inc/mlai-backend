@@ -38,6 +38,17 @@ _SENSITIVE_HEADERS = {
 _REDACTED = "[REDACTED]"
 
 
+class WrappedRequestFilter(logging.Filter):
+    """Keep capability URLs out of Django's own HTTP error messages."""
+
+    def filter(self, record):
+        request = getattr(record, "request", None)
+        if getattr(request, "path", "").startswith("/wrapped/"):
+            record.msg = "Wrapped share request returned HTTP %s"
+            record.args = (getattr(record, "status_code", "unknown"),)
+        return True
+
+
 def _env_float(name: str, default: float) -> float:
     """Parse a float env var, falling back to `default` on anything malformed."""
     raw = (os.getenv(name) or "").strip()
@@ -79,9 +90,26 @@ def _scrub_url(value: str) -> str:
     return f"{base}{parts.path}?{scrubbed}"
 
 
-def _private_agent_route(event):
+def _private_route(event):
     request = event.get("request") or {}
     path = urlsplit(request.get("url", "")).path
+    # Team invitations carry a personal reference in the path. Request bodies,
+    # breadcrumbs and frame locals can also contain private join material.
+    if path.startswith(("/api/v1/my-startup/team/invitations/", "/api/v1/my-startup/team/requests/",
+                        "/api/v1/my-startup/team/join/", "/api/v1/my-startup/team/invite-link/")):
+        return True
+    # GitHub launch links, callback fields, personal inventory and scoped
+    # read grants can also be present in local variables or span metadata.
+    if path.rstrip("/").endswith(("/integrations/callback/github", "/startups/connect/browser",
+                                 "/startups/connect/github", "/my-startup/website", "/my-startup/website/github",
+                                 "/my-startup/website/repositories",
+                                 "/cybertest/entry/github")):
+        return True
+    if path.startswith(("/wrapped/", "/api/v1/community-chat/wrapped/", "/api/v1/community-chat/admin/wrapped/")):
+        return True
+    if event.get("logger") in {"community_chat.wrapped", "community_chat.wrapped_media_intel",
+                               "community_chat.media_intel_shows"}:
+        return True
     return path.rstrip("/") == "/mcp/grok-routine" or (
         path.startswith("/api/v1/agent-runtime/installations/") and
         ("/conversation/" in path or "/link/" in path))
@@ -90,7 +118,7 @@ def _private_agent_route(event):
 def _before_send_transaction(event, _hint):
     # Provider URL paths and request IDs can appear in traced outbound calls.
     try:
-        return None if _private_agent_route(event) else event
+        return None if _private_route(event) else event
     except (AttributeError, TypeError, ValueError):
         return None
 
@@ -105,7 +133,7 @@ def _before_send(event: dict, _hint: dict) -> Optional[dict]:
         # Native conversation and linking frames can contain message text, sign-in
         # challenges and connector secrets in locals or breadcrumbs. Request
         # metadata remains in first-party logs for these routes.
-        if _private_agent_route(event):
+        if _private_route(event):
             return None
         request = event.get("request")
         if isinstance(request, dict):

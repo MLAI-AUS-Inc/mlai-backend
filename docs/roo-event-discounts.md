@@ -25,8 +25,9 @@ ROO_EVENT_DISCOUNTS_SLACK_TEAM_ID=
 ROO_EVENT_DISCOUNT_WORKER_ENABLED=false
 ```
 
-The existing `LUMA_API_KEY` must manage the event calendar and have Luma API
-access. Existing isolated `ROO_API_KEY` and `INTERNAL_API_KEY` must be configured
+A [configured calendar](luma-calendars.md) must have manage access.
+The backend checks Australian AI first and uses MLAI for events still managed
+there. Coupon mutations stay on the verified managing account. Existing isolated `ROO_API_KEY` and `INTERNAL_API_KEY` must be configured
 and distinct; `MLAI_API_KEY`, if set, must also differ from Roo's credential.
 Public Roo needs the matching workspace, feature flag and its own existing
 service key configuration. Administrative Roo credentials are not a fallback.
@@ -95,8 +96,8 @@ offer. The half-price tier uses the same ticket and allocation at 16 points for
 rules still apply. No offers, balances or live coupons are created by this code
 release. The modal never uses the generic reward redemption path.
 
-Direct redemption requires `ROO_EVENT_DISCOUNTS_ENABLED=true`, the existing
-`LUMA_API_KEY` and `ROO_EVENT_DISCOUNT_WORKER_ENABLED=true`. The worker flag is
+Direct redemption requires `ROO_EVENT_DISCOUNTS_ENABLED=true`, a managing
+calendar credential and `ROO_EVENT_DISCOUNT_WORKER_ENABLED=true`. The worker flag is
 now also read into Django settings, matching the existing deployment flag.
 The modal does not call Roo or require a linked Slack identity; existing
 platform-wide secret checks remain unchanged. The account routes do not accept

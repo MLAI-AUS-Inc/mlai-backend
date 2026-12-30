@@ -51,6 +51,25 @@ class SharedStartupTests(TestCase):
     def join(self, company, sender, recipient):
         return startup_team.join_invite(user=recipient, token=self.invite(company, sender))
 
+    @override_settings(MY_STARTUP_TEAM_ENABLED=False)
+    def test_domain_request_reports_only_the_current_shared_membership_after_approval(self):
+        org = self.atlas.organization
+        ref = startup_team.issue_join_reference(user=self.ben, organization=org)
+        lookup = dict(user=self.ben, join_reference=ref)
+        self.assertEqual(startup_team.request_join(**lookup), {"status": "requested"})
+        self.assertEqual(startup_team.join_request_status(**lookup), {"status": "already_requested"})
+        self.assertFalse(membership.has_membership(self.ben, self.atlas))
+        request_id, = startup_team.pending_request_ids(org)
+        startup_team.decide_request(organization=org, user=self.alice, request_id=request_id, decision="approve")
+        joined = {"status": "joined", "companyId": str(self.atlas.pk)}
+        self.assertEqual(startup_team.join_request_status(**lookup), joined)
+        self.assertEqual(startup_team.request_join(**lookup), joined)
+        self.assertEqual(self.atlas.membership_events.filter(kind="joined", subject=self.ben).count(), 1)
+        self.assertFalse(membership.has_membership(self.ben, self.beacon))
+        startup_team.update_member(organization=org, user=self.alice, remove=True,
+                                   member_id=StartupMembership.objects.get(user=self.ben, company=self.atlas).pk)
+        self.assertEqual(startup_team.join_request_status(**lookup), {"status": "closed"})
+
     def test_join_edit_switch_and_invite_as_an_equal_teammate(self):
         self.assertEqual(self.join(self.atlas, self.alice, self.ben)["companyId"], str(self.atlas.pk))
         self.join(self.atlas, self.ben, self.cara)

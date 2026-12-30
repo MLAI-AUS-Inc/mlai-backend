@@ -1,4 +1,6 @@
 """Narrow Chat-session facade; shared founder views own domain mutations."""
+from uuid import UUID
+
 from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Q
@@ -15,7 +17,7 @@ from community_chat.throttles import StartupThrottleMixin
 from founder_tools.membership import companies_for_user
 from founder_tools.models import VibeRaisingCompany
 from founder_tools.serializers import FounderProfileSerializer
-from founder_tools.services import get_or_create_founder_profile
+from founder_tools.services import get_or_create_founder_profile, user_may_use_organization
 from founder_tools.views import FounderToolsCompanyView, FounderToolsActiveCompanyView
 from integrations.api_views_connectors import ConnectorSourcesStatusView
 from integrations.services.external_connectors import ConnectorConfigurationError
@@ -24,6 +26,7 @@ from startup_updates.monthly_groups import requested_month
 from vibe_raising import views as founder
 from workflow_runs.models import ContentFactoryRun
 from .people import attach_people
+from .readers import private_organizations, record_restricted_reads, restrict_shared_updates
 from .presentation import update_payload
 from .publication import approved_updates, community_feed_order
 from .lifecycle import delete_update, pulse_source_visible, source_capabilities, validate_generation_sources
@@ -62,6 +65,17 @@ class ChatStartupAccess(StartupThrottleMixin):
                 )
             except (ValueError, TypeError, DjangoValidationError):
                 raise NotFound("Startup not found.")
+            supplied = [value for source in (request.query_params, request.data)
+                        for key in ("companyId", "company_id")
+                        for value in (source.getlist(key) if hasattr(source, "getlist") else [source.get(key)])
+                        if value]
+            try:
+                if any(UUID(str(value)) != self.company.pk for value in supplied):
+                    raise ValidationError({"companyId": "Request startup selections do not match."})
+            except ValueError:
+                raise ValidationError({"companyId": "Choose a valid startup."}) from None
+            if self.company.organization_id and not user_may_use_organization(request.user, self.company.organization):
+                raise NotFound("Startup not found.")
             run_id = kwargs.get("run_id")
             if run_id:
                 runs = ContentFactoryRun.objects.filter(workflow=founder.STARTUP_UPDATE_WORKFLOW)
@@ -81,11 +95,15 @@ class ChatStartupAccess(StartupThrottleMixin):
 
 
 class BootstrapView(ChatStartupAccess, APIView):
+    passive_session_read = True
     startup_read_bucket = "bootstrap"
     requires_company = False
 
     def get(self, request):
-        profile = get_or_create_founder_profile(request.user)
+        from community_chat.startup_dashboard import read_profile
+
+        profile = (read_profile(request.user) if request.query_params.get("dashboard") == "1"
+                   else get_or_create_founder_profile(request.user))
         from startup_updates.pulse_notifications import enabled as pulse_notices_enabled
         from founder_tools import update_viewers
         capabilities = {"manual": True, "generation": True, "community": True, "public": True,
@@ -100,7 +118,7 @@ class BootstrapView(ChatStartupAccess, APIView):
         return Response({
             "enabled": True, "accountId": str(request.user.community_chat_profile_id),
             "relayUrl": settings.COMMUNITY_CHAT_RELAY_URL,
-            "profile": FounderProfileSerializer(profile).data,
+            "profile": FounderProfileSerializer(profile, context={"startup_owner_only": True}).data,
             "capabilities": capabilities,
         })
 
@@ -123,10 +141,14 @@ class ActiveCompanyView(ChatStartupAccess, FounderToolsActiveCompanyView):
 
 
 class UpdatesView(ChatStartupAccess, founder.VibeRaisingMonthlyUpdateView):
+    passive_session_read = True
+
     def get(self, request):
         # An update with nothing ever saved is a placeholder from a draft
         # that is waiting, running, failed or was cancelled. The runs list
         # reports that state; listing it here would make the month look done.
+        if not self.company.organization_id:
+            return Response({"updates": [], "nextOffset": None})
         drafts = MonthlyUpdateDraft.objects.filter(organization=self.company.organization).exclude(
             current_revision__isnull=True, published_revision__isnull=True,
         ).select_related(
@@ -141,8 +163,13 @@ class UpdatesView(ChatStartupAccess, founder.VibeRaisingMonthlyUpdateView):
         except (ValueError, TypeError, DjangoValidationError):
             raise ValidationError({"offset": "Use a nonnegative integer."})
         rows = list(drafts[offset:offset + 51])
-        return Response({"updates": [update_payload(row, user=request.user) for row in rows[:50]],
-            "nextOffset": offset + 50 if len(rows) > 50 else None})
+        payload = {"updates": [update_payload(row, user=request.user) for row in rows[:50]],
+                   "nextOffset": offset + 50 if len(rows) > 50 else None}
+        if request.query_params.get("dashboard") == "1" and offset == 0:
+            from community_chat.startup_dashboard import reporting_timezone
+            if zone := reporting_timezone(self.company.organization):
+                payload["reportingTimezone"] = zone
+        return Response(payload)
 
     def post(self, request):
         # Every save is a draft. Completion/rewards occur on exact-version approval.
@@ -152,6 +179,8 @@ class UpdatesView(ChatStartupAccess, founder.VibeRaisingMonthlyUpdateView):
 
 
 class UpdateView(ChatStartupAccess, APIView):
+    passive_session_read = True
+
     def delete(self, request, update_id):
         delete_update(organization=self.company.organization, update_id=update_id,
             revision_id=request.data.get("revisionId"), revision_hash=request.data.get("revisionHash"))
@@ -189,6 +218,7 @@ class UpdateView(ChatStartupAccess, APIView):
 # A draft's marks are kept this long, keyed by its exact content, so reopening
 # Review or pressing refresh never pays for the same judgement twice.
 GRADE_MODEL_TIMEOUT = 8
+GRADE_CONSENT = "pulse-openai-grade-v1"
 
 
 class GradeView(ChatStartupAccess, APIView):
@@ -196,22 +226,40 @@ class GradeView(ChatStartupAccess, APIView):
 
     Only the startup's own team can ask, and only for their own update. The
     grade is advice: it is never required to publish and readers never see it.
-    Marking is a POST because it can call a model; the write throttle bounds it.
+    GET and legacy empty POSTs never send content outside MLAI.
     """
 
+    def get(self, request, update_id):
+        return self._grade(update_id, {})
+
     def post(self, request, update_id):
-        from startup_updates import update_quality
+        return self._grade(update_id, request.data)
+
+    def _grade(self, update_id, consent):
+        from startup_updates import update_quality, update_quality_model
         from . import quality as stored
         draft = get_object_or_404(MonthlyUpdateDraft.objects.select_related(
             "organization", "current_revision__snapshot", "published_revision__snapshot"
         ), pk=update_id, organization=self.company.organization)
         preview = update_payload(draft, community=True)
         revision = draft.current_revision
-        judgement, failed = stored.judgement_for(revision, preview, timeout=GRADE_MODEL_TIMEOUT)
+        eligible = bool(revision and revision.content_hash and update_quality_model.enabled())
+        judgement, failed = None, False
+        if consent != {}:
+            if not isinstance(consent, dict) or consent.get("aiConsent") != GRADE_CONSENT:
+                raise ValidationError({"aiConsent": "Confirm the OpenAI review for this saved update."})
+            if (not eligible or type(consent.get("revisionId")) is not int
+                    or consent["revisionId"] != revision.pk or consent.get("revisionHash") != revision.content_hash):
+                raise ValidationError({"revisionId": "Review the latest saved update before asking OpenAI."})
+            judgement, failed = stored.judgement_for(revision, preview, timeout=GRADE_MODEL_TIMEOUT)
+        elif eligible:
+            judgement = stored.stored_judgement(revision)
         report = update_quality.score_draft(draft, preview, published=False, marks=(judgement or {}).get("marks"))
-        if revision is not None:
+        if consent:
             stored.save(revision, report, judgement, failed=failed)
         return Response({"updateId": draft.pk, "revisionId": getattr(revision, "pk", None),
+            "revisionHash": getattr(revision, "content_hash", None),
+            "aiConsentVersion": GRADE_CONSENT if eligible and not judgement else None,
             **update_quality.founder_feedback(report, tip=(judgement or {}).get("tip", ""),
                 standing=stored.community_standing(report["score"]))})
 
@@ -251,17 +299,17 @@ class CommunityView(ChatStartupAccess, APIView):
         except (TypeError, ValueError):
             raise ValidationError({"offset": "Use a nonnegative integer."})
         # Approval must still refer to the same hash and audience as the publication.
-        rows, shared_with_you = readable_updates(getattr(request, "user", None))
+        rows, shared_with_you = readable_updates(request.user)
         page = list(community_feed_order(rows)[offset:offset + 51])
-        return Response({"updates": shared_rows(page[:50], shared_with_you),
+        return Response({"updates": shared_rows(request.user, page[:50], shared_with_you),
             "nextOffset": offset + 50 if len(page) > 50 else None})
 
 
 class FeaturedView(ChatStartupAccess, APIView):
     """Featured startups: the strongest recent updates, one card per startup.
 
-    Only updates already shared with the community or the public can appear;
-    Private updates are never read here, even for people invited to them.
+    Rank only the Public and committee posts available to this account.
+    Private updates are excluded even for people invited to them.
     Scores are not returned: readers see the order, founders see their own
     grade on their update.
     """
@@ -271,20 +319,21 @@ class FeaturedView(ChatStartupAccess, APIView):
         from django.db.models import Count
         from startup_updates import update_quality
         from . import quality as stored_quality
-        shared = approved_updates("community", "public")
+        shared = shared_publications(request.user)
         rows = community_feed_order(shared.filter(
             month__gte=update_quality.featured_since(timezone.localdate())))[:FEATURED_CANDIDATES]
         rows = list(rows)
         marks = stored_quality.stored_marks([row.published_revision_id for row in rows])
         scored, sources = [], {}
         for row in rows:
-            value = update_payload(row, published=True, community=True)
+            value = shared_row(row)
             report = update_quality.score_draft(row, value, marks=marks.get(row.published_revision_id))
             scored.append((row.organization_id, row.month, report, value))
             sources[id(value)] = row
         picked = update_quality.pick_featured(scored)
-        attach_people([sources[id(value)] for _organization_id, value in picked],
-            [value for _organization_id, value in picked])
+        selected = [sources[id(value)] for _organization_id, value in picked]
+        record_restricted_reads(request.user, selected)
+        attach_people(selected, [value for _organization_id, value in picked])
         counts = dict(shared.filter(organization_id__in=[organization_id for organization_id, _value in picked])
             .values_list("organization_id").annotate(total=Count("pk"))) if picked else {}
         return Response({"startups": [startup_card(organization_id, value, counts.get(organization_id, 1))
@@ -310,7 +359,7 @@ class StartupUpdatesView(ChatStartupAccess, APIView):
         page = list(community_feed_order(rows.filter(organization_id=organization_id))[:STARTUP_PAGE_UPDATES])
         if not page:
             raise NotFound("Startup not found.")
-        updates = shared_rows(page, shared_with_you)
+        updates = shared_rows(request.user, page, shared_with_you)
         return Response({"startup": startup_card(organization_id, updates[0], len(updates)), "updates": updates})
 
 
@@ -323,35 +372,40 @@ class CommunityUpdateView(ChatStartupAccess, APIView):
         row = rows.filter(pk=update_id).first()
         if row is None:
             raise NotFound("Update not found.")
-        return Response({"update": shared_rows([row], shared_with_you)[0]})
+        return Response({"update": shared_rows(request.user, [row], shared_with_you)[0]})
+
+
+def shared_publications(user):
+    """Only the Public and committee publications this account can discover."""
+    return restrict_shared_updates(approved_updates("community", "public"), user)
 
 
 def readable_updates(user):
-    """Shared updates plus Private updates of startups that invited this person.
-
-    Kept here (not in readers) so the feed reads ``approved_updates`` through this
-    module, which the existing facade tests patch."""
+    """Include explicit Private grants in the feed, never in Featured."""
     from .publication import approved_private
-    from .readers import private_organizations
-    shared = approved_updates("community", "public")
+    shared = shared_publications(user)
     organizations = private_organizations(user)
     if not organizations:
         return shared, set()
     return shared | approved_private(organization_ids=organizations), organizations
 
 
-def shared_rows(rows, shared_with_you):
+def shared_rows(user, rows, shared_with_you):
     """Community payloads for signed-in readers, with who wrote each and the team."""
     rows = list(rows)
+    record_restricted_reads(user, rows)
     return attach_people(rows, [shared_row(row, shared_with_you) for row in rows])
 
 
-def shared_row(row, shared_with_you):
+def shared_row(row, shared_with_you=()):
     """The community payload; Private rows say they were shared with this reader."""
     value = update_payload(row, published=True, community=True)
-    if row.organization_id in shared_with_you and row.published_revision and row.published_revision.audience == "private":
+    # Relay discussions are open to the entire community. Never direct a
+    # restricted reader there, even from Featured or an older publication.
+    audience = row.published_revision.audience
+    value["commentsEnabled"] = audience == "public"
+    if audience == "private" and row.organization_id in shared_with_you:
         value["sharedWith"] = "you"
-        value["commentsEnabled"] = False
     return value
 
 
@@ -375,6 +429,16 @@ class SourcesView(ChatStartupAccess, ConnectorSourcesStatusView):
 
             response.data = {**response.data, "sources": sources, "connections": sources}
         return response
+
+
+class RetryLinearImportView(ChatStartupAccess, APIView):
+    """Advance a user-requested source import, independently of drafting."""
+
+    def post(self, request):
+        from startup_updates.linear_import import retry_page
+        return Response(retry_page(user=request.user, organization=self.company.organization,
+                                   connection_id=request.data.get("connectionId"),
+                                   continuation=request.data.get("continuation")))
 
 
 class GenerateView(ChatStartupAccess, founder.VibeRaisingEmailDraftStartView):

@@ -8,6 +8,18 @@ def is_chat_admin(role):
     return role in ("owner", "admin")
 
 
+def can_delete_channel_messages(user):
+    """A deletion-only grant. Device and channel access are separate checks."""
+    from roo.models import PointsAdmin
+    from roo.permissions import MLAI_ADMIN_ROLES
+
+    if not getattr(user, "is_authenticated", False) or not user.is_active:
+        return False
+    return is_chat_admin(appointed_chat_role(user)) or PointsAdmin.objects.filter(
+        user=user, is_active=True, role__in=MLAI_ADMIN_ROLES,
+    ).exists()
+
+
 def appointed_chat_role(user):
     """Read appointments even for inactive targets, whose access stays protected."""
     return ChatRole.objects.filter(user=user).values_list("role", flat=True).first()

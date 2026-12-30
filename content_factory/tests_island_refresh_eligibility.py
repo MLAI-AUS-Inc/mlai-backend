@@ -118,15 +118,6 @@ class IslandRefreshKeywordEligibilityTests(TestCase):
         self.assertEqual(result["failed"], 0)
         self.assertFalse(ContentIslandRefreshDispatch.objects.filter(organization=organization).exists())
 
-    def test_has_researched_keywords_mirrors_the_rows_content_factory_loads(self):
-        with_keywords = self.make_org("with.example.com", keywords=1)
-        islands_only = self.make_org("islands.example.com", islands=1, strategy=PILLARS)
-        configs = {config.organization_id: config for config in OrganizationContentConfig.objects.all()}
-
-        self.assertTrue(scheduler.has_researched_keywords(configs[with_keywords.pk]))
-        self.assertFalse(scheduler.has_researched_keywords(configs[islands_only.pk]))
-        self.assertFalse(scheduler.has_researched_keywords(SimpleNamespace(organization_id=None)))
-
 
 @override_settings(
     CONTENT_ISLANDS_SCHEDULER_ENABLED=True,

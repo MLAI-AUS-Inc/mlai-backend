@@ -7,7 +7,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from django.db.models import Count, Max, Min, FloatField
+from django.db.models import Count, Max, Min, FloatField, Q
 from django.db.models.functions import Cast
 from django.utils import timezone
 from integrations.models import (
@@ -69,7 +69,20 @@ class Command(BaseCommand):
                 'oldest_pending_age_seconds': age(pending.aggregate(value=Min('created_at'))['value']),
             }
 
-        inbox = BridgeSyncInbox.objects.exclude(status='completed')
+        held = Q(last_error_code='community_source_pending')
+        inbox = BridgeSyncInbox.objects.exclude(status='completed').aggregate(
+            pending=Count('id'), oldest=Min('received_at'),
+            retrying=Count('id', filter=~Q(last_error_code='')),
+            held=Count('id', filter=held), oldest_held=Min('received_at', filter=held),
+        )
+        # Leased checks and checks awaiting a retry still hold up live messages.
+        # Measure their whole wait from creation, including each retry delay.
+        verification = BridgeSyncJob.objects.filter(
+            kind='authority', completed_at__isnull=True,
+            state__in=eligible_states().filter(
+                public_channel__audience='community', public_channel__destination_platform='buzz',
+            ),
+        ).aggregate(pending=Count('id'), oldest=Min('created_at'))
         due = BridgeSyncJob.objects.filter(due_at__lte=now, state__in=eligible_states())
         budgets = list(BridgeApiBudget.objects.filter(method__in=telemetry.METHODS))
         scopes = {telemetry.scope_key(b.app_id, b.workspace_id, b.method): b for b in budgets}
@@ -138,13 +151,19 @@ class Command(BaseCommand):
         result = {
             'enabled': enabled, 'checked_at': now.isoformat(), 'stale_lanes': stale,
             'community_source': community_source.status(),
+            'community_verification': {
+                'pending_jobs': verification['pending'],
+                'oldest_job_age_seconds': age(verification['oldest']),
+                'held_callbacks': inbox['held'],
+                'oldest_held_callback_age_seconds': age(inbox['oldest_held']),
+            },
             'provider_throughput': throughput,
             'public_dependency': public_dependency,
             'discovery': discovery, 'open_requests': opens, 'open_latency': latency,
             'event_routing': event_status,
-            'inbox_pending': inbox.count(),
-            'oldest_inbox_age_seconds': age(inbox.aggregate(value=Min('received_at'))['value']),
-            'inbox_retrying': inbox.exclude(last_error_code='').count(),
+            'inbox_pending': inbox['pending'],
+            'oldest_inbox_age_seconds': age(inbox['oldest']),
+            'inbox_retrying': inbox['retrying'],
             'due_jobs': list(due.values('kind').annotate(count=Count('id'), oldest_due_at=Min('due_at')).order_by('kind')),
             'expired_job_leases': BridgeSyncJob.objects.filter(lease_expires_at__lte=now).count(),
             'source_coverage': list(BridgeSyncState.objects.values('status').annotate(count=Count('id'), oldest_scan=Min('last_successful_scan_at')).order_by('status')),

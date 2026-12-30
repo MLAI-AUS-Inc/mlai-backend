@@ -36,6 +36,5 @@
       "source": "Read-only staff observation of the saved authenticated run failure, including unknown codes so staff can investigate; never used as new authority or causal emission.",
       "test": "content_factory.tests_p2_staff.StaffTests.test_verified_staff_routes_and_detail_never_return_config_secrets"
     }
-  ],
-  "nonfailure_sites": []
+  ]
 }

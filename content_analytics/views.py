@@ -22,6 +22,7 @@ from content_analytics.services.config import (
     public_analytics_config,
     tracking_delivery_configuration_error,
     umami_is_configured,
+    visits_are_counted,
 )
 from content_analytics.services.reporting import build_analytics_summary
 from content_analytics.services.search_console import (
@@ -105,6 +106,7 @@ def analytics_status_payload(organization) -> dict:
     config = OrganizationContentConfig.objects.filter(organization=organization).first()
     public_config = public_analytics_config(organization)
     scaffold_current = _scaffold_has_current_analytics(organization, config, site)
+    counted = scaffold_current or visits_are_counted(organization)
     platform_error = tracking_delivery_configuration_error()
     if not umami_is_configured():
         platform_error = "Umami management credentials are not configured."
@@ -127,7 +129,9 @@ def analytics_status_payload(organization) -> dict:
     else:
         overall_status = "pending"
     message = (
-        f"The tracking configuration exists, but synchronization is unavailable: {platform_error}"
+        "Visits to the articles on this website are not counted."
+        if not counted
+        else f"The tracking configuration exists, but synchronization is unavailable: {platform_error}"
         if overall_status == "ready" and scaffold_current and platform_error
         else "Article analytics are collecting and ready to report."
         if overall_status == "ready" and scaffold_current
@@ -163,7 +167,7 @@ def analytics_status_payload(organization) -> dict:
     return {
         "status": overall_status,
         "state": overall_status,
-        "available": bool(analytics_platform_is_ready() or site),
+        "available": counted,
         "enabled": bool(site and site.enabled),
         "collecting": bool(public_config.get("enabled") and scaffold_current),
         "provider": "umami",

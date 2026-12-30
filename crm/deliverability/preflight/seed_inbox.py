@@ -35,6 +35,15 @@ def header_result(raw, *, provider, folder, stream_domain, now):
     """Only receiver-added authentication and an aligned signature count as proof."""
     message = message_from_bytes(raw, policy=email_policy.default)
     headers = [str(value) for value in message.get_all('Authentication-Results', [])]
+    if provider == 'icloud':
+        # iCloud writes one header per check. Take the topmost from each of its
+        # own checkers, so an older copy lower in the message is never read.
+        checks = {}
+        for value in headers:
+            name, _, detail = value.partition(';')
+            checks.setdefault(name.strip().lower(), detail)
+        found = [checks[name] for name in ('spf.icloud.com', 'dkim-verifier.icloud.com', 'dmarc.icloud.com') if name in checks]
+        headers = ['icloud.com; ' + '; '.join(found)] if found else headers
     header = headers[0] if headers else ''
     authority = header.split(';', 1)[0].strip().lower()
     suffixes = {'gmail': ('google.com',), 'google_workspace': ('google.com',),

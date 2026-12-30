@@ -610,7 +610,6 @@ class SlackFounderActorReferenceMigrationTests(TransactionTestCase):
             self.user_pk,
         )
 
-        from integrations.services.github_connections import get_owned_org_configs
         self.assertEqual(
             _resolve_historical_actor(self.apps, self.legacy_actor_id).pk,
             self.user_pk,
@@ -618,14 +617,6 @@ class SlackFounderActorReferenceMigrationTests(TransactionTestCase):
         self.assertEqual(
             _resolve_historical_actor(self.apps, self.canonical_actor_id).pk,
             self.user_pk,
-        )
-        self.assertEqual(
-            list(
-                get_owned_org_configs(
-                    [self.legacy_actor_id, self.canonical_actor_id]
-                ).values_list("pk", flat=True)
-            ),
-            [self.config_pk],
         )
         self.assertEqual(
             MigratedConfig.objects.get(
@@ -2799,40 +2790,17 @@ class SlackFounderLinkApiTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.data["code"], "invalid_token")
 
-    def test_content_factory_actor_does_not_persist_synthetic_slack_identity(self):
-        from integrations.api_views_content_factory_app import _ensure_actor_id
-
-        self.founder_user.slack_id = "UFOUNDER123"
-        self.founder_user.save(update_fields=["slack_id"])
-
-        actor_id = _ensure_actor_id(self.founder_user)
-
-        self.assertEqual(actor_id, f"mlai_user:{self.founder_user.pk}")
-        self.founder_user.refresh_from_db()
-        self.assertEqual(self.founder_user.slack_id, "UFOUNDER123")
-
     def test_content_factory_internal_actor_resolves_without_slack_registration(self):
-        from integrations.services.article_generation import (
-            _ensure_content_factory_user,
-        )
-        from roo.models import PointsAccount
+        from integrations.services.github_installations import resolve_user_for_actor_id
 
-        actor_id = f"mlai_user:{self.founder_user.pk}"
         original_user_count = User.objects.count()
 
-        resolved_user = _ensure_content_factory_user(
-            actor_id,
-            {
-                "requested_by_slack_user_id": actor_id,
-                "user_email": self.founder_user.email,
-            },
-        )
+        resolved_user = resolve_user_for_actor_id(f"mlai_user:{self.founder_user.pk}")
 
         self.assertEqual(resolved_user.pk, self.founder_user.pk)
         self.founder_user.refresh_from_db()
         self.assertIsNone(self.founder_user.slack_id)
         self.assertEqual(User.objects.count(), original_user_count)
-        self.assertTrue(PointsAccount.objects.filter(user=self.founder_user).exists())
 
     @patch("integrations.services.article_generation._charge_content_factory_user")
     def test_authenticated_content_factory_actor_charges_existing_user(
@@ -2840,7 +2808,7 @@ class SlackFounderLinkApiTests(APITestCase):
         mock_charge,
     ):
         from integrations.services.article_generation import (
-            _charge_content_factory_request,
+            charge_content_factory_request_for_user,
         )
 
         self.founder_user.slack_id = "UFOUNDER123"
@@ -2848,14 +2816,14 @@ class SlackFounderLinkApiTests(APITestCase):
         actor_id = f"mlai_user:{self.founder_user.pk}"
         mock_charge.return_value = (self.founder_user, None, 0)
 
-        _charge_content_factory_request(
-            actor_id,
-            {
+        charge_content_factory_request_for_user(
+            user=self.founder_user,
+            actor_id=actor_id,
+            article_request={
                 "requested_by_slack_user_id": actor_id,
                 "client_request_id": "authenticated-founder-request",
             },
-            "founder.example",
-            billing_user=self.founder_user,
+            resolved_domain="founder.example",
         )
 
         self.assertEqual(
@@ -2865,132 +2833,6 @@ class SlackFounderLinkApiTests(APITestCase):
         self.founder_user.refresh_from_db()
         self.assertEqual(self.founder_user.slack_id, "UFOUNDER123")
         self.assertFalse(User.objects.filter(slack_id=actor_id).exists())
-
-    @patch("integrations.api_views_content_factory_app._assert_domain_access")
-    @patch("integrations.api_views_content_factory_app.trigger_article_generation")
-    def test_content_factory_discovery_binds_authenticated_billing_user(
-        self,
-        mock_trigger,
-        mock_access,
-    ):
-        mock_access.return_value = (None, "founder.example")
-        mock_trigger.return_value = {
-            "job_id": "authenticated-founder-job",
-            "status": "queued",
-        }
-        self.client.force_authenticate(self.founder_user)
-
-        response = self.client.post(
-            reverse("content_factory_app_discovery_slash"),
-            {"domain": "founder.example"},
-            format="json",
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
-        self.assertEqual(
-            mock_trigger.call_args.kwargs["billing_user"].pk,
-            self.founder_user.pk,
-        )
-        actor_id, article_request = mock_trigger.call_args.args
-        self.assertEqual(actor_id, f"mlai_user:{self.founder_user.pk}")
-        self.assertEqual(
-            article_request["requested_by_slack_user_id"],
-            actor_id,
-        )
-
-    @patch("integrations.api_views_content_factory_app._assert_domain_access")
-    @patch("integrations.api_views_content_factory_app.trigger_article_generation")
-    def test_content_factory_direct_article_binds_authenticated_billing_user(
-        self,
-        mock_trigger,
-        mock_access,
-    ):
-        mock_access.return_value = (None, "founder.example")
-        mock_trigger.return_value = {
-            "job_id": "authenticated-founder-article",
-            "status": "queued",
-        }
-        self.client.force_authenticate(self.founder_user)
-
-        response = self.client.post(
-            reverse("content_factory_app_article_slash"),
-            {
-                "domain": "founder.example",
-                "target_keyword": "founder identity",
-            },
-            format="json",
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
-        self.assertEqual(
-            mock_trigger.call_args.kwargs["billing_user"].pk,
-            self.founder_user.pk,
-        )
-
-    @patch("integrations.api_views_content_factory_app._assert_domain_access")
-    @patch("integrations.api_views_content_factory_app.confirm_topic")
-    def test_content_factory_confirmed_article_binds_authenticated_billing_user(
-        self,
-        mock_confirm,
-        mock_access,
-    ):
-        mock_access.return_value = (None, "founder.example")
-        mock_confirm.return_value = {
-            "job_id": "authenticated-founder-confirmed-article",
-            "status": "queued",
-        }
-        self.client.force_authenticate(self.founder_user)
-
-        response = self.client.post(
-            reverse("content_factory_app_article_slash"),
-            {
-                "domain": "founder.example",
-                "target_keyword": "founder identity",
-                "source_run_id": "source-run-1",
-            },
-            format="json",
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
-        self.assertEqual(
-            mock_confirm.call_args.kwargs["billing_user"].pk,
-            self.founder_user.pk,
-        )
-
-    def test_content_factory_access_accepts_all_actor_id_generations(self):
-        from content_factory.models import OrganizationContentConfig
-        from core.actor_ids import actor_ids_for_user
-        from integrations.api_views_content_factory_app import _assert_domain_access
-        from organizations.models import Organization
-
-        self.founder_user.slack_id = "UFOUNDER123"
-        self.founder_user.save(update_fields=["slack_id"])
-        actor_ids = actor_ids_for_user(self.founder_user)
-        owners = (
-            "UFOUNDER123",
-            f"mlai_user:{self.founder_user.pk}",
-            f"web_{self.founder_user.pk}",
-        )
-
-        for index, owner in enumerate(owners):
-            domain = f"actor-generation-{index}.example"
-            organization = Organization.objects.create(
-                name=f"Actor Generation {index}",
-                domain=domain,
-            )
-            OrganizationContentConfig.objects.create(
-                organization=organization,
-                connected_slack_user_id=owner,
-            )
-
-            access_error, normalized_domain = _assert_domain_access(
-                actor_ids,
-                domain,
-            )
-
-            self.assertIsNone(access_error)
-            self.assertEqual(normalized_domain, domain)
-
 
 @override_settings(
     COWORKING_DAY_COST_POINTS=8,

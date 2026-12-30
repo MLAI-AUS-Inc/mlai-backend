@@ -210,6 +210,37 @@ class ContactListDatabaseTests(CrmApiMixin, TestCase):
         self.assertEqual(order("name"), ["amy@example.com", "bea@example.com", "zed@example.com"])
         self.assertEqual(order("attended"), ["amy@example.com", "bea@example.com", "zed@example.com"])
         self.assertEqual(order("recent"), ["bea@example.com", "amy@example.com", "zed@example.com"])
+        self.assertEqual(order("oldest"), ["zed@example.com", "amy@example.com", "bea@example.com"])
+        self.assertEqual(order("name_desc"), ["zed@example.com", "bea@example.com", "amy@example.com"])
+        self.assertEqual(order("least_attended"), ["zed@example.com", "amy@example.com", "bea@example.com"])
+        self.assertEqual(order("last_attended"), ["amy@example.com", "bea@example.com", "zed@example.com"])
+
+    def test_attendance_matches_checked_in_guests_once_across_events(self):
+        now = timezone.now()
+        first = make_event("first", start=now - timedelta(days=2))
+        second = make_event("second", start=now - timedelta(minutes=30))
+        ada = make_contact("ada@example.com", display_name="Same")
+        bea = make_contact("bea@example.com", display_name="Same")
+        register(first, ada, checked_in_at=first.start_at)
+        register(second, ada, checked_in_at=now)
+        register(second, bea, checked_in_at=now)
+        register(first, make_contact("absent@example.com"))
+        register(first, make_contact("removed@example.com"), checked_in_at=first.start_at, removed_at=now)
+
+        url = PREFIX + "contacts/"
+        single = self.client.get(url, {"attended_event_ids": first.pk}).json()
+        guests = self.client.get(PREFIX + f"events/{first.pk}/guests/?status=checked_in").json()
+        self.assertEqual(self.ids(single["results"]), {str(ada.pk)})
+        self.assertEqual(self.ids(single["results"]), self.ids(guests["results"], "contact_id"))
+        params = {"attended_event_ids": f"{first.pk},{second.pk}", "sort": "name", "limit": 1}
+        page = self.client.get(url, params).json()
+        self.assertEqual(page["count"], 2)
+        more = self.client.get(url + page["next"]).json()
+        self.assertIsNone(more["next"])
+        self.assertEqual(self.ids(page["results"] + more["results"]), {str(ada.pk), str(bea.pk)})
+        match = self.client.get(url, {**params, "q": "bea"}).json()
+        self.assertEqual(self.ids(match["results"]), {str(bea.pk)})
+        self.assertEqual(self.client.get(url, {"attended_event_ids": uuid.uuid4()}).json()["count"], 0)
 
     def test_tags_are_counted(self):
         make_contact("a@example.com", tags=["founder", "speaker"])

@@ -331,7 +331,7 @@ class NativeDisabledBoundaryTests(SimpleTestCase):
             rows.filter.return_value.select_related.return_value.order_by.return_value = [revoked]
             replies.filter.return_value.order_by.return_value.first.return_value = None
             response = NativeInstallationsView.as_view()(request)
-        rows.filter.assert_called_once_with(owner=owner, community_id=COMMUNITY, app_id__in=("openai-dot", "grok-bot", "meta-muse", "mlai-community"))
+        rows.filter.assert_called_once_with(owner=owner, community_id=COMMUNITY, app_id__in=("openai-dot", "grok-bot", "claude-duet", "meta-muse", "mlai-community"))
         rows.filter.return_value.exclude.assert_not_called()
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["installations"][0]["public_key"], revoked.public_key)
@@ -423,6 +423,37 @@ class NativeCatalogSafetyTests(SimpleTestCase):
             with self.assertRaises(PermissionDenied):
                 native_installations.catalog(SimpleNamespace(pk=7), relay_url="https://chat.example")
 
+    def test_closed_agents_say_why_without_member_details(self):
+        catalog = lambda: native_installations.catalog(SimpleNamespace(pk=7), relay_url="https://chat.example")
+        with patch.object(native_sources, "community_for_relay", return_value=(COMMUNITY, {"relay_url": "https://chat.example"})), \
+                patch.object(native_installations, "limits", return_value={}), \
+                patch.object(native_sources, "eligible_channels", return_value=[]), \
+                patch.object(native_installations, "dot_available", return_value=False):
+            with self.settings(AGENT_RUNTIME_ENABLED=False, AGENT_RUNTIME_NATIVE_ENABLED=False):
+                apps = catalog()["apps"]
+                self.assertEqual({app["id"]: app["unavailable_reason"] for app in apps},
+                    {"openai-dot": "service_off", "grok-bot": "service_off",
+                     "claude-duet": "service_off", "meta-muse": "service_off"})
+                self.assertEqual(apps[0]["instructions"], "")
+                self.assertNotIn("native_link_method", apps[0])
+            with patch.object(native_installations, "hosted_dot_available", return_value=True), \
+                    self.settings(AGENT_RUNTIME_ENABLED=False, AGENT_RUNTIME_NATIVE_ENABLED=False):
+                dot = catalog()["apps"][0]
+                self.assertEqual(dot["native_link_method"], "bridge-signin-v1")
+                self.assertNotIn("unavailable_reason", dot)
+            with self.settings(AGENT_RUNTIME_ENABLED=True, AGENT_RUNTIME_NATIVE_ENABLED=True,
+                               AGENT_RUNTIME_PRIVATE_INBOX_FILE="", AGENT_RUNTIME_GROK_ROUTINE_FILE="",
+                               AGENT_RUNTIME_GROK_ROUTINE_PILOT={}, AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED=False,
+                               AGENT_RUNTIME_PRIVATE_INBOX_ALL_MEMBERS_ENABLED=True,
+                               AGENT_RUNTIME_PRIVATE_INBOX_ALL_MEMBERS_PROVIDERS=frozenset({"claude-duet"}),
+                               AGENT_RUNTIME_NATIVE_COMMUNITIES={COMMUNITY: {"relay_url": "https://chat.example"}}):
+                apps = {app["id"]: app for app in catalog()["apps"]}
+                self.assertEqual(apps["openai-dot"]["unavailable_reason"], "setup_pending")
+                self.assertEqual(apps["grok-bot"]["unavailable_reason"], "setup_pending")
+                self.assertEqual(apps["meta-muse"]["unavailable_reason"], "setup_pending")
+                self.assertNotIn("unavailable_reason", apps["claude-duet"])
+                self.assertEqual(apps["claude-duet"]["native_connection"], {"availability": "available", "mode": "private_inbox"})
+
     def test_operator_url_and_client_errors_do_not_enable_catalog(self):
         with override_settings(AGENT_RUNTIME_DOT_SETUP_URL="https://[invalid"):
             self.assertIsNone(native_installations.setup_url())
@@ -431,7 +462,7 @@ class NativeCatalogSafetyTests(SimpleTestCase):
 
     @override_settings(AGENT_RUNTIME_ENABLED=False, AGENT_RUNTIME_NATIVE_COMMUNITIES=CONFIG)
     @patch.object(native_sources, "eligible_channels")
-    def test_catalog_lists_grok_and_muse_without_enabling_other_access(self, eligible_channels):
+    def test_catalog_lists_private_agents_without_enabling_other_access(self, eligible_channels):
         request = APIRequestFactory().get("/apps/", {"relay_url": "https://chat.example"})
         force_authenticate(request, user=SimpleNamespace(pk=7, is_authenticated=True, is_active=True))
         response = NativeAppsView.as_view()(request)
@@ -443,7 +474,7 @@ class NativeCatalogSafetyTests(SimpleTestCase):
         self.assertEqual(catalog["limits"]["personal_used"], 0)
         eligible_channels.assert_not_called()
 
-        for app_id in ("grok-bot", "meta-muse"):
+        for app_id in ("grok-bot", "claude-duet", "meta-muse"):
             with self.subTest(app_id=app_id):
                 app = apps[app_id]
                 self.assertEqual(app["status"], "coming_soon")

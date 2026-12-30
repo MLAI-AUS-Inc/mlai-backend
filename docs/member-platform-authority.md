@@ -185,15 +185,14 @@ A transport URL/key does not imply generation capability. `CONTENT_FACTORY_READ_
 defaults false; a reviewed saved-content-only adapter explicitly sets it true.
 A missing URL or missing required local key is also unavailable for new worker
 mutations. Configured normal production transport preserves its previous behavior.
-Saved review/download GETs and ordinary founder/profile/consent writes remain
+Saved article GETs and ordinary founder/profile/consent writes remain
 available independently of whether new Content Factory work can be admitted.
 
 `service_capability_middleware.ContentServiceCapabilityMiddleware` checks resolved
 view MROs, generated My startup aliases and lazy target metadata before claims,
 billing, free-article entitlements or dispatch. Unsafe Content Factory views and
-reviewed alternate callers refuse with503/nonretryable capability copy; preview
-proxy reads also refuse. Local billing consent, copy receipts, local component-feedback edits, channel withdrawal
-and explicit automation disable remain admitted through their normal permissions.
+reviewed alternate callers refuse with503/nonretryable capability copy. Local
+billing consent and channel withdrawal remain admitted through their normal permissions.
 Company settings remain writable except new paid automation or externally fetched
 author media, which must refuse before their command claims in unavailable mode.
 

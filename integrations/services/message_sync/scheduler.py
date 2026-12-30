@@ -38,6 +38,7 @@ class BudgetDeferred(RuntimeError):
     # Closed hold code recorded as the deferred row's `last_error`. Subclasses
     # name non-quota holds so they stay distinguishable from budget waits.
     reason = "provider_budget_deferred"
+    return_history_turn = True
 
     def __init__(self, seconds, *, before_request_method="", reason=None):
         self.retry_after = max(1, math.ceil(seconds))
@@ -119,12 +120,19 @@ def claim_job(*, kinds=None, lease_seconds=120, prefer_import=False):
     due = BridgeSyncJob.objects.filter(due_at__lte=now).filter(
         Q(lease_expires_at__isnull=True) | Q(lease_expires_at__lte=now),
     )
+    verifications = due.filter(kind="authority")
     if kinds is not None:
         due = due.filter(kind__in=kinds)
+    if kinds == ["authority"] and not verifications.exists():
+        return None
     active = BridgeSyncJob.objects.filter(state_id=OuterRef("pk"), lease_expires_at__gt=now)
     candidates = eligible_states().filter(
         Exists(due.filter(state_id=OuterRef("pk"))), ~Exists(active),
     )
+    if kinds is not None and "authority" not in kinds:
+        # The other slots must not win this room's lease ahead of its live
+        # check. A cooling check leaves history eligible for normal service.
+        candidates = candidates.filter(~Exists(verifications.filter(state_id=OuterRef("pk"))))
     # Max across ALL states records the workspace's latest turn, including a
     # state whose next page is no longer due. Delivery has an independent turn. A busy workspace gets one turn
     # before the least-recently-served eligible workspace is considered again.
@@ -233,10 +241,13 @@ def locked_job(lease):
 
 
 def finish_job(lease, *, checkpoint, delay_seconds=0, complete=False):
-    """Commit this page's cursor; completed thread work remains scheduled."""
+    """Retire one-shot verifications or commit a recurring history checkpoint."""
     validate_checkpoint(checkpoint)
     with transaction.atomic():
         state, job = locked_job(lease)
+        if job.kind == "authority" and complete:
+            job.delete()
+            return
         now = timezone.now()
         from . import recent_history
         if recent_history.enabled() and "recent_messages" in checkpoint:
@@ -257,12 +268,14 @@ def finish_job(lease, *, checkpoint, delay_seconds=0, complete=False):
         if complete:
             job.completed_at = now
         job.save()
+        if job.kind == "authority":
+            return
         state.last_successful_scan_at = now
         state.last_error_code = ""
         state.save(update_fields=["last_successful_scan_at", "last_error_code"])
 
 
-def fail_job(lease, *, error_code, retry_after=None):
+def fail_job(lease, *, error_code, retry_after=None, return_turn=True):
     with transaction.atomic():
         state, job = locked_job(lease)
         delay = retry_after if retry_after is not None else min(3600, 2 ** min(job.attempts, 12))
@@ -273,7 +286,7 @@ def fail_job(lease, *, error_code, retry_after=None):
             # Provider cursors expire. Restart the bounded scan; idempotent
             # ingestion preserves already imported rows.
             job.checkpoint = {}
-        if retry_after is None:
+        if retry_after is None and job.kind != "authority":
             from .coverage import failure_classification
             state.last_error_code = job.last_error_code
             state.status = "retrying"
@@ -285,9 +298,11 @@ def fail_job(lease, *, error_code, retry_after=None):
         job.lease_expires_at = None
         if retry_after is not None:
             job.attempts = max(0, job.attempts - 1)
-            # Admission denied is not a served turn. Otherwise a fixed quota
-            # cadence can repeatedly favour the same subset of conversations.
-            job.last_served_at = lease.previous_job_turn
+            # Quota waits retain their place in the shared provider budget.
+            # A room-specific hold must rotate behind other conversations
+            # even when that room has many more threads ready to claim.
+            if return_turn:
+                job.last_served_at = lease.previous_job_turn
         job.save()
 
 

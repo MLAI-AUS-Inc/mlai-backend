@@ -16,6 +16,7 @@ from crm.models import EventRegistration
 from mentoring.models import MentorSession
 from roo.models import CoworkingBooking, MeetingRoomBooking, RewardRedemption
 from startup_updates.models import MonthlyUpdateDraft
+from website_adapter.models import WebsiteJob
 
 from .models import StartupMembership, StartupMembershipEvent
 
@@ -116,9 +117,17 @@ def load_evidence(organization_ids, intervals, *, now):
         if at is not None:
             actions[org_id].append(Evidence(kind, str(key), at, label, period))
 
-    for org_id, pk, at in WebsiteConnection.objects.filter(
+    # A website from before keeps the day it was verified then. Any other counts from the day it was connected.
+    websites = {}
+    verified_before = WebsiteConnection.objects.filter(
         organization_id__in=organization_ids, last_verified_at__isnull=False,
-    ).exclude(github_repo="").values_list("organization_id", "pk", "last_verified_at"):
+    ).exclude(github_repo="").values_list("organization_id", "pk", "last_verified_at")
+    connected = WebsiteJob.objects.filter(
+        connection__organization_id__in=organization_ids, kind=WebsiteJob.CONNECT, state=WebsiteJob.DONE, ended_at__isnull=False,
+    ).values_list("connection__organization_id", "connection_id", "ended_at")
+    for org_id, pk, at in (*verified_before, *connected):
+        websites[org_id, pk] = min(at, websites.get((org_id, pk), at))
+    for (org_id, pk), at in websites.items():
         record(org_id, "website", pk, at, "Website verified")
 
     for org_id, pk, at in WrittenArticle.objects.filter(

@@ -410,6 +410,39 @@ class CompanyDomainChangeBlocked(ValueError):
         )
 
 
+def guard_research_correction(company, domain, *, user):
+    """Only known zero-point setup work can travel with a single, unconnected startup."""
+    organization = company.organization
+    summary = summarize_organization_data(organization)
+    summary["websiteConnections"] = organization.website_connections.exists()
+    summary["articles"] = organization.founder_articles.exists()
+    summary["assistanceRequired"] = True
+    unsafe = (user is None or organization_owner_user_id(organization) != user.pk
+              or organization.founder_companies.exclude(pk=company.pk).exists()
+              or Organization.objects.filter(domain=domain).exclude(pk=organization.pk).exists()
+              or summary["websiteConnections"] or summary["articles"])
+    if not unsafe and summary["articleRuns"] <= 100:
+        # Do not exempt arbitrary free research, user-initiated topics or paid history.
+        for run in organization.content_factory_runs.only("run_request", "workflow"):
+            data = run.run_request or {}
+            if not isinstance(data, dict):
+                break
+            provisional = (run.workflow == "startup_autofill" and data.get("research_depth") == "first_profile"
+                           and data.get("draft_mode") is True and data.get("persist") is False
+                           and str(data.get("company_id")) == str(company.pk)
+                           and str(data.get("organization_id")) == str(organization.pk))
+            system_topics = (run.workflow == "auto_discovery"
+                             and str(data.get("client_request_id", "")).startswith("first-profile-topics:")
+                             and data.get("roo_points_billing_status") == "entitled")
+            if not ((provisional or system_topics) and data.get("roo_points_cost") == 0
+                    and data.get("roo_points_authorized") is True):
+                break
+        else:
+            if not organization_has_material_data({**summary, "articleRuns": 0}):
+                return
+    raise CompanyDomainChangeBlocked(company, organization.domain, domain, summary)
+
+
 def apply_company_domain_change(company: VibeRaisingCompany, new_domain, *, user=None, confirmed=False) -> str:
     """Migrate-or-guard a company's move to a new domain.
 
@@ -439,13 +472,27 @@ def apply_company_domain_change(company: VibeRaisingCompany, new_domain, *, user
     if user is not None and not domain_is_available_to(user, normalized_new):
         raise CompanyDomainClaimedError(claimed_organization(normalized_new))
 
+    # A revision-aware website must be corrected via its own guarded command.
+    # Otherwise a Settings or raising edit could leave the old lookup active.
+    from .website_address import _details
+    if "websiteRevision" in _details(organization):
+        raise CompanyDomainChangeBlocked(company, organization.domain, normalized_new,
+                                         summarize_organization_data(organization))
+
     target_exists = Organization.objects.filter(domain=normalized_new).exclude(pk=organization.pk).exists()
     exclusive = not (
         VibeRaisingCompany.objects.filter(organization=organization).exclude(pk=company.pk).exists()
     )
 
+    from content_factory.website_research import enabled, current
+    enrolled = bool(current(organization))
+    guarded = enabled() or enrolled
+    if enrolled and not enabled():
+        raise CompanyDomainChangeBlocked(company, organization.domain, normalized_new, {"assistanceRequired": True})
+    if guarded:
+        guard_research_correction(company, normalized_new, user=user)
     if not target_exists and exclusive:
-        if company.membership_policy == VibeRaisingCompany.SHARED_ACCESS:
+        if not guarded and company.membership_policy == VibeRaisingCompany.SHARED_ACCESS:
             summary = summarize_organization_data(organization)
             if organization_has_material_data(summary):
                 raise CompanyDomainChangeBlocked(company, organization.domain, normalized_new, summary)
@@ -485,15 +532,18 @@ def _purge_org_marketing_data(organization) -> None:
     """Delete the org-level marketing/raising artifacts an offboarded company
     leaves behind (the startup-update purge only covers ingestion artifacts)."""
     from content_factory.models import OrganizationContentConfig
+    from founder_articles.models import Article
     from startup_updates.models import MonthlyUpdateDraft
     from workflow_runs.models import ContentFactoryRun
 
-    from content_factory.website_connections import offboard_website_connections
+    from website_adapter import startup_deleted
     saved = OrganizationContentConfig.objects.filter(organization=organization).values_list('pillar_strategy', flat=True).first() or {}
     roster = saved.get('startup_team') if isinstance(saved, dict) else None
     retained_roster = roster if isinstance(roster, dict) and roster.get('frozen') is True else None
-    offboard_website_connections(organization, purge=True)
+    startup_deleted(organization)
     MonthlyUpdateDraft.objects.filter(organization=organization).delete()
+    # An article outlives the run that wrote it, but not its startup: the next owner of the domain would read it.
+    Article.objects.filter(organization=organization).delete()
     # Cascades ContentFactoryRunStep; ContentFactoryJob is domain-keyed, not FK.
     ContentFactoryRun.objects.filter(organization=organization).delete()
     OrganizationContentConfig.objects.filter(organization=organization).delete()
@@ -560,8 +610,8 @@ def offboard_company(company: VibeRaisingCompany, *, reason: str = "company_offb
         org_shared = org_shared or team_retained
         summary["orgShared"] = org_shared
         if org_shared:
-            from content_factory.website_connections import offboard_website_connections
-            offboard_website_connections(organization, user=user)
+            from website_adapter import owner_left
+            owner_left(organization, user)
 
         # 1) Gmail: revoke the Google refresh token, delete the connection row
         #    and its cached mail. disconnect_gmail_for_user is (user, org)-scoped.
@@ -705,14 +755,6 @@ def _submitted_value(data, *keys, default=""):
     return default
 
 
-def _bool_from_value(value) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in {"1", "true", "yes", "on"}
-    return bool(value)
-
-
 def _normalize_organization_kind(value) -> str:
     raw = str(value or "").strip().lower().replace("_", "-")
     if raw in {"for-profit", "for profit", "profit", "commercial"}:
@@ -762,7 +804,7 @@ def ensure_company_organization(company: VibeRaisingCompany) -> Organization | N
 
 
 @transaction.atomic
-def apply_shared_startup_details(*, user, company: VibeRaisingCompany, data: dict) -> Organization | None:
+def apply_shared_startup_details(*, user, company: VibeRaisingCompany, data: dict, bind=True, review_save=False, confirmed=False) -> Organization | None:
     from founder_tools.profile_fields import validate_profile_fields, save_profile_details
 
     data = validate_profile_fields(data)
@@ -852,30 +894,10 @@ def apply_shared_startup_details(*, user, company: VibeRaisingCompany, data: dic
         config.company_context = company_context
         config_update_fields.append("company_context")
 
-    github_repo = str(_first_value(data, "githubRepo", "github_repo", default="") or "").strip()
-    if github_repo and config.github_repo != github_repo:
-        config.github_repo = github_repo
-        config_update_fields.append("github_repo")
-    from content_factory.portable_drafts import website_preview_delivery_mode
-
-    # A connected website always previews: content_only is stored as review_draft.
-    article_delivery_mode = website_preview_delivery_mode(config, str(
-        _first_value(data, "articleDeliveryMode", "article_delivery_mode", default="") or ""
-    ).strip())
-    if article_delivery_mode and config.article_delivery_mode != article_delivery_mode:
-        config.article_delivery_mode = article_delivery_mode
-        config_update_fields.append("article_delivery_mode")
     default_timezone = str(_first_value(data, "defaultTimezone", "default_timezone", default="") or "").strip()
     if default_timezone and config.default_timezone != default_timezone:
         config.default_timezone = default_timezone
         config_update_fields.append("default_timezone")
-    if "dailyDiscoveryEnabled" in data or "daily_discovery_enabled" in data:
-        daily_enabled = _bool_from_value(
-            _first_value(data, "dailyDiscoveryEnabled", "daily_discovery_enabled", default=False)
-        )
-        if config.daily_discovery_enabled != daily_enabled:
-            config.daily_discovery_enabled = daily_enabled
-            config_update_fields.append("daily_discovery_enabled")
 
     if config_update_fields:
         config_update_fields.append("updated_at")
@@ -921,7 +943,11 @@ def apply_shared_startup_details(*, user, company: VibeRaisingCompany, data: dic
         startup_profile.save(update_fields=startup_update_fields)
 
     save_profile_details(organization, data, config=config)
-    bind_user_to_startup(user=user, organization=organization, role="founder", is_default_for_gmail=True)
+    if not review_save:
+        from content_factory.website_research import record_edit
+        record_edit(company, data, config, confirmed=confirmed)
+    if bind:
+        bind_user_to_startup(user=user, organization=organization, role="founder", is_default_for_gmail=True)
     return organization
 
 
@@ -961,6 +987,13 @@ def seed_new_company_founder_and_author(*, user, company: VibeRaisingCompany) ->
             config.authors = [author]
             config.default_author_id = author["id"]
             config.save(update_fields=["authors", "default_author_id", "updated_at"])
+
+
+def read_founder_profile(user) -> VibeRaisingProfile:
+    """An unsaved default supports passive account reads without Slack reconciliation."""
+    return VibeRaisingProfile.objects.filter(user=user).first() or VibeRaisingProfile(
+        user=user, role=VibeRaisingProfile.ROLE_FOUNDER,
+    )
 
 
 def get_or_create_founder_profile(user) -> VibeRaisingProfile:

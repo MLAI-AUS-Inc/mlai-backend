@@ -2,18 +2,6 @@
   "dynamic_adapters": [
     {
       "path": "content_factory/founder_stuck_alerts.py",
-      "function": "_operation_condition",
-      "field": "code",
-      "expression": "_operation_code(row)",
-      "site_sha256": "2c326e63cca2ca6e2b9d9c0a7932f20ff7b219e2fd9374ac00c3d3db5f921eb7",
-      "adapter": "audited_v0_observation",
-      "owner": "backend.founder_stuck_alerts",
-      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
-      "source": "Read-only staff observation of a saved run or website operation failure code, copied into a staff Slack alert and the staff console stuck reason so staff can investigate; never used as new authority or causal emission.",
-      "test": "content_factory.tests_founder_stuck_alerts.FounderStuckAlertTests.test_stopped_setup_alerts_once_with_names_step_reason_duration_and_console_link"
-    },
-    {
-      "path": "content_factory/founder_stuck_alerts.py",
       "function": "_run_condition",
       "field": "code",
       "expression": "code",
@@ -21,8 +9,8 @@
       "adapter": "audited_v0_observation",
       "owner": "backend.founder_stuck_alerts",
       "allowed_codes_ref": "contracts/failure-codes.json#/codes",
-      "source": "Read-only staff observation of a saved run or website operation failure code, copied into a staff Slack alert and the staff console stuck reason so staff can investigate; never used as new authority or causal emission.",
-      "test": "content_factory.tests_founder_stuck_alerts.FounderStuckAlertTests.test_stopped_setup_alerts_once_with_names_step_reason_duration_and_console_link"
+      "source": "Read-only staff observation of a saved run failure code, copied into a staff Slack alert and the staff console stuck reason so staff can investigate; never used as new authority or causal emission.",
+      "test": "content_factory.tests_founder_stuck_alerts.FounderStuckAlertTests.test_a_stopped_article_alerts_once_with_names_step_reason_duration_and_console_link"
     },
     {
       "path": "content_factory/founder_stuck_alerts.py",
@@ -33,8 +21,8 @@
       "adapter": "audited_v0_observation",
       "owner": "backend.founder_stuck_alerts",
       "allowed_codes_ref": "contracts/failure-codes.json#/codes",
-      "source": "Read-only staff observation of a saved run or website operation failure code, copied into a staff Slack alert and the staff console stuck reason so staff can investigate; never used as new authority or causal emission.",
-      "test": "content_factory.tests_founder_stuck_alerts.FounderStuckAlertTests.test_stopped_setup_alerts_once_with_names_step_reason_duration_and_console_link"
+      "source": "Read-only staff observation of a saved run failure code, copied into a staff Slack alert and the staff console stuck reason so staff can investigate; never used as new authority or causal emission.",
+      "test": "content_factory.tests_founder_stuck_alerts.FounderStuckAlertTests.test_a_stopped_article_alerts_once_with_names_step_reason_duration_and_console_link"
     },
     {
       "path": "content_factory/founder_stuck_alerts.py",
@@ -45,8 +33,8 @@
       "adapter": "audited_v0_observation",
       "owner": "backend.founder_stuck_alerts",
       "allowed_codes_ref": "contracts/failure-codes.json#/codes",
-      "source": "Read-only staff observation of a saved run or website operation failure code, copied into a staff Slack alert and the staff console stuck reason so staff can investigate; never used as new authority or causal emission.",
-      "test": "content_factory.tests_founder_stuck_alerts.FounderStuckAlertTests.test_stopped_setup_alerts_once_with_names_step_reason_duration_and_console_link"
+      "source": "Read-only staff observation of a saved run failure code, copied into a staff Slack alert and the staff console stuck reason so staff can investigate; never used as new authority or causal emission.",
+      "test": "content_factory.tests_founder_stuck_alerts.FounderStuckAlertTests.test_a_stopped_article_alerts_once_with_names_step_reason_duration_and_console_link"
     }
   ]
 }

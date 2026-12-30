@@ -4,16 +4,18 @@ A paid article's run is synced from content-factory without the web `roo_points_
 is recorded on the matching ContentFactoryJob. `_merge_job_billing_into_run_request` mirrors that charge
 onto the run's run_request at materialization, so the revision flow can verify the payment.
 """
-from types import SimpleNamespace
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
+from rest_framework.test import APIClient
 
 from content_factory.vibe_marketing_views import (
+    _create_local_run,
     _merge_job_billing_into_run_request,
     _persist_web_article_billing_to_job,
 )
 
 PAID_DOMAIN = "vyavos.com"
+RUN = "0f3b5a52-7f0e-4a55-9b0d-2f7f3f6f0a11"
 
 
 class MergeJobBillingTests(TestCase):
@@ -155,19 +157,92 @@ class PersistWebArticleBillingToJobTests(TestCase):
         job = ContentFactoryJob.objects.get(job_id="web-run-3")
         self.assertEqual(job.billing_ledger_id, real.id)  # untouched
 
+    def test_a_charge_that_was_paid_back_stays_paid_back(self):
+        """The answer to an order can come after its points went back. Its payload still calls them paid."""
+        from content_factory.models import ContentFactoryJob
+        from roo.models import Ledger
+        led = self._charge_ledger("vibe-article-job:web6")
+        back = Ledger.objects.create(source="CONTENT_FACTORY", kind="REFUND", delta=6, refund_of=led,
+            reference_id="vibe-article-job:web6", idempotency_key="content_factory:refund:vibe-article-job:web6")
+        ContentFactoryJob.objects.create(
+            job_id="web-run-6", slack_user_id="u", domain=PAID_DOMAIN,
+            billing_status="refunded", billing_amount=6, billing_ledger=back,
+            client_request_id="vibe-article-job:web6",
+        )
+        run = self._run("web-run-6")
+
+        _persist_web_article_billing_to_job(run, self._web_payload(led, "vibe-article-job:web6"))
+        _merge_job_billing_into_run_request(run, self._web_payload(led, "vibe-article-job:web6"))
+
+        job = ContentFactoryJob.objects.get(job_id="web-run-6")
+        self.assertEqual((job.billing_status, job.billing_ledger_id), ("refunded", back.id))
+        self.assertEqual(run.run_request, {})
+
     def test_no_charge_in_payload_is_a_noop(self):
         from content_factory.models import ContentFactoryJob
         run = self._run("web-run-4")
         _persist_web_article_billing_to_job(run, {"domain": PAID_DOMAIN})  # no roo_points_*
         self.assertFalse(ContentFactoryJob.objects.filter(job_id="web-run-4").exists())
 
-    def test_revision_lineage_resolves_after_stamp(self):
-        """End-to-end: after stamping, the revision lineage lookup finds the charge."""
-        from content_factory.vibe_marketing_views import _reusable_content_factory_charge_for_run
-        led = self._charge_ledger("vibe-article-job:web5")
-        run = self._run("web-run-5")
-        self.assertIsNone(_reusable_content_factory_charge_for_run(run))  # orphaned before
 
-        _persist_web_article_billing_to_job(run, self._web_payload(led, "vibe-article-job:web5"))
+@override_settings(ROO_API_KEY="synthetic-test-key", INTERNAL_API_KEY="synthetic-test-key")
+class WorkerReportsBeforeItsAnswerTests(TestCase):
+    """The worker's first report makes the run before the answer to our request arrives here. It may not bring a
+    payment, so ours goes on the run afterwards. Its later reports repeat what they were sent and must stay welcome."""
 
-        self.assertEqual(_reusable_content_factory_charge_for_run(run), led.id)
+    def _paid(self, action, cost, key):
+        from roo.models import Ledger
+        charge = Ledger.objects.create(source="CONTENT_FACTORY", kind="SPEND", delta=-cost, reference_id=key,
+                                       idempotency_key=f"content_factory:{action}:{key}")
+        return {"domain": PAID_DOMAIN, "client_request_id": key, "slack_user_id": "mlai_user:648",
+                "roo_points_authorized": True, "roo_points_action": action, "roo_points_cost": cost,
+                "roo_points_required": cost, "roo_points_balance": 99, "roo_points_billing_status": "charged",
+                "roo_points_ledger_id": str(charge.pk)}
+
+    def _report(self, workflow, request, status, **more):
+        client = APIClient()
+        client.credentials(HTTP_X_API_KEY="synthetic-test-key")
+        return client.put(f"/api/content-factory/runs/{RUN}/", {
+            "run_id": RUN, "workflow": workflow, "domain": PAID_DOMAIN, "slack_user_id": "mlai_user:648",
+            "status": status, "current_step": "load_context", "run_request": request, "step_states": {}, **more,
+        }, format="json")
+
+    def _start(self, workflow, request):
+        self.assertEqual(self._report(workflow, request, "queued").status_code, 201)
+        run = _create_local_run(workflow=workflow, domain=PAID_DOMAIN, actor_id="mlai_user:648", payload=request,
+                                remote_data={"run_id": RUN, "status": "queued"})
+        return run
+
+    def test_research_of_new_islands_is_followed_to_its_end(self):
+        request = {**self._paid("content_island_topic_generation", 1, "island-research:one"),
+                   "island_research_brief": {"subject": "Native plants"}, "requested_topic_count": 1}
+        run = self._start("island_refresh", request)
+        self.assertEqual({key: run.run_request.get(key) for key in request if key.startswith("roo_points_")},
+                         {key: value for key, value in request.items() if key.startswith("roo_points_")})
+        for status, result in (("running", {}), ("completed", {"status": "completed", "island_research": True,
+                               "suggested_islands": [{"id": "one", "name": "Coastal gardens"}]})):
+            answer = self._report("island_refresh", request, status, result=result)
+            self.assertEqual(answer.status_code, 200, answer.content)
+        run.refresh_from_db()
+        self.assertEqual((run.workflow, run.status), ("island_refresh", "completed"))
+        self.assertEqual(run.result["suggested_islands"][0]["name"], "Coastal gardens")
+
+    def test_topic_research_says_what_was_paid_for(self):
+        from content_factory.models import ContentFactoryJob
+        request = self._paid("content_island_topic_generation", 4, "vibe-research:two")
+        run = self._start("auto_discovery", request)
+        self.assertEqual((run.run_request["roo_points_action"], run.run_request["roo_points_cost"]),
+                         ("content_island_topic_generation", 4))
+        self.assertEqual(self._report("auto_discovery", request, "running").status_code, 200)
+        job = ContentFactoryJob.objects.get(job_id=RUN)
+        self.assertEqual((job.billing_status, job.billing_amount), ("charged", 4))
+
+    def test_a_worker_still_cannot_change_the_payment(self):
+        request = self._paid("content_island_topic_generation", 1, "island-research:three")
+        run = self._start("island_refresh", request)
+        for change in ({"roo_points_cost": 0}, {"roo_points_ledger_id": "999999"}, {"roo_points_action": "article_generation"}):
+            answer = self._report("island_refresh", {**request, **change}, "running")
+            self.assertEqual(answer.status_code, 409, change)
+        run.refresh_from_db()
+        self.assertEqual((run.run_request["roo_points_cost"], run.run_request["roo_points_ledger_id"]),
+                         (1, request["roo_points_ledger_id"]))

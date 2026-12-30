@@ -23,8 +23,8 @@ from . import vibe_marketing_views as views
 from .dispatch_models import ContentFactoryDispatchOutbox
 from .models import OrganizationContentConfig
 
-FREE = {"ARTICLES_FREE_FIRST_ARTICLE_ENABLED": True, "ARTICLES_FIRST_ARTICLE_GOAL_ENABLED": False,
-    "ARTICLES_FREE_FIRST_ARTICLE_DAILY_CAP": 0, "ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD": 25}
+FREE = {"ARTICLES_FREE_FIRST_ARTICLE_ENABLED": True, "ARTICLES_FREE_FIRST_ARTICLE_DAILY_CAP": 0,
+    "ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD": 25}
 
 
 def free_rows(org=None):
@@ -67,7 +67,7 @@ class EntitlementFixture:
         org, user = org or self.org, user or self.user
         payload = {"domain": org.domain, "github_repo": "", "topic": topic, "client_request_id": key,
             "delivery_mode": mode, "delivery_mode_confirmed": True, "delivery_mode_explicit": True,
-            "slack_user_id": views.founder_actor_id_for_user(user)}
+            "saved_article": True, "slack_user_id": views.founder_actor_id_for_user(user)}
         result = views._charge_roo_points_for_article(SimpleNamespace(user=user, data={"expectedCostPoints": expected}),
             context=SimpleNamespace(organization=org), payload=payload)
         self.charged = result
@@ -221,19 +221,9 @@ class FirstArticleStartTests(EntitlementFixture, TestCase):
             self.assertEqual(self.state(connected)["limit"], "established")
         newcomer = self.make_org("newcomer.example.test")
         self.assertEqual(self.state(newcomer)["limit"], "disabled")
-        with override_settings(ARTICLES_FREE_FIRST_ARTICLE_ENABLED=True, ARTICLES_FIRST_ARTICLE_GOAL_ENABLED=True):
-            self.assertEqual((self.state()["limit"], self.state(newcomer)["limit"]), ("established", "disabled"))
-        config = OrganizationContentConfig.objects.get(organization=self.org)
-        capabilities = article_capabilities(config, domain=self.org.domain, user=self.user, first_article=self.state())
+        capabilities = article_capabilities(domain=self.org.domain, user=self.user, first_article=self.state())
         self.assertEqual((capabilities["prices"]["article"], capabilities["firstArticle"]["limit"]), (12, "established"))
         self.assertFalse(free_rows().exists())
-
-    def test_goal_flag_turns_the_free_article_off_and_warns(self):
-        from .checks import free_first_article_goal_check
-        with override_settings(ARTICLES_FIRST_ARTICLE_GOAL_ENABLED=True):
-            self.assertEqual(self.state()["limit"], "disabled")
-            self.assertEqual([warning.id for warning in free_first_article_goal_check(None)], ["content_factory.W001"])
-        self.assertEqual(free_first_article_goal_check(None), [])
 
     @override_settings(ARTICLES_FREE_FIRST_ARTICLE_DAILY_CAP=1)
     def test_global_daily_cap(self):
@@ -248,26 +238,24 @@ class FirstArticleStartTests(EntitlementFixture, TestCase):
         cache.clear()
         with self.captureOnCommitCallbacks(execute=True):
             self.started()
-        self.alerts.assert_any_call(organization=self.org, alert_reason="free_cap_spike", run=None)
+        self.alerts.assert_any_call(organization=self.org, alert_reason="free_cap_spike")
         self.alerts.reset_mock()
-        # Child runs of the free article count too, but ops hear once an hour.
-        run = self.make_run({**self.charged[2], "original_billing_source_run_id": "parent"})
+        # The next free start of the same hour is over the threshold too, but ops hear once an hour.
         with self.captureOnCommitCallbacks(execute=True):
-            first_article.note_entitled_child_run(run)
+            self.started(org=self.make_org("neighbour.example.test"), key="neighbour-request",
+                user=User.objects.create_user(email="neighbour@synthetic.example.test"))
         self.alerts.assert_not_called()
-        self.assertEqual(first_article._recent_child_runs(run.created_at.replace(year=2000)), 1)
 
     def test_capabilities_quote_zero_while_free(self):
         from .activation import article_capabilities
-        config = OrganizationContentConfig.objects.get(organization=self.org)
-        capabilities = article_capabilities(config, domain=self.org.domain, user=self.user, first_article=self.state())
+        capabilities = article_capabilities(domain=self.org.domain, user=self.user, first_article=self.state())
         self.assertEqual(capabilities["prices"]["article"], 0)
         self.assertEqual((capabilities["prices"]["researchTopic"], capabilities["prices"]["research"]), (0, 0))
         self.assertEqual(capabilities["firstArticle"], {"version": 1, "status": "available", "free": True,
             "attemptsUsed": 0, "attemptsAllowed": 2, "topicBatchFree": True, "runId": None, "limit": None,
             "deliveryMode": "content_only"})
         with override_settings(ARTICLES_FREE_FIRST_ARTICLE_ENABLED=False):
-            paid = article_capabilities(config, domain=self.org.domain, user=self.user, first_article=self.state())
+            paid = article_capabilities(domain=self.org.domain, user=self.user, first_article=self.state())
         self.assertEqual(paid["prices"]["article"], 12)
         self.assertEqual(paid["firstArticle"]["limit"], "disabled")
 
@@ -308,23 +296,45 @@ class FirstArticleSettlementTests(EntitlementFixture, TestCase):
         self.assertEqual(keys(self.org), ["attempt:1", "attempt:1:released"])
         self.assertEqual(self.state()["status"], "available")
 
-    def test_owner_cancel_without_a_stop_receipt_waits_for_the_stop_sweep(self):
-        # The worker may still be running: a release now could run two free drafts at once.
+    def test_owner_cancel_without_a_stop_receipt_releases_without_the_worker(self):
+        # Its founder never sees that draft, whatever the worker says later.
         run = self.make_run(self.started(), step="research_topic")
         cancelled = self.cancel(run, receipt=False)
         self.assertEqual(keys(self.org), ["attempt:1"])
         self.assertEqual((cancelled.result["article_terminal_refund"]["status"],
-            cancelled.result["reconciliation_refund_pending"]), ("stop_required", True))
-        from .article_publication_evidence import exhausted_article_candidate
-        self.assertTrue(exhausted_article_candidate(cancelled))
+            cancelled.result["reconciliation_refund_pending"]), ("pending", True))
         from .billing import public_run_billing_receipt
         # Nothing was paid, so the client never sees a refund on the way.
         self.assertEqual(public_run_billing_receipt(cancelled.run_request, cancelled.result),
             {"billingStatus": "entitled", "refundStatus": "none"})
-        # The sweep's stop then releases the attempt once.
-        from .article_publication_evidence import cancellation_result
-        cancelled.result = cancellation_result(cancelled, {"article_cancellation_v1": self.stop_receipt(cancelled)})
+        from .reconciliation import _settle_sweep_refunds
+        for _ in range(2):
+            _settle_sweep_refunds(limit=10)
         self.assertEqual(keys(self.org), ["attempt:1", "attempt:1:released"])
+        cancelled.refresh_from_db()
+        self.assertEqual((cancelled.result["article_terminal_refund"]["status"],
+            cancelled.result["reconciliation_refund_pending"]), ("not_required", False))
+
+    def test_a_stop_from_before_waits_for_the_stop_sweep(self):
+        # Until the end of December 2026 a stop without the worker's word was kept like this.
+        cancelled = self.cancel(self.make_run(self.started(), step="research_topic"), receipt=False)
+        cancelled.result["article_terminal_refund"] = {"status": "stop_required", "job_id": cancelled.run_id,
+            "settlement_reason": "cancelled_without_stop"}
+        cancelled.save(update_fields=["result"])
+        # The sweep asks the worker for its stop, which then releases the attempt once.
+        from datetime import timedelta
+        from django.utils import timezone
+        from .reconciliation import _settle_stopped_article_runs
+        with patch.object(views, "_call_content_factory_run_action", return_value={"status": "cancelled",
+                "article_cancellation_v1": self.stop_receipt(cancelled)}) as asked:
+            for hours in (2, 4):
+                _settle_stopped_article_runs(limit=10, now=timezone.now() + timedelta(hours=hours))
+        self.assertEqual(asked.call_count, 1)
+        self.assertEqual(asked.call_args.kwargs["payload"]["cancellation_reason"], "system_stop")
+        self.assertEqual(keys(self.org), ["attempt:1", "attempt:1:released"])
+        cancelled.refresh_from_db()
+        self.assertEqual((cancelled.result["article_terminal_refund"]["status"],
+            cancelled.result["reconciliation_refund_pending"]), ("not_required", False))
 
     def test_a_lineage_stop_never_releases_while_another_run_of_it_is_going(self):
         payload = self.started()
@@ -333,7 +343,7 @@ class FirstArticleSettlementTests(EntitlementFixture, TestCase):
         self.assertFalse(first_article.release_entitlement(organization=None, run=child, reason="revision_failed"))
         first_article.settle_owner_cancel(child)
         self.assertEqual(keys(self.org), ["attempt:1"])
-        # The child is still covered by its parent's live attempt.
+        # The restart is still covered by its original's live attempt.
         self.assertEqual(first_article.lineage_entitlement(child).pk, int(payload["roo_points_ledger_id"]))
         # Once the last run of the lineage stops without a draft, the attempt is given back.
         parent.status = "failed"
@@ -386,16 +396,6 @@ class FirstArticleSettlementTests(EntitlementFixture, TestCase):
         self.assertEqual(run.result["article_terminal_refund"]["status"], "stop_required")
         self.assertEqual(keys(self.org), ["attempt:1"])
 
-    def test_terminal_failure_hands_the_free_attempt_to_the_release_path(self):
-        from integrations.services.article_generation import maybe_auto_refund_terminal_failure
-        run = self.make_run(self.started(), status="cancelled")
-        run.result = {**run.result, "state_version": 5, "article_cancellation_v1": self.stop_receipt(run)}
-        run.save(update_fields=["result"])
-        job = SimpleNamespace(job_id=run.run_id, domain=self.org.domain, request_meta={}, billing_status="")
-        self.assertEqual(maybe_auto_refund_terminal_failure(job, error_code="INTERNAL_ERROR",
-            error_message="Worker failed."), (False, 0))
-        self.assertEqual(keys(self.org), ["attempt:1", "attempt:1:released"])
-
     def test_rejected_dispatch_releases_the_attempt_and_credits_nothing(self):
         from .dispatch_outbox import refund_dispatch
         self.started()
@@ -416,13 +416,11 @@ class FirstArticleSettlementTests(EntitlementFixture, TestCase):
         credit.assert_not_called()
         self.assertEqual(keys(self.org), ["attempt:1", "attempt:1:released"])
 
-    def test_paid_predicates_treat_the_free_article_as_unpaid_but_owed_a_release(self):
+    def test_the_free_article_counts_as_unpaid(self):
         from .billing import public_run_billing_receipt
-        from .billing_lineage import paid_article_request, settlement_owed_request
+        from .billing_lineage import paid_article_request
         payload = self.started()
         self.assertFalse(paid_article_request(payload))
-        self.assertTrue(settlement_owed_request(payload))
-        self.assertFalse(settlement_owed_request({**payload, "original_billing_source_run_id": "parent"}))
         self.assertEqual(public_run_billing_receipt(payload, {}), {"billingStatus": "entitled", "refundStatus": "none"})
 
     def test_status_polls_keep_django_owned_alert_and_cancellation_fields(self):
@@ -434,40 +432,28 @@ class FirstArticleSettlementTests(EntitlementFixture, TestCase):
 
 
 @override_settings(**FREE)
-class EntitledChildRunTests(EntitlementFixture, TestCase):
-    """Revisions, restarts and comments of the free article run on its grant."""
+class RestartedFreeArticleTests(EntitlementFixture, TestCase):
+    """An article from before could be started once more, and ran on its original's grant."""
 
-    def reuse(self, run):
-        payload = {}
-        error = views._reuse_roo_points_authorization_for_article_job(run=run, payload=payload, domain=self.org.domain,
-            failure_detail="Start a new article.")
-        return error, payload
+    @staticmethod
+    def restarted(original, run):
+        return {**original, "original_billing_source_run_id": run.run_id, "client_request_id": "restart-1"}
 
-    def test_restart_of_a_live_attempt_runs_on_its_grant_and_its_delivery_is_the_free_article(self):
+    def test_the_delivery_of_a_restart_is_the_free_article(self):
         original = self.started()
         run = self.make_run(original, status="failed", step="draft_section:intro")
-        error, payload = self.reuse(run)
-        self.assertIsNone(error)
-        self.assertEqual((payload["roo_points_billing_status"], payload["roo_points_entitlement"],
-            payload["roo_points_cost"], payload["roo_points_ledger_id"], payload["original_billing_source_run_id"]),
-            ("entitled", "first_article", 0, original["roo_points_ledger_id"], run.run_id))
-        child = self.make_run({**original, **payload, "client_request_id": "restart-1"}, status="completed",
-            step="finalize")
+        child = self.make_run(self.restarted(original, run), status="completed", step="finalize")
         first_article.settle_entitlement_for_run(child)
         self.assertEqual(keys(self.org), ["attempt:1", "consumed"])
         self.assertEqual((self.state()["status"], self.state()["run_id"]), ("used", child.run_id))
         self.assertEqual(first_article.entitlement_payload(child)["entitlementStatus"], "consumed")
         # The failed original can no longer give the attempt back.
         self.assertFalse(first_article.release_entitlement(organization=None, run=run, reason="late_failure"))
-        # A consumed attempt still covers comment revisions of the delivered article.
-        self.assertIsNone(self.reuse(child)[0])
 
     def test_deleting_the_failed_original_after_its_restart_delivered_keeps_it_used(self):
         original = self.started()
         run = self.make_run(original, status="failed", step="research_topic")
-        _error, payload = self.reuse(run)
-        child = self.make_run({**original, **payload, "client_request_id": "restart-1"}, status="completed",
-            step="finalize")
+        child = self.make_run(self.restarted(original, run), status="completed", step="finalize")
         first_article.settle_entitlement_for_run(child)
         views._cancel_local_article_run(run=run, organization=self.org,
             remote_data={"article_cancellation_v1": self.stop_receipt(run)})
@@ -477,8 +463,7 @@ class EntitledChildRunTests(EntitlementFixture, TestCase):
     def test_the_failed_original_waits_for_its_running_restart(self):
         original = self.started()
         run = self.make_run(original, status="failed", step="research_topic")
-        _error, payload = self.reuse(run)
-        child = self.make_run({**original, **payload, "client_request_id": "restart-1"}, status="running")
+        child = self.make_run(self.restarted(original, run), status="running")
         views._cancel_local_article_run(run=run, organization=self.org,
             remote_data={"article_cancellation_v1": self.stop_receipt(run)})
         self.assertEqual(keys(self.org), ["attempt:1"])
@@ -487,53 +472,6 @@ class EntitledChildRunTests(EntitlementFixture, TestCase):
         views._cancel_local_article_run(run=child, organization=self.org,
             remote_data={"article_cancellation_v1": self.stop_receipt(child)})
         self.assertEqual(keys(self.org), ["attempt:1", "attempt:1:released"])
-
-    def test_a_comment_on_the_free_draft_revises_without_the_balance_floor(self):
-        from . import article_review_views
-        original = self.started()
-        run = self.make_run(original, status="completed", step="finalize")
-        first_article.settle_entitlement_for_run(run)
-        payload = {"commentIds": ["comment-1"]}
-        context = SimpleNamespace(organization=self.org)
-        with patch.object(views, "_setup_blocked_response_for_generation", return_value=None), \
-                patch.object(views, "_revision_editorial_payload_from_run", return_value=({}, None)), \
-                patch.object(views, "_require_roo_points_for_ai_agent") as gate:
-            self.assertIsNone(article_review_views._revision_authorization(SimpleNamespace(user=self.user), context,
-                run, payload))
-        gate.assert_not_called()
-        self.assertEqual((payload["roo_points_billing_status"], payload["roo_points_ledger_id"],
-            payload["original_billing_source_run_id"]), ("entitled", original["roo_points_ledger_id"], run.run_id))
-        self.assertEqual(keys(self.org), ["attempt:1", "consumed"])
-
-
-    def test_restart_of_a_released_attempt_is_refused(self):
-        run = self.make_run(self.started(), status="cancelled")
-        first_article.release_entitlement(organization=None, run=run, reason="owner_cancelled")
-        error, payload = self.reuse(run)
-        self.assertEqual((error.status_code, error.data["code"]), (409, "roo_points_billing_required"))
-        self.assertEqual(error.data["detail"], "This free draft was stopped. Start a new article instead.")
-        self.assertEqual(payload, {})
-
-    def test_revising_the_free_article_skips_the_balance_floor(self):
-        original = self.started()
-        run = self.make_run(original, status="awaiting_review", step="await_review")
-        sent = {}
-
-        def remote(**kwargs):
-            sent.update(kwargs["payload"])
-            return {"content_factory_status_code": 409, "error": "Synthetic stop after dispatch."}
-
-        context = SimpleNamespace(organization=self.org, company=None, profile=None)
-        with patch.object(views, "_setup_blocked_response_for_generation", return_value=None), \
-                patch.object(views, "_call_content_factory_run_action", side_effect=remote), \
-                patch.object(views, "_require_roo_points_for_ai_agent") as gate:
-            response = views.control_article_run(user=self.user, context=context, run=run, action="revise",
-                data={"feedback": "Make the intro shorter."})
-        gate.assert_not_called()
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual((sent["roo_points_billing_status"], sent["roo_points_ledger_id"],
-            sent["original_billing_source_run_id"]), ("entitled", original["roo_points_ledger_id"], run.run_id))
-        self.assertEqual(keys(self.org), ["attempt:1"])
 
 
 @override_settings(**FREE)
@@ -609,7 +547,7 @@ class FreeFirstTopicBatchTests(EntitlementFixture, TestCase):
                     billing_amount=0, client_request_id=payload["client_request_id"])
                 for _ in range(2):
                     self.assertEqual(maybe_auto_refund_terminal_failure(job, error_code="EMPTY_RESEARCH_RESULT",
-                        error_message="Research failed.", refundable=True), (False, 0))
+                        error_message="Research failed."), (False, 0))
                 self.assertEqual(keys(org), ["topics", "topics:released"])
                 run.refresh_from_db()
                 # A research run never gets an article refund receipt.
@@ -632,7 +570,7 @@ class FreeFirstTopicBatchTests(EntitlementFixture, TestCase):
 
 @override_settings(**FREE)
 class FirstArticleSweepTests(EntitlementFixture, TestCase):
-    """Every #1234 refund sweep releases a free original run once, and never credits."""
+    """The refund sweep releases a free original run once, and never credits."""
 
     def stale(self, run, **result):
         run.result = {**run.result, **result}
@@ -653,40 +591,6 @@ class FirstArticleSweepTests(EntitlementFixture, TestCase):
         self.assertFalse(receipt.get("paid_obligation", False))
         self.assertFalse(run.result["reconciliation_refund_pending"])
         self.assertFalse(Ledger.objects.filter(kind__in=["SPEND", "REFUND"]).exists())
-
-    def test_denied_sweep(self):
-        from django.utils import timezone
-        from . import reconciliation
-        run = self.make_run(self.started(), status="denied", step="plan_article")
-        run = self.stale(run, error_code="website_source_changed", state_version=5,
-            article_cancellation_v1=self.stop_receipt(run))
-        self.assert_released_once(run, lambda: reconciliation._queue_denied_article_refunds(limit=10,
-            now=timezone.now()))
-
-    def test_unrecoverable_sweep(self):
-        from django.utils import timezone
-        from . import reconciliation
-        run = self.make_run(self.started(), status="failed", step="plan_article")
-        run.resume_available = False
-        run.save(update_fields=["resume_available"])
-        run = self.stale(run, state_version=5, error_code="CORPUS_INCOMPLETE", requires_user_action=True,
-            retryable=False, retry_available=False, article_cancellation_v1=self.stop_receipt(run),
-            failure={"version": 1, "code": "CORPUS_INCOMPLETE", "step": "plan_article", "retryable": False,
-                "requires_user_action": True, "retry_policy": "explicit_action"})
-        self.assert_released_once(run, lambda: reconciliation._queue_unrecoverable_article_refunds(limit=10,
-            now=timezone.now()))
-
-    def test_dispatch_rejected_sweep(self):
-        from django.utils import timezone
-        from . import reconciliation
-        payload = self.started()
-        run = self.make_run(payload, status="failed", step="fetch_org_config")
-        run = self.stale(run, error_code="dispatch_rejected", status="failed")
-        record = {"run_id": run.run_id, "run_status": "failed", "error": "backend_rejected:editorial_run_conflict"}
-        with patch.object(views, "_content_factory_remote_config", return_value={"enabled": True}), \
-                patch.object(views, "_lookup_content_factory_dispatch_by_key", return_value=("rejected", record)):
-            self.assert_released_once(run, lambda: reconciliation._queue_dispatch_rejected_article_refunds(limit=10,
-                now=timezone.now()))
 
     def test_pending_settlement_sweep(self):
         from . import reconciliation
@@ -734,27 +638,6 @@ class FirstArticleOpsAlertTests(EntitlementFixture, TestCase):
         with self.captureOnCommitCallbacks(execute=True):
             self.started()
         self.assertEqual(self.receipts()["free_cap_spike"]["state"], "pending")
-
-    @override_settings(ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD=1)
-    def test_a_repeat_spike_from_one_org_in_a_later_hour_is_its_own_alert(self):
-        from django.core.cache import cache
-        payload = self.started()
-        runs = []
-        for _hour in (1, 2):
-            # A new hour: the hourly guard is fresh, and the same org trips it again.
-            cache.clear()
-            run = self.make_run({**payload, "original_billing_source_run_id": "parent"})
-            with self.captureOnCommitCallbacks(execute=True):
-                first_article.note_entitled_child_run(run)
-            runs.append(run)
-        config = OrganizationContentConfig.objects.get(organization=self.org)
-        spikes = [receipt for receipt in config.pillar_strategy["ops_alerts"].values()
-                  if receipt["alert_reason"] == "free_cap_spike"]
-        self.assertEqual(sorted(receipt["run_id"] for receipt in spikes), sorted(run.run_id for run in runs))
-        self.assertEqual({receipt["state"] for receipt in spikes}, {"pending"})
-        for run in runs:
-            run.refresh_from_db()
-            self.assertEqual(run.result["ops_alerts"]["free_cap_spike"]["state"], "pending")
 
     def test_a_receipt_write_failure_is_logged_and_never_reaches_the_founder(self):
         with patch("content_factory.founder_journey_alerts.queue_founder_journey_alert",

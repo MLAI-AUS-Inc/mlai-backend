@@ -384,11 +384,15 @@ class PageTests(SimpleTestCase):
         self.factory = RequestFactory()
         self.token = feedback.make_token(FID)
         self.row = a_row()
+        clock = patch.object(feedback.timezone, 'now', return_value=NOW)
+        clock.start()
+        self.addCleanup(clock.stop)
         patcher = patch.object(feedback, 'load', side_effect=lambda token: self.row)
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_face_link_get_never_writes_and_auto_submits(self):
+    @patch.object(feedback.timezone, "now", return_value=NOW)
+    def test_face_link_get_never_writes_and_auto_submits(self, _now):
         with patch.object(feedback, 'record_rating') as record:
             response = feedback_views.feedback_page(self.factory.get('/', {'r': 'happy', 'src': 'email'}), self.token)
         record.assert_not_called()

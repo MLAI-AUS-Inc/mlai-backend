@@ -20,9 +20,9 @@ import re
 
 from rest_framework.response import Response
 
-from .editorial_catalog import OFFER_PAGE_CHECKS_KEY, article_brief_for_catalog, catalog_payload, review_payload
+from .editorial_catalog import article_brief_for_catalog, catalog_payload, review_payload
 from .models import OrganizationContentConfig
-from .offer_page_checks import offer_page_check_payload
+from .startup_words import lower_first, people, who
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +32,8 @@ ACCEPTANCE_CRITERIA = ("Answers the reader's question in plain English",)
 DEFAULT_COUNTRY = "AU"
 DESCRIPTION_MIN, DESCRIPTION_MAX = 3, 280
 NAME_MAX = 80
-NAME_WORDS = 6
+#: Until 25 December 2026 a customer's name was this many words of what was said about them.
+FIRST_WORDS = 6
 
 # Free-text startup locations ("Melbourne, Australia", "Auckland NZ") mapped to
 # ISO 3166 alpha-2 markets. Country, state and province names are matched
@@ -68,6 +69,7 @@ _PLACE_TERMS = {
     "IN": ("bengaluru", "bangalore", "mumbai", "delhi"),
     "IE": ("dublin",),
 }
+_WEBSITE_ENDINGS = {"au": "AU", "nz": "NZ", "uk": "GB", "us": "US", "ca": "CA", "sg": "SG", "in": "IN", "ie": "IE"}
 _WHOLE_LOCATION = {
     "au": "AU", "sa": "AU", "wa": "AU", "nt": "AU", "act": "AU", "nz": "NZ", "uk": "GB", "gb": "GB",
     "us": "US", "ca": "CA", "sg": "SG", "in": "IN", "ie": "IE",
@@ -82,8 +84,8 @@ def _longest_first(table):
 _LOCATION_TIERS = tuple(_longest_first(table) for table in (_REGION_TERMS, _ABBREVIATION_TERMS, _PLACE_TERMS))
 
 
-def country_from_location(location) -> str:
-    """Two upper-case letters for the startup's market, defaulting to AU."""
+def country_from_location(location, default=DEFAULT_COUNTRY) -> str:
+    """Two upper-case letters for the startup's market, or the default when the words name no place we know."""
     words = re.sub(r"[^a-z]+", " ", str(location or "").casefold()).strip()
     if words in _WHOLE_LOCATION:
         return _WHOLE_LOCATION[words]
@@ -92,19 +94,39 @@ def country_from_location(location) -> str:
         for term, code in tier:
             if f" {term} " in text:
                 return code
-    return DEFAULT_COUNTRY
+    return default
+
+
+def market(location, domain) -> str:
+    """Where a startup's readers are until its founder says otherwise: where the startup says it is, else the country in
+    the ending of its website's address, else Australia."""
+    ending = str(domain or "").casefold().rpartition(".")[2]
+    return country_from_location(location, default=_WEBSITE_ENDINGS.get(ending, DEFAULT_COUNTRY))
+
+
+def market_of(context) -> str:
+    return market(getattr(getattr(context, "company", None), "location", ""),
+                  getattr(getattr(context, "organization", None), "domain", ""))
 
 
 def _reader_task(description: str) -> str:
     """Deterministic, non-empty reader task: 'Understand <description>'."""
-    text = description.rstrip(" .")
-    if text[:1].isupper() and text[1:2].islower():
-        text = text[:1].lower() + text[1:]
-    return f"Understand {text}"
+    return f"Understand {lower_first(description.rstrip(' .'))}"
 
 
-def _default_name(description: str) -> str:
-    return " ".join(description.split()[:NAME_WORDS])[:NAME_MAX].strip()
+def shown_name(audience) -> str:
+    """A saved customer's name as founders read it. One that was cut in the middle of a thought ("Founders in Australia who
+    are") is made anew. What is saved stays as it is, because its owner's approval covers it."""
+    name = " ".join(str(audience.get("name") or "").split())
+    words = str(audience.get("description") or "").split()
+    if len(words) <= FIRST_WORDS or name != " ".join(words[:FIRST_WORDS])[:NAME_MAX].strip():
+        return name
+    return who(people(" ".join(words))) or name
+
+
+def shown_names(audiences) -> dict[str, str]:
+    """The names that an app shows in place of the saved ones, by customer. It sends the saved ones back when it saves."""
+    return {item["id"]: name for item in audiences if (name := shown_name(item)) != (item.get("name") or "")}
 
 
 def _audience_id(name: str, taken: set[str]) -> str:
@@ -120,11 +142,13 @@ def _parse(data):
     description = data.get("description")
     if not isinstance(description, str) or not DESCRIPTION_MIN <= len(description.strip()) <= DESCRIPTION_MAX:
         return None, "Describe your typical customer in a short sentence."
-    description = " ".join(description.split())
+    description = " ".join(people(description).split())
+    if len(description) < DESCRIPTION_MIN:
+        return None, "Describe your typical customer in a short sentence."
     name = data.get("name")
     if name is not None and (not isinstance(name, str) or len(name.strip()) > NAME_MAX):
         return None, "Use a customer profile name of up to 80 characters."
-    name = " ".join(name.split()) if isinstance(name, str) and name.strip() else _default_name(description)
+    name = " ".join(name.split()) if isinstance(name, str) and name.strip() else who(description)
     version = data.get("expected_editorial_catalog_version")
     if type(version) is not int or version < 0:
         return None, "Reload your customer profiles and try again."
@@ -201,7 +225,7 @@ def first_audience_response(context, owner_user_id, data, *, command_key=None, c
     if command_key is not None:
         return _keyed_first_audience_response(context, owner_user_id, data,
             command_key=command_key, command_body=command_body)
-    from .editorial_views import mutate_catalog_response
+    from .editorial_views import _shown, mutate_catalog_response
 
     if not isinstance(data, dict):
         return Response({"error": "Expected a JSON object"}, status=400)
@@ -210,7 +234,7 @@ def first_audience_response(context, owner_user_id, data, *, command_key=None, c
         return Response({"error": message}, status=400)
     description, name, expected_version = parsed
     organization = context.organization
-    country = country_from_location(getattr(context.company, "location", ""))
+    country = market_of(context)
     startup_name = _startup_name(context)
     strategy = _strategy(organization)
     try:
@@ -220,9 +244,8 @@ def first_audience_response(context, owner_user_id, data, *, command_key=None, c
 
     existing = _existing_approved(current)
     if existing is not None:
-        catalog = {**current, OFFER_PAGE_CHECKS_KEY: offer_page_check_payload(strategy)}
         return Response(_payload(strategy, existing, country=country, startup_name=startup_name,
-                                 catalog=catalog), status=200)
+                                 catalog=_shown(current, strategy)), status=200)
 
     audience_id = _audience_id(name, {item["id"] for item in current["audience_options"]})
     option = {
@@ -263,17 +286,14 @@ def _keyed_first_audience_response(context, owner_user_id, data, *, command_key=
     from django.db import transaction
     from organizations.models import Organization
     from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
-    from .catalog_commands import KEY, CatalogCommandConflict, prepare_command, record_command
+    from .catalog_commands import CatalogCommandConflict, prepare_command, record_command
     from .editorial_catalog import content_hash
-    from .editorial_views import _lock_catalog_actor
-    from .p2_foundation import p2_applies
+    from .editorial_views import _lock_catalog_actor, _shown
     original_body = data if command_body is None else command_body
     stored = OrganizationContentConfig.objects.filter(organization=context.organization).first()
     initial = stored.pillar_strategy if stored else {}
     if not isinstance(initial, dict):
         return Response({"error": "Stored catalogue requests cannot be verified."}, status=409)
-    if not p2_applies(context.organization) and KEY not in initial:
-        return first_audience_response(context, owner_user_id, data)
     try:
         with transaction.atomic():
             organization = Organization.objects.select_for_update().get(pk=context.organization.pk)
@@ -292,10 +312,9 @@ def _keyed_first_audience_response(context, owner_user_id, data, *, command_key=
                     and item["status"] == "approved" and content_hash(item) == selected["content_sha256"]), None)
                 if audience is None:
                     raise CatalogCommandConflict("The audience from this request changed. Review the current catalogue.")
-                catalog = {**current, OFFER_PAGE_CHECKS_KEY: offer_page_check_payload(strategy)}
                 return Response(_payload(strategy, audience,
-                    country=country_from_location(getattr(context.company, "location", "")),
-                    startup_name=_startup_name(context), catalog=catalog),
+                    country=market_of(context),
+                    startup_name=_startup_name(context), catalog=_shown(current, strategy)),
                     headers={"Idempotent-Replayed": "true",
                         "X-Catalog-Command-Revision": str(command.previous["catalog_version"])})
             parsed, message = _parse(data)

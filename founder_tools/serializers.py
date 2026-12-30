@@ -3,7 +3,9 @@ from rest_framework import serializers
 from . import membership
 from .models import VibeRaisingCompany, VibeRaisingProfile
 from .profile_fields import company_avatar_url, profile_details, validate_profile_fields, visible_companies
+from .read_together import ReadTogether, with_no_other_claim
 from .services import ensure_company_organization, normalize_company_domain, normalize_company_linkedin_url
+from content_factory.startup_words import people
 from vibe_raising.serializer_fields import AudienceVisibilityField
 
 
@@ -31,7 +33,18 @@ class AliasInputSerializer(serializers.Serializer):
         return super().to_internal_value(normalized)
 
 
+class FounderCompanyListSerializer(serializers.ListSerializer):
+    """A list of startups, with what each of them needs read for all of them together."""
+
+    def to_representation(self, data):
+        companies = list(data.all() if hasattr(data, "all") else data)
+        self.child.together = ReadTogether(companies)
+        return super().to_representation(companies)
+
+
 class FounderCompanySerializer(serializers.ModelSerializer):
+    together = None  # what was read for a whole list; a startup by itself is read by itself
+
     organizationId = serializers.SerializerMethodField()
     organizationDomain = serializers.SerializerMethodField()
     companyLinkedInUrl = serializers.SerializerMethodField()
@@ -44,6 +57,7 @@ class FounderCompanySerializer(serializers.ModelSerializer):
 
     class Meta:
         model = VibeRaisingCompany
+        list_serializer_class = FounderCompanyListSerializer
         fields = [
             "id",
             "name",
@@ -67,11 +81,15 @@ class FounderCompanySerializer(serializers.ModelSerializer):
     def to_representation(self, instance):
         value = super().to_representation(instance)
         organization = instance.organization if instance.organization_id else None
-        value.update(_serialize_startup_profile(organization) or {})
+        value.update(_serialize_startup_profile(organization, self._settings_of(instance)) or {})
+        value["organizationDomain"] = _display_domain(value["organizationDomain"], value)
         value["avatar_url"] = value["avatarUrl"]
         if instance.membership_policy == VibeRaisingCompany.SHARED_ACCESS:
             value["accessPolicy"] = "shared"
         return value
+
+    def _settings_of(self, obj):
+        return self.together.settings_of(obj) if self.together else None
 
     def get_entityTypeName(self, obj):
         from vibe_raising.validators import entity_type_display
@@ -93,7 +111,7 @@ class FounderCompanySerializer(serializers.ModelSerializer):
         return obj.organization.company_linkedin_url if obj.organization_id else ""
 
     def get_avatarUrl(self, obj):
-        return company_avatar_url(obj)
+        return company_avatar_url(obj, self._settings_of(obj))
 
     def get_monthlyUpdatesEnabled(self, obj):
         # Opt-in lives on the founder's (user, organization) binding. Absent a
@@ -101,6 +119,8 @@ class FounderCompanySerializer(serializers.ModelSerializer):
         # are simply off.
         if not obj.organization_id:
             return False
+        if self.together:
+            return obj.pk in self.together.monthly
         from startup_updates.models import UserStartupBinding
 
         bindings = UserStartupBinding.objects.filter(
@@ -125,22 +145,23 @@ class FounderProfileSerializer(serializers.ModelSerializer):
         fields = ["role", "organizationName", "activeCompanyId", "companies"]
 
     def get_activeCompanyId(self, obj):
-        allowed = self._startup_companies(obj)
+        allowed = self.startup_companies(obj)
         return str(obj.active_company_id) if any(company.pk == obj.active_company_id for company in allowed) else None
 
-    def _startup_companies(self, obj):
+    def startup_companies(self, obj):
+        """Reuse the exact visible rows and prefetched facts for opt-in projections."""
         if not hasattr(self, "_startup_company_rows"):
             from .services import user_may_use_organization
 
             rows = visible_companies(membership.companies_for_user(obj.user))
             if self.context.get("startup_owner_only"):
-                rows = [company for company in rows if not company.organization_id or
-                        user_may_use_organization(obj.user, company.organization)]
+                rows = [company for company in with_no_other_claim(rows) if not company.organization_id or
+                        company.no_other_claim or user_may_use_organization(obj.user, company.organization)]
             self._startup_company_rows = list(rows)
         return self._startup_company_rows
 
     def get_companies(self, obj):
-        return FounderCompanySerializer(self._startup_companies(obj), many=True).data
+        return FounderCompanySerializer(self.startup_companies(obj), many=True).data
 
 
 class FounderProfileUpsertSerializer(AliasInputSerializer):
@@ -199,7 +220,7 @@ class FounderCompanyUpsertSerializer(AliasInputSerializer):
     # Onboarding v3 "Looks right": the owner confirms the name and one-liner, so
     # a late website read can no longer change them. Ignored while the setting is off.
     confirmProfile = serializers.BooleanField(required=False, default=False)
-    name = serializers.CharField()
+    name = serializers.CharField(max_length=255)
     domain = serializers.CharField(allow_blank=True, allow_null=True, required=False)
     abn = serializers.CharField(allow_blank=True, allow_null=True, required=False)
     acn = serializers.CharField(allow_blank=True, allow_null=True, required=False)
@@ -219,9 +240,6 @@ class FounderCompanyUpsertSerializer(AliasInputSerializer):
     problemSolved = serializers.CharField(allow_blank=True, allow_null=True, required=False)
     targetAudience = serializers.CharField(allow_blank=True, allow_null=True, required=False)
     notes = serializers.CharField(allow_blank=True, allow_null=True, required=False)
-    githubRepo = serializers.CharField(allow_blank=True, allow_null=True, required=False)
-    articleDeliveryMode = serializers.CharField(allow_blank=True, allow_null=True, required=False)
-    dailyDiscoveryEnabled = serializers.BooleanField(required=False)
     defaultTimezone = serializers.CharField(allow_blank=True, allow_null=True, required=False)
     audienceVisibility = AudienceVisibilityField(required=False)
 
@@ -256,6 +274,13 @@ class FounderActiveCompanySerializer(AliasInputSerializer):
     }
 
     companyId = serializers.UUIDField()
+
+
+def _display_domain(domain, profile):
+    """Intake clients see only a public address, never the internal tenant key."""
+    if "websiteRevision" in (profile or {}) and str(domain).lower().endswith(".invalid"):
+        return None
+    return domain
 
 
 def serialize_founder_bootstrap(user, profile):
@@ -295,7 +320,7 @@ def serialize_founder_bootstrap(user, profile):
         "linkedOrganization": (
             {
                 "id": active_company.organization_id,
-                "domain": active_company.organization.domain,
+                "domain": _display_domain(active_company.organization.domain, linked_startup_profile),
                 "name": active_company.organization.name,
                 "companyLinkedInUrl": active_company.organization.company_linkedin_url,
                 "competitors": active_company.organization.competitors,
@@ -318,8 +343,8 @@ def serialize_founder_bootstrap(user, profile):
     }
 
 
-def _serialize_startup_profile(organization):
-    extra = profile_details(organization)
+def _serialize_startup_profile(organization, strategy=None):
+    extra = profile_details(organization, strategy)
     try:
         profile = organization.startup_profile
     except Exception:
@@ -331,10 +356,10 @@ def _serialize_startup_profile(organization):
         "organizationKind": getattr(profile, "organization_kind", ""),
         "shortDescription": getattr(profile, "short_description", ""),
         "problemSolved": getattr(profile, "problem_solved", ""),
-        "targetAudience": getattr(profile, "target_audience", ""),
+        "targetAudience": people(getattr(profile, "target_audience", "")),
         "notes": profile.notes,
         "companyAliases": list(profile.company_aliases or []),
-        "domainAliases": list(profile.domain_aliases or []),
+        "domainAliases": [domain for domain in profile.domain_aliases or [] if _display_domain(domain, extra)],
         "competitorDomains": list(profile.competitor_domains or []),
         "positiveKeywords": list(profile.positive_keywords or []),
     }
@@ -345,13 +370,8 @@ def _serialize_marketing_settings(organization):
         config = organization.content_config
     except Exception:
         return None
-    from content_factory.portable_drafts import website_preview_delivery_mode
     return {
         "brandName": config.brand_name,
         "companyContext": config.company_context,
-        "githubRepo": config.github_repo,
-        "articleDeliveryMode": website_preview_delivery_mode(config, config.article_delivery_mode),
-        "dailyDiscoveryEnabled": config.daily_discovery_enabled,
         "defaultTimezone": config.default_timezone,
-        "githubConnectionState": config.github_connection_state,
     }

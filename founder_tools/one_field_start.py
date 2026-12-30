@@ -2,9 +2,7 @@
 
 ``POST /api/v1/founder-tools/companies/`` with ``createNew`` and
 ``firstProfile`` takes this path only while ``MY_STARTUP_ONE_FIELD_START_ENABLED``
-is on and a startup added now would join the new journey
-(``founder_journey_cohort.new_startup_cohort()``). Otherwise every new key is
-ignored and today's create runs unchanged.
+is on. Otherwise every new key is ignored and the plain create runs.
 
 On this path:
 
@@ -17,15 +15,17 @@ On this path:
 - ``timezone`` is stored when it is a valid IANA zone and ignored otherwise;
 - website and LinkedIn input is normalised, never rejected;
 - plan E4: while the GitHub-first gate
-  (``ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE``) is on, a website is
-  required here, and only here (``ensure_company_organization`` and every
-  fundraising and connector create still make or bind domainless companies).
-  No website, or a placeholder ``.invalid`` one, is 400 ``website_required``.
-  While the website preflight (``MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED``) is
-  also on, the create re-runs it (cached per domain): an address that does
-  not exist is 400 ``website_not_found`` with any typo suggestion, unless the
-  founder pressed "Use it anyway" (``useAnyway: true``). That override is
-  never treated as a verified website: nothing here verifies anything;
+  (``ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE``) is on, the address
+  that a founder types here has to be one of a website: a placeholder
+  ``.invalid`` one or no hostname at all is 400 ``website_required``. Without
+  any address a startup may be added, as "I don't have a website yet" promises
+  (the owner, 20 November 2026): its Dashboard asks for the website before an
+  article. While the website preflight
+  (``MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED``) is also on, the create re-runs it
+  (cached per domain): an address that does not exist is 400
+  ``website_not_found`` with any typo suggestion, unless the founder pressed
+  "Use it anyway" (``useAnyway: true``). That override is never treated as a
+  verified website: nothing here verifies anything;
 - plan E2: the name, when none is given, is the preflight's
   ``suggestedName`` (the homepage's own name, else the one name rule in
   ``website_hosts``).
@@ -51,7 +51,7 @@ LOCK_SECONDS = 30
 REPLAY_WAIT_SECONDS = 10.0
 REPLAY_POLL_SECONDS = 0.1
 _IGNORED_KEYS = ("firstProfile", "first_profile", "timezone", "useAnyway", "use_anyway", "notDuplicate",
-                 "not_duplicate")
+                 "not_duplicate", "publicUrl", "siteRevision", "expectedProfileRevision", "researchReview")
 WEBSITE_REQUIRED = {"detail": "Enter your website's address, like yourstartup.com.", "reason": "website_required"}
 WEBSITE_NOT_FOUND = {"detail": "We couldn't find a website at this address. Check the spelling, or use it anyway.",
                      "reason": "website_not_found"}
@@ -64,8 +64,7 @@ def _truthy(value) -> bool:
 
 
 def one_field_create_requested(data) -> bool:
-    """True when this company POST takes the one-field path (flag on, new-journey launch, new company)."""
-    from content_factory.founder_journey_cohort import NEW_JOURNEY, new_startup_cohort
+    """True when this company POST takes the one-field path (both switches on, a new company)."""
 
     if not getattr(settings, "MY_STARTUP_ONE_FIELD_START_ENABLED", False):
         return False
@@ -73,8 +72,7 @@ def one_field_create_requested(data) -> bool:
         return False
     return bool(_truthy(data.get("firstProfile", data.get("first_profile")))
                 and _truthy(data.get("createNew", data.get("create_new")))
-                and not (data.get("companyId") or data.get("company_id"))
-                and new_startup_cohort() == NEW_JOURNEY)
+                and not (data.get("companyId") or data.get("company_id")))
 
 
 def normalize_website(value) -> str:
@@ -95,7 +93,7 @@ def normalize_website(value) -> str:
 
 
 def website_required() -> bool:
-    """E4: the one-field create needs a website while the GitHub-first gate is on."""
+    """E4: an address that is typed in the one-field create has to be a website's while the GitHub-first gate is on."""
     return bool(getattr(settings, "ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE", False))
 
 
@@ -119,8 +117,11 @@ def check_website(data):
                 preflight = website_preflight.cached_check(host)
             except Exception:  # noqa: BLE001 - our fault is never the founder's
                 logger.warning("founder_company_create_preflight_failed", exc_info=True)
-    if not website_required():
-        return None, preflight
+    intake = data.get("intakeVersion") == 1
+    if intake and preflight and (preflight.get("check") or {}).get("outcome") == "not_public":
+        return dict(WEBSITE_REQUIRED), None
+    if (not intake and not website_required()) or not str(data.get("domain") or "").strip():
+        return None, preflight  # No website yet: prepare_body asks for the one sentence instead.
     host = host_of(domain)
     if not host or host.endswith(".invalid"):
         return dict(WEBSITE_REQUIRED), None
@@ -128,7 +129,8 @@ def check_website(data):
         return dict(WEBSITE_REQUIRED), None
     if (preflight and preflight.get("reachable") == "no" and (preflight.get("check") or {}).get("outcome") == "nxdomain"
             and not _truthy(data.get("useAnyway", data.get("use_anyway")))):
-        return {**WEBSITE_NOT_FOUND, "suggestion": preflight.get("suggestion")}, preflight
+        return {**WEBSITE_NOT_FOUND, "suggestion": preflight.get("suggestion"),
+                **({"canUseAnyway": True} if intake else {})}, preflight
     return None, preflight
 
 
@@ -174,8 +176,16 @@ def prepare_body(data, preflight=None):
         body["shortDescription"] = description
     else:
         body.pop("shortDescription", None)
-    name = " ".join(str(body.get("name") or "").split())
+    name = str(body.get("name") or "").strip()
+    if data.get("intakeVersion") != 1:
+        name = " ".join(name.split())
     derived = None
+    if isinstance(data.get("publicUrl"), str) and preflight:
+        try:
+            if urlsplit(data["publicUrl"]).path not in ("", "/"):
+                preflight = None  # A host homepage can describe a different project.
+        except ValueError:
+            preflight = None
     if not name and domain:
         from content_factory.startup_first_profile import derive_company_name
         suggested = preflight.get("suggestedName") if isinstance(preflight, dict) and preflight.get("normalised") == domain else None
@@ -221,6 +231,14 @@ def acquire_create_lock(user_id, key_sha) -> bool:
         return True
 
 
+def in_progress(user_id, key_sha):
+    """Return a cache hint only. A cache miss is never proof of a failed save."""
+    try:
+        return bool(cache.get(_lock_key(user_id, key_sha)))
+    except Exception:
+        return False
+
+
 def release_create_lock(user_id, key_sha) -> None:
     """Release the lock taken by :func:`acquire_create_lock`."""
     try:
@@ -236,15 +254,15 @@ def _done_key(user_id, key_sha) -> str:
 def remember_create(user_id, key_sha, company_id) -> None:
     """Remember which company this key created, for 24 h.
 
-    The org marker holds the key only for a new-journey org; a create that
-    binds to an organisation made before launch stays legacy and has no
-    marker, so this cache entry is what lets its retry replay. The view
-    writes it only when no marker carries the key.
+    The marker of a new startup holds the key. A create that binds to an
+    organisation which already has a marker leaves that one as it is, so this
+    cache entry is what lets its retry replay. The view writes it only when
+    the marker does not carry the key.
     """
     from content_factory.founder_journey_cohort import CREATE_KEY_WINDOW_HOURS
     try:
         cache.set(_done_key(user_id, key_sha), str(company_id), CREATE_KEY_WINDOW_HOURS * 3600)
-    except Exception:  # noqa: BLE001 - the marker still replays new-journey creates
+    except Exception:  # noqa: BLE001 - the marker still replays a new startup's create
         logger.warning("founder_company_create_remember_failed", exc_info=True)
 
 

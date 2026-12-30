@@ -24,6 +24,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 from uuid import uuid4
 
 from agent_runtime.webhook_transport import CallbackEndpointError, resolve_callback
+from core.still_pictures import kind_of, moves
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,7 @@ REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 UNAVAILABLE_STATUSES = {401, 403, 404, 410}
 
 NOT_AN_IMAGE = "That link doesn't open an image. Paste a direct link to a JPG, PNG or WebP photo."
+NOT_A_PHOTO = "That file can't be used as a photo. Choose a JPG, PNG or WebP photo."
 UNREACHABLE = "That photo link couldn't be reached. Check it opens in your browser, then try again."
 
 
@@ -164,8 +166,8 @@ def fetch_photo(url: str) -> bytes:
     raise AuthorPhotoError("author_photo_unreachable", "That photo link redirected too many times.")
 
 
-def encode_photo(data: bytes, size: int) -> Tuple[bytes, str]:
-    """Validate a still raster photo and return an orientation-correct derivative at most ``size`` px."""
+def open_photo(data: bytes, *, otherwise: str = NOT_AN_IMAGE):
+    """A still raster photo, decoded and upright, in RGB or, when it is see-through, in RGBA. ``otherwise`` says that it is none."""
     try:
         from PIL import Image, ImageOps, UnidentifiedImageError
     except ImportError:
@@ -176,28 +178,35 @@ def encode_photo(data: bytes, size: int) -> Tuple[bytes, str]:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             image = Image.open(BytesIO(data))
-            if image.format not in {"PNG", "JPEG", "WEBP"}:
-                raise AuthorPhotoError("author_photo_not_image", NOT_AN_IMAGE)
+            if kind_of(image) not in {"PNG", "JPEG", "WEBP"}:
+                raise AuthorPhotoError("author_photo_not_image", otherwise)
             if image.width * image.height > MAX_PHOTO_PIXELS or max(image.size) > MAX_PHOTO_DIMENSION:
                 raise AuthorPhotoError("author_photo_too_large", "That photo's dimensions are too large. Use a smaller image.")
-            if getattr(image, "n_frames", 1) != 1:
+            if moves(image):
                 raise AuthorPhotoError("author_photo_not_image", "Use a still photo, not an animation.")
             image.load()
             image = ImageOps.exif_transpose(image)
             has_alpha = image.mode in {"RGBA", "LA", "PA"} or "transparency" in image.info
-            image = image.convert("RGBA" if has_alpha else "RGB")
-            image.thumbnail((size, size), Image.Resampling.LANCZOS)
-            result = BytesIO()
-            if has_alpha:
-                image.save(result, format="PNG", optimize=True)
-                return result.getvalue(), "image/png"
-            image.save(result, format="JPEG", quality=88, optimize=True, progressive=True)
-            return result.getvalue(), "image/jpeg"
+            return image.convert("RGBA" if has_alpha else "RGB")
     except AuthorPhotoError:
         raise
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError,
             Image.DecompressionBombWarning):
-        raise AuthorPhotoError("author_photo_not_image", NOT_AN_IMAGE) from None
+        raise AuthorPhotoError("author_photo_not_image", otherwise) from None
+
+
+def encode_photo(data: bytes, size: int, *, otherwise: str = NOT_AN_IMAGE) -> Tuple[bytes, str]:
+    """Validate a still raster photo and return an orientation-correct derivative at most ``size`` px."""
+    image = open_photo(data, otherwise=otherwise)
+    from PIL import Image
+
+    image.thumbnail((size, size), Image.Resampling.LANCZOS)
+    result = BytesIO()
+    if image.mode == "RGBA":
+        image.save(result, format="PNG", optimize=True)
+        return result.getvalue(), "image/png"
+    image.save(result, format="JPEG", quality=88, optimize=True, progressive=True)
+    return result.getvalue(), "image/jpeg"
 
 
 def preview_photo(url: str) -> str:
@@ -220,7 +229,7 @@ def upload_photo(uploaded, *, company_id: Any, organization_id: Any = None, user
     raw = uploaded.read(MAX_PHOTO_BYTES + 1)
     if len(raw) > MAX_PHOTO_BYTES:
         raise AuthorPhotoError("author_photo_too_large", "Choose a photo no larger than 10 MB.")
-    data, content_type = encode_photo(raw, STORED_PHOTO_SIZE)
+    data, content_type = encode_photo(raw, STORED_PHOTO_SIZE, otherwise=NOT_A_PHOTO)
     return _store_photo(data, content_type, company_id=company_id, organization_id=organization_id,
                         user=user, source="upload")
 

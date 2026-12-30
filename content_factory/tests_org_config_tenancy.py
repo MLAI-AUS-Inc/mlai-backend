@@ -3,9 +3,8 @@
 The domain is the authoritative tenant key. github_repo used to be tried first
 (and resolved non-deterministically), so a stale scan hint or a repo shared
 across two companies could silently bind a run to a DIFFERENT company's org —
-and its GitHub token + publish target. These tests pin: domain wins, a
-conflicting repo is a structured 409, and the fuzzy-match domain list can be
-scoped to a single owner.
+and its GitHub token + publish target. These tests pin: domain wins, and a
+conflicting repo is a structured 409.
 """
 
 from django.test import TestCase, override_settings
@@ -78,34 +77,14 @@ class OrgConfigResolutionTenancyTests(TestCase):
 
 
 @override_settings(ROO_API_KEY=API_KEY)
-class OrgDomainsScopingTests(TestCase):
+class OrgDomainsTests(TestCase):
     def setUp(self):
         self.client = APIClient()
         self.org_a = Organization.objects.create(name="Acme", domain="acme.com")
         self.org_b = Organization.objects.create(name="Beta", domain="beta.com")
-        OrganizationContentConfig.objects.create(
-            organization=self.org_a, connected_slack_user_id="owner-1"
-        )
-        OrganizationContentConfig.objects.create(
-            organization=self.org_b, connected_slack_user_id="owner-2"
-        )
 
     def test_global_list_returns_all_domains(self):
         response = self.client.get(DOMAINS_URL, HTTP_X_API_KEY=API_KEY)
         self.assertEqual(response.status_code, 200)
         self.assertIn("acme.com", response.data)
         self.assertIn("beta.com", response.data)
-
-    def test_owner_scoped_list_returns_only_that_owners_domains(self):
-        response = self.client.get(
-            DOMAINS_URL, {"slack_user_id": "owner-1"}, HTTP_X_API_KEY=API_KEY
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(list(response.data), ["acme.com"])
-
-    def test_owner_with_no_orgs_gets_empty_list(self):
-        response = self.client.get(
-            DOMAINS_URL, {"slack_user_id": "nobody"}, HTTP_X_API_KEY=API_KEY
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(list(response.data), [])

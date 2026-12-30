@@ -1,4 +1,4 @@
-"""Real manual/auto admission shares one original rolling free allowance."""
+"""The free website check: an account has a number of them in 24 hours, also while a start is not answered yet."""
 from django.db import connections
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -9,16 +9,14 @@ from uuid import uuid4
 from django.core.cache import cache
 from django.db import close_old_connections, connection
 from django.test import TransactionTestCase, override_settings
-from django.utils import timezone
 from rest_framework.exceptions import Throttled
 
 from founder_tools.services import FounderCompanyContext
 from workflow_runs.models import ContentFactoryRun
-from . import billing, founder_website_checks as checks, vibe_marketing_views as views
+from . import billing, vibe_marketing_views as views
 from .self_heal_testing import ALL_FLAGS_ON, make_p2_org
 
-FLAGS = {**ALL_FLAGS_ON, 'MY_STARTUP_WEBSITE_CHECKS_BACKGROUND_ENABLED': True,
-         'MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED': True, 'ARTICLES_FREE_SETUP_RESEARCH_ENABLED': True,
+FLAGS = {**ALL_FLAGS_ON, 'MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED': True, 'ARTICLES_FREE_SETUP_RESEARCH_ENABLED': True,
          'ARTICLES_FREE_SETUP_BASELINE_DAILY_CAP': 1, 'COMMUNITY_CHAT_SIGNUP_ENABLED': False}
 
 
@@ -80,43 +78,22 @@ class FreeBaselineReservationsTests(TransactionTestCase):
         self.assertIsNone(error);self.assertEqual(run.status,'queued');spend.assert_not_called()
 
     @skipUnless(connection.vendor=='postgresql','Requires real PostgreSQL row locks')
-    def test_inflight_manual_start_excludes_auto_before_its_remote_ack(self):
+    def test_a_start_on_its_way_holds_its_place_against_a_second_press(self):
         entered,release=Event(),Event()
         calls=[]
         def queue(**kwargs):
             calls.append(kwargs['payload']['client_request_id']);entered.set()
             self.assertTrue(release.wait(10));return self.queued(**kwargs)
-        def manual():
+        def first():
             close_old_connections()
             try:return self.manual()
             finally:connections.close_all()
         with patch.object(views,'_queue_content_factory_run',side_effect=queue):
             with ThreadPoolExecutor(max_workers=1) as pool:
-                future=pool.submit(manual)
-                try:
-                    self.assertTrue(entered.wait(10))
-                    self.assertEqual(checks.run_founder_website_check_sweep()['limited'],1)
-                finally:release.set()
-                self.assertIsNone(future.result()[1])
-        self.assertEqual(len(calls),1)
-
-    @skipUnless(connection.vendor=='postgresql','Requires real PostgreSQL row locks')
-    def test_inflight_auto_start_excludes_manual_before_its_remote_ack(self):
-        entered,release=Event(),Event()
-        calls=[]
-        def queue(**kwargs):
-            calls.append(kwargs['payload']['client_request_id']);entered.set()
-            self.assertTrue(release.wait(10));return self.queued(**kwargs)
-        def automatic():
-            close_old_connections()
-            try:return checks.run_founder_website_check_sweep()
-            finally:connections.close_all()
-        with patch.object(views,'_queue_content_factory_run',side_effect=queue):
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                future=pool.submit(automatic)
+                future=pool.submit(first)
                 try:
                     self.assertTrue(entered.wait(10))
                     with self.assertRaises(Throttled):self.manual()
                 finally:release.set()
-                self.assertEqual(future.result()['queued'],1)
+                self.assertIsNone(future.result()[1])
         self.assertEqual(len(calls),1)

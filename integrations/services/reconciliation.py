@@ -34,6 +34,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 from django.conf import settings
 
+from integrations.services.luma_accounts import community_connection_id, luma_connection_key
 from integrations.services.luma import (
     LumaAPIError,
     LumaAttendeeReportService,
@@ -81,28 +82,30 @@ class ReconciliationMappingSource:
     UNATTRIBUTED = "unattributed"
 
 
-def luma_api_key_for_organization(organization: Any) -> str:
-    """Resolve the organisation-scoped Luma credential without exposing it."""
+def luma_service_for_organization(organization: Any) -> Optional[LumaAttendeeReportService]:
+    """Resolve the organisation’s optional attribution source without sharing keys."""
 
     if organization is None:
-        return ""
+        return None
     from integrations.models import (
         ExternalServiceConnection,
         ExternalServiceConnectionStatus,
         ExternalServiceProvider,
     )
 
-    connection = (
-        ExternalServiceConnection.objects.filter(
-            organization=organization,
-            provider=ExternalServiceProvider.LUMA,
-            status=ExternalServiceConnectionStatus.CONNECTED,
-        )
-        .exclude(access_token="")
-        .order_by("-last_synced_at", "-updated_at", "-id")
-        .first()
-    )
-    return str(connection.access_token or "").strip() if connection else ""
+    connections = ExternalServiceConnection.objects.filter(
+        organization=organization,
+        provider=ExternalServiceProvider.LUMA,
+        status=ExternalServiceConnectionStatus.CONNECTED,
+    ).exclude(access_token="")
+    pin = community_connection_id(organization.pk)
+    if pin is not None:
+        # A newly synced sibling must never replace the designated account.
+        connection = connections.filter(pk=pin).first()
+    else:
+        connection = connections.order_by("-last_synced_at", "-updated_at", "-id").first()
+    key = luma_connection_key(connection) if connection is not None else ""
+    return LumaAttendeeReportService(api_key=key) if key else None
 
 
 def _dollars(cents: int) -> float:
@@ -175,16 +178,11 @@ class ReconciliationReportService:
         self.stripe_api_version = resolve_stripe_api_version(configured_version)
         self.base_url = str(base_url or STRIPE_API_BASE_URL).rstrip("/")
         self.session = session or requests.Session()
-        configured_luma_key = (
-            luma_api_key
-            if luma_api_key is not None
-            else getattr(settings, "LUMA_API_KEY", None)
-        )
-        self.luma_service = luma_service or (
-            LumaAttendeeReportService(api_key=str(configured_luma_key or "").strip())
-            if str(configured_luma_key or "").strip()
-            else None
-        )
+        # A disconnected or unconfigured organisation must never inherit a
+        # server-wide community credential for its payer email lookups.
+        self.luma_service = luma_service
+        if self.luma_service is None and str(luma_api_key or "").strip():
+            self.luma_service = LumaAttendeeReportService(api_key=luma_api_key)
         self._luma_events_by_name: dict[str, list[dict[str, Any]]] | None = None
         self._luma_guest_cache: dict[tuple[str, str], dict[str, Any] | None] = {}
         self._payment_intent_cache: dict[str, dict[str, Any]] = {}

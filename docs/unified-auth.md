@@ -7,7 +7,7 @@ clients and enforce their own permissions. The provider authenticates active
 users, including non-staff accounts; authentication does not grant administrator
 access to any client application.
 
-Chat is not migrated. See the [Chat authentication investigation](chat-authentication-investigation.md).
+Chat keeps its existing authentication flow.
 
 ## Package ownership
 

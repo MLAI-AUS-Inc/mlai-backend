@@ -1208,6 +1208,55 @@ class MonthlyUpdateQuality(models.Model):
         indexes = [models.Index(fields=["model_score", "next_attempt_at"], name="monthly_quality_retry_idx")]
 
 
+class PulseAgentRequest(models.Model):
+    """One press of "Draft with <agent>", from sending to the saved draft.
+
+    Kept so MLAI reads the agent's answer when no Pulse page is open. Holds no
+    message text: the request and the reply stay in the private conversation.
+    See startup_updates/agent_requests.py.
+    """
+
+    OPEN_STATES = ("waiting", "needs_you")
+    STATE_CHOICES = [(value, value) for value in (
+        "waiting", "needs_you", "saved", "unreadable", "expired", "superseded")]
+
+    # The same UUID the agent saves with (requestId), so one press saves once.
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    organization = models.ForeignKey("organizations.Organization", on_delete=models.CASCADE, related_name="+")
+    company_id = models.UUIDField()
+    installation = models.ForeignKey("agent_runtime.AgentInstallation", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="+")
+    agent_name = models.CharField(max_length=120, blank=True, default="")
+    app_id = models.CharField(max_length=64)
+    channel_id = models.CharField(max_length=64)
+    binding_revision = models.CharField(max_length=128)
+    event_id = models.CharField(max_length=255)
+    scope = models.CharField(max_length=16)
+    month = models.DateField()
+    # The update and revision the founder asked from; blank for a new update.
+    base_update_id = models.BigIntegerField(null=True, blank=True)
+    base_revision_id = models.BigIntegerField(null=True, blank=True)
+    # The financial chart preview collected while the agent writes.
+    financial_refresh_id = models.CharField(max_length=100, blank=True, default="")
+    state = models.CharField(max_length=16, choices=STATE_CHOICES, default="waiting")
+    code = models.CharField(max_length=64, blank=True, default="")
+    reason = models.CharField(max_length=300, blank=True, default="")
+    saved_update_id = models.BigIntegerField(null=True, blank=True)
+    next_check_at = models.DateTimeField()
+    lease_token = models.UUIDField(null=True, blank=True)
+    lease_expires_at = models.DateTimeField(null=True, blank=True)
+    deadline_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["state", "next_check_at"], name="pulse_agent_due_idx"),
+            models.Index(fields=["user", "company_id", "month"], name="pulse_agent_owner_idx"),
+        ]
+
+
 class MonthlyUpdateApproval(models.Model):
     revision = models.OneToOneField(MonthlyUpdateRevision, on_delete=models.CASCADE, related_name="approval")
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)

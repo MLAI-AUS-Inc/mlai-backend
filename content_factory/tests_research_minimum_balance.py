@@ -23,14 +23,11 @@ from workflow_runs.models import ContentFactoryRun
 from . import first_article_entitlement as first_article
 from . import vibe_marketing_views as views
 from .billing import research_needs_minimum_balance
-from .founder_journey_testing import ALL_P1_FLAGS_ON
-from .self_heal_testing import make_p2_org
-from .tests_run_event_authority import FLAGS
+from .self_heal_testing import ALL_FLAGS_ON, make_p2_org
 
-SETTINGS = dict(**FLAGS, **ALL_P1_FLAGS_ON, CONTENT_FACTORY_URL="https://topic.fixture.invalid",
-    CONTENT_FACTORY_API_KEY="synthetic-topic-key", ARTICLES_FREE_FIRST_ARTICLE_ENABLED=True,
-    ARTICLES_FREE_FIRST_ARTICLE_DAILY_CAP=0, ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD=25,
-    ARTICLES_RUN_CONTROL_MODEL_USD="5", ARTICLES_RUN_CONTROL_MODEL_TOKENS=100000)
+SETTINGS = {**ALL_FLAGS_ON, "CONTENT_FACTORY_URL": "https://topic.fixture.invalid",
+    "CONTENT_FACTORY_API_KEY": "synthetic-topic-key", "ARTICLES_FREE_FIRST_ARTICLE_ENABLED": True,
+    "ARTICLES_FREE_FIRST_ARTICLE_DAILY_CAP": 0, "ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD": 25}
 
 
 def worker_response(status_code, body):
@@ -123,11 +120,8 @@ class ResearchMinimumBalanceTests(TransactionTestCase):
             self.assertEqual((attempt["roo_points_billing_status"], attempt["roo_points_cost"]), ("entitled", 0))
         self.assertFalse(self.spends().exists())
 
-    @override_settings(ARTICLES_RUN_OWNERSHIP_ENABLED=False, ARTICLES_RUN_FACT_AUTHORITY_ENABLED=False,
-                       ARTICLES_RUN_EVENT_AUTHORITY_ENABLED=False)
     def test_cf_refusal_code_is_the_run_code_for_registry_and_journey(self):
-        # Without Run-first admission the refusal is stored as the blocked run
-        # (an admitted run keeps a keyed refusal pending resolution instead).
+        # The refusal is stored as the blocked run.
         from . import registry_policy
         from .staff_alert_rules import failure_code
         self.use_free_batch()
@@ -140,7 +134,7 @@ class ResearchMinimumBalanceTests(TransactionTestCase):
         run = ContentFactoryRun.objects.get(workflow="auto_discovery")
         self.assertEqual(run.result["error_code"], "INSUFFICIENT_ROO_POINTS")
         self.assertEqual(failure_code(run), "INSUFFICIENT_ROO_POINTS")
-        self.assertEqual(registry_policy.failure_class(failure_code(run)), "needs_user")
+        self.assertEqual(registry_policy.effective_entry(failure_code(run))["failure_class"], "needs_user")
         self.assertEqual(registry_policy.founder_copy_id(failure_code(run)), "ask_buy_points")
 
 

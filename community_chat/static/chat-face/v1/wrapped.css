@@ -1,0 +1,168 @@
+#notice p {
+  margin-top: 0.8rem;
+  font-size: 1rem;
+  line-height: 1.45;
+}
+#account {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+#play-example:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.65rem;
+  min-height: 2.6rem;
+  padding: 0.5rem 0.9rem;
+  font-size: 0.94rem;
+  font-weight: 650;
+  border-radius: 2rem;
+  background: #c7f6eb;
+  color: #11392e;
+}
+#play-example span {
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: #375c53;
+}
+#play-example:not([hidden]):hover {
+  background: #a7f2e0;
+}
+#example {
+  width: min(94vw, 44rem);
+  padding: 0.5rem 1rem 1rem;
+  border: 0;
+  border-radius: 1.2rem;
+  background: #f8f8f3;
+  color: var(--ink);
+}
+#example::backdrop {
+  background: #07161cc9;
+}
+#example div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+#example h2 {
+  font-size: 1.05rem;
+  letter-spacing: -0.025em;
+  margin: 0;
+}
+#close-example {
+  min-height: 2.75rem;
+  font-weight: 590;
+}
+#example-video {
+  display: block;
+  width: 100%;
+  max-height: 62svh;
+  aspect-ratio: 16 / 9;
+  border-radius: 0.65rem;
+  background: var(--ink);
+}
+#example p {
+  font-size: 0.92rem;
+  margin-top: 0.75rem;
+}
+#privacy {
+  margin: 1rem 0 0;
+  padding: 1rem 1.1rem;
+  background: #e8f3ee;
+  border-radius: 1rem;
+}
+#privacy p {
+  font-size: 0.95rem;
+  line-height: 1.45;
+  color: #364943;
+  margin-top: 0.65rem;
+}
+#privacy summary {
+  font-size: 0.95rem;
+  font-weight: 620;
+  cursor: pointer;
+}
+#action {
+  margin-top: 1rem;
+}
+canvas {
+  object-fit: contain;
+}
+#stop {
+  min-height: 2.75rem;
+}
+@media (min-width: 781px) {
+  header {
+    padding: 1rem 0;
+  }
+  main {
+    padding: 2rem 0;
+    min-height: calc(100svh - 5rem);
+    gap: clamp(2rem, 5vw, 4.5rem);
+    grid-template-columns: minmax(0, 1.06fr) minmax(0, 1fr);
+  }
+  #viewer {
+    position: sticky;
+    top: 1rem;
+  }
+}
+@media (max-width: 780px) {
+  header {
+    padding: 0.55rem 0;
+  }
+  main {
+    padding: 0.8rem 0;
+    gap: 0.9rem;
+    width: 90%;
+  }
+  #viewer:not(.live) {
+    aspect-ratio: 2.5;
+    max-height: 20svh;
+    width: 100%;
+  }
+  #viewer.live {
+    max-height: 52svh;
+    width: 100%;
+  }
+  h1 {
+    font-size: clamp(1.75rem, 7.5vw, 2.35rem);
+    margin: 0.6rem 0;
+  }
+  #notice p,
+  #body {
+    font-size: 0.96rem;
+    line-height: 1.35;
+  }
+  #notice p {
+    margin-top: 0.6rem;
+  }
+  #privacy {
+    margin: 0.8rem 0 0;
+    padding: 0.7rem 0.85rem;
+  }
+  #privacy p {
+    font-size: 0.9rem;
+    line-height: 1.35;
+  }
+  #action {
+    font-size: 1rem;
+    padding: 0.9rem 0.6rem;
+    margin-top: 0.8rem;
+  }
+}
+@media (max-width: 780px) and (max-height: 740px) {
+  #viewer:not(.live) {
+    max-height: 12svh;
+  }
+  #viewer:not(.live) .roo {
+    bottom: 0;
+    height: 100%;
+  }
+}
+@media (max-width: 780px) and (max-height: 625px) {
+  #viewer:not(.live):has(#stop[hidden]) {
+    display: none;
+  }
+}

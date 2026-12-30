@@ -177,6 +177,14 @@ class RunnerHandOverTests(SimpleTestCase):
         self.assertTrue(self.audit.call_args.kwargs["detail"]["source_failed"])
 
 
+class IncompleteRosters(SimpleTestCase):
+    def test_combined_calendar_redacted_guest_page_cannot_clear_existing_registrations(self):
+        service = Mock(preserve_preferences=True)
+        service.list_guests.return_value = [{}]
+        with self.assertRaises(LumaAPIError):
+            sync_event_guests(service, events("evt-1")[0])
+
+
 class CatalogCoverageTests(SimpleTestCase):
     def test_direct_guest_sync_rejects_listed_event_before_any_request(self):
         event = events("evt-listed")[0]

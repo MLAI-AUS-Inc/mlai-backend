@@ -27,7 +27,7 @@ def validate(env):
                     re.fullmatch(r"C[A-Z0-9]{2,23}", value.strip()) for value in channel_ids.split(",")
                 ))):
             raise ValueError(f"{name} must be empty or a bounded comma-separated channel list")
-    for key, default in (("MESSAGE_SYNC_OPEN_PRIORITY_ENABLED", "true"), ("MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED", "false"), ("MESSAGE_SYNC_RECENT_HISTORY_ENABLED", "false"), ("MESSAGE_SYNC_TARGETED_STAGED_ROUTING", "false")):
+    for key, default in (("MESSAGE_SYNC_OPEN_PRIORITY_ENABLED", "true"), ("MESSAGE_SYNC_DM_COMPOSE_ENABLED", "false"), ("MESSAGE_SYNC_DM_PRIORITY_ENABLED", "false"), ("MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED", "false"), ("MESSAGE_SYNC_RECENT_HISTORY_ENABLED", "false"), ("MESSAGE_SYNC_TARGETED_STAGED_ROUTING", "false")):
         if env.get(key, default).lower() not in {"true", "false"}:
             raise ValueError(f"{key} must be true or false")
     cap = env.get("MESSAGE_SYNC_UNREAD_PREFETCH_PER_HOUR", "6")

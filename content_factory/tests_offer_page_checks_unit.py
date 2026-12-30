@@ -18,7 +18,7 @@ if not settings.configured:
                        REST_FRAMEWORK={"UNAUTHENTICATED_USER": None, "DEFAULT_AUTHENTICATION_CLASSES": []})
 
 from . import offer_page_checks as checks
-from .editorial_catalog import catalog_payload, merge_strategy, public_strategy, update_catalog
+from .editorial_catalog import catalog_payload, public_strategy, update_catalog
 from .tests_editorial_catalog_unit import NOW, approved_catalog, draft_catalog, edit_payload
 
 TESTIMONIALS = "Browse testimonials and case studies from MLAI Studio."
@@ -255,10 +255,9 @@ class ResultAndProjectionTests(unittest.TestCase):
                          [{"sentence": "Apply", "message": "Shows none."}])
         self.assertEqual(checks.offer_page_check_payload(edited(strategy, body=TESTIMONIALS)), {})
 
-    def test_generated_scans_keep_checks_and_workers_never_receive_them(self):
+    def test_workers_never_receive_the_checks(self):
         strategy, _ = scheduled(draft_catalog())
-        rescan = merge_strategy(strategy, {"pillars": ["Evidence"], checks.OFFER_PAGE_CHECKS_KEY: {}})
-        self.assertEqual(rescan[checks.OFFER_PAGE_CHECKS_KEY], strategy[checks.OFFER_PAGE_CHECKS_KEY])
+        self.assertIn(checks.OFFER_PAGE_CHECKS_KEY, strategy)
         self.assertNotIn(checks.OFFER_PAGE_CHECKS_KEY, public_strategy(deepcopy(strategy)))
 
 

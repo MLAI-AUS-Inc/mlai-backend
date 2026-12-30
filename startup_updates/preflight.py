@@ -305,11 +305,22 @@ def probe_source(provider, *, user, organization):
             api_key=connection.access_token, timeout=(3, 15)
         ).list_events_page(page_size=1)
     elif provider == "luma":
-        from integrations.services.luma import LumaAttendeeReportService
-
-        LumaAttendeeReportService(api_key=connection.access_token, timeout=15)._get(
-            "/v1/calendar/list-events", params={"pagination_limit": 1}
+        from integrations.services.luma import (
+            COMMUNITY_CALENDARS, LumaAttendeeReportService, community_luma_keys,
         )
+        from integrations.services.luma_accounts import luma_connection_key
+
+        key = luma_connection_key(connection)
+        if not key:
+            raise PermissionError()
+        # Probe each enabled calendar once. Never import guests in preflight.
+        paired = key is COMMUNITY_CALENDARS
+        path = "/v1/calendars/events/list" if paired else "/v1/calendar/list-events"
+        tokens = community_luma_keys().values() if paired else (key,)
+        for token in tokens:
+            LumaAttendeeReportService(api_key=token, timeout=15)._get(
+                path, params={"pagination_limit": 1}
+            )
     else:
         raise NotImplementedError()
     return {"connectionId": connection.pk, "accountId": connection.external_account_id}

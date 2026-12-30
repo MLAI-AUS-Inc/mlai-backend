@@ -47,6 +47,7 @@ REFERENCE_LABELS = {
     "VOLUNTEER_CORRECTION": (NOT_LEVEL, "correction"),
     "ACCOUNT_MERGE": (NOT_LEVEL, "account_merge"),
     "POINTS_PURCHASE": (NOT_LEVEL, "purchase"),
+    "PLAY_IAP": (NOT_LEVEL, "purchase"),
     "APPLE_IAP": (NOT_LEVEL, "purchase"),
 }
 

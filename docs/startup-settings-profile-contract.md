@@ -10,6 +10,40 @@ The current allowlist covers account identity/balance, founder profile/company/a
 
 Company operations require an explicit owned `companyId`/`company_id`. Conflicting query/body aliases are rejected before effects. New-company requests use `createNew: true` and must omit an existing company scope. Profile saves include the ID in the body as well as any transport query. Organization access additionally requires the established organization owner. Account/profile/list routes do not require a selected company.
 
+## Versioned Add and website review
+
+Use the [version 1 Add contract](my-startup-api.md#adding-a-startup-version-1)
+when the account advertises it. Keep `startup_profile_details.publicUrl`,
+`websiteRevision` and the private create receipt separate from the ownership
+domain. An HTTPS public address retains the case-sensitive path and drops
+query and fragment data. A synthetic domain is never a founder-facing URL.
+Preflight and website research cannot establish ownership.
+
+The existing locked `founder_first_profile` state holds lookup identity,
+progress, explicit decisions, confirmation and up to 32 recent save receipts
+for 24 hours. Receipts store digests, never raw keys or a copy of the body.
+The profile revision changes on persisted field edits, confirmation, website
+revision or another save. Progress alone must leave an edited form usable.
+The older journey still exposes only `none`, `running` and `done`.
+
+Bind research to the company, organisation, admitted lookup, attempt, public
+address and website revision. The sweep recovers interrupted submissions.
+One transient retry uses the same logical quota reservation. Discard late
+or mismatched results. Keep proposals out of general run suggestions and
+profile fields until the founder saves. Name, description, target audience,
+problem, context, up to 24 seed terms and 16 competitors are reviewable.
+Keyword suggestions carry no search-volume claim. Explicit removals and
+dismissals survive late delivery. Only send an ABN when changed. Add never
+starts topic generation, orders an article or connects a repository.
+
+An unused, exclusively held company with only provisional setup work may
+correct its site in place. An exclusive, no-site organisation with only
+private unpublished Pulse drafts can save a first available public URL while
+keeping its ownership domain, IDs, drafts and audience. Existing claims,
+ambiguous authority, published work and active integrations require the
+appropriate claim or assisted change flow. Explicit later website setup
+uses the saved address and must still enforce its own authorisation.
+
 ## Shared profile save
 
 `POST founder-tools/companies/` is one atomic profile save. `name` is required; website/domain is optional. Omitted fields retain their saved value. Explicit empty strings or lists clear supported profile fields. Clients should submit only fields the user changed plus the required name and identity fields.
@@ -58,9 +92,7 @@ Only the established organization owner can set canonical branding. Own-company 
 
 ## GitHub selection
 
-`PUT vibe-marketing/github/repository/` accepts `{companyId, githubRepo}` with `owner/repository`, or an empty string to unlink. It verifies the founder's actual write access to a proposed repository before persisting. Changing it clears prior setup/scan caches and targets, preserves historical runs, and pauses daily generation/automation until reviewed again. It neither opens OAuth nor starts a scan. Response: `{githubRepo, repositoryChanged, requiresVerification}`.
-
-`POST vibe-marketing/github/connect/` preserves founder-account reuse. When new authorization is needed, both `auth_url` and `authorizationUrl` point to the existing one-use Chat handoff at the backend origin under `/api/v1/community-chat/startups/connect/browser/`. The handoff validates the Chat session/company at callback and signs the return destination. `returnTo: "mobile" | "desktop-dev"` selects native return; browser uses the configured Chat frontend. Arbitrary return URLs are not used. Repository selection is a separate request.
+Which repository a website is in, and the trip to GitHub, belong to [website-adapter.md](website-adapter.md). The addresses that older apps still use for it, `vibe-marketing/github/{repository,connect}/`, answer `409 {code: "update_app"}`, and the settings and company saves refuse a repository.
 
 ## Not-on-GitHub exit (A21)
 
@@ -95,19 +127,19 @@ The homepage probe (`website_live_fetch.probe_homepage`) has its own DNS step an
 
 E2: the startup's name comes from one server rule, `website_hosts.suggested_company_name`: the homepage's `og:site_name` or title (never a template title such as "Vite + React"), else `derive_company_name`, which strips platform suffixes, account labels and random or deployment suffixes on a hosting platform (`auditmind-prod.up.railway.app` is "Auditmind"; a Cloudflare-generated `spring-surf-fc2e.<account>.workers.dev` gives no name rather than "Workers") and skips generic leading labels on the founder's own domain (`platform.tailoredagents.ai` is "Tailoredagents", `examon.jtutes.com` "Examon"). Clients show `suggestedName`; the one-field create saves it when no name is given.
 
-E4: while the GitHub-first gate `ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE` is on, the My Startup one-field create (`createNew` + `firstProfile`) needs a website: none, or a `.invalid` placeholder, is 400 `{reason: "website_required"}`. With the preflight also on, the create re-runs it (cached): an address that does not exist is 400 `{reason: "website_not_found", suggestion}` unless the body says `useAnyway: true`. Nothing else changes: `ensure_company_organization`, the legacy company create and every fundraising and connector create still make or bind domainless companies.
+E4: while the GitHub-first gate `ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE` is on, an address that is typed in the My Startup one-field create (`createNew` + `firstProfile`) has to be one of a website: a `.invalid` placeholder, or no hostname at all, is 400 `{reason: "website_required"}`. Without any address ("I don't have a website yet") the startup is added with its name and one sentence, and its home asks for the website before an article. With the preflight also on, the create re-runs it (cached): an address that does not exist is 400 `{reason: "website_not_found", suggestion}` unless the body says `useAnyway: true`. Nothing else changes: `ensure_company_organization`, the legacy company create and every fundraising and connector create still make or bind domainless companies.
 
 E5: the one-field create checks the caller's own profile for the same site (a leading generic subdomain stripped; two sites on one hosting platform stay two sites) or the same name, and answers 409 `{code: "company_already_added", reason: "already_added", companyId, name, match: domain|name, canAddAnyway}` ("You already added this. Open it to carry on."). For a name-only match `notDuplicate: true` creates anyway. Another account's startup is never named: the exact-domain claim (`company_domain_claimed`) stays the only cross-account answer. Look-alikes across accounts (same site or same name) are listed for staff only by the read-only `python manage.py founder_duplicate_lookalikes`.
 
 ## Verification and limits
 
-Focused `unittest`/`SimpleTestCase` suites run through `scripts/test_without_database.py`, which removes environment credentials and rejects network/database access. Tests cover sparse/empty profile fields, optional-field round-trip, provisional promotion/retry, research non-persistence, explicit scope/authentication, repository validation/invalidation, canonical removal, alpha/limits, storage failure, and existing activation/editorial/Chat connection behavior.
+Focused `unittest`/`SimpleTestCase` suites run through `scripts/test_without_database.py`, which removes environment credentials and rejects network/database access. Tests cover sparse/empty profile fields, optional-field round-trip, provisional promotion/retry, research non-persistence, explicit scope/authentication, canonical removal, alpha/limits, storage failure, and existing activation/editorial/Chat connection behavior.
 
 The original profile/settings verification passed 198 isolated tests without migrations, database-backed tests, live provider calls or deployment. Client companion: [Chat PR #357](https://github.com/MLAI-AUS-Inc/mlai-chat/pull/357).
 
 The 8 October logo correction separately passes 49 database/network-blocked tests and the model/migration dry-run. With explicit approval, `scripts/test_company_logo_postgres.py` creates a disposable local PostgreSQL cluster, reproduces the old 200-character failure, applies only `0011_company_avatar_url_length`, and verifies existing URLs, complete long URL persistence, rollback and removal. This narrow database regression does not prove organization locking, Firebase upload, GitHub authorization, worker execution or deployed routing. No production migration or deployment was performed.
 
-Repository replacements use `bind_website` and unlinking disconnects the current `WebsiteConnection` generation. This preserves the existing authority checks and invalidates work for superseded connections. Shared GitHub authorization is retained. Settings responses are serialized after the atomic save commits, preserving worker reconciliation without a database lock.
+Settings responses are serialized after the atomic save commits, preserving worker reconciliation without a database lock.
 # Startup selection recovery (6 November 2026)
 
 Normal founder company creation applies the same domain ownership policy to staff,

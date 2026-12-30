@@ -126,6 +126,8 @@ class WrappedPerson:
     rank: str = ""
     levels_climbed: int | None = None
     active_days: list[date] = field(default_factory=list)
+    # The counted badges, newest first, for a member's own Wrapped. Not a sheet column.
+    shown_badges: list[dict] = field(default_factory=list)
 
     def add_credit(self, amount_microroo, bucket, volunteering, logged_minutes=None):
         if bucket != EARNED:

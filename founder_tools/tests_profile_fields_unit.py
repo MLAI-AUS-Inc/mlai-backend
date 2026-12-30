@@ -10,7 +10,7 @@ from django.test import SimpleTestCase
 from PIL import Image
 from rest_framework.exceptions import ValidationError
 
-from content_factory.editorial_catalog import merge_strategy, public_strategy
+from content_factory.editorial_catalog import public_strategy
 from content_factory.models import OrganizationContentConfig
 from founder_tools import profile_fields as fields
 from founder_tools.logo_images import encode_company_logo, MAX_LOGO_BYTES
@@ -27,6 +27,13 @@ class ProfileFieldsTests(SimpleTestCase):
             self.assertNotIn(key, serializer.validated_data)
         self.assertEqual(fields.validate_profile_fields({"hasRevenue": "", "founderProfiles": []}),
                          {"hasRevenue": "", "founderProfiles": [], "founderNames": []})
+
+    def test_the_company_form_takes_no_repository_and_no_way_of_delivery(self):
+        older = {"githubRepo": "acme/site", "github_repo": "acme/site",
+                 "articleDeliveryMode": "publish_code", "article_delivery_mode": "publish_code"}
+        serializer = FounderCompanyUpsertSerializer(data={"name": "Acme", **older})
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertFalse(older.keys() & serializer.validated_data.keys())
 
     def test_structured_founders_and_revenue_round_trip_without_erasing_other_namespaces(self):
         profile = {"founderProfiles": [{"name": "Ada", "linkedinUrl": "https://www.linkedin.com/in/ada"}], "hasRevenue": "No"}
@@ -73,12 +80,9 @@ class ProfileFieldsTests(SimpleTestCase):
             organization__content_config__pillar_strategy__startup_profile_details__researchDraft=True)
         queryset.exclude.assert_called_once_with(pk__in=queryset.filter.return_value.values.return_value)
 
-    def test_scan_merge_cannot_replace_or_export_profile_and_brand_metadata(self):
-        saved = {"startup_profile_details": {"hasRevenue": "No"}, "startup_branding": {"avatarUrl": "saved"}}
-        updated = merge_strategy(saved, {"startup_branding": {"avatarUrl": "forged"}, "topics": ["new"]})
-        self.assertEqual(updated["startup_branding"], saved["startup_branding"])
-        self.assertEqual(updated["startup_profile_details"], saved["startup_profile_details"])
-        self.assertEqual(public_strategy(updated), {"topics": ["new"]})
+    def test_what_others_read_of_a_strategy_leaves_profile_and_brand_out(self):
+        saved = {"startup_profile_details": {"hasRevenue": "No"}, "startup_branding": {"avatarUrl": "saved"}, "topics": ["new"]}
+        self.assertEqual(public_strategy(saved), {"topics": ["new"]})
 
     def test_removed_canonical_logo_does_not_resurrect_legacy_company_avatar(self):
         company = Obj(organization_id=5, organization=Obj(pk=5), avatar_url="legacy")
@@ -131,6 +135,13 @@ class LogoImagesTests(SimpleTestCase):
         self.assertEqual(result.getpixel((0, 0))[3], 0)
         self.assertEqual(result.getpixel((256, 256))[3], 128)
 
+    def test_a_photo_from_a_phone_with_a_second_picture_behind_it_can_be_a_logo(self):
+        phone = BytesIO()
+        Image.new("RGB", (32, 16), "red").save(phone, format="MPO", save_all=True, append_images=[Image.new("RGB", (32, 16), "blue")])
+        result = Image.open(encode_company_logo(SimpleUploadedFile("logo.jpg", phone.getvalue(), content_type="image/jpeg")))
+        self.assertEqual((result.format, result.size), ("PNG", (512, 512)))
+        self.assertGreater(result.getpixel((256, 256))[0], 150)
+
     def test_invalid_and_oversized_uploads_fail_before_storage(self):
         for upload in (SimpleUploadedFile("logo.png", b"not an image"),
                        Obj(size=MAX_LOGO_BYTES + 1)):
@@ -148,7 +159,7 @@ class ProfileSaveRegistrationTests(SimpleTestCase):
     def test_sparse_profile_save_preserves_registration_without_abr_call(self):
         from founder_tools import views
         company_id = uuid4()
-        company = Obj(id=company_id, organization_id=None, abn="saved-abn", acn="saved-acn", registered=True,
+        company = Obj(id=company_id, domain="", organization_id=None, abn="saved-abn", acn="saved-acn", registered=True,
                       save=Mock(), refresh_from_db=Mock())
         profile = Obj(pk=1, role="founder", active_company_id=company_id)
         with patch.object(views, "get_or_create_founder_profile", return_value=profile), \

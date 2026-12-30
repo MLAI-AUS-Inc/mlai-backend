@@ -6,7 +6,8 @@ from django.utils import timezone
 
 from . import content_first_article as card
 from .editorial_catalog import CATALOG_KEY, review_payload, update_catalog
-from .editorial_first_audience import _default_name, _reader_task
+from .editorial_first_audience import _reader_task
+from .startup_words import who
 
 KEY = "founder_article_profile_intake_v1"
 LIMITS = {"oneLiner": (3, card.ONE_LINER_MAX), "targetAudience": (card.AUDIENCE_MIN, card.AUDIENCE_MAX), "readerTask": (3, 280)}
@@ -53,7 +54,9 @@ def intake_hint(config, facts):
     state = _state(config, facts)
     if state is None:
         return {}
-    missing = [name for name in LIMITS if not state[2].get(name)]
+    # The reader's aim isn't asked for. It follows from who the readers are, as when an article is started in any other way,
+    # and a founder's own answer still counts.
+    missing = [name for name in LIMITS if name != "readerTask" and not state[2].get(name)]
     return {"profileIntake": {"missingFields": missing}} if missing else {}
 
 
@@ -113,6 +116,8 @@ def save(context, user, data):
             updates.append(column)
         profile.save(update_fields=[*updates, "updated_at"])
     values.update(changed)
+    if values["targetAudience"]:
+        values["readerTask"] = values["readerTask"] or _reader_task(values["targetAudience"])
     if all(values.values()) and audience.get("status") != "approved":
         description = values["targetAudience"]
         if audience:
@@ -120,7 +125,7 @@ def save(context, user, data):
             if option != audience:
                 option["version"] += 1
         else:
-            option = card._new_audience_option({"name": _default_name(description), "description": description}, set())
+            option = card._new_audience_option({"name": who(description), "description": description}, set())
             option["reader_task"] = values["readerTask"]
         record["draftAudienceId"] = option["id"]
         if option != audience:

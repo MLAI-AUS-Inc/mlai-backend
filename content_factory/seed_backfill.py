@@ -1,10 +1,10 @@
 """Seed keywords for organisations that have none (plan E9).
 
 Topic research needs seed keywords or competitors. The first-profile path fills
-seeds for new-journey orgs only while ``MY_STARTUP_ONE_FIELD_START_ENABLED`` is
-on, so older and legacy orgs can have neither. This module plans and applies a
-one-off backfill with ``startup_first_profile.fallback_seed_keywords``, from the
-org's saved name and its own description, audience and company context.
+seeds only while ``MY_STARTUP_ONE_FIELD_START_ENABLED`` is on, so older orgs can
+have neither. This module plans and applies a one-off backfill with
+``startup_first_profile.fallback_seed_keywords``, from the org's saved name and
+its own description, audience and company context.
 
 It derives nothing from the website host alone: a name that is just the domain
 (the default for a new organisation) does not count. An org with nothing to
@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from django.db import transaction
 
 from content_factory.startup_first_profile import _clean, _seed_list, fallback_seed_keywords
+from content_factory.startup_words import people
 
 _HOSTNAME = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)+")
 _CONTEXT_CHARS = 1500
@@ -57,7 +58,7 @@ def _inputs(organization):
     name = real_name(getattr(config, "brand_name", ""), organization.domain) or real_name(organization.name, organization.domain)
     description = _clean(getattr(profile, "short_description", ""), 500)
     context = _clean(getattr(config, "company_context", ""), _CONTEXT_CHARS)
-    audience = _clean(getattr(profile, "target_audience", ""), 500) or _clean(getattr(profile, "problem_solved", ""), 500)
+    audience = _clean(people(getattr(profile, "target_audience", "")), 500) or _clean(getattr(profile, "problem_solved", ""), 500)
     sources = [label for label, value in (("name", name), ("short_description", description),
                                           ("company_context", context), ("target_audience", audience)) if value]
     return {"name": name, "description": description or context, "audience": audience}, sources
@@ -86,6 +87,9 @@ def apply_plan(plan: SeedPlan) -> bool:
         organization = Organization.objects.select_for_update().filter(pk=plan.organization_id).first()
         if organization is None or _seed_list(organization.seed_keywords):
             return False
+        from .website_research import current
+        if current(organization):
+            return False  # A decision to keep no phrases is authoritative.
         organization.seed_keywords = list(plan.seeds)
         organization.save(update_fields=["seed_keywords"])
         # Mirror the first-profile path, but never create a profile row here.

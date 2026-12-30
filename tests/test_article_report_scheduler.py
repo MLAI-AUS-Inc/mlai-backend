@@ -35,9 +35,22 @@ SCHEDULER_SETTINGS = {
 TICK_NOW = datetime(2026, 7, 21, 9, 30, tzinfo=dt_timezone.utc)
 
 
+def count_visits(organization, visits=1):
+    """One day of an article of theirs, long before the days of the reports here."""
+    article = WrittenArticle.objects.create(
+        organization=organization,
+        title="Counted",
+        slug="counted",
+        category="featured",
+        primary_keyword="counted",
+        publish_status=ArticlePublishStatus.LIVE,
+    )
+    ArticleBehaviorDaily.objects.create(organization=organization, article=article, date=date(2026, 5, 1), visits=visits)
+
+
 @override_settings(**SCHEDULER_SETTINGS)
 class ArticleReportSchedulerTests(TestCase):
-    def _org(self, domain: str, *, tz: str = "", enabled=True, provisioned=True):
+    def _org(self, domain: str, *, tz: str = "", enabled=True, provisioned=True, visits=1):
         organization = Organization.objects.create(name=domain, domain=domain)
         OrganizationContentConfig.objects.create(
             organization=organization, default_timezone=tz
@@ -52,6 +65,8 @@ class ArticleReportSchedulerTests(TestCase):
                 else AnalyticsProvisionStatus.PENDING
             ),
         )
+        if visits is not None:
+            count_visits(organization, visits)
         return organization
 
     def test_kill_switch_off_is_a_no_op(self):
@@ -105,6 +120,13 @@ class ArticleReportSchedulerTests(TestCase):
         self.assertEqual(result["not_due"], 0)
         self.assertEqual(ArticlePerformanceReport.objects.count(), 0)
 
+    def test_a_startup_whose_visits_nobody_counts_gets_no_report(self):
+        self._org("uncounted.example", visits=0)
+        self._org("counted.example")
+        result = run_daily_article_report_scheduler(now=TICK_NOW)
+        self.assertEqual(result["generated"], 1)
+        self.assertEqual(ArticlePerformanceReport.objects.get().organization.domain, "counted.example")
+
     def test_one_failing_org_does_not_block_others(self):
         self._org("failing.example")
         self._org("healthy.example")
@@ -131,7 +153,7 @@ class ArticleReportSchedulerTests(TestCase):
         self.assertEqual(statuses["healthy.example"], "generated")
 
     def test_manual_domain_generation_bypasses_kill_switch_and_hour(self):
-        organization = self._org("manual.example")
+        organization = self._org("manual.example", visits=None)
         article = WrittenArticle.objects.create(
             organization=organization,
             title="Manual",

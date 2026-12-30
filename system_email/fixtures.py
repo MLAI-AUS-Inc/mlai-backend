@@ -8,6 +8,10 @@ _STARTUPS = [{
 }]
 
 SAMPLE_CONTEXT = {
+    "chat_signup_face": {
+        "check_url": "https://api.mlai.au/api/v1/community-chat/auth/email-code/face/#example",
+        "expires_minutes": 10,
+    },
     "chat_sign_in_code": {
         "verification_code": "123456", "expires_minutes": 10, "first_name": "Sam",
         "product_name": "MLAI Chat", "support_url": "https://mlai.au/support",

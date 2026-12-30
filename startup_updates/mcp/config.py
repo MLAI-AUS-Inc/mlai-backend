@@ -9,12 +9,14 @@ from django.core.cache import caches
 SCOPES = frozenset({"startup:brief:read", "startup:draft:write"})
 DOT_SCOPES = frozenset({"agent:mentions:listen", "agent:thread:read", "agent:thread:reply"})
 DOT_MESSAGES_SCOPE = "agent:messages:send"
+SOCIALS_SCOPE = "socials:schedule"
 CAPABILITIES = (
     {"id": "pulse", "title": "Pulse updates", "description": "Read your startup brief and save private narrative drafts for founder review. Financial evidence remains server-owned.", "scopes": ["startup:brief:read", "startup:draft:write"]},
-    {"id": "articles-read", "title": "Read articles", "description": "Read article setup, Roo prices, existing drafts and run progress.", "scopes": ["article:read"]},
+    {"id": "articles-read", "title": "Read articles", "description": "Read what can be written, Roo prices, existing drafts and run progress.", "scopes": ["article:read"]},
     {"id": "articles-generate", "title": "Research and generate articles", "description": "Start paid research or generation only after approving the quoted Roo cost.", "scopes": ["article:generate"]},
     {"id": "articles-edit", "title": "Edit article drafts", "description": "Revise private article drafts with revision conflict protection.", "scopes": ["article:draft:write"]},
-    {"id": "articles-publish", "title": "Publish reviewed articles", "description": "Publish the exact reviewed article through your verified repository integration.", "scopes": ["article:publish"]},
+    {"id": "articles-publish", "title": "Check article publishing", "description": "See where an article stands on your website and get the link where you publish it. Your AI can't publish for you.", "scopes": ["article:publish"]},
+    {"id": "socials", "title": "Socials calendar", "description": "Your AI can read posts and schedule new ones for the accounts you choose. Posts go live automatically. It cannot move or cancel posts.", "scopes": [SOCIALS_SCOPE]},
     {"id": "community-read", "title": "Read community messages", "description": "List, read and search only the channels you select and can currently access.", "scopes": ["community:read"]},
     {"id": "community-read-state", "title": "Mark channels read for me", "description": "After your agent catches you up, it can clear unread badges in your selected public channels, only up to what it showed you. Mentions stay unread unless you ask. You can undo for two minutes.", "scopes": ["community:read-state"]},
     {"id": "community-write", "title": "Send community messages", "description": "Post and reply in your selected channels with visible agent attribution.", "scopes": ["community:write"]},
@@ -31,10 +33,23 @@ def mlai_url():
     return base + "/mcp/mlai" if base else None
 
 
+def socials_url():
+    """Return the dedicated committee calendar audience, separate from the directory app."""
+    base = public_base()
+    return base + "/mcp/socials" if base else None
+
+
+def is_mlai_resource(resource):
+    """Use account consent and the MLAI feature gate for both MLAI audiences."""
+    return bool(resource) and resource in (mlai_url(), socials_url())
+
+
 def resource_scopes(resource):
     """Keep legacy grants confined to the original Pulse permissions."""
     if resource and resource == mcp_url():
         return SCOPES
+    if resource and resource == socials_url():
+        return frozenset({SOCIALS_SCOPE})
     if resource and resource == mlai_url():
         return ALL_SCOPES
     return frozenset()
@@ -65,7 +80,7 @@ def mcp_url():
 
 
 def availability(resource=None):
-    is_mlai = resource == mlai_url() if resource else False
+    is_mlai = is_mlai_resource(resource)
     gate = "MLAI_MCP_ENABLED" if is_mlai else "VALLEY_MCP_ENABLED"
     if not getattr(settings, "COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED", False) or not getattr(settings, gate, False):
         return False, "Agent connections are not enabled yet."
@@ -81,6 +96,14 @@ def availability(resource=None):
     return True, None
 
 
+# MLAI's published listing in Claude's connector directory (published 12 Dec 2026).
+# The MLAI connector sends founders to these listings instead of a custom
+# connector form; MLAI_MCP_CLIENT_INSTALL_URLS still overrides each one.
+CLAUDE_DIRECTORY_URL = "https://claude.ai/plugins/id/plugin_01V3Yq6wyS4vXA1DCFauHV4J"
+# The listing OpenAI approved on 25 Dec 2026, shared by ChatGPT and Codex.
+OPENAI_DIRECTORY_URL = "https://chatgpt.com/plugins/plugin_asdk_app_6b1e6c3723a48191b8ac8ae13d330acd"
+
+
 def client_catalog():
     unified = bool(getattr(settings, "MLAI_MCP_ENABLED", False))
     server_url = mlai_url() if unified else mcp_url()
@@ -88,7 +111,7 @@ def client_catalog():
     overrides = getattr(settings, "MLAI_MCP_CLIENT_INSTALL_URLS", {}) if unified else getattr(settings, "VALLEY_MCP_CLIENT_INSTALL_URLS", {})
     rows = []
     clients = (
-        ("claude", "Claude", "https://claude.ai/settings/connectors"),
+        ("claude", "Claude", "https://claude.ai/customize/connectors"),
         ("codex", "Codex", "https://learn.chatgpt.com/docs/extend/mcp?surface=cli"),
         ("cursor", "Cursor", "https://cursor.com/docs/context/mcp"),
     )
@@ -100,6 +123,10 @@ def client_catalog():
             # Existing deployments may have configured the shared OpenAI listing
             # under ChatGPT before the picker consolidated it into Codex.
             override = overrides.get("chatgpt")
+        if unified and not override:
+            override = {"claude": CLAUDE_DIRECTORY_URL, "chatgpt": OPENAI_DIRECTORY_URL,
+                # One listing serves both OpenAI apps, so an override does too.
+                "codex": (overrides.get("chatgpt") if isinstance(overrides, dict) else None) or OPENAI_DIRECTORY_URL}.get(key)
         raw = str(override or "")
         try:
             parsed = urlsplit(raw)
@@ -142,9 +169,19 @@ def client_catalog():
         }[key]
         if key == "chatgpt" and install:
             instructions = ["Open MLAI’s listing in ChatGPT and choose Connect.",
-                "Sign in to MLAI as an approved member and choose one startup. Select read access and any draft edits you need. Only the owning founder can access articles."]
+                "Sign in to MLAI. For Pulse, choose one startup and allow monthly updates to read the brief and save private drafts."]
         if key == "codex" and install:
-            instructions = ["Open Valley's listing in Codex and choose Install.", "Sign in to MLAI and choose your startup."]
+            instructions = (["Open MLAI's listing and choose Connect. ChatGPT and Codex share it, so it then shows in Codex too.",
+                "Sign in to MLAI. For Pulse, choose one startup and allow monthly updates to read the brief and save private drafts."] if unified else
+                ["Open Valley's listing in Codex and choose Install.", "Sign in to MLAI and choose your startup."])
+        if key == "claude" and method == "directory":
+            instructions = [
+                "Open MLAI in Claude's connector directory and choose Connect.",
+                "Sign in to MLAI, choose your startup, then choose what Claude can do.",
+                "Added MLAI to Claude by hand before? Choose Connect on that one instead of adding it again.",
+            ]
+        if unified and key in {"chatgpt", "codex"}:
+            instructions.append("MLAI admins and committee members can also choose Socials calendar on a verified device. Select each shared or personal account you want to use.")
         instructions = [item.replace("Valley", brand) for item in instructions]
         rows.append({"id": key, "name": name, "installUrl": install, "setupUrl": setup,
             "method": method,

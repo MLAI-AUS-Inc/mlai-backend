@@ -25,6 +25,7 @@ from . import reconciliation
 from . import vibe_marketing_views as views
 from .dispatch_models import ContentFactoryDispatchOutbox
 from .dispatch_outbox import process_dispatch_outbox
+from .models import KeywordStatus, ResearchedKeyword
 from .run_cancellation import (
     DRAFT_DELETED_AT_KEY,
     cancellation_payload,
@@ -109,14 +110,7 @@ class EveryBackendCancelPassesAReasonTests(SimpleTestCase):
 
     # Cancel calls that never stop an article run, so IF-20 does not label them.
     NON_ARTICLE_CANCEL_SITES = {
-        ("community_chat/my_startup_views.py", "post"),  # forwards to control_article_run
         ("content_factory/island_research_cancel.py", "cancel_island_research"),  # island research
-        # Non-article branch only (articles go through _stop_stalled_article); its
-        # body is pinned by tests_reconciliation_unit, and "worker_heartbeat_lost"
-        # is already an allowlisted reason Content Factory records as is.
-        ("content_factory/reconciliation.py", "recover_stalled_run"),
-        ("content_factory/vibe_marketing_views.py", "_supersede_stale_scan_runs"),  # repo scans
-        ("content_factory/vibe_marketing_views.py", "_delete_article_setup_scaffold_branches"),  # setup builds
         ("integrations/services/valley_harness.py", "cancel_valley_run"),  # Valley harness, not Content Factory
     }
 
@@ -154,7 +148,7 @@ class EveryBackendCancelPassesAReasonTests(SimpleTestCase):
                     continue
                 with self.subTest(site=f"{relative}:{function.name}"):
                     self.assertIn("cancellation_request_fields", ast.get_source_segment(source, function))
-        self.assertTrue({("content_factory/website_first_article_settlement.py", "stop_children"),
+        self.assertTrue({("content_factory/reconciliation.py", "_settle_stopped_article_runs"),
             ("content_factory/reconciliation.py", "_stop_stalled_article")} <= seen)
         # A stale allowlist entry would hide a new cancel under an old name.
         self.assertLessEqual(self.NON_ARTICLE_CANCEL_SITES, seen)
@@ -177,14 +171,13 @@ class OwnerCancelReasonTests(EntitlementFixture, TestCase):
 
     def article(self, *, status="running", step="research_topic", keyword="copy ready topic", **result):
         run = self.make_run({"domain": self.org.domain, "github_repo": "", "target_keyword": keyword,
-            "client_request_id": f"key-{uuid4().hex[:8]}", "delivery_mode": "content_only"},
+            "client_request_id": f"key-{uuid4().hex[:8]}", "delivery_mode": "content_only", "saved_article": True},
             status=status, step=step, result={"generation": 0, "state_version": 4, "target_keyword": keyword, **result})
         ContentFactoryRunStep.objects.create(run=run, step_key="write", status="running", message="Writing.")
         return run
 
     def control(self, run, data=None):
-        return views.control_article_run(user=self.user, context=self.context, run=run, action="cancel",
-            data=data or {})
+        return views.cancel_run(user=self.user, context=self.context, run=run, data=data or {})
 
     def test_owner_cancel_records_owner_cancelled_with_an_empty_error(self):
         run = self.article()
@@ -199,6 +192,18 @@ class OwnerCancelReasonTests(EntitlementFixture, TestCase):
             ("owner_cancelled", "owner"))
         self.assertEqual((response.data["cancellationReason"], response.data["cancelledBy"]), ("owner_cancelled", "owner"))
 
+    def test_a_stopped_article_gives_its_topic_back(self):
+        for keyword, data in (("street trees", {}), ("native hedges", {"cancel_group": True})):
+            with self.subTest(keyword=keyword):
+                topic, other = (ResearchedKeyword.objects.create(organization=self.org, keyword=name, keyword_normalized=name,
+                    status=KeywordStatus.IN_PROGRESS) for name in (keyword, f"{keyword} elsewhere"))
+                run = self.article(keyword=keyword)
+                self.assertEqual(self.control(run, data).status_code, 202)
+                for row in (run, topic, other):
+                    row.refresh_from_db()
+                self.assertEqual((run.status, run.current_step, run.steps.get().status), ("cancelled", "cancelled", "cancelled"))
+                self.assertEqual((topic.status, other.status), (KeywordStatus.PENDING, KeywordStatus.IN_PROGRESS))
+
     def test_draft_delete_cancels_live_members_and_keeps_finished_siblings(self):
         now = timezone.now()
         failed = self.article(status="failed", step="plan_article", error_code="CORPUS_INCOMPLETE")
@@ -208,7 +213,7 @@ class OwnerCancelReasonTests(EntitlementFixture, TestCase):
         blocked = self.article(status="blocked", step="assemble_article")
         earlier_stop = self.article(status="cancelled", step="cancelled", cancellation_reason="system_stop",
             cancelled_by="system")
-        pressed = self.article(status="awaiting_approval", step="await_review")
+        pressed = self.article(status="running", step="draft_section:intro")
         unrelated = self.article(keyword="another topic")
         for age, run in enumerate((pressed, blocked, delivered, failed, earlier_stop)):
             ContentFactoryRun.objects.filter(pk=run.pk).update(updated_at=now - timedelta(minutes=age))
@@ -261,55 +266,17 @@ class OwnerCancelReasonTests(EntitlementFixture, TestCase):
         delivered.refresh_from_db()
         self.assertNotIn(DRAFT_DELETED_AT_KEY, delivered.result)
 
-    def close_pull_requests(self, *, ok=True, reason=""):
-        closed = []
-        def close(config, pr_url):
-            closed.append(pr_url)
-            return {"prUrl": pr_url, "ok": ok, "action": "closed" if ok else "", "reason": "" if ok else reason}
-        self.enterContext(patch("content_factory.draft_pull_request_cleanup.close_draft_pull_request",
-            side_effect=close))
-        return closed
-
-    def test_a_kept_sibling_has_its_own_draft_pr_closed_before_it_is_hidden(self):
-        pr_url = "https://github.com/acme/site/pull/9"
-        delivered = self.article(status="completed", step="finalize", draft_pr_url=pr_url)
-        pressed = self.article(status="awaiting_approval", step="await_review")
-        closed = self.close_pull_requests()
-        response = self.control(pressed, {"cancel_group": True})
-        self.assertEqual((response.data["cancelledRunIds"], response.data["protectedRunIds"]), ([pressed.run_id], []))
-        self.assertEqual(closed, [pr_url])
-        delivered.refresh_from_db()
-        self.assertEqual(delivered.status, "completed")
-        self.assertTrue(delivered.result[DRAFT_DELETED_AT_KEY])
-        self.assertNotIn(delivered.run_id, self.bodies)
-
-    def test_a_kept_sibling_whose_pr_cannot_be_closed_stays_visible(self):
-        pr_url = "https://github.com/acme/site/pull/9"
-        delivered = self.article(status="completed", step="finalize", draft_pr_url=pr_url)
-        pressed = self.article(status="awaiting_approval", step="await_review")
-        self.close_pull_requests(ok=False, reason="team_changes")
-        response = self.control(pressed, {"cancel_group": True})
-        self.assertEqual(response.status_code, 202)
-        self.assertEqual((response.data["cancelledRunIds"], response.data["protectedRunIds"]),
-            ([pressed.run_id], [delivered.run_id]))
-        delivered.refresh_from_db()
-        self.assertNotIn(DRAFT_DELETED_AT_KEY, delivered.result)
-        self.assertIn(delivered.run_id, [draft["runId"] for draft in views._recent_article_drafts(self.org)])
-
-    def test_kept_siblings_are_gone_from_latest_runs_and_publish_evidence(self):
+    def test_kept_siblings_are_gone_from_latest_runs(self):
         delivered = self.article(status="completed", step="finalize")
         pressed = self.article(status="failed", step="plan_article", error_code="CORPUS_INCOMPLETE")
         before = [run.run_id for run in views._latest_runs_for_org(self.org)]
         self.assertIn(delivered.run_id, before)
         self.control(pressed, {"cancel_group": True})
-        latest = views._latest_runs_for_org(self.org)
-        self.assertNotIn(delivered.run_id, [run.run_id for run in latest])
-        # The same pick bootstrap uses for latestRuns' article and publishEvidence.
-        self.assertIsNone(views._latest_run_matching(latest, views.ARTICLE_WORKFLOWS))
+        self.assertEqual(views._latest_runs_for_org(self.org), [])
 
     def test_a_kept_sibling_the_worker_revives_shows_again(self):
         failed = self.article(status="failed", step="plan_article")
-        pressed = self.article(status="awaiting_approval", step="await_review")
+        pressed = self.article(status="running", step="draft_section:intro")
         self.control(pressed, {"cancel_group": True})
         failed.refresh_from_db()
         self.assertTrue(failed.result[DRAFT_DELETED_AT_KEY])
@@ -353,15 +320,15 @@ class DiscardReasonTests(TestCase):
         article = WrittenArticle.objects.create(organization=self.organization, title="AI Meetup Article",
             slug="meetup-article", category="featured", primary_keyword="ai meetup", source_run_id="run-root")
         root = ContentFactoryRun.objects.create(run_id="run-root", workflow="article_generation", domain="mlai.au",
-            status="completed", result={"delivery_package": {"title": "AI Meetup Article", "slug": "meetup-article",
-                "target_keyword": "ai meetup"}})
-        revision = ContentFactoryRun.objects.create(run_id="run-rev", workflow="article_revision", domain="mlai.au",
-            status="running", result={"source_run_id": "run-root"})
+            status="completed", run_request={"saved_article": True}, result={"delivery_package": {
+                "title": "AI Meetup Article", "slug": "meetup-article", "target_keyword": "ai meetup"}})
+        again = ContentFactoryRun.objects.create(run_id="run-again", workflow="article_generation", domain="mlai.au",
+            status="running", run_request={"saved_article": True, "target_keyword": "ai meetup"})
 
         response = self.client.post(f"/api/v1/vibe-marketing/written-articles/{article.id}/discard/")
 
         self.assertEqual(response.status_code, 200)
-        for run in (root, revision):
+        for run in (root, again):
             run.refresh_from_db()
             self.assertEqual((run.status, run.error), ("cancelled", ""))
             self.assertEqual((run.result["cancellation_reason"], run.result["cancelled_by"]),
@@ -383,7 +350,7 @@ class SystemStopReasonTests(EntitlementFixture, TestCase):
 
     def running(self, **result):
         payload = {"domain": self.org.domain, "github_repo": "", "client_request_id": f"key-{uuid4().hex[:8]}",
-            "delivery_mode": "content_only"}
+            "delivery_mode": "content_only", "saved_article": True}
         return self.make_run(payload, result={"generation": 0, "state_version": 4, **result})
 
     def worker_reply(self, run, **result):
@@ -413,8 +380,8 @@ class SystemStopReasonTests(EntitlementFixture, TestCase):
         self.assertEqual(merged["cancellation_reason"], "worker_heartbeat_lost")
 
     def test_a_settlement_stop_sends_system_stop(self):
-        run = self.running(error_code="RUN_BUDGET_EXHAUSTED", budget={"exhausted": True})
-        ContentFactoryRun.objects.filter(pk=run.pk).update(status="blocked", current_step="draft_section:intro",
+        run = self.running(reconciliation_refund_pending=True, article_terminal_refund={"status": "stop_required"})
+        ContentFactoryRun.objects.filter(pk=run.pk).update(status="cancelled", current_step="cancelled",
             updated_at=timezone.now() - timedelta(hours=3))
         run.refresh_from_db()
         replies = []
@@ -422,21 +389,31 @@ class SystemStopReasonTests(EntitlementFixture, TestCase):
             replies.append(kwargs["payload"])
             return self.worker_reply(run)
         with patch.object(views, "_call_content_factory_run_action", side_effect=stop):
-            count = reconciliation._settle_exhausted_article_runs(limit=10, now=timezone.now())
+            count = reconciliation._settle_stopped_article_runs(limit=10, now=timezone.now())
         self.assertEqual(count, 1)
         self.assertEqual((replies[0]["cancellation_reason"], replies[0]["cancelled_by"]), ("system_stop", "system"))
         run.refresh_from_db()
         self.assertEqual((run.status, run.result["cancellation_reason"], run.result["cancelled_by"]),
             ("cancelled", "system_stop", "system"))
 
-    def test_a_website_connection_change_records_superseded(self):
-        from . import website_cancellation_retirement as cancel_work
-        run = self.running()
-        op = SimpleNamespace(receipt={})
-        self.assertTrue(cancel_work.acknowledge(op, run, run.run_id, 200, self.worker_reply(run)))
-        run.refresh_from_db()
-        self.assertEqual((run.status, run.result["cancellation_reason"], run.result["cancelled_by"]),
-            ("cancelled", "superseded", "system"))
+    def test_a_stop_that_nobody_proves_holds_up_no_other_and_is_set_aside_after_three_times(self):
+        silent, newer = (self.running(reconciliation_refund_pending=True, article_terminal_refund={"status": "stop_required"})
+            for _ in range(2))
+        now = timezone.now()
+        for run, hours in ((silent, 9), (newer, 3)):
+            ContentFactoryRun.objects.filter(pk=run.pk).update(status="cancelled", current_step="cancelled",
+                updated_at=now - timedelta(hours=hours))
+            run.refresh_from_db()
+        asked = []
+        def stop(**kwargs):
+            asked.append(kwargs["run_id"])
+            return self.worker_reply(newer) if kwargs["run_id"] == newer.run_id else {}
+        with patch.object(views, "_call_content_factory_run_action", side_effect=stop):
+            settled = [reconciliation._settle_stopped_article_runs(limit=1, now=now + timedelta(minutes=minutes))
+                for minutes in (0, 1, 10, 20, 30)]
+        self.assertEqual((asked, settled), ([silent.run_id, newer.run_id, silent.run_id, silent.run_id], [0, 1, 0, 0, 0]))
+        silent.refresh_from_db()
+        self.assertEqual(silent.result["article_terminal_refund"]["status"], "needs_reconciliation")
 
     def test_a_receipt_for_a_run_with_no_saved_reason_takes_the_workers(self):
         run = self.running()
@@ -463,7 +440,7 @@ class CancellationAlertTests(EntitlementFixture, TestCase):
         return set((run.result or {}).get("ops_alerts", {}))
 
     def test_a_cancel_with_no_reason_is_alerted_and_an_owner_cancel_is_not(self):
-        payload = {"domain": self.org.domain, "github_repo": "", "delivery_mode": "content_only"}
+        payload = {"domain": self.org.domain, "github_repo": "", "delivery_mode": "content_only", "saved_article": True}
         silent = self.make_run({**payload, "client_request_id": "silent"})
         owner = self.make_run({**payload, "client_request_id": "owner"})
         views._cancel_local_article_run(run=silent, organization=self.org, remote_data={})
@@ -541,13 +518,9 @@ class NoWorkDispatchRowTests(EntitlementFixture, TestCase):
         row = ContentFactoryDispatchOutbox.objects.get(client_request_id=payload["client_request_id"])
         row.state, row.last_error = "refund_pending", "dispatch_rejected"
         row.save(update_fields=["state", "last_error"])
-        record = {"run_id": run.run_id, "run_status": "failed", "error": "backend_rejected:editorial_run_conflict"}
-        with patch.object(views, "_content_factory_remote_config", return_value={"enabled": True}), \
-                patch.object(views, "_lookup_content_factory_dispatch_by_key", return_value=("rejected", record)):
-            for _ in range(2):
-                process_dispatch_outbox(now=timezone.now() + timedelta(hours=1))
-                reconciliation._queue_dispatch_rejected_article_refunds(limit=10, now=timezone.now())
-                reconciliation._settle_sweep_refunds(limit=10)
+        for _ in range(2):
+            process_dispatch_outbox(now=timezone.now() + timedelta(hours=1))
+            reconciliation._settle_sweep_refunds(limit=10)
         row.refresh_from_db()
         self.assertEqual(row.state, "failed")
         self.assert_released_once()

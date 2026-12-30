@@ -14,10 +14,10 @@
     },
     {
       "path": "content_factory/vibe_marketing_views.py",
-      "function": "_queue_content_factory_run_authorized",
+      "function": "_queue_content_factory_run",
       "field": "error_code",
       "expression": "refusal_code",
-      "site_sha256": "9a7205bb9f73bac5699068fecea97e863e10ead56827e4712fccf8b1516091e8",
+      "site_sha256": "6bd45c85e5c8a4c6a08a3b8a93afaa660aa13232a3bbd5ff64c3369dcd4d9143",
       "adapter": "audited_v0_observation",
       "owner": "backend.research_minimum_balance",
       "allowed_codes_ref": "contracts/failure-codes.json#/codes",

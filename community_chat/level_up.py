@@ -6,7 +6,7 @@ from django.db.models import Count, Window
 from django.http import Http404
 from django.utils import timezone
 
-from . import arcade
+from . import arcade, arcade_passes
 from .roo_avatar.policy import CATALOG
 from .roo_avatar.services import owned_items_for
 from .volunteer.access import community_id, flag
@@ -77,11 +77,14 @@ def _read_total(user):
     return contribution_total(user, state)
 
 
-def summary(user):
+def summary(user, *, passes=True):
     """Keep exact play and unread-result counts independent of the legacy list cap."""
     rows = arcade.rounds_for(user).order_by("created_at", "id")
     available, next_play = _queue(rows.filter(status="ready"))
-    unread_results, next_result = _queue(rows.filter(status="revealed"))
+    results = rows.filter(status="revealed")
+    if not passes:
+        results = results.exclude(metadata__prize__in=arcade_passes.PRIZES)
+    unread_results, next_result = _queue(results)
     total = _read_total(user) if flag("enabled") else None
     level = level_for(total) if total is not None else None
     crossings = list(level_rounds(user)) if level is not None else []
@@ -105,6 +108,7 @@ def summary(user):
         "nextEligiblePlay": next_eligible_play,
         "available": available,
         "unreadResults": unread_results,
+        **({"passes": arcade_passes.counts(user)} if passes else {}),
         "nextPlay": next_play,
         "nextResult": next_result,
     }
@@ -145,7 +149,7 @@ def _mark_seen(rows):
 
 
 @transaction.atomic
-def claim(user, ids):
+def claim(user, ids, *, passes=True):
     """Confirm only the contiguous, owned levels in the displayed ceremony."""
     user = lock_member(user)
     rows = _owned_crossings(user, ids)
@@ -154,7 +158,7 @@ def claim(user, ids):
         if not row.metadata["level_celebration"].get("claimed_at")
     ]
     if not remaining:
-        return summary(user)
+        return summary(user, passes=passes)
     total = contribution_total(user) if flag("enabled") else None
     if total is None:
         return None
@@ -172,4 +176,4 @@ def claim(user, ids):
         row.save(update_fields=("metadata", "updated_at"))
     record.metadata["level"] = requested
     record.save(update_fields=("metadata", "updated_at"))
-    return summary(user)
+    return summary(user, passes=passes)

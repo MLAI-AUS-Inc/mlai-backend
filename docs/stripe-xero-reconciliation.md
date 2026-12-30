@@ -7,6 +7,12 @@ lines: Xero does not expose that capability through the Accounting API. After a
 transaction is posted, a human still reviews the suggested match and clicks
 Match/OK in Xero.
 
+## Calendar selection
+
+Finance uses the organisation's connected Luma service. Only the explicitly
+[paired community account](luma-calendars.md) reads both calendars. This keeps
+historical ticket attribution available even when newer events live elsewhere.
+
 ## Data flow
 
 1. `payout.reconciliation_completed` (or the daily backfill) retrieves the paid

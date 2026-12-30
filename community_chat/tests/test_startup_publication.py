@@ -177,3 +177,120 @@ class PublicReaderTests(SimpleTestCase):
             response = self.view(self.factory.get("/"), update_id=1)
         self.assertEqual(response.status_code, 404)
         lookup.assert_not_called()
+
+
+class RestrictedReaderTests(SimpleTestCase):
+    def setUp(self):
+        from community_chat.startups import readers
+        self.readers = readers
+        self.user = Obj(pk=19, is_authenticated=True, is_active=True, is_staff=True, is_superuser=True)
+        self.rows = MagicMock()
+
+    def test_discovery_rechecks_current_committee_and_mentor_access(self):
+        with patch.object(self.readers.PointsAdmin, "objects") as committee, \
+                patch.object(self.readers.update_viewers, "is_active_mentor") as mentor, \
+                patch.object(self.readers, "companies_for_user") as own:
+            committee.filter.return_value.exists.side_effect = [True, False, False]
+            mentor.side_effect = [True, False]
+            self.assertIs(self.readers.restrict_shared_updates(self.rows, self.user), self.rows)
+            committee.filter.assert_called_with(user=self.user, role="committee", is_active=True)
+            self.assertIs(self.readers.restrict_shared_updates(self.rows, self.user), self.rows)
+            mentor.assert_called_once_with(self.user)
+            # Losing the last role immediately limits even a staff account.
+            result = self.readers.restrict_shared_updates(self.rows, self.user)
+            self.assertIs(result, self.rows.filter.return_value)
+            own.assert_called_once_with(self.user)
+            only = self.rows.filter.call_args.args[0]
+            self.assertEqual(only.connector, "OR")
+            self.assertEqual(only.children, [
+                ("published_revision__audience", "public"),
+                ("organization_id__in", own.return_value.values.return_value),
+            ])
+            own.return_value.values.assert_called_once_with("organization_id")
+
+    def test_no_identity_or_inactive_account_gets_no_rows(self):
+        for user in (None, Obj(is_authenticated=False), Obj(pk=1, is_authenticated=True, is_active=False)):
+            self.assertIs(self.readers.restrict_shared_updates(self.rows, user), self.rows.none.return_value)
+
+    def test_empty_scope_is_applied_before_all_four_reads(self):
+        from rest_framework.exceptions import NotFound
+        request = Obj(user=self.user, query_params={})
+        empty = MagicMock()
+        empty.filter.return_value.first.return_value = None
+        with patch.object(views, "shared_publications", return_value=empty) as shared, \
+                patch.object(views, "private_organizations", return_value=set()), \
+                patch.object(views, "update_payload") as project, \
+                patch.object(views, "community_feed_order", return_value=[]):
+            self.assertEqual(views.CommunityView().get(request).data, {"updates": [], "nextOffset": None})
+            self.assertEqual(views.FeaturedView().get(request).data, {"startups": []})
+            with self.assertRaises(NotFound):
+                views.StartupUpdatesView().get(request, 22)
+            with self.assertRaises(NotFound):
+                views.CommunityUpdateView().get(request, 7)
+            self.assertEqual(shared.call_count, 4)
+            for call in shared.call_args_list:
+                self.assertEqual(call.args, (self.user,))
+            project.assert_not_called()
+
+    def test_only_public_revisions_can_use_the_open_relay_even_for_invitees(self):
+        for audience in ("private", "community", "public"):
+            row = Obj(organization_id=7, published_revision=Obj(audience=audience))
+            with patch.object(views, "update_payload", return_value={}):
+                value = views.shared_row(row, {7})
+            self.assertEqual(value["commentsEnabled"], audience == "public")
+            self.assertEqual(value.get("sharedWith") == "you", audience == "private")
+
+    def test_bulk_monitor_counts_restricted_rows_only_and_warns_once(self):
+        restricted = Obj(published_revision=Obj(audience="community"))
+        public = Obj(published_revision=Obj(audience="public"))
+        with patch.object(self.readers, "cache") as cache, patch.object(self.readers, "logger") as log:
+            cache.incr.side_effect = [149, 151, 152]
+            for rows in ([public], [restricted], [restricted, public, restricted], [restricted]):
+                self.readers.record_restricted_reads(self.user, rows)
+            self.assertEqual([call.args[1] for call in cache.incr.call_args_list], [1, 2, 1])
+            log.warning.assert_called_once_with(
+                "pulse_bulk_read account_id=%s rows=%s window_seconds=%s", 19, 151, 300)
+
+
+class LegacyDiscussionTests(SimpleTestCase):
+    def setUp(self):
+        from uuid import UUID
+        from community_chat.management.commands import secure_pulse_discussions as cutover
+        self.cutover = cutover
+        self.scope = dict(host="relay.example", tenant=UUID(int=1), update_ids=[101, 102])
+        self.room = UUID(cutover.update_room(101))
+        self.conn = MagicMock()
+        self.result = self.conn.execute.return_value
+        self.result.fetchone.return_value = (1,)
+        self.result.__iter__.return_value = [(self.room, "startup-update-101")]
+
+    def writes(self):
+        return [call.args for call in self.conn.execute.call_args_list
+                if call.args[0].lstrip().startswith("UPDATE")]
+
+    def test_requires_a_reviewed_inventory_and_ends_access_only_in_selected_rooms(self):
+        rooms, digest = self.cutover.secure_rooms(self.conn, **self.scope)
+        self.assertEqual(rooms, [self.room])
+        self.assertIn("SET TRANSACTION READ ONLY", self.conn.execute.call_args_list[0].args)
+        self.assertEqual(self.writes(), [])
+        with self.assertRaises(self.cutover.CommandError):
+            self.cutover.secure_rooms(self.conn, **self.scope, apply_digest="stale")
+        self.assertEqual(self.writes(), [])
+        self.cutover.secure_rooms(self.conn, **self.scope, apply_digest=digest)
+        channel, membership = self.writes()
+        self.assertIn("visibility='private'", channel[0])
+        self.assertIn("archived_at", channel[0])
+        self.assertIn("removed_at=NOW()", membership[0])
+        for statement, params in (channel, membership):
+            self.assertIn("community_id=%s", statement)
+            self.assertEqual(params, (self.scope["tenant"], [self.room]))
+
+    def test_wrong_tenant_or_unexpected_room_name_aborts_before_writes(self):
+        self.result.fetchone.return_value = None
+        with self.assertRaisesRegex(self.cutover.CommandError, "host and community ID"):
+            self.cutover.secure_rooms(self.conn, **self.scope)
+        self.result.fetchone.return_value = (1,)
+        self.result.__iter__.return_value = [(self.room, "other-chat")]
+        with self.assertRaisesRegex(self.cutover.CommandError, "Unexpected room name"):
+            self.cutover.secure_rooms(self.conn, **self.scope)
+        self.assertEqual(self.writes(), [])

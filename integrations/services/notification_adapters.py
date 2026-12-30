@@ -14,7 +14,6 @@ from typing import Any, Optional
 from django.conf import settings
 from integrations import system_mail
 from django.core import signing
-from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.safestring import mark_safe
@@ -22,7 +21,6 @@ from django.utils.safestring import mark_safe
 from content_factory.models import (
     AutomationRun,
     AutomationRunStatus,
-    ContentFactoryJob,
     NotificationChannel,
     NotificationChannelType,
     NotificationConsentState,
@@ -33,11 +31,6 @@ from content_factory.models import (
 )
 from integrations import http_client
 from integrations.services.article_notification_policy import should_deliver_automation_event
-from integrations.services.article_generation import (
-    CONTENT_FACTORY_REQUEST_SOURCE,
-    confirm_topic,
-    set_article_delivery_mode,
-)
 from integrations.services.slack import SlackService
 from system_email.layouts import render_transactional_email
 
@@ -112,14 +105,9 @@ def resolve_automation_run(context: Optional[dict[str, Any]]) -> Optional[Automa
 
 
 def resolve_automation_run_for_callback(data: dict[str, Any]) -> Optional[AutomationRun]:
-    """Resolve the automation run for a terminal article callback.
+    """Resolve the automation run for a failed article or research run.
 
-    Prefer the routing context, but fall back to the article job id. The
-    deferred hosted-preview path in content-factory can emit article_review_ready
-    without notification_context (it fires after finalize, from the platform
-    callback, and only the runner's finalize-time payload carries the context);
-    without this fallback the review link never reaches the founder's channel and
-    the automation run is later swept to failed with content_factory_timeout.
+    Prefer the routing context, but fall back to the article job id.
     """
     run = resolve_automation_run(data.get("notification_context"))
     if run is not None:
@@ -680,156 +668,30 @@ def _topic_slack_blocks(
     return blocks + topic_blocks
 
 
-def _delivery_mode_text(run: AutomationRun, data: dict[str, Any]) -> str:
-    domain = data.get("domain") or run.automation.organization.domain
-    lines = [f"Choose how to deliver the article for {domain}:"]
-    for mode, label in (
-        ("content_only", "Send content only"),
-        ("review_draft", "Open a review draft"),
-        ("publish_code", "Publish code"),
-    ):
-        lines.append(f"{label}: {build_action_url(run, 'delivery_mode', delivery_mode=mode)}")
-    return "\n".join(lines)
-
-
-def _founder_tools_run_url(run_id: str, *, expanded_review: bool = False) -> str:
-    """Review page for a content-factory run: founder-tools resolves :runId
-    to the same id the callbacks carry as job_id/run_id."""
+def _founder_tools_run_url(run_id: str) -> str:
+    """The page of a content-factory run. It leads on to the article once that is written."""
     run_id = str(run_id or "").strip()
     base_url = str(getattr(settings, "FOUNDER_TOOLS_URL", "") or "").rstrip("/")
     if not run_id or not base_url:
         return ""
-    url = f"{base_url}/founder-tools/marketing/runs/{run_id}"
-    if expanded_review:
-        url = f"{url}?{urlencode({'articleStep': 'review', 'reviewMode': 'expanded'})}"
     from founder_tools.my_startup.links import marketing_delivery_url
-    return marketing_delivery_url(url)
+    return marketing_delivery_url(f"{base_url}/founder-tools/marketing/runs/{run_id}")
 
 
-def _content_ready_message(run: AutomationRun, data: dict[str, Any]) -> tuple[str, list[tuple[str, str]]]:
-    domain = data.get("domain") or run.automation.organization.domain
-    title = data.get("title") or data.get("topic") or "Article"
-    # publish_pr_url is a relative content-factory API path, not a browsable
-    # link — only render pull-request lines for absolute URLs.
-    pr_url = str(data.get("pr_url") or data.get("publish_pr_url") or "")
-    preview_url = str(data.get("preview_url") or data.get("primary_review_url") or "")
-    review_url = _founder_tools_run_url(run.article_content_factory_run_id or _callback_job_id(data))
-    links = []
-    if review_url:
-        links.append(("Review and approve", review_url))
-    if preview_url:
-        links.append(("Preview", preview_url))
-    if pr_url.startswith("http"):
-        links.append(("Pull request", pr_url))
-    return f"{title} is ready for {domain}.", links
+def _content_ready_message(run: AutomationRun, data: dict[str, Any]) -> tuple[str, str, str]:
+    """``(title, domain, url)`` of an article that can be read and edited in MLAI Chat."""
+    return (str(data.get("title") or data.get("topic") or "Article"),
+            str(data.get("domain") or run.automation.organization.domain or "your site"),
+            _founder_tools_run_url(run.article_content_factory_run_id or _callback_job_id(data)))
 
 
-def _review_ready_url(run: AutomationRun, data: dict[str, Any]) -> str:
-    return _founder_tools_run_url(
-        run.article_content_factory_run_id or _callback_job_id(data),
-        expanded_review=True,
-    )
+def _whatsapp_article_variables(title: str, domain: str, url: str) -> dict[str, str]:
+    """Variables for the utility template of a finished article.
 
-
-def _review_ready_text(
-    run: AutomationRun,
-    data: dict[str, Any],
-    channel: Optional[NotificationChannel] = None,
-) -> str:
-    domain = str(data.get("domain") or run.automation.organization.domain or "your site")
-    title = str(data.get("title") or data.get("topic") or "Article")
-    review_url = _review_ready_url(run, data)
-    lines = [f"{title} is ready for {domain}."]
-    if review_url:
-        lines.extend(["", f"Review and approve: {review_url}"])
-    if channel and channel.channel_type in {NotificationChannelType.EMAIL, NotificationChannelType.SLACK}:
-        lines.extend(["", f"Manage notifications: {_unsubscribe_url(run, channel)}"])
-    return "\n".join(lines)
-
-
-def _review_ready_email_html(
-    run: AutomationRun,
-    data: dict[str, Any],
-    channel: Optional[NotificationChannel] = None,
-) -> str:
-    domain = str(data.get("domain") or run.automation.organization.domain or "your site")
-    title = str(data.get("title") or data.get("topic") or "Article")
-    review_url = _review_ready_url(run, data)
-    from content_factory.topic_choice_message import article_screenshot_url, screenshot_email_html
-
-    return render_transactional_email(
-        title="Your article is ready to review",
-        paragraphs=(f"{title} is ready for {domain}.",),
-        content_html=screenshot_email_html(article_screenshot_url(data), title=title, link=review_url),
-        action_label="Review article",
-        action_url=review_url,
-        secondary_links=((review_url, review_url),) if review_url else (),
-        unsubscribe_url=_unsubscribe_url(run, channel),
-        unsubscribe_label="Manage notifications",
-    )
-
-
-def _review_ready_slack_blocks(
-    run: AutomationRun,
-    data: dict[str, Any],
-    channel: Optional[NotificationChannel] = None,
-) -> list[dict[str, Any]]:
-    domain = str(data.get("domain") or run.automation.organization.domain or "your site")
-    title = str(data.get("title") or data.get("topic") or "Article")
-    review_url = _review_ready_url(run, data)
-    blocks: list[dict[str, Any]] = [
-        {
-            "type": "section",
-            "text": {
-                "type": "mrkdwn",
-                "text": f"*{title}* is ready for *{domain}*.",
-            },
-        }
-    ]
-    from content_factory.topic_choice_message import article_screenshot_url
-
-    screenshot = article_screenshot_url(data)
-    if screenshot:
-        blocks.append({"type": "image", "image_url": screenshot, "alt_text": f"Screenshot of {title}"[:2000]})
-    if review_url:
-        blocks.append(
-            {
-                "type": "actions",
-                "elements": [
-                    {
-                        "type": "button",
-                        "text": {"type": "plain_text", "text": "Review article", "emoji": True},
-                        "url": review_url,
-                        "action_id": "review_ready_open_article",
-                    }
-                ],
-            }
-        )
-    blocks.append(
-        {
-            "type": "context",
-            "elements": [
-                {
-                    "type": "mrkdwn",
-                    "text": f"<{_unsubscribe_url(run, channel)}|Manage notifications>",
-                }
-            ],
-        }
-    )
-    return blocks
-
-
-def _whatsapp_review_variables(run: AutomationRun, data: dict[str, Any]) -> dict[str, str]:
-    """Variables for the review-ready utility template.
-
-    Template contract: {{1}} title, {{2}} domain, {{3}} expanded review URL.
+    Template contract: {{1}} title, {{2}} domain, {{3}} where to read it.
     The approved template must include the fixed `Reply STOP to opt out.` footer.
     """
-    return {
-        "1": str(data.get("title") or data.get("topic") or "Article"),
-        "2": str(data.get("domain") or run.automation.organization.domain or "your site"),
-        "3": _review_ready_url(run, data),
-    }
+    return {"1": title, "2": domain, "3": url}
 
 
 def _send_slack(channel: NotificationChannel, *, text: str, blocks: Optional[list] = None) -> tuple[bool, str, dict]:
@@ -966,7 +828,6 @@ def _send_email_via_system_email(
 
 # Automation event types whose email has a system_email message key.
 SYSTEM_EMAIL_KEY_FOR_EVENT = {
-    "review_ready": "article_review_ready",
     "content_ready": "article_content_ready",
     "topic_selection": "daily_research_topics",
     "research_empty": "daily_research_empty",
@@ -1169,11 +1030,11 @@ def _send_channel_delivery(
                         "WhatsApp topic Content template is not configured; attempting plain text for run %s",
                         run.id,
                     )
-            elif not content_sid and event_type == "review_ready":
+            elif not content_sid and event_type == "content_ready":
                 content_sid = str(getattr(settings, "TWILIO_WHATSAPP_REVIEW_CONTENT_SID", "") or "").strip()
                 if not content_sid:
                     logger.warning(
-                        "WhatsApp review-ready Content template is not configured; attempting plain text for run %s",
+                        "WhatsApp article-ready Content template is not configured; attempting plain text for run %s",
                         run.id,
                     )
             success, provider_id, response_payload = _send_whatsapp(
@@ -1300,47 +1161,13 @@ def send_topic_selection(data: dict[str, Any]) -> list[NotificationDelivery]:
     )
 
 
-def send_delivery_mode_required(data: dict[str, Any]) -> list[NotificationDelivery]:
-    run = resolve_automation_run(data.get("notification_context"))
-    if not run:
-        return []
-    if run.selected_delivery_mode and run.status == AutomationRunStatus.GENERATING:
-        # A delivery mode was already selected (approval auto-resolves it), so
-        # this prompt raced the selection and is stale — don't message anyone.
-        return []
-    job_id = _callback_job_id(data)
-    # Only stamp when empty — a later revision/child callback resolving this
-    # same run must not overwrite the article the automation owns.
-    if job_id and not run.article_content_factory_run_id:
-        run.article_content_factory_run_id = job_id
-    run.callback_payload = data
-    run.status = AutomationRunStatus.DELIVERY_MODE_REQUIRED
-    run.save(update_fields=["article_content_factory_run_id", "callback_payload", "status", "updated_at"])
-
-    text = _delivery_mode_text(run, data)
-    subject = f"Choose article delivery mode for {run.automation.organization.domain}"
-    return _fan_out_event(
-        run=run,
-        event_type="delivery_mode_required",
-        request_payload={"event_type": "delivery_mode_required", "job_id": job_id},
-        build_kwargs=lambda channel: {
-            "text": text,
-            "subject": subject,
-            "html_body": (
-                render_transactional_email(title=subject, paragraphs=(text,))
-                if channel.channel_type == NotificationChannelType.EMAIL else None
-            ),
-        },
-    )
-
-
 def send_content_ready(data: dict[str, Any]) -> list[NotificationDelivery]:
     run = resolve_automation_run(data.get("notification_context"))
     if not run:
         return []
     job_id = _callback_job_id(data)
-    # Only stamp when empty — a later revision/child callback resolving this
-    # same run must not overwrite the article the automation owns.
+    # Only stamp when empty — a later callback resolving this same run must
+    # not overwrite the article the automation owns.
     if job_id and not run.article_content_factory_run_id:
         run.article_content_factory_run_id = job_id
     run.callback_payload = data
@@ -1349,73 +1176,22 @@ def send_content_ready(data: dict[str, Any]) -> list[NotificationDelivery]:
     run.last_error = ""
     run.save(update_fields=["article_content_factory_run_id", "callback_payload", "status", "last_error", "updated_at"])
 
-    message, links = _content_ready_message(run, data)
-    text = "\n".join([message, *(f"{label}: {url}" for label, url in links)])
-    email_links = [(label, url) for label, url in links if _email_link_url(url)]
-    action_label, action_url = email_links[0] if email_links else ("", "")
+    title, domain, url = _content_ready_message(run, data)
+    message = f"{title} is ready for {domain}."
     return _fan_out_event(
         run=run,
         event_type="content_ready",
         request_payload={"event_type": "content_ready", "job_id": job_id},
         build_kwargs=lambda channel: {
-            "text": text,
+            "text": f"{message}\nRead and edit it: {url}" if url else message,
             "subject": f"Article ready for {run.automation.organization.domain}",
             "html_body": render_transactional_email(
                 title="Your article is ready",
                 paragraphs=(message,),
-                action_label=action_label,
-                action_url=action_url,
-                secondary_links=tuple(email_links[1:]),
+                action_label="Read and edit it" if url else "",
+                action_url=url,
             ) if channel.channel_type == NotificationChannelType.EMAIL else None,
-        },
-    )
-
-
-def send_review_ready(data: dict[str, Any]) -> list[NotificationDelivery]:
-    """Fan out the review link when a generated article awaits human review.
-
-    Fires for article_review_ready and generation_pr_opened — the terminal
-    reviewable outcomes of review_draft/publish_code deliveries, which
-    otherwise notify nobody (content_ready only covers content_only runs).
-    """
-    job_id = _callback_job_id(data)
-    run = resolve_automation_run_for_callback(data)
-    if not run:
-        # Not every review-ready callback belongs to an automation (web/Slack
-        # runs have no channel to fan out to). Log so a genuinely dropped
-        # notification — the failure mode this fallback exists to catch — is
-        # diagnosable instead of silent.
-        logger.info(
-            "No automation run resolved for review-ready callback (job=%s); skipping channel fan-out.",
-            job_id or "?",
-        )
-        return []
-    # Only stamp the article run id when the run doesn't already have one: a
-    # later revision/child callback can resolve this same run via its inherited
-    # context, and must not overwrite the original article the automation owns.
-    if job_id and not run.article_content_factory_run_id:
-        run.article_content_factory_run_id = job_id
-    run.callback_payload = data
-    run.status = AutomationRunStatus.COMPLETED
-    # Clear any stale timeout error: the job-id fallback can resolve a run the
-    # sweep already flipped to FAILED, and recovering it to COMPLETED must not
-    # leave content_factory_timeout on a run that actually finished.
-    run.last_error = ""
-    run.save(update_fields=["article_content_factory_run_id", "callback_payload", "status", "last_error", "updated_at"])
-
-    return _fan_out_event(
-        run=run,
-        event_type="review_ready",
-        request_payload={"event_type": "review_ready", "job_id": job_id},
-        build_kwargs=lambda channel: {
-            "text": _review_ready_text(run, data, channel),
-            "subject": "Your article is ready to review",
-            "blocks": _review_ready_slack_blocks(run, data, channel),
-            "html_body": (
-                _review_ready_email_html(run, data, channel)
-                if channel.channel_type == NotificationChannelType.EMAIL else None
-            ),
-            "whatsapp_variables": _whatsapp_review_variables(run, data),
+            "whatsapp_variables": _whatsapp_article_variables(title, domain, url),
         },
     )
 
@@ -1539,17 +1315,58 @@ def send_error(data: dict[str, Any]) -> list[NotificationDelivery]:
     return []
 
 
-def approve_topic_for_run(
-    run: AutomationRun,
-    *,
-    option_index: int,
-    delivery_mode: Optional[str] = None,
-) -> dict[str, Any]:
-    data = dict(run.callback_payload or {})
-    options = _topic_options(data)
+class TopicNotStarted(ValueError):
+    """A press on a topic that could not start its article.
+
+    ``url`` is the page in MLAI Chat where the founder sees why and can go on.
+    """
+
+    def __init__(self, words: str, url: str):
+        super().__init__(words)
+        self.url = url
+
+
+def _picked_option(run: AutomationRun, option_index: int) -> dict[str, Any]:
+    options = _topic_options(dict(run.callback_payload or {}))
     if option_index < 0 or option_index >= len(options):
         raise ValueError("Invalid topic option index.")
-    option = options[option_index]
+    return options[option_index]
+
+
+def _writer_of(run: AutomationRun):
+    """``(user, context)`` of who has this automation's articles written and pays for them.
+
+    ``context`` is None when nobody can start one from a letter.
+    """
+    from content_factory.activation import writer_context
+    from integrations.services.github_installations import resolve_user_for_actor_id
+
+    user = resolve_user_for_actor_id(automation_billing_actor_slack_id(run.automation))
+    try:
+        return user, writer_context(user, run.automation.organization.domain) if user else None
+    except PermissionError:
+        return user, None
+
+
+def _article_points(user, context) -> int:
+    """What the next article of this startup costs, as the Articles page says."""
+    from content_factory.billing import get_content_factory_article_cost_points
+    from content_factory.first_article_entitlement import quote_is_free
+    from content_factory.portable_drafts import PORTABLE_CONSENT
+    from content_factory.vibe_marketing_views import _get_config
+
+    if quote_is_free(organization=context.organization, user=user, data=PORTABLE_CONSENT,
+                     config=_get_config(context.organization)):
+        return 0
+    return get_content_factory_article_cost_points(context.organization.domain, user=user)
+
+
+def approve_topic_for_run(run: AutomationRun, *, option_index: int) -> dict[str, Any]:
+    """Have the article for a topic of this letter written, the way the Articles page does.
+
+    Raises ``TopicNotStarted`` when it can't start from here.
+    """
+    option = _picked_option(run, option_index)
     keyword = _option_keyword(option)
     if not keyword:
         raise ValueError("Selected topic option is missing a keyword.")
@@ -1562,80 +1379,55 @@ def approve_topic_for_run(
             "idempotent": True,
         }
 
-    skip_alternatives = [
-        _option_keyword(candidate)
-        for index, candidate in enumerate(options)
-        if index != option_index and _option_keyword(candidate)
-    ]
-    channel = run.automation.notification_channel
-    source_job_id = run.content_factory_run_id or _callback_job_id(data)
-    source_job = ContentFactoryJob.objects.filter(job_id=source_job_id).first()
-    slack_user_id = (
-        channel.route_id
-        if channel.channel_type == NotificationChannelType.SLACK
-        else (source_job.slack_user_id if source_job else "")
-    )
-    result = confirm_topic(
-        domain=run.automation.organization.domain,
-        confirmed_keyword=keyword,
-        slack_user_id=slack_user_id or "",
-        custom_title=option.get("suggested_title") or None,
-        skip_alternatives=skip_alternatives,
-        source_run_id=source_job_id,
-        delivery_mode=delivery_mode,
-        delivery_mode_confirmed=bool(delivery_mode),
-        request_source=CONTENT_FACTORY_REQUEST_SOURCE,
-        notification_context=notification_context_for_run(run),
-    )
-    child_job_id = str(result.get("job_id") or result.get("run_id") or "").strip()
-    run.selected_topic = option
-    if delivery_mode:
-        run.selected_delivery_mode = delivery_mode
-    if child_job_id:
-        run.article_content_factory_run_id = child_job_id
-    result_status = str(result.get("status") or "").strip()
-    if result_status == "awaiting_delivery_mode" and not delivery_mode and child_job_id:
-        # Don't bounce a second "choose delivery mode" prompt through the
-        # channels: resolve the org default (review_draft unless configured)
-        # and continue. On failure the existing prompt flow still applies.
-        try:
-            auto_result = set_article_delivery_mode(child_job_id)
-        except Exception as exc:
-            logger.warning("Auto delivery-mode selection failed for %s: %s", child_job_id, exc)
-        else:
-            resolved_mode = str(auto_result.get("delivery_mode") or "").strip()
-            if resolved_mode:
-                run.selected_delivery_mode = resolved_mode
-            result_status = str(auto_result.get("status") or "").strip() or "queued"
-            result = {**result, "status": result_status, "delivery_mode_autoselected": True}
-    run.status = (
-        AutomationRunStatus.DELIVERY_MODE_REQUIRED
-        if result_status == "awaiting_delivery_mode"
-        else AutomationRunStatus.GENERATING
-    )
-    run.save(
-        update_fields=[
-            "selected_topic",
-            "selected_delivery_mode",
-            "article_content_factory_run_id",
-            "status",
-            "updated_at",
-        ]
-    )
+    from content_factory.topic_feedback import normalize_topic_feedback_keyword
+    from content_factory.vibe_marketing_views import _get_config, _topic_selection_candidates_for_source
+    from founder_articles.runs import start_for
+    from founder_tools.my_startup.links import frontend_origin
     from .daily_research_policy import record_engagement
-    record_engagement(run.automation.organization, resume=True)
-    return result
 
-
-def set_delivery_mode_for_run(run: AutomationRun, *, delivery_mode: str) -> dict[str, Any]:
-    job_id = run.article_content_factory_run_id or run.content_factory_run_id
+    organization = run.automation.organization
+    articles = f"{frontend_origin()}/my-startup/articles"
+    user, context = _writer_of(run)
+    if context is None:
+        raise TopicNotStarted("Open MLAI Chat to write this article.", articles)
+    source_run_id = run.content_factory_run_id or _callback_job_id(dict(run.callback_payload or {}))
+    wanted = normalize_topic_feedback_keyword(keyword)
+    candidate = next(
+        (item for item in _topic_selection_candidates_for_source(organization, _get_config(organization), source_run_id)
+         if normalize_topic_feedback_keyword(item.get("keyword")) == wanted), None)
+    url = f"{articles}?" + urlencode({
+        "company_id": str(context.company.pk), **({"topic": candidate["id"]} if candidate else {})})
+    points = _article_points(user, context)
+    wish = {
+        # The same press again is the same article, also from another device.
+        "clientRequestId": f"daily-topic:{run.pk}:{option_index}:{points}",
+        "expectedCostPoints": points,
+        "costConfirmed": True,
+        **({"topicCandidateId": candidate["id"], "sourceRunId": source_run_id} if candidate
+           else {"customTitle": _option_title(option), "targetKeyword": keyword}),
+    }
+    before = run.status
+    waiting = AutomationRun.objects.filter(pk=run.pk, article_content_factory_run_id="")
+    if not waiting.exclude(status=AutomationRunStatus.GENERATING).update(
+            status=AutomationRunStatus.GENERATING, selected_topic=option, updated_at=timezone.now()):
+        raise TopicNotStarted("This article is already being started.", url)
+    job_id, words = "", "This article could not be started."
+    try:
+        response = start_for(context, user, wish, notification_context=notification_context_for_run(run))
+        if response.status_code == 202:
+            job_id = str(response.data.get("run_id") or "")
+        words = str(response.data.get("detail") or words)
+    except Exception:
+        logger.exception("The article for topic %s of automation run %s could not be started", option_index, run.pk)
     if not job_id:
-        raise ValueError("No content-factory run is available for delivery-mode selection.")
-    result = set_article_delivery_mode(job_id, delivery_mode)
-    run.selected_delivery_mode = delivery_mode
+        waiting.update(status=before, selected_topic={}, updated_at=timezone.now())
+        raise TopicNotStarted(words, url)
+    run.selected_topic = option
+    run.article_content_factory_run_id = job_id
     run.status = AutomationRunStatus.GENERATING
-    run.save(update_fields=["selected_delivery_mode", "status", "updated_at"])
-    return result
+    run.save(update_fields=["selected_topic", "article_content_factory_run_id", "status", "updated_at"])
+    record_engagement(organization, resume=True)
+    return {"status": run.status, "job_id": job_id, "run_id": job_id}
 
 
 def pause_automations_if_no_active_channels(organization) -> bool:
@@ -1653,9 +1445,7 @@ def pause_automations_if_no_active_channels(organization) -> bool:
         status=ResearchAutomationStatus.ACTIVE,
     ).update(status=ResearchAutomationStatus.PAUSED)
     if paused:
-        # Pausing the automation reopens the legacy daily-discovery gate, so
-        # the legacy boolean must flip too or Slack sends would resume. Orgs
-        # that never had an active automation keep their legacy setting.
+        # The saved switch follows the automation.
         config = OrganizationContentConfig.objects.filter(organization=organization).first()
         if config and config.daily_discovery_enabled:
             config.daily_discovery_enabled = False
@@ -1725,11 +1515,11 @@ def preview_automation_action_token(token: str) -> dict[str, Any]:
         "article_run_id": str(run.article_content_factory_run_id or ""),
     }
     if action == "approve_topic":
-        options = _topic_options(dict(run.callback_payload or {}))
         option_index = int(payload.get("option_index") or 0)
-        if option_index < 0 or option_index >= len(options):
-            raise ValueError("Invalid topic option index.")
-        option = options[option_index]
+        option = _picked_option(run, option_index)
+        user, context = _writer_of(run)
+        if context is not None and not preview["already_started"]:
+            preview["points"] = _article_points(user, context)
         preview.update(
             {
                 "option_index": option_index,
@@ -1756,13 +1546,7 @@ def handle_automation_action_token(token: str) -> dict[str, Any]:
     payload, run = _resolve_automation_action_token(token)
     action = str(payload.get("action") or "").strip()
     if action == "approve_topic":
-        return approve_topic_for_run(
-            run,
-            option_index=int(payload.get("option_index") or 0),
-            delivery_mode=payload.get("delivery_mode"),
-        )
-    if action == "delivery_mode":
-        return set_delivery_mode_for_run(run, delivery_mode=str(payload.get("delivery_mode") or ""))
+        return approve_topic_for_run(run, option_index=int(payload.get("option_index") or 0))
     if action == "unsubscribe":
         return unsubscribe_channel_for_run(run, channel_id=payload.get("channel_id"))
     raise ValueError(f"Unsupported automation action: {action}")
@@ -1862,6 +1646,9 @@ def _handle_whatsapp_inbound_message(message: dict[str, Any]) -> dict[str, int]:
     run = pending_runs[0]
     try:
         approve_topic_for_run(run, option_index=option_index)
+    except TopicNotStarted as exc:
+        send_whatsapp_text(sender, f"Option {text} isn't started yet. {exc} {exc.url}")
+        return {"replied": 1}
     except ValueError as exc:
         send_whatsapp_text(sender, f"Couldn't approve option {text}: {exc}")
         return {"replied": 1}

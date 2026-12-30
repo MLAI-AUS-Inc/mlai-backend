@@ -1,52 +1,14 @@
-"""Pick up a GitHub organisation owner's approval for a founder who asked for it.
+"""Recover a GitHub owner request without treating an installation event as consent.
 
-A founder who is not the owner of the GitHub organisation that holds their
-website can only *request* the MLAI app. GitHub then returns with
-``setup_action=request`` and no installation. When the owner approves,
-GitHub sends an ``installation`` ``created`` (or ``installation_repositories``
-``added``) webhook, but nothing linked that installation to the founder, so
-their card never moved on.
-
-Now the request is remembered on the startup's content config
-(``article_system["github_owner_request"]``: the founder's user id, company
-id, time and the founder's own GitHub logins; no schema change). The
-logins come from the authorization GitHub returns with the request, and
-from the founder's earlier installations.
-
-GitHub names the person who asked for the app as the webhook's
-``requester``. An event is only picked up when that requester is one of the
-founder's recorded logins, so an installation on someone else's account
-can never attach to a founder. Then the new installation's repositories are
-matched back to the startup by its domain. When exactly one pending startup
-matches exactly one repository, the installation is registered for that
-founder, the repository is bound and setup starts, as if the founder had
-connected it. If the bind is refused, a registration made for it is removed
-again. A startup that is already connected, an event without a matching
-requester, an ambiguous match and a request older than :data:`REQUEST_DAYS`
-are left alone.
-
-Plan E13: the wait is a named founder ask (``waiting_github_owner_approval``)
-with a copyable link for the owner (:func:`owner_link`) and 24 and 72-hour
-reminders (``content_factory.founder_transitions``). When the founder's own
-request was approved but the pickup could not pick one repository (no
-repository or several named like the domain, or a repository two pending
-startups claim), the request is marked ``pickup: ambiguous`` and the
-installation is registered for that founder (the same requester proof the
-exact match binds on), so the founder chooses the repository in the picker
-instead of waiting in silence. A request older than the window is
-``expired`` and also falls back to the picker (:func:`wait_status`). Nothing
-is bound without the founder choosing it.
-
-``ARTICLES_GITHUB_OWNER_APPROVAL_PICKUP_ENABLED`` (default on) is the kill switch.
+Legacy login-only records are display hints. New waits live in the scoped
+website attempt. An event must match the original immutable identity and
+scope, then the founder and GitHub must still allow the same connection.
 """
-import logging
 from datetime import timedelta
 
 from django.conf import settings
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
-
-logger = logging.getLogger(__name__)
 
 FLAG = "ARTICLES_GITHUB_OWNER_APPROVAL_PICKUP_ENABLED"
 KEY = "github_owner_request"
@@ -60,50 +22,31 @@ def enabled() -> bool:
     return bool(getattr(settings, FLAG, True))
 
 
-def founder_github_logins(user, *extra) -> list:
-    """The founder's own GitHub logins: ``extra`` plus those of their earlier installations."""
-    from integrations.models import GitHubInstallation
-    logins = [str(login or "").strip() for login in extra]
-    if user is not None and getattr(user, "pk", None):
-        logins += [str(login or "").strip() for login in
-                   GitHubInstallation.objects.filter(user=user).values_list("github_user_name", flat=True)]
-    seen, ordered = set(), []
-    for login in logins:
-        key = login.casefold()
-        if login and key not in seen:
-            seen.add(key)
-            ordered.append(key)
-    return ordered
+def request_facts(flow, code):
+    """A login hint or unsigned callback parameter cannot establish a requester or account."""
+    if not code or not enabled():
+        return {}
+    from content_factory.models import OrganizationContentConfig
+    from integrations.services.github_connections import exchange
+    from website_adapter import inventory
 
-
-def login_from_code(code) -> str:
-    """The GitHub login behind the authorization ``code`` returned with a request, or ""."""
-    if not code:
-        return ""
-    from integrations import http_client as requests
-    try:
-        token = requests.post("https://github.com/login/oauth/access_token", headers={"Accept": "application/json"},
-            data={"client_id": settings.GITHUB_OAUTH_CLIENT_ID, "client_secret": settings.GITHUB_OAUTH_CLIENT_SECRET,
-                  "code": code}, timeout=(3, 10))
-        token.raise_for_status()
-        access_token = (token.json() or {}).get("access_token")
-        if not access_token:
-            return ""
-        user = requests.get("https://api.github.com/user", headers={
-            "Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github+json"}, timeout=(3, 10))
-        user.raise_for_status()
-        return str((user.json() or {}).get("login") or "").strip()
-    except Exception:
-        logger.warning("github_owner_request_login_unavailable")
-        return ""
+    signed_in = exchange(code)
+    identifier, login = inventory.identity(signed_in["user_token"])
+    facts = {"githubUserId": identifier, "login": login}
+    config = OrganizationContentConfig.objects.filter(organization=flow.organization).first()
+    known = config and config.website_connection
+    # Only an exact, already authorised reconnection fixes the scope in advance.
+    # A new install has no trusted selection in GitHub's setup callback.
+    if (known and flow.attempt.get("deliberate") and known.authorized_by_id == flow.user.pk
+            and known.state == known.State.REVOKED and known.repository_id and known.installation_id
+            and (known.capabilities or {}).get("github_user_id") == identifier):
+        facts["pickup"] = {"installation": str(known.installation_id), "repository": known.repository_id,
+                           "account": known.github_repo.split("/")[0].casefold()}
+    return facts
 
 
 def record_request(*, organization, user_id, company_id, github_logins=()) -> None:
-    """Remember that this founder asked a GitHub organisation owner for the app.
-
-    ``github_logins`` are the founder's own GitHub logins; the approval is
-    only picked up when GitHub names one of them as the requester.
-    """
+    """Read-compatible legacy marker for existing reminder callers. Never establishes authority."""
     from django.db import transaction
     from content_factory.models import OrganizationContentConfig
     if not enabled() or organization is None or not getattr(organization, "pk", None):
@@ -111,13 +54,15 @@ def record_request(*, organization, user_id, company_id, github_logins=()) -> No
     OrganizationContentConfig.objects.get_or_create(organization=organization)
     with transaction.atomic():
         config = OrganizationContentConfig.objects.select_for_update().get(organization=organization)
+        if KEY in (config.article_system or {}):
+            return
         config.article_system = {**(config.article_system or {}), KEY: {
             "user_id": user_id, "company_id": str(company_id), "requested_at": timezone.now().isoformat(),
             "github_logins": [str(login).casefold() for login in github_logins if login]}}
         config.save(update_fields=["article_system", "updated_at"])
 
 
-def clear_request(config) -> None:
+def clear_request(config, *, user=None, company_id=None) -> None:
     """Forget a pending request once the startup's website is connected."""
     from django.db import transaction
     if KEY not in (config.article_system or {}):
@@ -126,6 +71,10 @@ def clear_request(config) -> None:
         locked = type(config).objects.select_for_update().get(pk=config.pk)
         system = dict(locked.article_system or {})
         if KEY in system:
+            legacy = system[KEY]
+            if user and (str(legacy.get("user_id")) != str(user.pk)
+                         or company_id and legacy.get("company_id") != str(company_id)):
+                return
             system.pop(KEY)
             locked.article_system = system
             locked.save(update_fields=["article_system", "updated_at"])
@@ -156,7 +105,7 @@ def _moment(value):
     return parsed if parsed is not None and not timezone.is_naive(parsed) else None
 
 
-def wait_status(config, now=None):
+def wait_status(config, now=None, *, user=None, company_id=None):
     """Where a founder's owner request stands, for the journey and reminders (plan E13).
 
     ``None`` when there is no request, the kill switch is off or the
@@ -167,11 +116,24 @@ def wait_status(config, now=None):
     :data:`REQUEST_DAYS`); both fallbacks ask :data:`PICKER_ASK`. ``since``
     is when that ask began.
     """
+    if config is not None and user is not None:
+        from website_adapter import trips
+        attempt = trips.current(config.organization, user, company_id)
+        if attempt:
+            if attempt.get("phase") == "waiting_owner":
+                return {"ask": WAIT_ASK, "state": "waiting", "since": _moment(attempt["approval"]["since"]),
+                        "user_id": user.pk}
+            return None
     if not enabled() or config is None or getattr(config, "website_connection_id", None):
         return None
     request = (getattr(config, "article_system", None) or {}).get(KEY)
-    if not isinstance(request, dict):
+    if not isinstance(request, dict) or (user and str(request.get("user_id")) != str(user.pk)) or (
+            company_id and request.get("company_id") != str(company_id)):
         return None
+    if user is not None:
+        from website_adapter import authority
+        if not authority.may_manage(config.organization, user, company_id):
+            return None
     now = now or timezone.now()
     requested_at = _moment(request.get("requested_at"))
     if requested_at is None or requested_at > now + timedelta(minutes=5):
@@ -181,186 +143,97 @@ def wait_status(config, now=None):
     if pickup.get("state") == "ambiguous" and picked_at is not None:
         return {"ask": PICKER_ASK, "state": "ambiguous", "since": picked_at, "user_id": request.get("user_id")}
     expires_at = requested_at + timedelta(days=REQUEST_DAYS)
-    if now > expires_at:
+    if now >= expires_at:
         return {"ask": PICKER_ASK, "state": "expired", "since": expires_at, "user_id": request.get("user_id")}
     return {"ask": WAIT_ASK, "state": "waiting", "since": requested_at, "user_id": request.get("user_id")}
 
 
-def _mark_ambiguous(config, request, *, installation_id, account, now) -> bool:
-    """Record an approved request the pickup could not match to one repository (plan E13).
-
-    The installation is registered for the founder GitHub named as the
-    requester, so their repository picker lists it; nothing is bound.
-    """
-    from django.contrib.auth import get_user_model
-    from django.db import transaction
-    from founder_tools.membership import companies_for_user
-    from integrations.services.github_installations import upsert_github_installation
-    user = get_user_model().objects.filter(pk=request.get("user_id"), is_active=True).first()
-    if user is None or not companies_for_user(user).filter(pk=request.get("company_id"),
-                                                           organization=config.organization).exists():
-        return False
-    with transaction.atomic():
-        locked = type(config).objects.select_for_update().get(pk=config.pk)
-        system = dict(locked.article_system or {})
-        current = system.get(KEY)
-        if (not isinstance(current, dict) or locked.website_connection_id
-                or current.get("requested_at") != request.get("requested_at")):
-            return False
-        if (current.get("pickup") or {}).get("state") == "ambiguous":
-            return False
-        system[KEY] = {**current, "pickup": {"state": "ambiguous", "at": now.isoformat(),
-                                             "installation_id": str(installation_id)}}
-        locked.article_system = system
-        locked.save(update_fields=["article_system", "updated_at"])
-    upsert_github_installation(user=user, installation_id=str(installation_id),
-                               account_login=str(account.get("login") or ""), account_type=str(account.get("type") or ""))
-    logger.info("github_owner_request_ambiguous org=%s installation_id=%s", config.organization_id, installation_id)
-    return True
-
-
-def _pending(config, now):
-    request = (config.article_system or {}).get(KEY)
-    if not isinstance(request, dict):
-        return None
-    requested_at = parse_datetime(str(request.get("requested_at") or ""))
-    if requested_at is None or now - requested_at > timedelta(days=REQUEST_DAYS) or requested_at > now + timedelta(minutes=5):
-        return None
-    return request
-
-
-def _named_like(domain, repositories):
-    from integrations.services.github_callback_reasons import _normalised, domain_name_keys
-    keys = domain_name_keys(domain)
-    return [repo for repo in repositories
-            if "/" in str(repo.get("full_name") or "")
-            and _normalised(str(repo["full_name"]).split("/", 1)[1]) in keys]
-
-
-def match_requests(repositories, *, requester="", now=None, ambiguous=None):
-    """``[(config, request, repo)]``: each pending startup asked for by ``requester``
-    with exactly one repository named like its domain, where no other pending
-    startup claims that repository.
-
-    ``ambiguous``, when a list, receives ``(config, request)`` for every other
-    pending startup asked for by ``requester`` (plan E13)."""
+def _matching(requester, installation, account, now):
+    """Bound the search by requester before limiting it. An ambiguous set never binds."""
     from content_factory.models import OrganizationContentConfig
-    now = now or timezone.now()
-    requester = str(requester or "").strip().casefold()
-    repositories = [repo for repo in repositories or [] if isinstance(repo, dict)]
-    if not repositories or not requester:
-        return []
-    candidates = []
-    pending = (OrganizationContentConfig.objects
-               .filter(article_system__has_key=KEY, website_connection__isnull=True,
+    from website_adapter import trips
+    configs = (OrganizationContentConfig.objects
+               .filter(**{f"article_system__{trips.PENDING}__has_key": requester},
                        updated_at__gte=now - timedelta(days=REQUEST_DAYS))
-               .select_related("organization").order_by("-updated_at")[:MAX_PENDING])
-    for config in pending:
-        request = _pending(config, now)
-        if request is None or not config.organization.domain:
-            continue
-        if requester not in [str(login).casefold() for login in request.get("github_logins") or []]:
-            continue
-        matches = _named_like(config.organization.domain, repositories)
-        if len(matches) == 1:
-            candidates.append((config, request, matches[0]))
-        elif ambiguous is not None:
-            ambiguous.append((config, request))
-    claimed = {}
-    for _, _, repo in candidates:
-        name = str(repo["full_name"]).casefold()
-        claimed[name] = claimed.get(name, 0) + 1
-    if ambiguous is not None:
-        ambiguous.extend((row[0], row[1]) for row in candidates if claimed[str(row[2]["full_name"]).casefold()] != 1)
-    return [row for row in candidates if claimed[str(row[2]["full_name"]).casefold()] == 1]
-
-
-def _installation_repositories(installation_id, payload, *, added):
-    rows = payload.get("repositories_added" if added else "repositories")
-    if isinstance(rows, list) and rows:
-        return rows
-    if added:
-        return []
-    try:
-        from integrations.services.github_app import list_installation_repositories_via_app
-        return list_installation_repositories_via_app(str(installation_id))
-    except Exception:
-        logger.warning("github_owner_request_listing_failed installation_id=%s", installation_id)
-        return []
+               .select_related("organization").order_by("-updated_at")[:MAX_PENDING + 1])
+    matches = []
+    for index, config in enumerate(configs):
+        if index == MAX_PENDING:
+            return []
+        for row in trips._records(config.article_system, now).values():
+            scope = row.get("pickup") or {}
+            if (row["phase"] == "waiting_owner" and row.get("githubUserId") == requester
+                    and scope.get("installation") == installation and scope.get("account") == account):
+                matches.append((config, row))
+    return matches
 
 
 def pick_up(event_type, payload) -> int:
-    """Handle ``installation`` ``created`` and ``installation_repositories`` ``added``.
-
-    Returns how many founders' websites were connected.
-    """
-    if not enabled():
-        return 0
-    action = str(payload.get("action") or "")
-    if not ((event_type == "installation" and action == "created")
-            or (event_type == "installation_repositories" and action == "added")):
-        return 0
-    installation = payload.get("installation") if isinstance(payload.get("installation"), dict) else {}
-    installation_id = installation.get("id")
-    if type(installation_id) is not int:
-        return 0
-    account = installation.get("account") if isinstance(installation.get("account"), dict) else {}
-    requester = payload.get("requester") if isinstance(payload.get("requester"), dict) else {}
-    requester_login = str(requester.get("login") or "").strip()
-    if not requester_login:
-        # Not an approved request (the owner installed it directly): nothing
-        # ties this installation to a founder who asked.
-        return 0
-    repositories = _installation_repositories(installation_id, payload, added=action == "added")
-    connected = 0
-    ambiguous = []
-    for config, request, repo in match_requests(repositories, requester=requester_login, ambiguous=ambiguous):
-        connected += _connect(config, request, repo, installation_id=str(installation_id), account=account)
-    if repositories:
-        now = timezone.now()
-        for config, request in ambiguous:
-            try:
-                _mark_ambiguous(config, request, installation_id=installation_id, account=account, now=now)
-            except Exception:
-                logger.exception("github_owner_request_ambiguous_failed org=%s", config.organization_id)
-    return connected
-
-
-def _connect(config, request, repo, *, installation_id, account) -> int:
+    """A verified delivery can resume one unmodified request. Every other case remains manual."""
     from django.contrib.auth import get_user_model
-    from founder_tools.membership import companies_for_user
-    from integrations.services import github_callback_reasons as reasons
-    from integrations.services.github_installations import upsert_github_installation
-    organization = config.organization
-    user = get_user_model().objects.filter(pk=request.get("user_id")).first()
-    company = companies_for_user(user).filter(pk=request.get("company_id"), organization=organization).first()
-    if company is None:
-        logger.info("github_owner_request_unmatched org=%s reason=founder_changed", organization.pk)
+    from website_adapter import back_from_github, inventory, trips
+    from website_adapter.connecting import CantConnect
+    from . import github_callback_reasons as reasons
+
+    action = payload.get("action")
+    if not enabled() or (event_type, action) not in (("installation", "created"), ("installation_repositories", "added")):
         return 0
-    from integrations.models import GitHubInstallation
-    # The bind verifies access through the founder's own installations, so
-    # register this one first, and remove it again if the bind is refused.
-    registered_before = GitHubInstallation.objects.filter(user=user, installation_id=installation_id).exists()
-    upsert_github_installation(user=user, installation_id=installation_id,
-                               account_login=str(account.get("login") or ""), account_type=str(account.get("type") or ""))
+    installation, requester = payload.get("installation"), payload.get("requester")
+    if not isinstance(installation, dict) or not isinstance(requester, dict):
+        return 0
+    account = installation.get("account")
+    if (not isinstance(account, dict) or not account.get("login") or
+            any(type(value) is not int or value <= 0 for value in [requester.get("id"), installation.get("id")])):
+        return 0
+    key, identifier = str(installation["id"]), str(requester["id"])
+    matches = _matching(identifier, key, str(account["login"]).casefold(), timezone.now())
+    if len(matches) != 1:
+        return 0
+    config, row = matches[0]
+    user = get_user_model().objects.filter(pk=row["userId"], is_active=True).first()
+    if not user:
+        return 0
+    org, company, attempt_id = config.organization, row["companyId"], row["attemptId"]
     try:
-        reason = reasons.bind_repository(config=config, user=user, company=company, repo=repo,
-                                         installation_id=installation_id,
-                                         owner_click=reasons.is_new_journey_organization(organization))
-    except Exception:
-        logger.exception("github_owner_request_bind_failed org=%s", organization.pk)
-        reason = reasons.UNAVAILABLE
-    reasons.log_return(organization, reason)
+        trips.require(org, user, attempt_id, company)
+    except CantConnect:
+        return 0
+    repos = payload.get("repositories_added" if action == "added" else "repositories")
+    moment = _moment(installation.get("updated_at"))
+    since = _moment(row["approval"]["since"])
+    if not moment or not since or moment < since or moment > timezone.now() + timedelta(minutes=5):
+        return 0
+    if (not isinstance(repos, list) or len(repos) != 1 or not isinstance(repos[0], dict)
+            or type(repos[0].get("id")) is not int or repos[0]["id"] != row["pickup"]["repository"]):
+        _manual(org, user, company, attempt_id)
+        return 0
+    found = inventory.saved(user, expected_id=identifier, expected_login=row["login"])
+    if not found.complete or len([r for r in found.repositories if r["installationId"] == key]) != 1:
+        _manual(org, user, company, attempt_id)
+        return 0
+    # Only the transition out of waiting_owner can claim a delivery. Persist a
+    # receipt before resuming, so parallel webhooks and replays cannot duplicate it.
+    with trips.locked(org) as (fresh, records):
+        current = trips._find(records, user, company, attempt_id)
+        if current.get("phase") != "waiting_owner" or current.get("pickup") != row["pickup"] or current.get("delivery"):
+            return 0
+        try:
+            trips._check(fresh, user, current, attempt_id, company)
+        except CantConnect:
+            return 0
+        current["delivery"] = trips._digest((attempt_id, key, identifier, moment.isoformat(), repos[0]["id"]))
+        current["approval"]["automaticPickup"] = False
+        claimed = dict(current)
+    reason = back_from_github.came_back(config, user, found, attempt=claimed, installation_id=key)
     if reason != reasons.CONNECTED:
-        if not registered_before:
-            GitHubInstallation.objects.filter(user=user, installation_id=installation_id).delete()
-        return 0
-    config.refresh_from_db()
-    clear_request(config)
-    try:
-        from content_factory.founder_journey_cohort import update_marker
-        update_marker(organization, github_return={"reason": reasons.CONNECTED, "at": timezone.now().isoformat()})
-    except Exception:
-        logger.exception("github_owner_request_marker_failed org=%s", organization.pk)
-    logger.info("github_owner_request_connected org=%s installation_id=%s", organization.pk, installation_id)
-    return 1
+        _manual(org, user, company, attempt_id)
+    return int(reason == reasons.CONNECTED)
+
+
+def _manual(org, user, company, attempt_id):
+    from website_adapter import trips
+    with trips.locked(org) as (_, records):
+        row = trips._find(records, user, company, attempt_id)
+        if row.get("phase") == "waiting_owner":
+            row.pop("pickup", None)
+            row["approval"]["automaticPickup"] = False

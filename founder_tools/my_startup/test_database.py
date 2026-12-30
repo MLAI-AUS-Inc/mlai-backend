@@ -151,8 +151,7 @@ class StartupDatabaseTests(TestCase):
                     self.owner.is_staff, self.owner.is_superuser = True, superuser
                     self.owner.save(update_fields=["is_staff", "is_superuser"])
                     before = VibeRaisingCompany.objects.count()
-                    with patch("content_factory.founder_journey_cohort.new_startup_cohort", return_value="new_journey"), \
-                            patch("founder_tools.views.queue_domain_claim_alert"):
+                    with patch("founder_tools.views.queue_domain_claim_alert"):
                         response = self.client.post(PREFIX + "founder-tools/companies/",
                             {"createNew": True, "firstProfile": first_profile,
                              "name": "Other", "domain": "other.test", "shortDescription": "Must not overwrite"},
@@ -219,18 +218,6 @@ class StartupDatabaseTests(TestCase):
         )
         self.foreign.refresh_from_db()
         self.assertEqual(self.foreign.name, "Other")
-
-    def test_private_preview_denies_foreign_run_and_conflicting_company(self):
-        base = PREFIX + f"companies/{self.company.pk}/vibe-marketing/runs/"
-        response = self.client.get(
-            base + self.foreign_run.run_id + "/live-preview/proxy/"
-        )
-        self.assertEqual(response.status_code, 404)
-        response = self.client.get(
-            base + self.run.run_id + "/live-preview/proxy/",
-            {"company_id": str(self.foreign.pk)},
-        )
-        self.assertEqual(response.status_code, 400)
 
     @patch(
         "founder_tools.my_startup.purchases.PointsPurchaseService.create_checkout_session"

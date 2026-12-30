@@ -10,11 +10,9 @@ import zipfile
 from django.apps import apps
 from django.test import SimpleTestCase
 from django.urls import resolve, Resolver404
-from .publish_reviewed_draft import _send_dispatch, PublishReviewedError
-from .failure_policy_engine import _rung
-from .website_strategy import RUNGS
 
 guard = importlib.import_module("content_factory.migrations.0051_remove_retired_blog_records")
+
 
 class BlogHostingRemovedTests(SimpleTestCase):
     def test_legacy_models_are_not_registered(self):
@@ -26,34 +24,9 @@ class BlogHostingRemovedTests(SimpleTestCase):
                      '/api/content-factory/hosted-sites/publications/legacy']:
             with self.assertRaises(Resolver404): resolve(path)
 
-    def test_old_publish_path_has_only_the_generic_control_fallback(self):
-        match=resolve('/api/v1/vibe-marketing/runs/legacy/hosted-publish')
-        self.assertEqual(match.func.view_class.__name__, 'VibeMarketingRunControlView')
-
-    def test_saved_hosted_publication_cannot_reenter_repository_dispatch(self):
-        with patch('integrations.http_client.post') as remote:
-            with self.assertRaises(PublishReviewedError):
-                _send_dispatch(SimpleNamespace(), SimpleNamespace(run_request={'hosted_site_id':'old'}))
-        remote.assert_not_called()
-
-    def test_worker_snapshot_cannot_erase_retired_destination_before_dispatch(self):
-        from .editorial_run_state import EditorialRunConflict
-        from .service_views import _merge_django_owned_run_request
-        original = {"hosted_site_id": "retired-site", "source_run_id": "saved-source"}
-        receipt = {"article_approval_v1": {"source": "publish_reviewed"}}
-        merged = _merge_django_owned_run_request(original, {}, backend_result=receipt)
-        self.assertEqual(merged, original)
-        for replacement in (None, "", "different-site"):
-            with self.subTest(replacement=replacement), self.assertRaises(EditorialRunConflict):
-                _merge_django_owned_run_request(original, {"hosted_site_id": replacement}, backend_result=receipt)
-        with patch('integrations.http_client.post') as remote:
-            with self.assertRaises(PublishReviewedError):
-                _send_dispatch(SimpleNamespace(), SimpleNamespace(run_request=merged))
-        remote.assert_not_called()
-
-    def test_saved_hosted_strategy_uses_the_repository_ladder(self):
-        self.assertNotIn('hosted', RUNGS)
-        self.assertEqual(_rung({}, {'strategy_pin':'hosted'}), 'native_collection')
+    def test_old_publish_path_only_asks_to_update_the_app(self):
+        match = resolve('/api/v1/vibe-marketing/runs/legacy/hosted-publish')
+        self.assertEqual(match.func.view_class.__name__, 'OlderPageView')
 
 
 class ArchiveGuardTests(TestCase):

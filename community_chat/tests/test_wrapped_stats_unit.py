@@ -2,18 +2,20 @@
 
 import csv
 import io
+import json
 from datetime import date, datetime, timezone
 from unittest.mock import patch
 from uuid import UUID
 
 from django.core.management import CommandError, call_command
-from django.test import SimpleTestCase
+import requests
+from django.test import SimpleTestCase, override_settings
 from django.urls import resolve
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from community_chat import wrapped_stats_data as data
 from community_chat.admin_member_progress_data import Activity, Person
-from community_chat.admin_wrapped_stats_views import AdminWrappedStatsView
+from community_chat.admin_wrapped_stats_views import AdminWrappedStatsSendView, AdminWrappedStatsView
 from community_chat.volunteer.badges.member import visible_to_others
 from community_chat.wrapped_stats import (
     EARNED, HEADINGS, MAX_CELL, MAX_HEADING, MAX_ROWS, MAX_STAT_COLUMNS, PAID, PURCHASED, WrappedPerson,
@@ -333,3 +335,166 @@ class ExportSurfaceTest(SimpleTestCase):
         self.assertEqual(response.data["scope"], "members")
         self.assertEqual(run.call_args.kwargs["member_ids"], [str(UUID(int=5))])
         self.assertTrue(response.data["csv"].startswith("Name,"))
+
+
+SEND_URL = "/api/v1/community-chat/admin/wrapped-stats/media-intel/"
+TOKEN = "mi_pat_test-secret-token"
+CONNECTED = dict(
+    MEDIA_INTEL_BASE_URL="https://media-intel.example.test",
+    MEDIA_INTEL_WORKSPACE_ID=str(UUID(int=77)),
+    MEDIA_INTEL_ACCESS_TOKEN=TOKEN,
+    MEDIA_INTEL_TIMEOUT_SECONDS=7,
+)
+
+
+def mcp_answer(result, status=200, stream=False):
+    message = json.dumps({"jsonrpc": "2.0", "id": 1, "result": result})
+    response = requests.Response()
+    response.status_code = status
+    if stream:
+        progress = json.dumps({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progress": 1}})
+        response.headers["Content-Type"] = "text/event-stream"
+        response._content = f"event: message\ndata: {progress}\n\nevent: message\ndata: {message}\n\n".encode()
+    else:
+        response.headers["Content-Type"] = "application/json"
+        response._content = message.encode()
+    return response
+
+
+def uploaded_sheet():
+    value = dict(
+        sheet_id=str(UUID(int=900)), name="MLAI Wrapped 2026 - Committee", key_column="Name", rows=2,
+        matched=[dict(name="Ada Lovelace", person_id=str(UUID(int=901)))], unmatched=["Grace Hopper"],
+        ambiguous=[], without_name=[], repeated=[],
+    )
+    return {"content": [{"type": "text", "text": json.dumps(value)}], "structuredContent": value, "isError": False}
+
+
+@override_settings(**CONNECTED)
+class SendToMediaIntelTest(SimpleTestCase):
+    people = ([
+        WrappedPerson(id=str(UUID(int=9)), name="Ada Lovelace", events_attended=3),
+        WrappedPerson(id=str(UUID(int=10)), name="Grace Hopper", rank="Department of Actually Shipping"),
+    ], dict(unknown_profile_ids=[], without_qualifying_record=[]))
+
+    def send(self, body, mcp=None, capabilities=("member_progress",), admin=True):
+        request = APIRequestFactory().post(SEND_URL, body, format="json")
+        force_authenticate(request, user=User(pk=8, email="admin@example.test", is_active=True))
+        with patch("community_chat.admin_views.is_mlai_admin_request", return_value=admin), \
+             patch("community_chat.admin_wrapped_stats_views.member_progress_capabilities",
+                   return_value=set(capabilities)), \
+             patch("community_chat.admin_wrapped_stats_views.wrapped_people", return_value=self.people) as run, \
+             patch("community_chat.media_intel.requests.post", **(mcp or {})) as post:
+            response = resolve(SEND_URL).func(request)
+        return response, run, post
+
+    def test_one_post_uploads_the_sheet_and_returns_media_intels_matches_with_the_review(self):
+        self.assertIs(resolve(SEND_URL).func.view_class, AdminWrappedStatsSendView)
+        response, run, post = self.send(dict(year=2026), dict(return_value=mcp_answer(uploaded_sheet())))
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(run.call_args.kwargs["scope"], "committee")
+        url, = post.call_args.args
+        self.assertEqual(url, "https://media-intel.example.test/api/mcp")
+        self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], f"Bearer {TOKEN}")
+        self.assertEqual(post.call_args.kwargs["timeout"], 7)
+        call = post.call_args.kwargs["json"]
+        self.assertEqual((call["method"], call["params"]["name"]), ("tools/call", "upload_stat_sheet"))
+        arguments = call["params"]["arguments"]
+        self.assertEqual(arguments["workspace_id"], str(UUID(int=77)))
+        self.assertEqual(arguments["name"], "MLAI Wrapped 2026 - Committee")
+        rows = parse(arguments["csv"])
+        self.assertEqual([row[0] for row in rows], ["Name", "Ada Lovelace", "Grace Hopper"])
+        self.assertNotIn(str(UUID(int=9)), arguments["csv"])
+        sent = response.data["media_intel"]
+        self.assertEqual(sent["id"], str(UUID(int=900)))
+        self.assertEqual(sent["rows"], 2)
+        self.assertEqual(sent["matched"], ["Ada Lovelace"])
+        self.assertEqual(sent["unmatched"], ["Grace Hopper"])
+        self.assertEqual(sent["ambiguous"], [])
+        self.assertEqual(response.data["rows"], 2)
+        self.assertEqual(response.data["review"]["pending_ranks"][0]["name"], "Grace Hopper")
+        self.assertNotIn("csv", response.data)
+        self.assertNotIn(TOKEN, json.dumps(response.data, default=str))
+
+    def test_an_event_stream_answer_is_read_like_a_json_one(self):
+        response, _, _ = self.send(dict(year=2026), dict(return_value=mcp_answer(uploaded_sheet(), stream=True)))
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["media_intel"]["id"], str(UUID(int=900)))
+        self.assertEqual(response.data["media_intel"]["unmatched"], ["Grace Hopper"])
+
+    def test_sheet_name_follows_the_chosen_group(self):
+        _, _, post = self.send(dict(year=2026, member=[str(UUID(int=5))]),
+                               dict(return_value=mcp_answer(uploaded_sheet())))
+        self.assertEqual(post.call_args.kwargs["json"]["params"]["arguments"]["name"],
+                         "MLAI Wrapped 2026 - Selected members")
+
+    def test_unconfigured_says_media_intel_isnt_connected_and_reads_nothing(self):
+        for missing in ("MEDIA_INTEL_BASE_URL", "MEDIA_INTEL_WORKSPACE_ID", "MEDIA_INTEL_ACCESS_TOKEN"):
+            with self.subTest(missing=missing), override_settings(**{missing: ""}):
+                response, run, post = self.send(dict(year=2026))
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.data["error"], "media_intel_not_connected")
+                run.assert_not_called()
+                post.assert_not_called()
+
+    def test_media_intel_errors_become_clear_admin_errors(self):
+        refused = {"content": [{"type": "text", "text": "Your role can't upload stat sheets."}], "isError": True}
+        cases = [
+            (dict(return_value=mcp_answer(refused)), 502, "media_intel_refused", "Your role can't upload"),
+            (dict(return_value=mcp_answer(None, status=401)), 502, "media_intel_unauthorised", "access token"),
+            (dict(return_value=mcp_answer(None, status=404)), 502, "media_intel_unavailable", "Nothing was saved"),
+            (dict(return_value=mcp_answer(None, status=500)), 502, "media_intel_unavailable", "may or may not"),
+            (dict(return_value=mcp_answer(None, status=504)), 502, "media_intel_unavailable", "may or may not"),
+            (dict(return_value=mcp_answer({"content": []})), 502, "media_intel_unavailable", "may or may not"),
+            (dict(side_effect=requests.ConnectionError("boom")), 502, "media_intel_unavailable", "Nothing was saved"),
+            (dict(side_effect=requests.Timeout()), 504, "media_intel_timeout", "may or may not"),
+        ]
+        for mcp, status, code, words in cases:
+            with self.subTest(code=code, words=words), self.assertLogs("community_chat", "WARNING") as logs:
+                response, _, _ = self.send(dict(year=2026), mcp)
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.data["error"], code)
+                self.assertIn(words, response.data["message"])
+                self.assertNotIn(TOKEN, response.data["message"])
+                self.assertNotIn(TOKEN, "\n".join(logs.output))
+
+    def test_send_is_gated_like_member_progress_and_validated_before_reading(self):
+        for kwargs in (dict(admin=False), dict(capabilities=())):
+            with self.subTest(**kwargs):
+                response, run, post = self.send(dict(year=2026), **kwargs)
+                self.assertEqual(response.status_code, 403)
+                run.assert_not_called()
+                post.assert_not_called()
+        for body in ({}, dict(year=2030), dict(year=2026, scope="members"),
+                     dict(year=2026, member=str(UUID(int=5)))):
+            with self.subTest(body=body):
+                response, run, post = self.send(body)
+                self.assertEqual(response.status_code, 400)
+                run.assert_not_called()
+                post.assert_not_called()
+
+    def test_get_is_not_allowed_on_send_and_export_keeps_working_unconfigured(self):
+        request = APIRequestFactory().get(URL, dict(year=2026))
+        force_authenticate(request, user=User(pk=8, email="admin@example.test", is_active=True))
+        with override_settings(MEDIA_INTEL_ACCESS_TOKEN=""), \
+             patch("community_chat.admin_views.is_mlai_admin_request", return_value=True), \
+             patch("community_chat.admin_wrapped_stats_views.member_progress_capabilities",
+                   return_value={"member_progress"}), \
+             patch("community_chat.admin_wrapped_stats_views.wrapped_people", return_value=self.people), \
+             patch("community_chat.media_intel.requests.post") as post:
+            response = resolve(URL).func(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["csv"].startswith("Name,"))
+        post.assert_not_called()
+        request = APIRequestFactory().get(SEND_URL, dict(year=2026))
+        force_authenticate(request, user=User(pk=8, email="admin@example.test", is_active=True))
+        with patch("community_chat.admin_views.is_mlai_admin_request", return_value=True):
+            self.assertEqual(resolve(SEND_URL).func(request).status_code, 405)
+
+    def test_oversized_sheet_is_not_sent(self):
+        with patch("community_chat.media_intel.MAX_CSV_CHARS", 10):
+            response, _, post = self.send(dict(year=2026))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data["error"], "media_intel_sheet_too_large")
+        post.assert_not_called()

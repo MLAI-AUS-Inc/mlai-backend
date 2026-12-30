@@ -4,9 +4,11 @@ Start with the repository [`README`](../README.md) and
 [`ARCHITECTURE`](../ARCHITECTURE.md). Use this index to find current
 subsystem-specific contracts and runbooks.
 
+- [Private Roo reviews with Hermes](community-hermes.md) — personal Slack consent, background tasks and cancellation
 - [Studio hours in Chat Projects](chat-project-hours.md) — access, review boundaries, charts and reconciliation
 - [Private Studio report source](studio-report-source.md) — scoped hours/invoice/payment refresh and missing-data barriers
 - [Studio treasury and meetings](studio-treasury.md) — approved work, customer coverage, private payment reviews and calendar occurrences
+- [Australian AI and MLAI calendar integration](luma-calendars.md)
 - [Contacts store](crm.md) — MLAI Luma guest sync, CSV opt-in import, consent rules and the `crm` migration
 - [System email](system-email.md) — sign-in, reset and notification email through Resend on `notify.mlai.au`, per-message switch off Customer.io
 - [Daily startup grants scan](startup-grants.md) — Roo's grants and free-offers post in #help-and-startup-support, switches and manual runs
@@ -29,6 +31,10 @@ subsystem-specific contracts and runbooks.
 
 ## Production API
 
+- [Chat apparel shop](shop.md) — product editor, cart, payments, pickup, email and refund operations
+
+- [Personal Muse and Claude Duet inboxes](private-agent-inboxes.md) — hosted invitations, pairing, reply verification and revocation
+
 - [Alternate sign-in emails and account repairs](email-aliases.md) — identity resolution, delivery policy, and reviewed merges
 
 - [Backend API web handoff](backend-api-web-handoff.md) — verified ingress,
@@ -36,51 +42,37 @@ subsystem-specific contracts and runbooks.
 
 ## Content Factory
 
+- [A founder's website](website-adapter.md) — the website record, the list of changes, the job queue and what its worker calls
 - [Content island map regions](content-island-regions.md) — stable groups, bootstrap contract and migration boundary
 
 - [Job to Run cutover](run-job-cutover.md) — parity, copied identity, historical coverage and rollback
 - [Topic discovery reconciliation](discovery-reconciliation.md) — bounded cohort preview, saved scope and activation boundary
 - [Nightly island refresh reconciliation](nightly-refresh-reconciliation.md) — new scheduler contract, bounded preview and separate rollout
 
-- [19 October backend consolidation audit](articles-backend-rollup-audit-2026-10-19.md) — retained reliability fixes, deferred prototypes, exact component heads and release boundaries
-
-- [Interrupted article publication observation](articles-publication-observation.md) — bounded positive GitHub evidence, exact original intent and preserved settlement obligations
-- [Original queued article admission](articles-dispatch-admission.md) — original target/source checks before retrying paid work and held legacy identities
-- [R3 original goal audit](articles-r3-original-goal-audit-2026-10-18.md) — persisted partial owner observations, public unknown counts and remaining external coverage
+- [One press, one effect](articles-dispatch-admission.md) — keyed founder commands, their receipts, and how a charged article start reaches the writer
 - [R2 bootstrap memory and optional profiling](articles-r2-bootstrap-memory-2026-10-18.md) — independent extraction, unchanged recycling and scoped disposable CI
-- [R4 fixture rollout inspection and refund retention](articles-r4-rollout-refunds-2026-10-18.md) — read-only flags and enrollment diagnostics, unknown CF observations, and credits retained through disconnect
-- [E3 original inventory count disclosure](articles-e3-native-inventory-display-2026-10-17.md) — scoped “We found N” observations and immutable producer parity, with no readiness grant
 
 - [F2 bootstrap summary and rendering](articles-f2-bootstrap-summary-2026-10-16.md) — default compact reads, explicit full details, and remaining latency/overlay validation
-- [F3 recorded usage and operational alerts](articles-f3-cost-accounting-2026-10-16.md) — original-run accounting, company coverage and durable budget/stall/repair notices
-- [G6 preview cleanup deadline](articles-g6-preview-cleanup-2026-10-16.md) — durable 24-hour lifecycle limit and one scoped operational incident
-
-- [Articles B1 failure contract](articles-b1-implementation-2026-10-14.md) — immutable taxonomy, trusted enrollment, emitter coverage and regression/provenance evidence
-- [Articles B5 setup delivery](articles-b5-implementation-2026-10-14.md) — durable receipts, pure reconciliation and initial implementation evidence
-- [Articles B2 goal runner design](articles-b2-design-2026-10-14.md) — proposed milestone proofs, per-site execution and one backend status for Chat
-- [B2 implementation and validation](articles-b2-implementation-2026-10-14.md)
-- `inspect_articles_zoo_scope --observation <recorded-night.json>` reads saved original-goal/run ownership in a fresh PostgreSQL REPEATABLE READ, READ ONLY snapshot. It emits only safe IDs and closed binding digests; missing lineage remains unknown. It produces scope evidence only, never runtime eligibility, deployment proof or a qualifying zoo night. Collect before adoption/disconnect changes the original selected connection. No flags, providers or saved state are changed.
-- [Continuous one-shot implementation progress](articles-continuous-implementation-2026-10-14.md)
-- [E2 hosted attempt and recovery design](articles-e2-build-recovery-2026-10-16.md) — temporary preview branches and gated recovery for scoped partial environment receipts
-- [E1 site fingerprint](articles-e1-site-fingerprint-2026-10-15.md) — bounded immutable facts, source validation, strategy/deploy hints and pinned producer parity
-
-- [Articles Phase 2 design approvals](articles-phase2-design-notes-2026-10-12.md) — all eight designs approved; implementation waits for Phase 1 deployment
 
 - [Article performance health evidence](article-performance-health.md) — publication age, scoped competitor observations and report metric provenance
 - [Topic picker research metrics](content-topic-metrics.md) — difficulty provenance, dated trends and sparse research persistence
 
-- [Editorial and onboarding contract](content-factory-editorial-contract.md) — approved audience/offer persistence and drafting during website setup
+- [A founder's article](founder-articles.md) — from a request to a draft, the page it is edited on, and the look of a website
+- [Customers, offers and briefs](content-factory-editorial-contract.md) — what the writer reads about a startup, how a founder's customers and offers are saved, and what an article request carries
+- [Capabilities, prices and AI agents](article-activation-contract.md) — what a startup may ask for, what it costs and gives back, what a founder's own agent can do, and the accounts that Pulse reads
 
 - [Content islands](content-islands.md) — paid topic research, measured island suggestions and scoped article ideas
 - [Daily article recommendations](daily-research.md) — fresh daily topics, one-use founder preferences and pausing after three unanswered days
 
 ## Community chat APIs
 
+- [Socials calendar](socials-calendar.md) — account-scoped scheduling with Zernio
+- [MLAI Wrapped self-serve](community-chat-wrapped.md) — seasonal Community home card, guided camera check, automatic event matching, Australian processing and disposal, private videos, sharing and deletion
 - [Admin startup portfolio](p3-founder-funnel-and-returns.md#admin-startup-portfolio) — access, reports, follow-up, and reminders
 
 - [Dependency signals and polling callers](community-chat-dependency-signals.md) — source-level G3 tracing for preview, Slack storage and cursor callback waits
 
-- [MLAI remote MCP](mlai-mcp.md) — unified Pulse, Articles and explicit-channel Community capabilities with legacy audience isolation
+- [MLAI remote MCP](mlai-mcp.md) — Pulse, Articles, Community and committee Socials scheduling
 
 - [Personal Dot on MLAI MCP](mlai-mcp-native-dot.md) — fresh installation-bound consent, mention events and native replies on the existing connection
 
@@ -100,7 +92,7 @@ subsystem-specific contracts and runbooks.
 - [Account privacy controls](community-chat-account-privacy.md) — versioned AI
   consent, deletion-request receipts, and the remaining release gates
 
-- [My startup API](my-startup-api.md) — Chat-authenticated Vibe Marketing, preview scoping, account handoff and rollout switches
+- [My startup API](my-startup-api.md) — My startup for Chat accounts, account handoff, what older apps are answered, and rollout switches
 
 - [`community-chat-administration.md`](community-chat-administration.md) — account roles and Moderator appointments
 
@@ -178,6 +170,8 @@ rollout sequence.
 
 ## Roo
 
+- [Google Play Billing](google-play-billing.md) — Android points purchases, account binding, recovery and refunds.
+
 - [MLAI Arcade](mlai-arcade.md) — Pulse and level-up pulls, prize policy and account API.
 - [Roo awards to members without Slack](roo-chat-only-points.md)
 
@@ -233,8 +227,6 @@ identified as current by a maintained architecture document.
 - [Pulse generation reliability](pulse-generation-reliability.md): source preflight, exact worker receipts, fenced recovery, bounded collection and local acceptance checks.
 - [Pulse financial refresh](pulse-financial-refresh.md): independent provider refresh, immutable chart previews, scoped saves and preserved writing/publication.
 - [Shared update benefits](shared-update-benefits.md): sharing requirements, grandfathered discounts, points and rollout dependencies.
-
-- [Website connection lifecycle and repository consent](website-connections.md) — schema, API, revocation, reviewed cleanup, and local verification.
 
 - [Managed Chat channels](managed-channel-sections.md) covers scoped Linear, Plane and Luma sync, durable room identity and optional Slack event conversations.
 

@@ -1,14 +1,15 @@
 """The delivery manifest is accepted only from the authenticated scan service."""
-from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
+from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
-from roo import cybertest_checkout as checkout
+from roo import cybertest_checkout as checkout, cybertest_phase_checkout
 from roo.cybertest_models import CybertestCheckout
 from roo.cybertest_policy import CheckoutError, binding, binding_digest, token_digest
-from roo.test_cybertest_delivery import basic, upgrade
+from roo.test_cybertest_delivery import basic, evidence, upgrade
 
 
 @override_settings(CYBERTEST_BILLING_API_KEY='synthetic-phase-service-key-not-secret')
@@ -81,7 +82,7 @@ class PhaseQuotePricingTests(SimpleTestCase):
     def setUp(self):
         self.checkout_id = UUID('00000000-0000-4000-8000-000000000001')
         self.token = 't' * 43
-        self.payer = SimpleNamespace(pk=123)
+        self.payer = get_user_model()(pk=123)
         self.intent = {
             'github_actor_id': '123', 'repository_id': '789', 'repository': 'fixture/shop',
             'workspace_id': '00000000-0000-4000-8000-000000000002',
@@ -155,3 +156,133 @@ class PhaseQuotePricingTests(SimpleTestCase):
         self.assertEqual(quote['pricing_snapshot'], {})
         self.discount.assert_not_called()
         self.receipts.get_or_create.assert_not_called()
+
+    def test_test_mode_never_offers_or_uses_real_prizes(self):
+        self.discount.return_value = False
+        with patch('community_chat.arcade_passes.available') as available:
+            self.assertFalse(self.quote()['sponsored'])
+            available.assert_not_called()
+
+    @override_settings(CYBERTEST_BILLING_MODE='live', CYBERTEST_LIVE_BILLING_ENABLED=True)
+    def test_live_basic_without_a_pass_still_requires_payment(self):
+        self.discount.return_value = False
+        with patch('community_chat.arcade_passes.available', return_value=False):
+            quote = self.quote()
+        self.assertFalse(quote['sponsored'])
+        self.assertEqual(quote['due_points'], 20)
+        self.assertNotIn('arcade_prize', quote['pricing_snapshot'])
+
+    @override_settings(CYBERTEST_BILLING_MODE='live', CYBERTEST_LIVE_BILLING_ENABLED=True)
+    def test_repository_sponsorship_and_upgrade_preserve_prize(self):
+        self.discount.return_value = False
+        with patch('community_chat.arcade_passes.available') as available:
+            self.intent['repository_id'] = '456'
+            quote = self.quote()
+            self.assertEqual(quote['due_points'], 0)
+            self.assertNotIn('arcade_prize', quote['pricing_snapshot'])
+            self.intent['repository_id'] = '789'
+            self.intent['purchase'].update(upgrade('large'))
+            with patch.object(cybertest_phase_checkout, 'lock_upgrade_parent', return_value=CybertestCheckout(points=20)):
+                self.assertEqual(self.quote()['due_points'], 200)
+            available.assert_not_called()
+
+    @override_settings(CYBERTEST_BILLING_MODE='live', CYBERTEST_LIVE_BILLING_ENABLED=True)
+    def test_prize_uses_discounted_amount_and_leaves_expensive_quotes_paid(self):
+        self.intent['purchase']['checks'].extend(
+            {'id': f'basic:more-{index}', 'kind': 'source_batch', 'required': True}
+            for index in range(19 * 64)
+        )
+        self.discount.return_value = True
+        with patch('community_chat.arcade_passes.available', return_value=True) as available:
+            quote = self.quote()
+            available.assert_called_once_with(self.payer, 'security_scan', 200)
+            self.assertEqual((quote['points'], quote['due_points']), (200, 0))
+            self.assertEqual(quote['pricing_snapshot']['arcade_prize'], 'security_scan')
+        # Over-limit prices are rejected before any pass lookup.
+        self.intent['purchase']['checks'].extend(
+            {'id': f'basic:extra-{index}', 'kind': 'source_batch', 'required': True}
+            for index in range(64)
+        )
+        self.assertEqual(self.quote()['due_points'], 210)
+
+    def _arcade_checkout(self):
+        self.enterContext(override_settings(CYBERTEST_BILLING_MODE='live', CYBERTEST_LIVE_BILLING_ENABLED=True))
+        self.discount.return_value = False
+        self.available = self.enterContext(patch('community_chat.arcade_passes.available', return_value=True))
+        self.redeem = self.enterContext(patch('community_chat.arcade_passes.redeem', return_value=True))
+        self.restore = self.enterContext(patch('community_chat.arcade_passes.restore', return_value=True))
+        self.wallet = self.enterContext(patch.object(checkout, 'PointsService'))
+        self.users.select_for_update.return_value.get.return_value = self.payer
+        quote = self.quote()
+        self.assertTrue(quote['sponsored'])
+        self.assertEqual(quote['due_points'], 0)
+        row = CybertestCheckout(id=self.checkout_id, **self.receipts.get_or_create.call_args.kwargs['defaults'])
+        self.enterContext(patch.object(row, 'save'))
+        self.enterContext(patch.object(checkout, '_get', return_value=row))
+        self.audit = UUID('00000000-0000-4000-8000-000000000003')
+        checkout.confirm.__wrapped__(self.checkout_id, self.token, self.payer, expected_points=20)
+        self.redeem.assert_not_called()
+        return row
+
+    def test_charge_and_refund_replays_use_one_prize_and_no_wallet(self):
+        self._arcade_checkout()
+        for _ in range(2):
+            checkout.charge.__wrapped__(self.checkout_id, self.audit, self.intent)
+        self.redeem.assert_called_once_with(self.payer, 'security_scan', 20, str(self.checkout_id))
+        for _ in range(2):
+            checkout.refund_start_failure.__wrapped__(self.checkout_id, self.audit, 'PREPARATION_FAILED')
+        self.restore.assert_called_once_with(self.payer, 'security_scan', str(self.checkout_id))
+        self.assertFalse(self.wallet.mock_calls)
+
+    def test_lost_prize_race_requires_a_new_quote_without_debit(self):
+        row = self._arcade_checkout()
+        self.redeem.return_value = False
+        with self.assertRaises(CheckoutError) as error:
+            checkout.charge.__wrapped__(self.checkout_id, self.audit, self.intent)
+        self.assertEqual(error.exception.code, 'ARCADE_PRIZE_UNAVAILABLE')
+        self.assertEqual(row.status, 'authorized')
+        self.available.return_value = False
+        with self.assertRaises(CheckoutError) as error:
+            checkout.confirm.__wrapped__(self.checkout_id, self.token, self.payer, expected_points=20)
+        self.assertEqual(error.exception.code, 'ARCADE_PRIZE_UNAVAILABLE')
+        with patch.object(checkout, '_pending_basic') as pending:
+            pending.return_value.select_for_update.return_value.order_by.return_value.first.return_value = row
+            selection = {key: value for key, value in self.intent.items() if key != 'purchase'}
+            self.assertIsNone(checkout.recover_quote.__wrapped__(selection, self.token))
+        self.assertEqual(row.status, 'cancelled')
+        self.assertFalse(self.wallet.mock_calls)
+
+    def test_failed_delivery_without_report_restores_prize_once(self):
+        row = self._arcade_checkout()
+        checkout.charge.__wrapped__(self.checkout_id, self.audit, self.intent)
+        row.dispatched_at = timezone.now()
+        row.status = 'started'
+        result = {**evidence(), 'auditId': str(self.audit), 'report': {'persisted': False}}
+        for _ in range(2):
+            cybertest_phase_checkout.settle_delivery.__wrapped__(self.checkout_id, self.audit, result, None)
+        self.restore.assert_called_once_with(self.payer, 'security_scan', str(self.checkout_id))
+        self.assertFalse(self.wallet.mock_calls)
+
+    def _settle_saved_report(self, result):
+        row = self._arcade_checkout()
+        checkout.charge.__wrapped__(self.checkout_id, self.audit, self.intent)
+        row.dispatched_at = timezone.now()
+        row.status = 'started'
+        result['auditId'] = str(self.audit)
+        with patch('roo.cybertest_notifications.enqueue'):
+            cybertest_phase_checkout.settle_delivery.__wrapped__(self.checkout_id, self.audit, result, None)
+        self.restore.assert_not_called()
+        self.assertFalse(self.wallet.mock_calls)
+        return row.settlement
+
+    def test_successful_report_keeps_prize_on_the_original_check(self):
+        result = self._settle_saved_report(evidence())
+        self.assertTrue(result['delivery']['minimumMet'])
+
+    def test_partial_report_can_continue_under_original_prize(self):
+        result = evidence()
+        result['checks'][0]['status'] = 'incomplete'
+        settlement = self._settle_saved_report(result)
+        self.assertEqual(settlement['delivery']['status'], 'partial')
+        self.assertEqual(settlement['basis'], 'sponsored_not_delivered')
+        self.assertEqual((settlement['charge_microroo'], settlement['refund_microroo']), (0, 0))

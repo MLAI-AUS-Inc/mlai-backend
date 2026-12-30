@@ -162,6 +162,7 @@ class Command(BaseCommand):
             ContentFactoryRun.objects.filter(
                 domain__iexact=domain,
                 workflow__in=ARTICLE_WORKFLOWS,
+                run_request__saved_article=True,
                 status=ContentFactoryRunStatus.COMPLETED,
             )
         )

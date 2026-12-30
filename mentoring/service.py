@@ -8,7 +8,7 @@ serialises writers for one mentor.
 Points flow (all via PointsService, source MANUAL, reference_type MENTOR_SESSION
 so no roo migration is needed):
   request  -> nothing is charged (only an early balance check)
-  accept   -> spend  key mentor_charge:{id}   founder pays the price snapshot
+  accept   -> redeem an eligible Arcade pass or spend key mentor_charge:{id}
   cancel after accept, before the start time -> refund key mentor_release:{id}
   cancel at or after the start time -> refused (session_started), by either side
   decline / expiry / cancel before accept -> no points move
@@ -30,6 +30,7 @@ from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
+from community_chat import arcade_passes
 from roo.models import PointsAccount
 from roo.permissions import InsufficientBalanceError
 from roo.services import PointsService
@@ -400,6 +401,37 @@ def validate_profile_update(payload, current):
     return clean
 
 
+def _application_state(profile):
+    if profile is None:
+        return 'submitted'
+    if profile.is_active:
+        return 'approved'
+    if getattr(profile, 'rejected_at', None):
+        return 'declined'
+    if getattr(profile, 'paused_at', None) or getattr(profile, 'approved_at', None):
+        return 'paused'
+    return 'submitted'
+
+
+def _profile_changes(profile, payload):
+    """Compare normalised values before deciding whether to contact Google."""
+    clean = validate_profile_update(payload, {
+        'location_type': profile.location_type, 'session_minutes': profile.session_minutes,
+        'price_roo': profile.price_roo,
+    })
+    if clean.get('meeting_artifact_policy') and not profile.meeting_artifact_policy and payload.get('confirm_capture') is not True:
+        raise MentoringError('capture_confirmation_required', 'Update Chat and explicitly enable automatic capture.', 409)
+    if 'brief_questions' in clean and effective_brief_questions(clean['brief_questions']) == effective_brief_questions(profile.brief_questions):
+        clean.pop('brief_questions')
+    changes = {k: v for k, v in clean.items() if getattr(profile, k) != v}
+    if 'availability' in payload:
+        windows = validate_availability(payload['availability'])
+        current = sorted((r.weekday, r.start_time, r.end_time) for r in profile.availability_rules.all())
+        if windows != current:
+            changes['availability'] = windows
+    return changes
+
+
 # ------------------------------------------------------------- serialisation
 
 def serialize_mentor(profile, *, include_private=False):
@@ -430,6 +462,8 @@ def serialize_mentor(profile, *, include_private=False):
     if include_private:
         data.update({
             'is_active': profile.is_active,
+            'application_state': _application_state(profile),
+            'profile_version': profile.updated_at.isoformat() if getattr(profile, 'updated_at', None) else None,
             'busy_calendar_email': profile.busy_calendar_email,
             'space_notes': profile.space_notes,
         })
@@ -461,6 +495,7 @@ def serialize_session(session, viewer):
         'ends_at': session.ends_at.isoformat(),
         'expires_at': session.expires_at.isoformat(),
         'price_roo': session.price_roo,
+        'arcade_pass': not is_mentor and _uses_arcade_pass(session),
         'location_type': session.location_type,
         'location_detail': session.location_detail if show_location else '',
         # Only the two participants ever load a session, and the link is shown
@@ -517,9 +552,24 @@ def _my_feedback(session, viewer):
 
 # ------------------------------------------------------------------- points
 
+def _uses_arcade_pass(session):
+    return getattr(session, 'booking_snapshot', {}).get('arcade_pass') is True
+
+
+def _pass_unavailable():
+    return MentoringError(
+        'arcade_pass_unavailable',
+        'The free session is no longer available. Please review the booking again.', 409,
+    )
+
+
 def _refund_charge(session, *, actor_slack_id):
     """Refund the founder if (and only if) they were charged. Idempotent by key."""
     if session.charge_ledger_entry_id is None:
+        if _uses_arcade_pass(session) and session.status in (
+            MentorSession.STATUS_PROVISIONING, MentorSession.STATUS_ACCEPTED,
+        ):
+            arcade_passes.restore(session.founder, 'mentorship', str(session.pk))
         return
     ledger, _ = PointsService.refund(
         user=session.founder,
@@ -542,6 +592,12 @@ def _charge_founder(session):
         # Free session: nothing to charge, and spend() refuses a zero delta.
         return
     _lock_users(session.founder_id)
+    if arcade_passes.redeem(session.founder, 'mentorship', session.price_roo, str(session.pk)):
+        session.booking_snapshot = {**session.booking_snapshot, 'arcade_pass': True}
+        return
+    # Never silently spend Roo when a quote or request promised a free session.
+    if _uses_arcade_pass(session):
+        raise _pass_unavailable()
     account = PointsAccount.objects.select_for_update().filter(user=session.founder).first()
     if account is not None:
         PointsService._ensure_microroo_account(account)
@@ -608,8 +664,13 @@ class MentoringService:
         from .directory_stats import directory_statistics
         profiles = list(MentoringService.directory_profiles().select_related('user'))
         stats = directory_statistics(profiles)
+        # Read the viewer's unused passes once for the entire directory.
+        has_pass = 'mentorship' in arcade_passes.counts(viewer)
         return [
-            {**serialize_mentor(p), **stats[p.pk], 'is_me': p.user_id == viewer.pk}
+            {
+                **serialize_mentor(p), **stats[p.pk], 'is_me': p.user_id == viewer.pk,
+                'arcade_pass': has_pass and p.user_id != viewer.pk and arcade_passes.eligible('mentorship', p.price_roo),
+            }
             for p in profiles
         ]
 
@@ -796,7 +857,7 @@ class MentoringService:
     def update_profile(cls, user, payload):
         if not isinstance(payload, dict):
             raise MentoringError('invalid_payload', 'A JSON object is required.', 400)
-        scheduling_fields = {'meeting_artifact_policy', 'session_minutes', 'price_roo', 'availability', 'timezone', 'away_dates', 'location_type', 'brief_questions', 'buffer_before_minutes', 'buffer_after_minutes', 'minimum_notice_minutes', 'booking_horizon_days', 'start_increment_minutes'}
+        scheduling_fields = {'busy_calendar_email', 'space_notes', 'accepting_bookings', 'meeting_artifact_policy', 'session_minutes', 'price_roo', 'availability', 'timezone', 'away_dates', 'location_type', 'brief_questions', 'buffer_before_minutes', 'buffer_after_minutes', 'minimum_notice_minutes', 'booking_horizon_days', 'start_increment_minutes'}
         preflight_target = None
         preflight_revision = None
         # Permission and fresh-provider validation use a candidate copy OUTSIDE
@@ -804,15 +865,12 @@ class MentoringService:
         initial = MentorProfile.objects.select_related('user').filter(user=user).first()
         if initial is None:
             raise MentoringError('not_a_mentor', 'Your account is not set up as a mentor.', 404)
-        clean_initial = validate_profile_update(
-            payload, {'location_type': initial.location_type, 'session_minutes': initial.session_minutes, 'price_roo': initial.price_roo})
-        if clean_initial.get('accepting_bookings') and not initial.accepting_bookings and 'meeting_artifact_policy' not in payload:
-            from .meeting_policy import REQUIRED_POLICY
-            payload = {**payload, 'meeting_artifact_policy': dict(REQUIRED_POLICY)}
-            clean_initial['meeting_artifact_policy'] = dict(REQUIRED_POLICY)
+        clean_initial = _profile_changes(initial, payload)
+        booking_change = bool(scheduling_fields.intersection(clean_initial))
+        initial_version = initial.updated_at
         will_accept = clean_initial.get('accepting_bookings', initial.accepting_bookings)
         instant_write = clean_initial.get('accepting_bookings') is True or (
-            initial.booking_mode == 'instant' and bool(scheduling_fields.intersection(payload)))
+            initial.booking_mode == 'instant' and booking_change)
         if instant_write and type(payload.get('booking_revision')) is not int:
             raise MentoringError('upgrade_required', 'Open the updated settings page before changing booking settings.', 409)
         if will_accept and instant_write:
@@ -825,7 +883,8 @@ class MentoringService:
             preflight_revision = initial.booking_revision
             # Detached in-memory model object: no writes occur before locking.
             for field, value in clean_initial.items():
-                setattr(initial, field, value)
+                if field != 'availability':
+                    setattr(initial, field, value)
             preflight_target = calendar_target(initial, verify=True)
             fetch_busy(initial, timezone.now(), timezone.now() + timedelta(days=1))
         with transaction.atomic():
@@ -838,24 +897,32 @@ class MentoringService:
                 raise MentoringError('mentor_inactive', 'An admin must activate your mentor profile first.', 403)
             if 'booking_revision' in payload and (type(payload['booking_revision']) is not int or payload['booking_revision'] != profile.booking_revision):
                 raise MentoringError('settings_changed', 'Your settings changed. Refresh before saving.', 409)
+            if profile.updated_at != initial_version or (
+                'profile_version' in payload and payload['profile_version'] != profile.updated_at.isoformat()
+            ):
+                raise MentoringError('settings_changed', 'Your profile changed. Refresh before saving.', 409)
             if preflight_target is not None:
                 from .calendars.service import calendar_target
                 candidate = MentorProfile.objects.get(pk=profile.pk)
                 for field, value in clean_initial.items():
-                    setattr(candidate, field, value)
+                    if field != 'availability':
+                        setattr(candidate, field, value)
                 if profile.booking_revision != preflight_revision or calendar_target(candidate, verify=False) != preflight_target:
                     raise MentoringError('settings_changed', 'Calendar settings changed. Refresh before saving.', 409)
-            current = {'location_type': profile.location_type, 'session_minutes': profile.session_minutes, 'price_roo': profile.price_roo}
-            clean = validate_profile_update(payload, current)
-            windows = validate_availability(payload['availability']) if 'availability' in payload else None
+            clean = _profile_changes(profile, payload)
+            if clean != clean_initial:
+                raise MentoringError('settings_changed', 'Your settings changed. Refresh before saving.', 409)
+            windows = clean.pop('availability', None)
             for field, value in clean.items():
                 setattr(profile, field, value)
-            if clean.get('accepting_bookings'):
+            if will_accept and booking_change:
                 if not (windows if windows is not None else list(profile.availability_rules.all())):
                     raise MentoringError('availability_required', 'Add weekly availability before accepting bookings.', 409)
                 profile.booking_mode = 'instant'
-            profile.booking_revision += 1
-            profile.save()
+            if booking_change:
+                profile.booking_revision += 1
+            if clean or booking_change:
+                profile.save()
             if windows is not None:
                 profile.availability_rules.all().delete()
                 MentorAvailabilityRule.objects.bulk_create([
@@ -906,7 +973,7 @@ class MentoringService:
         invite = cls._load_invite(token, user)
         profile = MentorProfile.objects.filter(user=user).first()
         if invite.used_at is not None:
-            state = 'approved' if profile is not None and profile.is_active else 'submitted'
+            state = _application_state(profile)
             return {'state': state, 'expires_at': invite.expires_at.isoformat()}
         if invite.expires_at <= timezone.now():
             raise MentoringError('invite_expired', 'This invite has expired. Ask MLAI for a new one.', 410)
@@ -972,10 +1039,12 @@ class MentoringService:
 
     @classmethod
     def request_session(cls, *, founder, mentor_id, starts_at, brief,
-                        client_request_id, expected_price=None):
+                        client_request_id, expected_price=None, require_arcade_pass=False):
         mentor_id = parse_mentor_id(mentor_id)
         starts_at = parse_aware_datetime(starts_at)
         request_id = parse_request_id(client_request_id)
+        if not isinstance(require_arcade_pass, bool):
+            raise MentoringError('invalid_field', 'require_arcade_pass must be a boolean.', 400)
         if isinstance(expected_price, bool) or not isinstance(expected_price, int):
             raise MentoringError(
                 'expected_price_required',
@@ -1039,11 +1108,15 @@ class MentoringService:
 
                 # Nothing is charged now; this only fails early for a founder who
                 # clearly cannot pay. The charge happens when the mentor accepts.
-                if PointsService.get_available_microroo(founder) < PointsService.roo_to_microroo(mentor.price_roo):
+                has_pass = arcade_passes.available(founder, 'mentorship', mentor.price_roo)
+                if require_arcade_pass and not has_pass:
+                    raise _pass_unavailable()
+                if not has_pass and PointsService.get_available_microroo(founder) < PointsService.roo_to_microroo(mentor.price_roo):
                     raise InsufficientBalanceError('not enough points')
                 session = MentorSession(
                     mentor=mentor, founder=founder, starts_at=starts_at, ends_at=ends_at,
                     price_roo=mentor.price_roo,
+                    booking_snapshot={'arcade_pass': True} if has_pass else {},
                     location_type=chosen, location_detail=detail,
                     buffer_before_minutes=mentor.buffer_before_minutes,
                     buffer_after_minutes=mentor.buffer_after_minutes,

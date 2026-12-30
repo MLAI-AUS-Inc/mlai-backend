@@ -2,7 +2,6 @@
 
 from types import SimpleNamespace
 
-from content_factory.run_ownership import OWNER_RESULT_KEY
 from startup_updates.preflight import PROVIDERS
 from startup_updates.run_projection import RunJSONProjection
 
@@ -12,7 +11,7 @@ _REQUEST = RunJSONProjection("run_request", {
     **{key: (key,) for key in (
         "target_month", "current_month", "draft_months", "input_sources", "source_preflight_version",
         "skipped_sources", "update_id", "creation_key", "update_date", "narrative_period",
-        "binding_id", "pulse_queue", "base_revision", "saved_revisions",
+        "binding_id", "source_connection_pins", "organization_id", "pulse_queue", "base_revision", "saved_revisions",
     )},
     **{f"warnings_{source}": ("external_context", source, "warnings") for source in _SOURCES},
 })
@@ -20,7 +19,6 @@ _RESULT = RunJSONProjection("result", {
     **{key: (key,) for key in (
         "_valley_meta", "_founder_acknowledged", "generated_draft_months", "review_required", "source_warnings", "skipped_sources",
     )},
-    OWNER_RESULT_KEY: (OWNER_RESULT_KEY,),
     "checks": ("source_preflight", "checks"),
     "failure_code": ("failure", "code"),
     "failure_kind": ("failure", "kind"),
@@ -44,7 +42,26 @@ def read_run_status(queryset):
 
 def read_run_statuses(queryset, *, limit):
     """Project a bounded history without sending each run's sources to the app."""
-    return [_status(row) for row in _status_rows(queryset)[:limit]]
+    from startup_updates.models import MonthlyUpdateDraft
+    runs = [_status(row) for row in _status_rows(queryset)[:limit]]
+    stopped = [r for r in runs if r.status in {"failed", "blocked"}]
+    if stopped:
+        from startup_updates.recovery_access import check_access
+        check_access([r for r in stopped if r.resume_available])
+        ids = {r.run_request["update_id"] for r in stopped if r.run_request.get("update_id")}
+        saved = {pin["revision_id"] for r in stopped for pin in (r.run_request.get("saved_revisions") or {}).values()}
+        from django.db.models import Q
+        rows = MonthlyUpdateDraft.objects.filter(
+            Q(pk__in=ids) | Q(current_revision_id__in=saved), organization_id__in={r.organization_id for r in stopped}
+        ).values_list("organization_id", "pk", "month", "current_revision_id")
+        revisions = {(org, str(pk)): rev for org, pk, month, rev in rows}
+        periods = {(org, str(pk)): str(month)[:7] for org, pk, month, rev in rows}
+        retained = {(org, str(month), rev) for org, pk, month, rev in rows}
+        for run in stopped:
+            run.display_revisions = revisions
+            run.display_periods = periods
+            run.display_saved = retained
+    return runs
 
 
 def _status(row):
@@ -53,8 +70,6 @@ def _status(row):
         source: {"warnings": warnings} for source in _SOURCES if (warnings := request.pop(f"warnings_{source}", None))
     }
     result = _RESULT.read(row)
-    if result.get(OWNER_RESULT_KEY) is None:
-        result.pop(OWNER_RESULT_KEY, None)
     result["source_preflight"] = {"checks": result.pop("checks", None) or []}
     result["failure"] = {"code": result.pop("failure_code", None), "kind": result.pop("failure_kind", None)}
     result["event_source_progress"] = {"bank_feed": {"skipped_rows": result.pop("skipped_rows", None)}}

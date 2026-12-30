@@ -18,6 +18,14 @@ def sandbox_account(user):
     return str(user.community_chat_profile_id) in getattr(settings, "APPLE_IAP_SANDBOX_ACCOUNT_TOKENS", ())
 
 
+def remaining_sandbox_allowance(user):
+    """Use the same lifetime ceiling in the catalogue and at locked delivery."""
+    granted = AppleIapTransaction.objects.filter(user=user, environment="Sandbox").aggregate(
+        total=Sum("granted_microroo"),
+    )["total"] or 0
+    return max(SANDBOX_LIFETIME_LIMIT - granted, 0)
+
+
 def _validate_owner(user, purchase):
     if not user.is_active or user.community_chat_profile_id != purchase.account_token:
         raise InvalidApplePurchase("apple_account_mismatch")
@@ -86,10 +94,7 @@ def deliver_purchase(*, user, purchase: VerifiedApplePurchase, event_kind="DELIV
                 )
         else:
             if purchase.environment == "Sandbox" and not row.granted_microroo:
-                granted = AppleIapTransaction.objects.filter(user=user, environment="Sandbox").aggregate(
-                    total=Sum("granted_microroo"),
-                )["total"] or 0
-                if granted + amount > SANDBOX_LIFETIME_LIMIT:
+                if amount > remaining_sandbox_allowance(user):
                     raise InvalidApplePurchase("sandbox_purchase_limit")
             apply_digital_credit(account, amount)
             row.grant_ledger = Ledger.objects.create(

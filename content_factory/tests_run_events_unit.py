@@ -240,19 +240,15 @@ class ReceiveTests(SimpleTestCase):
 class CallbackRoutingTests(SimpleTestCase):
     def post(self, payload):
         from .service_views import ContentFactoryCallbackView
-        view = ContentFactoryCallbackView()
-        view._post_legacy = Mock(return_value="legacy")
-        # These legacy routing fixtures have no saved admitted Run. Keep the
-        # real ownership discriminator and stub only its database lookup.
-        with patch("content_factory.run_events.receive_run_events", return_value="events") as receive, \
-                patch("workflow_runs.models.ContentFactoryRun.objects.filter") as runs:
-            runs.return_value.first.return_value = None
-            return view.post(SimpleNamespace(data=payload)), view._post_legacy, receive
+        with (patch("content_factory.run_events.receive_run_events", return_value="events") as receive,
+              patch.object(ContentFactoryCallbackView, "_dispatch_ordered_callback", return_value="handled") as handle):
+            return ContentFactoryCallbackView().post(SimpleNamespace(data=payload)), handle, receive
 
     def test_routes_only_run_events(self):
-        result, legacy, receive = self.post({"event": "run_events", "run_id": "run-1", "events": []})
+        result, handle, receive = self.post({"event": "run_events", "run_id": "run-1", "events": []})
         self.assertEqual(result, "events")
-        legacy.assert_not_called()
-        result, legacy, receive = self.post({"event": "article_progress", "run_id": "run-1"})
-        self.assertEqual(result, "legacy")
+        handle.assert_not_called()
+        result, handle, receive = self.post({"event": "article_progress", "job_id": "run-1"})
+        self.assertEqual(result, "handled")
+        self.assertEqual(handle.call_args.kwargs, {"event_type": "article_progress", "job_id": "run-1"})
         receive.assert_not_called()

@@ -11,9 +11,11 @@ from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
 
 from integrations.models import BridgeApiBudget, BridgeSyncInbox, BridgeSyncJob, BridgeSyncState, CommunityBridgeChannel
+from integrations.services.message_sync import runner
 from integrations.services.message_sync.inbox import claim_inbox, enqueue_slack_callback, process_inbox_once
+from integrations.services.message_sync.member_history import MemberHistoryDeferred
 from integrations.services.message_sync.scheduler import (
-    BudgetDeferred, LeaseLost, claim_job, finish_job, schedule_job,
+    BudgetDeferred, LeaseLost, claim_job, fail_job, finish_job, schedule_job,
 )
 
 
@@ -58,6 +60,36 @@ class SyncSchedulerTests(TransactionTestCase):
             finish_job(lease, checkpoint={})
         self.assertEqual(sequence, [a.pk, c.pk, b.pk, c.pk, a.pk, c.pk])
 
+    def test_repair_cannot_preempt_due_verification_or_run_during_its_lease(self):
+        waiting, other = self.state("CLIVE"), self.state("COTHER")
+        schedule_job(waiting, "archive")
+        schedule_job(waiting, "head")
+        schedule_job(waiting, "authority")
+        schedule_job(other, "head")
+        kinds = ["head", "archive", "thread"]
+        self.assertEqual(claim_job(kinds=kinds, prefer_import=True).state_id, other.pk)
+        self.assertIsNone(claim_job(kinds=kinds))
+        lease = claim_job(kinds=["authority"])
+        self.assertEqual(lease.state_id, waiting.pk)
+        self.assertIsNone(claim_job(kinds=kinds))
+        fail_job(lease, error_code="budget", retry_after=20)
+        self.assertIsNone(claim_job(kinds=["authority"]))
+        self.assertEqual(claim_job(kinds=kinds).state_id, waiting.pk)
+
+    def test_verification_failure_cannot_overwrite_history_progress(self):
+        state = self.state("CLIVE")
+        state.verified_ranges = {"head": {"classification": "accessible_range"}}
+        state.last_error_code = "history_incomplete"
+        state.save()
+        schedule_job(state, "authority")
+        lease = claim_job(kinds=["authority"])
+        fail_job(lease, error_code="provider_error")
+        state.refresh_from_db()
+        self.assertEqual(state.verified_ranges, {"head": {"classification": "accessible_range"}})
+        self.assertEqual(state.last_error_code, "history_incomplete")
+        self.assertIsNone(state.last_successful_scan_at)
+        self.assertEqual(state.jobs.get(kind="authority").attempts, 1)
+
     def test_live_deliveries_cannot_starve_history_and_many_threads_cannot_starve_head(self):
         state = self.state("busy")
         schedule_job(state, "head")
@@ -72,6 +104,45 @@ class SyncSchedulerTests(TransactionTestCase):
             kinds.append(lease.kind)
             finish_job(lease, checkpoint={})
         self.assertEqual(kinds, ["head", "archive", "thread"] * 3)
+
+    @override_settings(MESSAGE_SYNC_ENABLED=True)
+    def test_authority_hold_rotates_to_the_next_room_with_other_threads_due(self):
+        blocked = self.state("CBLOCKED")
+        ready = self.state("CREADY")
+        thread = schedule_job(blocked, "thread", source_object_key="1700000000.000001")
+        schedule_job(blocked, "thread", source_object_key="1700000000.000002")
+        head = schedule_job(ready, "head")
+        checkpoint = {"cursor": "resume-here"}
+        BridgeSyncJob.objects.filter(pk=thread.pk).update(checkpoint=checkpoint)
+
+        with patch.object(runner, "public_page", side_effect=MemberHistoryDeferred(60)):
+            self.assertEqual(runner.process_history_once(seed=False), 0)
+
+        thread.refresh_from_db()
+        self.assertEqual(thread.last_error_code, "MemberHistoryDeferred")
+        self.assertEqual(thread.checkpoint, checkpoint)
+        self.assertEqual((thread.attempts, thread.backoff_seconds), (0, 60))
+        self.assertIsNone(thread.lease_token)
+        self.assertIsNone(thread.lease_expires_at)
+        self.assertIsNotNone(thread.last_served_at)
+        self.assertEqual(claim_job().job_id, head.pk)
+
+    @override_settings(MESSAGE_SYNC_ENABLED=True)
+    def test_history_quota_deferral_preserves_prior_turn_and_retry_delay(self):
+        job = schedule_job(self.state("CQUOTA"), "head")
+        prior = timezone.now() - timedelta(minutes=10)
+        BridgeSyncJob.objects.filter(pk=job.pk).update(last_served_at=prior)
+        for error in (BudgetDeferred(3, before_request_method="conversations.info"), BudgetDeferred(60)):
+            with self.subTest(delay=error.retry_after):
+                start = timezone.now()
+                BridgeSyncJob.objects.filter(pk=job.pk).update(due_at=start)
+                with patch.object(runner, "public_page", side_effect=error):
+                    self.assertEqual(runner.process_history_once(seed=False), 0)
+                job.refresh_from_db()
+                self.assertEqual(job.last_served_at, prior)
+                self.assertEqual(job.attempts, 0)
+                self.assertEqual(job.backoff_seconds, error.retry_after)
+                self.assertGreaterEqual(job.due_at, start + timedelta(seconds=error.retry_after))
 
     def test_two_workers_cannot_claim_different_jobs_in_one_conversation(self):
         state = self.state("A")

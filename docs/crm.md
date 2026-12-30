@@ -10,7 +10,7 @@ self-hosted listmonk), SMS and WhatsApp.
 
 | Table | Contents |
 | --- | --- |
-| `CrmEvent` | MLAI calendar events (managed Luma events only; external listings are skipped) and guest counts |
+| `CrmEvent` | Approved calendar listings, including view-only and external events and guest counts |
 | `Contact` | One row per lowercase email: profile fields, tags, free-form `attributes`, email status, marketing consent, phone (`phone_e164`, `sms_status`), WhatsApp opt-in, attendance roll-ups, optional link to an MLAI account |
 | `EventRegistration` | One row per contact per event: Luma guest id, approval status, registration and check-in times, tickets, registration answers. Guests removed in Luma get `removed_at`, never a delete |
 | `ContactConsentEvent` | Append-only evidence for consent and deliverability changes, per channel (email, SMS, WhatsApp) |
@@ -25,7 +25,7 @@ Rules that hold everywhere:
 - Marketing consent is stored as `unknown`, `granted` or `withdrawn`. Consent inferred from recent attendance is computed at send time from `last_attended_at` and never stored.
 - Nothing re-subscribes a contact who unsubscribed, bounced, complained or withdrew consent, or anyone with an active `AccountBan`.
 - Phone numbers are normalised to E.164 (`crm/phones.py`; Australian local formats are accepted). `sms_status` is `active` for a textable number, `invalid` for an Australian landline, and an SMS opt-out always sticks.
-- A phone number is never WhatsApp opt-in. Opt-in comes only from a Luma question named in `CRM_LUMA_WHATSAPP_QUESTION_LABELS`, a CSV `whatsapp` column, or (later) the person messaging MLAI's number.
+- A phone number is never WhatsApp opt-in. Combined calendar sync preserves existing preferences. Use a separate opt-in import with evidence.
 
 ## Luma guest sync
 
@@ -71,7 +71,7 @@ A failed runner stops the shared scheduler process, so the runner reports outcom
 
 A rejected key also breaks Chat Home.
 
-If `CRM_LUMA_CONSENT_QUESTION_LABELS` lists a registration question label (pipe-separated), a "yes" answer to it grants marketing consent with source `luma:<event id>`.
+The combined sync disables label-based marketing and WhatsApp consent grants. Preserve existing consent and suppression history when adding a calendar.
 
 ### Backfill
 
@@ -79,7 +79,7 @@ If `CRM_LUMA_CONSENT_QUESTION_LABELS` lists a registration question label (pipe-
 python manage.py crm_backfill_luma_guests [--since YYYY-MM-DD] [--event-id ID ...] [--limit N] [--force]
 ```
 
-- **Needs only `LUMA_API_KEY`**, not `CRM_LUMA_SYNC_ENABLED`.
+- Uses the configured calendar sources even with `CRM_LUMA_SYNC_ENABLED` off.
 - **Resumable:** events already synced are skipped unless you pass `--force`.
 - **Rate limits:** on a 429 it pauses for 60 seconds, up to three times per event.
 - **Failures:** failed events are listed and the command exits non-zero; re-run it to retry them.
@@ -314,7 +314,7 @@ access rules are in `crm/queries.py`, `crm/segments.py` and `crm/access.py`.
 - **`GET access/`** always answers 200 for a signed-in account, with `enabled`, `can_view` and `can_send`. Admins also get `luma_sync` and per-channel availability (`disabled` when a channel's flag is off, `not_configured` when a credential is missing). Others get `null` for both.
 - **Every other route** answers 403 `not_authorised` to anyone who isn't an MLAI admin, whatever the flag says, and then 404 `crm_disabled` to admins while the flag is off. Every view subclasses `community_chat.admin_views.MlaiAdminView`; a route-audit test fails if one doesn't.
 - **Services:** each write the views call (contacts, segments, uploads, blast drafts, queue, test send and cancel) also refuses a non-admin actor, so a caller that skips the views is still refused. Dispatch fails a live blast whose creator has lost admin (`last_error` `not_authorised`). The scheduler, commands and signature-verified Twilio webhooks have no actor and aren't gated.
-- **`GET /api/v1/community-chat/admin/access/`** (MLAI Chat's Admin tab, not Django's `/admin/`) always answers 200 for a signed-in account: `{"is_admin": true, "sections": ["crm", "team"]}` for an admin (`crm` only while the flag is on; `team` always; `badge_proposals` while `COMMUNITY_CHAT_BADGES_DAILY_ENABLED` is on, see `docs/volunteer-api.md`), `{"is_admin": false, "sections": []}` for anyone else. Throttle scope `community_chat_admin` (`COMMUNITY_CHAT_ADMIN_RATE`, default `120/minute`).
+- **`GET /api/v1/community-chat/admin/access/`** returns 200 for signed-in accounts. MLAI admins get `is_admin: true` and the list of enabled sections. All have `team` and, by default, [`shop`](shop.md). Setting `SHOP_ADMIN_ENABLED=false` hides Shop. The CRM and daily badge flags independently control `crm` and `badge_proposals`. Other accounts receive `{"is_admin": false, "sections": []}`. The `community_chat_admin` throttle uses `COMMUNITY_CHAT_ADMIN_RATE` (default `120/minute`).
 
 **Conventions**
 
@@ -322,6 +322,18 @@ access rules are in `crm/queries.py`, `crm/segments.py` and `crm/access.py`.
 - **Paging:** `?offset=&limit=` (limit 1 to 50, default 20). Lists return `{"results", "next"}`; the contact and guest lists also return `count` on the first page.
 - **Throttle:** scope `community_chat_crm` (`COMMUNITY_CHAT_CRM_RATE`, default `240/minute`).
 - **Responses:** `Cache-Control: no-store`.
+
+**Contact list filters**
+
+- `GET contacts/?attended_event_ids=<uuid>,<uuid>` matches a contact once if
+  they checked in at any selected CRM event. As in the Checked in guest list,
+  removed registrations are excluded. Other filters narrow the result. Omit
+  the parameter to clear it. Empty, invalid or more than ten IDs return
+  `400 invalid_filter`. Unknown UUIDs match nobody for that event.
+- `sort` accepts `recent` (default, newest added), `oldest`, `name`, `name_desc`,
+  `attended` (most first), `least_attended`, `last_attended` (latest check-in
+  first, missing dates last) and `engagement`. Attendance counts and dates
+  cover all events, even when filtering by specific events.
 
 **Routes**
 
@@ -609,7 +621,9 @@ With `CRM_WAVES_ENABLED`, email uses `crm/deliverability/waves.py`:
 - The planner preserves the existing consent/suppression resolver, excludes
   unverified/no-MX, disposable, likely-typo, prohibited role, repeatedly soft
   bounced and dormant marketing contacts, and snapshots stable ranks, activity
-  tiers and provider mix. Opens never count as activity. Unanswered MX checks
+  tiers and provider mix. Opens never count as activity. Neither does a consent
+  date recorded for a whole list at once (`BULK_CONSENT_SOURCES`): it is not shown
+  in the email footer, and people with no other activity are dormant. Unanswered MX checks
   remain unknown and never change an address or its consent.
 - The stream row lock reserves capacity before provider calls. The ramp starts
   at 150/day and uses Melbourne sending windows, hourly caps, provider caps,
@@ -685,7 +699,7 @@ The deploy copies these from repository variables, and one secret, into the host
 | Name | Kind | Value |
 | --- | --- | --- |
 | `COMMUNITY_CHAT_CRM_ENABLED` | variable | `true` opens Admin → Contacts to MLAI admin and committee accounts |
-| `CRM_LUMA_SYNC_ENABLED` | variable | `true` copies Luma guests; needs `LUMA_API_KEY` on the host |
+| `CRM_LUMA_SYNC_ENABLED` | variable | `true` copies Luma guests; requires a configured calendar source |
 | `CRM_SENDING_ENABLED`, `CRM_SMS_ENABLED`, `CRM_WHATSAPP_ENABLED` | variables | `true` switches that blast channel on |
 | `LISTMONK_BASE_URL` | variable | `http://listmonk:9000` |
 | `LISTMONK_API_USER` | variable | the listmonk API user's name |
@@ -719,7 +733,7 @@ and [the exact Phase 2 schema](crm-deliverability-phase-2-schema.md).
 
 ### Multiple source calendars
 
-The configured community Luma key remains a source. Additional calendars must be
+The [community calendars](luma-calendars.md) use stable source IDs `australian_ai` and `community` (original MLAI). Other calendars must be
 explicitly selected by an MLAI admin in Connections. Their encrypted credentials
 remain account-scoped. Scheduled CRM ingestion rechecks the selecting admin's
 active authority, unions listings by Luma event ID and reads one complete guest
@@ -906,8 +920,8 @@ automatically started by the backend release. Its runtime image/profile and
 real seed delivery remain staging gates, not results established by fixtures.
 The content scan does not pretend to authenticate an unsigned pre-send MIME.
 
-Dedicated seeds are enrolled explicitly with `crm_seed_mailboxes` from
-`CRM_SEED_MAILBOXES` JSON. That command neither reads secrets nor sends mail.
+Dedicated seeds are enrolled from `CRM_SEED_MAILBOXES` JSON, by the daily
+heartbeat or by `crm_seed_mailboxes`. Enrolment neither reads secrets nor sends mail.
 Rows store only `CRM_SEED_*` environment-variable references; `xoauth2` expects
 an access token maintained by the host secret manager. Enabled seed addresses
 are the only recipients of the separate listmonk test call. CRM contact status,
@@ -1023,8 +1037,9 @@ enquiry can have no account and no owner.
 ### Admin API
 
 The Studio API is under `/api/v1/community-chat/crm/studio/`. It requires the
-existing MLAI Admin session with a verified device and an active account in
-`STUDIO_SALES_STAFF_IDS` (comma-separated Django user IDs). Both
+existing MLAI Admin session with a verified device and an active Roo `admin`
+(or active superuser). The broader committee role does not grant Studio
+Sales access. Both
 `COMMUNITY_CHAT_CRM_ENABLED` and `STUDIO_SALES_ENABLED` must be on.
 
 - `GET/POST deals/` lists deals and records manual intake. Create accepts
@@ -1045,7 +1060,58 @@ existing MLAI Admin session with a verified device and an active account in
   status from the outbox and authenticated Resend receipts.
 
 Follow-up buckets and expected close date filters use Australia/Sydney dates.
-Expected close date and next-action date are independent.
+Expected close date and next-action date are independent. The
+`my_followups` filter includes only the signed-in owner’s open deals with a
+next action dated today or earlier.
+
+
+### Studio lead assignment and rollout
+
+With `STUDIO_SALES_ASSIGNED_ONLY_ENABLED=false` (default), active MLAI admins can
+view the shared Studio queue. Only the configured
+`STUDIO_SALES_LEAD_MANAGER_IDS` (comma-separated, already-active MLAI admin
+user IDs) and active superusers can assign or reassign owners. This does
+not grant any other MLAI permissions. `GET capabilities/` reports the two
+capabilities so Chat can hide unavailable controls.
+
+Set `STUDIO_SALES_ASSIGNED_ONLY_ENABLED=true` only after all required lead managers
+and access have been verified. Managers keep the full queue. Other admins
+can view and work only on their assigned deals; unassigned leads stay
+with managers. Account browsing, contact search, lead creation, and company
+prospecting stay manager-only in that mode. Individual deal details,
+notes, state changes and sending remain scoped to the deal owner. This
+does not change other, independently authorised CRM contact views.
+
+Before enabling assigned-only mode, review pending Studio outbox items with
+the lead managers. The worker rechecks the original actor’s access before
+dispatch. If access changed, it stops sending and records `unknown` with
+`eligibility_changed`. Even zero stored attempts cannot rule out a prior send
+that reached the provider before a worker crash. Verify unknown outcomes with
+the provider before a new owner reviews and confirms any follow-up; do not
+replay these messages automatically.
+
+Studio developer-application records are not a source for the sales queue.
+
+### Company prospecting
+
+Find prospects in Chat Admin → Studio Sales. It is off unless both
+`STUDIO_SALES_CRUSTDATA_ENABLED` and a server-side Studio-owned
+`STUDIO_SALES_CRUSTDATA_API_KEY` are configured. Do not use migration-client
+accounts or enter contact details in the search. Search sends the public
+company query to Crustdata and returns at most 15 company-level matches. The
+service uses a 10/minute scoped limit by default, configurable via
+`STUDIO_SALES_PROSPECTING_RATE`.
+
+- `GET prospects/` reports connection availability. `POST prospects/`
+  accepts `query` and returns name, domain, industry and a 15-minute,
+  actor-bound selection.
+- `POST prospects/import/` accepts `selection` after manual review. It
+  returns the existing Studio account at the same domain, or creates a new
+  prospect account. Conflicting existing accounts require manual review.
+  It does not create a contact, deal or outreach. A verified contact is
+  still required to create a deal using the existing intake flow.
+- Meta, Google, Dialpad and Twilio are not enabled or wired into this
+  prospecting flow. Existing sales email behavior remains unchanged.
 
 ### Sales email
 

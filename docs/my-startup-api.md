@@ -4,27 +4,227 @@
 
 The allowlist is `founder_tools/my_startup/registry.py`; its `urls.py` copies only those registered views. `community_chat/my_startup_urls.py` supplies explicit company-scoped facades before those aliases. The mixin preserves their permission and throttle behavior and adds authenticated Chat account requirements. Foreign explicit Authorization credentials cannot fall back to a Chat cookie. Cookie mutations retain the Chat session's exact-origin checks. Never add administrative or worker/service-key endpoints to the allowlist.
 
-Company identity is explicit in frontend queries. The existing business views still enforce ownership. Private preview resources additionally encode the company in `/api/v1/my-startup/companies/<uuid>/vibe-marketing/runs/<run-id>/live-preview/…`, so iframe subresources keep their company scope without custom headers. Conflicting query scope is rejected. Responses and handoff material use private/no-store and no-referrer policies.
+Company identity is explicit in frontend queries. The existing business views still enforce ownership. Conflicting query scope is rejected. Responses and handoff material use private/no-store and no-referrer policies.
 
-Article review clients can obtain a 15-minute, run- and company-bound read-only
-grant at the existing preview-lease endpoint. Its URL stays under the registered
-`/api/v1/vibe-marketing/article-preview/` route and includes `cfInspector=1`.
-For server-rendered article documents the grant preserves the rendered article,
-styles, media, structured data and comment inspector while removing the site's
-hydration and analytics scripts. When React streams an article behind a loading
-placeholder, the grant places completed HTML fragments into their page slots
-before removing those scripts. Reopening the review displays the saved copy.
-This prevents client routing at the capability
-path and storage errors in the opaque-origin sandbox. The sandbox continues to
-allow scripts without granting same-origin access. Text updates and approval
-still require the separate authenticated owner operations.
+## Dashboard reads
 
-Both that grant and the cookie-authenticated `live-preview/proxy/` route, which
-the phone app loads, also show a server-rendered React Router or Remix page as
-it arrived, without its scripts, whether or not it is an article. Their client
-router reads the browser address, finds the proxy path instead of a route of
-the site, and replaces the page with the site's own error screen. Every other
-page keeps its scripts on that route.
+Use `GET founder-tools/profile/?dashboard=1` to include a private `dashboard` object.
+Version 1 returns `termsReviewRequired`, `communityAvailable` and `companies` indexed
+by the same authorised company IDs as the profile. Each entry has
+`securityAvailable`, `canLeave` (a shared member with a remaining teammate),
+the saved `publicUrl` and `websiteRevision`, `canConfirmWebsite` and optional actionable
+`pendingRequests` and the saved `reportingTimezone` when available to a
+Community member. For a nonempty request set, `pendingRequestsVersion` is
+an opaque account-scoped identifier. Replacing an applicant at the same
+count creates a new version. Never use raw team identities in task keys. Unavailable facts are omitted. A company
+hint cannot enlarge this account-scoped projection. These are navigation hints.
+Recheck access at each destination. No scan workspace is created or reactivated.
+`canConfirmWebsite` mirrors current website ownership, independently of team
+management. Require the relevant intake or research capability too. Shared
+non-owners can inspect research but cannot correct the site or save choices.
+
+The profile, Chat Pulse bootstrap and companion `founder-tools/companies/` GETs with `dashboard=1`
+avoid first-use profile creation and Slack reconciliation. Member-only descriptors
+stay separate. The team GET identifies a legacy caller’s own member row with
+`isYou: true` for the existing explicit leave action. No member email is exposed by that marker. A claimed-domain conflict omits the request reference when access is closed or invitation-only.
+For the authorised Chat Pulse updates GET, `dashboard=1` on the first page also
+includes a saved reporting timezone if available. Neither read opens Settings
+or assigns a default connector. Omit the parameter for the old profile and
+updates shapes. Old clients keep the same routes and existing mutations.
+
+After receiving the v1 profile, an authorised founder can request
+`GET vibe-marketing/bootstrap/?view=dashboard&company_id=<uuid>`.
+This projection only returns the scoped company ID, one topic-selection
+run and its first candidate ID when available, and the domain, collection
+date and freshness of the most recent website baseline. The final two
+fields are nullable. It never creates a marketing configuration or opens
+a connector. A saved integer `websiteRevision` appears at the top level,
+even when both results are empty. Match it to the profile before using either
+result. For a versioned website, only results tied to the saved address and
+revision by a local dispatch receipt can appear.
+
+Only an explicit `POST founder-tools/active-company/` persists a selection
+from the authorised owner and shared rows of `profile.companies`. It never
+creates a tenant. A shared row has `accessPolicy: "shared"` and retains
+team management even when the legacy team flag is off. A legacy member
+descriptor from `founder-tools/companies/?dashboard=1` has `role: "member"`.
+Keep that choice local. A member can read the library and names-only team
+view, including during an ownership freeze. Their publish and startup
+spend grants are independent. Neither grants billing authority over another
+person’s account. Chat Pulse requires Community admission and current
+owner or shared access.
+
+## Adding a startup, version 1
+
+These additions use the existing Chat session and company access checks. The
+examples below are relative to `/api/v1/my-startup/`. They require no new
+database tables. Keep the existing paths and journey v3 shape for older clients.
+
+### Availability
+
+`GET founder-tools/profile/` offers `startupIntake` with `version: 1`,
+`review: true` and a boolean `lookup` when all three settings are enabled
+
+- `MY_STARTUP_ONE_FIELD_START_ENABLED`
+- `MY_STARTUP_ONBOARDING_V3_ENABLED`
+- `MY_STARTUP_INTAKE_ENABLED` (default off)
+
+`MY_STARTUP_INTAKE_LOOKUP_ENABLED` defaults off independently. Before enabling
+it, install the Content Factory worker that accepts the full public address
+and enable `CONTENT_FACTORY_FIRST_PROFILE_RESEARCH_ENABLED` there. Existing
+free setup eligibility and caps apply. Website preflight is a separate check.
+An unavailable lookup must leave manual confirmation usable.
+
+### Create or recover
+
+Send one account-scoped `Idempotency-Key` header per frozen JSON body to
+`POST founder-tools/companies/`. Use 1–128 letters, digits, underscores or
+hyphens. Omit existing company selectors, including query parameters.
+
+```json
+{"intakeVersion":1,"createNew":true,"firstProfile":true,"name":"Gum Studio","shortDescription":"We design gardens for schools.","timezone":"Australia/Melbourne"}
+```
+
+```json
+{"intakeVersion":1,"createNew":true,"firstProfile":true,"domain":"banksia.studio","publicUrl":"https://www.banksia.studio/Project"}
+```
+
+Manual creation confirms a trimmed name of 1–255 characters and a description
+of 3–280 characters after whitespace is collapsed. Website creation commits
+the record and any eligible pending lookup together. The server initiates
+research after commit. A client must never start another read on success.
+Check the returned ID against the refreshed company list before using it.
+
+HTTP 201 means created. HTTP 200 with the same key and body returns the
+current accessible company. A changed body with that key gives HTTP 409
+`idempotency_conflict`. If the result was lost, send the same header to
+`GET founder-tools/companies/?attempt=1`. The response contains `status`
+of `created` with `companyId`, `in_progress`, `unknown` or `expired`.
+The create window is 24 hours. Recheck the list after expiry. Inaccessible
+records yield no identity. Respect retry guidance on busy or throttled calls.
+
+Only an authorised name match may offer `notDuplicate: true` on a new key.
+An exact accessible site opens the existing company. An external claim
+can supply an opaque `joinReference` only for a verified requester with
+teams enabled, one open eligible workspace, an active owner and a roster
+that is not frozen. A company's email-only invitation policy still applies
+when email delivery is paused. Recheck policy on `POST team/requests/`.
+`GET team/requests/` lists only the requester's latest status per team.
+Only `joined` with verified access provides a company ID. A missing
+reference leads back to invitation instructions.
+
+### Read, edit and recover a review
+
+`GET vibe-marketing/autofill/?review=1&companyId=<id>` is read-only. It
+returns persisted `fields`, `publicUrl`, `profileRevision`, `websiteRevision`,
+`confirmed`, `canConfirm`, `exempt`, `lookupId` and `researchReview` with
+`suggestions`, `origins` and `sources`. `state` is one of `not_applicable`,
+`pending`, `running`, `partial`, `complete`, `failed` or `blocked`. Use
+`reason`, `pollAfterSeconds` and `retryAfterSeconds` where present. An
+unchanged ETag supports HTTP 304. Only the owner can confirm or correct
+the website through this surface. Other shared editing rights stay intact.
+
+Use `POST founder-tools/companies/` with a separate key per save. Send
+`intakeVersion: 1`, `companyId`, `name`, `expectedProfileRevision` and
+`expectedWebsiteRevision`, plus **one** of these changes
+
+- A corrected `publicUrl` and optional matching `domain` with the saved name.
+- `confirmProfile: true`, a valid description and any optional changes.
+  `researchReview` may include the current `lookupId` and lists of
+  `acceptedFields` and `dismissedFields`. Supply values for accepted fields.
+  An edited suggestion is founder input. Omitted fields keep their values.
+
+Keep edits on HTTP 409 `stale_profile` or `stale_website`. Re-read the
+record, resolve conflicts and start a new save. An `assisted_change`
+requires support. Repeating confirmation cannot override a later edit.
+See the [profile contract](startup-settings-profile-contract.md) for storage,
+research and correction rules.
+
+For rollback, disable lookup first. Keep the worker reader and sweep running
+to reconcile accepted jobs. Disable intake to refuse fresh v1 writes while
+preserving attempt recovery, existing review reads and replay receipts.
+Do not recreate companies, replay remote work manually or discard grants.
+
+## Dashboard website status and negotiated review
+
+A dashboard profile includes `dashboard.passiveJourney: true` on this server.
+Only then poll `GET journey/?company_id=<id>&onboarding=3` automatically.
+An older startup without an organisation gets the existing journey shape with
+`website.hasWebsite: false`. A specific run can add `dashboard=1` to avoid
+refreshing provider status. A missing capability leaves the destination
+available for an explicit visit. Read-only dashboard endpoints validate the
+session, revocation, device binding and current admission on every request.
+They skip session activity updates, account provisioning and Slack reconciliation.
+
+Choose exactly one representation per startup and account. This table shows
+abridged, synthetic profile responses. The two capabilities are independent.
+
+| Profile fields present | Website read |
+|---|---|
+| `{"companies":[]}` | Older server. Skip automatic website review reads. |
+| `{"startupIntake":{"version":1,"review":true,"lookup":true}}` | Keep `review=1`. Add `summary=1` for the dashboard when passive reads are advertised. |
+| `{"websiteResearchVersion":1}` | Use `review=1&researchVersion=1`. |
+| `{"startupIntake":{"version":1,"review":true,"lookup":true},"websiteResearchVersion":1}` | Keep the Add creation and basics receipt. Use the negotiated representation for optional research. |
+
+The research capability requires `MY_STARTUP_ONE_FIELD_START_ENABLED` and
+`MY_STARTUP_WEBSITE_RESEARCH_ENABLED`. The latter defaults off. The Add
+lookup switch still controls dispatch when intake is enabled. Both screens
+observe the same saved address, website revision and lookup. The address can
+include a case-sensitive path and can exist alongside a private draft whose
+internal tenant domain remains unchanged.
+
+The following responses show the same synthetic startup. Include the authorised
+`companyId` on every request. The ordinary Add response keeps a string
+`profileRevision`, including when both flags are on. The compact version at
+`GET vibe-marketing/autofill/?review=1&summary=1&companyId=<id>` omits fields,
+sources and editable suggestions.
+
+```json
+{"version":1,"companyId":"b62863ba-2530-4b4e-8199-8c67e5507a01","profileRevision":"example-opaque-tag","websiteRevision":4,"publicUrl":"https://sunroom.example/shop/","confirmed":true,"exempt":false,"canConfirm":true,"lookupId":"read-r4-01","state":"complete","reason":null,"pollAfterSeconds":null,"retryAfterSeconds":null,"hasSuggestions":true}
+```
+
+`GET vibe-marketing/autofill/?review=1&researchVersion=1&summary=1&companyId=<id>`
+returns the following representation. Its numeric profile revision is a
+separate concurrency validator. `siteRevision` references the same address
+revision as Add's `websiteRevision`. Compare company, public URL and site
+revision before displaying a result or date.
+
+```json
+{"schemaVersion":1,"companyId":"b62863ba-2530-4b4e-8199-8c67e5507a01","profileRevision":12,"siteRevision":4,"domain":"sunroom.example","publicUrl":"https://sunroom.example/shop/","confirmed":true,"exempt":false,"canConfirm":true,"lookupId":"read-r4-01","runId":"attempt-01","reviewVersion":2,"acceptedProfileRevision":null,"phase":"ready","review":"pending","hasSuggestions":true,"reason":null,"checkedAt":"2026-12-29T01:23:01Z","pollAfterMs":null,"retryAt":null,"costPoints":0,"allowedActions":["leave","correct_address","save","refresh"]}
+```
+
+Remove `summary=1` only on the review screen to read suggestions, sources,
+decisions and saved values. The [research fixture](../contracts/website-research-v1.json)
+shows the full shape, an explicit refresh and a sparse decision. Legacy worker
+suggestions without captured evidence are labelled inferred. A missing search
+metric remains unknown. All replies are private. Use an ETag only for its
+original account, company and representation. Access is rechecked before 304.
+
+For the negotiated screen pass `researchVersion: 1` in the **body**. A
+company save carries `companyId`, `name` and one of these changes.
+
+- `researchReview` contains the current lookup ID, expected numeric profile
+  revision, site revision, review version, operation ID and explicit choices.
+  Repeat the exact operation to resolve an uncertain response.
+- A correction carries `publicUrl`, optional matching `domain`, `siteRevision`
+  and `expectedProfileRevision`. Even a path-only correction invalidates
+  previous dates, evidence, decisions and callbacks. Keep the company and
+  private drafts. An assisted change returns HTTP 409.
+- A separate basics check carries `confirmProfile: true`, `shortDescription`
+  and `expectedProfileRevision`. An Add client keeps its original basics
+  request and string revision, as documented above.
+
+Only explicit `retry` or `refresh` commands offered in `allowedActions` can
+request another lookup via `POST vibe-marketing/autofill/`. Saving suggestions
+never requests article ideas, spends points on an article or connects GitHub.
+Idea generation remains an explicit action in Articles.
+
+An unavailable company or revoked access returns HTTP 404, for example
+`{"detail":"Startup not found."}`. Unsupported or mixed versions return
+HTTP 400. A changed address or stale save returns HTTP 409 with a reason
+such as `site_changed` or `stale_save`. Keep the typed draft and reload the
+selected representation. Never cast revisions or try a rejected mutation
+through another contract.
 
 ## Shared startup teams
 
@@ -33,6 +233,94 @@ A shared startup keeps its company UUID and organization. Every active teammate 
 Shared companies and team responses include `accessPolicy: "shared"`. Team responses include each active teammate and an `isYou` marker. Invite redemption returns `companyId`. Obsolete per-member rights updates return HTTP 409. Deleting a shared company requires `confirmCloseForEveryone: true` and closes access for everyone while retaining the tenant and its history.
 
 New saved startups are always enrolled in shared access. Inspect an existing startup with `manage.py migrate_startup_membership --company <uuid>`. An authorized `--apply` cutover admits confirmed teammates, preserves company and member UUIDs, and revokes outstanding legacy invites. Pending requests still require approval. Frozen or ambiguous cases require review.
+
+## Company billing privacy
+
+For `GET` and `POST` on `/api/v1/my-startup/vibe-marketing/company-billing/`
+and its `/api/v1/vibe-marketing/company-billing/` alias, clients that support
+a private balance send `?company_id=<uuid>&billing_privacy=1`. Use the flag
+exactly once. It selects a response format and grants no additional access.
+The existing `opt_in` write applies only to the caller’s own account.
+Responses use `Cache-Control: private, no-store`.
+
+| Who would pay | `companyBilling` response |
+| --- | --- |
+| Caller | `billingFounderIsYou: true`, integer `balance` and the caller’s masked account in both account fields. This shape works with or without the flag. |
+| Another founder, including when the caller owns the startup | With the flag, `billingFounderIsYou: false`, `companyBillingEnabled: true`, `billingAccount: "Company points"`, `balance: null` and `otherFounderHasPoints: false`. Only the caller’s own masked account appears in `signedInAccount`. |
+| Another founder, client without the flag | HTTP 409 `company_billing_private` with no summary. Older readers require an integer or interpret null as zero. |
+
+Use `articlePoints` and `canGenerate` for the current price and affordability.
+Starting the article checks the current payer and cost again. A selected payer who
+loses access returns HTTP 409 `company_billing_founder_unavailable`. A missing or
+malformed required balance returns HTTP 503. Discard stale summaries on errors
+and account or company changes. Do not infer a price, switch to personal billing
+or offer a personal top-up for another payer.
+
+Legacy article and first-article starts return HTTP 409
+`company_billing_insufficient_points` when a different payer lacks points.
+The first-article card’s `balancePoints` belongs to the caller. Personal
+article and discovery shortfalls retain HTTP 402. Reviewed quotes keep their
+existing payer labels and optional availability. Shared run, bootstrap and
+cancellation responses omit wallet fields from worker diagnostics. Internal
+ledger references and stored worker evidence stay private.
+
+## Private working briefs and saved searches
+
+The [research and drafting API](research-and-drafting.md) is a separate,
+disabled-by-default Chat surface. A shared startup does not confer access to
+another member’s working briefs. The author must still have startup access.
+Never include those briefs in a shared startup response or tool result.
+
+## Joining an existing team
+
+The [onboarding projection](community-chat-onboarding.md#my-startup-while-an-application-is-under-review)
+indicates whether the current account can enter My Startup. Each operation
+below checks admission again. Pending members with permission may use team
+actions subject to the same team policy and role checks. They cannot enter
+Chat, manage company billing or buy points.
+
+### Checking a domain or returning to a request
+
+Send a JSON POST to `/api/v1/my-startup/team/requests/status/` with exactly
+one of `{"domain":"example.com"}` or `{"joinReference":"<opaque reference>"}`.
+No selected startup is required. This account-authenticated lookup uses the
+existing POST throttle and exact-origin protection for cookies. It never
+creates a startup, sends a request or consumes a team invitation. The server
+may cache a seven-day reference bound to the requester and organisation.
+
+For a fresh lookup, enter the bare registrable domain of the verified work
+email. An address on a subdomain can check the parent domain. Shared hosts,
+free mail and blocked domains cannot issue a fresh reference. Someone with
+an existing request may check their own result by domain after losing the
+reference. The existing `company_domain_claimed` conflict can also provide a
+reference to an applicant with a different email domain.
+
+| HTTP 200 result | Client action |
+| --- | --- |
+| `{"status":"available","joinReference":"<opaque reference>"}` | Offer **Ask to join**. Only submit on explicit confirmation. |
+| `{"status":"already_requested"}` | Show the team's pending decision and offer another status check. |
+| `{"status":"joined","companyId":"00000000-0000-4000-8000-000000000001"}` | Refresh memberships and select that accessible shared startup. |
+| `{"status":"joined"}` | Refresh memberships. Show a chooser if the target cannot be determined. |
+| `{"status":"closed"}` | Ask for an email invitation. Missing teams, unavailable policies, expired references and declined requests share this answer. |
+
+An invalid body returns 400. Unverified email returns 403. On 429 wait for
+the indicated cooldown. A 404 from an older server should offer help getting
+an invitation. Never fall back to a write to check status.
+
+### Explicit team actions
+
+| Operation | Result |
+| --- | --- |
+| POST `team/requests/` with `{"joinReference":"<opaque reference>"}` | HTTP 202 with `{"status":"requested"}`, `{"status":"already_requested"}` or either joined result above. An invitation-only team can return 409 with `reason: "invite_closed"`. |
+| POST `team/join/` with `{"token":"<private fragment>"}` | HTTP 202 with either joined result. Revoked, expired or exhausted links return 409. Never pass a private token in a URL or a status lookup. |
+| GET `team/invitations/<public-id>/accept/` | An eligible verified recipient sees `{"status":"pending","startupName":"Example","inviterName":"Alex","accessPolicy":"shared"}` or the corresponding `legacy` policy. Previously accepted invitations can return a joined result. A mismatched or unavailable invitation returns 404. |
+| POST `team/invitations/<public-id>/accept/` | Confirmation rechecks the recipient and invitation and returns `joined` with the authorised company ID. |
+
+All paths above are relative to `/api/v1/my-startup/`. A legacy domain
+auto-join may grant limited `unconfirmed` access while owner review continues.
+Refresh `founder-tools/companies/` to determine the actual role and rights.
+Successful membership and opening the destination are independent. Avoid
+repeating a confirmation when only navigation failed.
 
 ## Additional endpoints
 
@@ -95,8 +383,8 @@ workspace because those operations depend on its cookies.
 
 | Endpoint | Contract |
 | --- | --- |
-| `PUT /vibe-marketing/github/repository/` | Verify GitHub access before taking write locks, then recheck membership and the saved selection before committing. If the selection changes during verification, return `website_connection_changed` and let the caller reload. Re-saving the current repository preserves its setup. |
-| `GET/POST /vibe-marketing/website-connection`, `POST /vibe-marketing/website-connection/{pause\|disconnect\|reconnect\|reset\|cleanup}` | Require the owned selected company. Lifecycle mutations require the reviewed website connection tuple and delegate to the canonical handler, including generation changes, durable cancellation, repository projection invalidation and separately approved cleanup. Reset retains company/editorial data and history; cleanup never receives approval from reset. Both trailing-slash forms are accepted. |
+| `website/`, `publishing/`, `leaving/`, `articles/` | A startup's website and its articles: [website-adapter.md](website-adapter.md) and [founder-articles.md](founder-articles.md). |
+| `/vibe-marketing/{website-connection,github,scan,article-system-setup,article-setup,website-metrics,…}` | What the older screens of installed apps still ask for. One answer for all of it until 1 July 2027: `409 {code: "update_app"}` (`content_factory.older_pages`). |
 | `POST /connectors/<provider>/connect/` | Initiate Google Search Console, Google Analytics or Slack OAuth as the Chat user; require an owned company and a return URL under the configured Chat `/my-startup` origin. Provider callbacks stay at the existing backend URLs. |
 | `DELETE /integrations/sources/connections/<id>?company_id=<uuid>` | Require an owned selected company, its organization and the user's Google Analytics or Slack connection before disconnecting. |
 | `POST /points/me/purchases/` | Preserve existing packs/terms/checkout behavior and tag the purchase with the My startup surface. |
@@ -118,7 +406,7 @@ Disable those switches to roll back future link generation. Keep both route fami
 
 ## Verification
 
-Run `python scripts/test_my_startup.py` with Python 3.11 and the backend dependencies. It suppresses dotenv loading, uses controlled test settings and fails any attempted database connection. This contract suite checks credential isolation, origins, path allowlisting, preview scoping, link rewriting, handoff identity, ownership calls and purchase/connector adapters.
+Run `python scripts/test_my_startup.py` with Python 3.11 and the backend dependencies. It suppresses dotenv loading, uses controlled test settings and fails any attempted database connection. This contract suite checks credential isolation, origins, path allowlisting, link rewriting, handoff identity, ownership calls and purchase/connector adapters.
 
 Eight real-record ownership tests in `founder_tools/my_startup/test_database.py` passed on 19 September 2026 after explicit approval of the 346 existing migrations listed in `docs/my-startup-test-migrations.md`. The run checked that the available and applied migration sets exactly matched that inventory, used a fresh temporary SQLite database, disabled dotenv loading and external network access, and removed the database after testing. Django system checks reported no issues. The tests cover company reuse and isolation, explicit domainless startup selection, preview scope, purchases, connector ownership and research handoff.
 
@@ -136,53 +424,7 @@ Roo link issuance; that import is fixed and the new destination regression
 exercises the real API. Production already has migration 0024; this feature
 still introduces no migration.
 
-## Website cleanup status
-
-The current website operation includes a disconnect only while the website is
-disconnected. If a connected website has outstanding cleanup from an older
-disconnect, its current preparation can present its own next action.
-
-When an unapproved staff-recovered preview has a verified older source, the
-connecting founder can refresh it on the latest observed source. The
-`websiteJourney.operation.receipt.refresh_setup` object binds the parent
-operation and attempt, saved run, preview revision and latest source. Echo it
-with the ordinary company and connection scope in a `POST` to
-`website-connection/prepare`. The backend rechecks ownership and the exact
-current GitHub source, retires the old execution through cancellation, and
-queues a fresh scan. One replacement is allowed for the accepted attempt and
-source while all previous setup dispatches remain counted.
-
-The company-scoped `websiteJourney` response includes optional `historicalCleanup`
-entries alongside the current operation. Each bounded entry contains `id`,
-`action`, `state`, `generation`, and `needsAttention`. It exposes no provider
-responses or retry/publication authority. The current operation is excluded;
-an older cleanup never replaces current preparation progress.
-
-Cleanup receipts retain closed per-step failures in `cleanup_step_failures`,
-including a canonical code, safe HTTP status when available, and retryability.
-Permanent repository-access failures wait for prerequisite repair while original
-refunds and service preview cleanup can continue. A newer connection supersedes
-old repository-removal work with an explicit retained outcome; it does not lend
-new consent to that old work. Original cleanup deadlines remain in force.
-
-When setup approval's response is lost, preparation can reconcile the same
-approved setup run's existing pull request. Its saved company, connection,
-generation, immutable repository, branch and root must still match. The parent
-clears the resolved active error and records a bounded `resolved_setup_approval`
-reference, retaining failure counters and the original retry window. Existing
-review, check and merge policy still decides the next action; reconciliation
-does not send another approval or create another setup run.
-
-An active current preparation may also include `receipt.preview_build` with
-`runId`, `phase`, a safe build-check URL and the last confirmed progress time.
-Phases distinguish a runner wait, building, a pending callback and a terminal
-build failure. This optional projection reads only the original child's
-observation endpoint; it cannot start or recover a preview. Reads are cached
-and bounded, and an older worker's 404 leaves the ordinary preparation status
-intact. The frontend links to the owned setup run and keeps provider links in
-staff details. A successful build observation never establishes readiness.
-
-### Email invitations
+## Email invitations
 
 `cutover_startup_email_invites --company <uuid>` inspects a saved startup. An
 authorized operator can pass `--apply` after shipping the capable clients.
@@ -214,3 +456,128 @@ Deploy the approved migration before the runtime. The Compose
 system email sender, suppression checks and Resend feedback. Verify the
 transactional sender, approved Chat origin and untracked CTA in staging with
 an authorized synthetic recipient. See [system email](system-email.md).
+## Website research review, version 1
+
+`MY_STARTUP_WEBSITE_RESEARCH_ENABLED` defaults to false and also requires
+`MY_STARTUP_ONE_FIELD_START_ENABLED`. The Chat account profile advertises
+`websiteResearchVersion: 1` when both are on. Keep onboarding v3 enabled for
+the explicit basic-details confirmation. Its existing response stays closed.
+The [shared example](../contracts/website-research-v1.json) shows the review
+body, a save command and the resulting profile.
+
+### Requests
+
+The Chat client can request `researchVersion=1` with the selected
+`companyId` on the autofill review read. For a summary, include `summary=1`.
+Send `researchVersion: 1` with review commands and use the version fields from
+that response. Keep `intakeVersion` on separate Add and confirmation commands.
+These projections share one website lookup. After an explicit free discovery,
+open `article-research/<topicBatchRunId>/?company_id=<uuid>` to resume the
+same ideas in the reviewed workspace. A missing batch ID does not authorize
+a paid search. A stale site or profile requires another review before checkout.
+Saved private briefs remain available.
+
+* Submit a one-field create with `firstProfile`, `createNew`, the ownership
+  domain and an optional same-host HTTPS `publicUrl`. The path is case sensitive.
+  Query and fragment are removed. Supply an Idempotency-Key per submission.
+  Reusing it with a different request produces a conflict. Typing, preflight,
+  profile reads and no-site creation never enqueue a read. Attaching a site
+  or correcting an eligible exclusive startup advances the site revision.
+  Use the existing company save with `companyId`, `name`, `domain`, `publicUrl`,
+  `siteRevision` and `expectedProfileRevision`. A company with publishing,
+  paid or other material history needs assistance. Never loop on confirmation.
+* GET `vibe-marketing/autofill/?review=1&companyId=<uuid>` inside the
+  authenticated My startup facade. This requires access to the specific
+  startup. A read never starts work. Respect ETag, 304, `pollAfterMs` and
+  Retry-After. On an unsupported 404/405 keep the old experience. Permission
+  failure invalidates private state. Unknown values and network failures
+  require a reload and must not be shown as completion.
+  The response has two projections of the same profile fields. `savedValues`
+  is the editable record. `approvedValues` contains the inputs available for
+  new work. Held text is blank, mixed lists keep manual entries, and excluded
+  businesses and their subdomains are filtered out. Dismissing a business
+  also keeps it excluded after a website correction.
+* Company save with `confirmProfile: true` confirms the basic name and
+  sentence. A separate company save with `researchReview` commits selected
+  changes under the startup lock. The review endpoint resolves suggestion
+  IDs against the current lookup and rejects stale site, profile or review
+  revisions with 409. Only that review is saved in this mode. Repeat the same
+  operation ID on network retry. Omitted fields are preserved. An empty
+  list in additions explicitly clears it. A remove array selects individual
+  saved items. Dismiss rejects that suggestion, unsure defers it. Null
+  additions are invalid. A previous address and affected fields appear in
+  `previousSite` and `requiresConfirmation`. Use `reconfirmPrevious: true`
+  only after an express decision to carry those fields to the current site.
+  Editing a previously accepted list suggestion replaces its saved value.
+  Repeating an unchanged approval preserves the revision and any idea request.
+  Check `review === "saved"` and `acceptedProfileRevision === profileRevision`
+  after reloading, including when the revision did not increase.
+* POST `vibe-marketing/autofill/` with `draftOnly: true`, `draftMode: true`,
+  `companyId`, `siteRevision`, `profileRevision`, an `operationId` and
+  `researchAction` of refresh, retry or find_ideas. Use only allowed actions.
+  On a successful write, reload the review. The web and mobile review share
+  one durable intent. Leaving keeps it active. No cancellation command is
+  advertised. A cancelled worker result is terminal.
+  Both the review GET and successful action POST return `topicBatchRunId`
+  as a string or null. `runId` still identifies the website read. Open the
+  returned topic batch with the same company to view progress or results.
+  Only a matching discovery for this organisation, current public URL and
+  profile revision can be returned. Another press returns that same batch
+  without starting a new search. A read can recover a saved dispatch by
+  its original key and never starts work.
+* A zero point website read still checks the balance floor and account waiver.
+  A background refusal appears as blocked with balance_required or rate_limited
+  and retryAt when available. Existing legacy 402 and 429 paths remain.
+  No billing transaction is created by a website read. Only an explicit,
+  eligible idea request can use a four-topic grant for an enrolled startup.
+  This action requires an accepted revision, respects paused research, and
+  cannot convert into paid work or order an article. For general discovery,
+  at least one approved search phrase or competitor must be usable. Clearing
+  both lists preserves the free offer. A custom topic supplies its own scope.
+  Expired dispatch leases
+  use the original key on explicit retry. Approved context and exclusions
+  accompany discovery and article work. Only affirmed statements are eligible
+  for first-party evidence.
+  For managed startups, use `website_research.dispatch_snapshot(org, config)`
+  before billing or dispatch. A mismatched site or missing current company
+  raises `site_changed`. An unmanaged startup retains its existing contract.
+  The first-article card and default brief use only matching readers. An
+  explicit brief is validated as supplied, without upgrading its audience.
+
+### Operations and rollback
+
+Website review itself requires no migration or historical backfill.
+For startups created with Add, the bounded review is stored with
+`founder_first_profile.lookup`. Earlier website reviews use
+`founder_first_profile.websiteResearch`. The private article brief has its
+own schema requirement. Existing
+workflow runs remain authoritative for history. The review tracks individual
+website suggestions in mixed lists so a website correction can retain manual
+entries while holding older suggestions for reconfirmation. A bounded post-commit wake
+starts work, and the existing founder first-profile sweep picks up missing IDs
+and expired leases. Attempts are keyed by lookup and retry number. Reconcile
+ambiguous dispatch before retrying. A provisional blocked row with a pending
+dispatch token stays active until a lookup resolves it or the read times out.
+Do not replay customer work to test this.
+
+1. Ship compatible Content Factory task consumers first, then its API with
+   the authenticated `/api/runs/website-research` route. Verify
+   `CONTENT_FACTORY_FIRST_PROFILE_RESEARCH_ENABLED` in the task runtime.
+2. Ship the backend web and discovery scheduler with the new switch off.
+   Check that the same deployment settings reach both processes. Validate
+   the existing onboarding switches, free setup and rate caps independently
+   from the free first article entitlement. Update Chat web and the two app
+   clients before broad enablement.
+3. Exercise the [integration tests](../content_factory/tests_website_research_integration.py)
+   in an approved disposable database. Verify migration authorization first.
+   In an isolated environment enable the switch, then verify a phone-only
+   create, a web reopen, a corrected address, a stale completion, a partial
+   result, a second account refusal, a quota denial and one explicit grant.
+   Inspect dispatch and grant counts, plus a fresh read of both profile stores.
+   Verify old clients and a disabled worker. Signed apps and device checks
+   are separate gates.
+4. To pause, disable the new switch on both backend processes. A read
+   already delivered to a worker may finish. Existing v1 data stays in
+   place, and legacy apply and automatic topic creation remain fenced.
+   Re-enable with compatible workers to reconcile the same operation.
+   Preserve the server fences until all v1 work is resolved.

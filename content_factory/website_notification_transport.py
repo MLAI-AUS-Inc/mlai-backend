@@ -1,4 +1,4 @@
-"""Bounded private Nostr and idempotent Resend transport for fixed goal notices."""
+"""How a letter to a founder leaves: a private Chat message (Nostr) or an email (Resend), never twice."""
 import base64
 import hashlib
 import json
@@ -7,11 +7,10 @@ from uuid import UUID
 from urllib.parse import urlsplit
 from django.conf import settings
 from integrations import system_mail
+from integrations.http_client import require_unlocked_remote_call
 from django.utils import timezone
 from agent_runtime import native_crypto
 from agent_runtime.webhook_transport import post_webhook, CallbackEndpointError
-from system_email.layouts import render_transactional_email
-from .website_connections import require_unlocked_remote_call
 
 
 class NotificationTransportError(RuntimeError):
@@ -72,42 +71,15 @@ def open_dm(pubkeys, notice_id, *, staging=False):
     except (ValueError,KeyError,TypeError) as exc:raise NotificationTransportError("chat_channel_unavailable") from exc
 
 
-def _action_label(notice):
-    return "View articles" if notice.get("state") == "done" else "Continue setup"
-
-
-def message_event(channel,pubkeys,notice,created_at):
-    """Create one immutable channel message; replay always uses this saved signed event."""
-    return native_crypto.sign_event(notifier_key(),kind=9,created_at=created_at,
-        tags=[["h",str(UUID(channel))],["mlai-goal-notice",notice["id"]]]+[["p",key] for key in sorted(pubkeys)],
-        content=notice["text"]+"\n\n["+_action_label(notice)+"]("+notice["link"]+")")
-
-
-def email_payload(channel,notice):
-    """Freeze the entire provider request so a later config change cannot alter retries."""
-    return {
-        "from": system_mail.sender(),
-        "to": [channel.route_id],
-        "subject": notice["subject"],
-        "text": notice["text"] + "\n\n" + notice["link"],
-        "html": render_transactional_email(
-            title=notice["subject"],
-            paragraphs=(notice["text"],),
-            action_label=_action_label(notice),
-            action_url=notice["link"],
-        ),
-    }
-
-
-def post_email(payload,notice_id,*,exact_key=False):
-    """Resend alone provides the verified deduplication contract needed by this outbox."""
+def post_email(payload,key):
+    """Send one email. Resend keeps ``key`` for 24 hours and never sends the same key twice in that time."""
     api_key=system_mail.resend_key()
     if not api_key:raise NotificationTransportError("email_unconfigured",retryable=False)
     require_unlocked_remote_call()
     with system_mail.observe("resend") as attempt:
         try:
             response=post_webhook("https://api.resend.com/emails",native_crypto.canonical_json(payload).encode(),
-                {"Authorization":"Bearer "+api_key,"Idempotency-Key":notice_id if exact_key else "articles-goal/"+notice_id},timeout=10,max_response_bytes=16384)
+                {"Authorization":"Bearer "+api_key,"Idempotency-Key":key},timeout=10,max_response_bytes=16384)
             value=json.loads(response.body)
         except (CallbackEndpointError,ValueError) as exc:raise NotificationTransportError("email_response_unavailable") from exc
         if response.status in {408,429} or response.status>=500 or response.status==409 and isinstance(value,dict) and value.get("name")=="concurrent_idempotent_requests":

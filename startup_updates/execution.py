@@ -3,7 +3,6 @@
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from content_factory.run_ownership import OWNER_RESULT_KEY
 from startup_updates.revisions import RevisionConflict
 
 
@@ -18,17 +17,10 @@ def blocked_by_checkpoint_size(run):
     return run.status == "blocked" and isinstance(failure, dict) and failure.get("code") == PULSE_CHECKPOINT_SIZE_ERROR
 
 
-def require_worker_ownership(run):
-    """Retained journal ownership excludes Valley even when an earlier token still matches."""
-    if OWNER_RESULT_KEY in (run.result or {}):
-        raise RevisionConflict("The backend owns execution for this run.")
-
-
 def validate_execution(run, token, *, required=False):
     """Reject expired workers, including legacy writes once a run is fenced."""
     from startup_updates.run_queue import is_held
 
-    require_worker_ownership(run)
     if is_held(run):
         raise RevisionConflict("This draft is waiting for another month to finish.")
     current = (run.result or {}).get("_pulse_execution", {}).get("token")
@@ -47,8 +39,6 @@ def resume_refusal(run, *, resume=True):
     """
     from startup_updates.run_queue import is_held
 
-    if OWNER_RESULT_KEY in (run.result or {}):
-        return "The backend owns execution for this run."
     if run.status in {"completed", "cancelled", "denied"}:
         return "This run cannot resume."
     if is_held(run):
@@ -56,31 +46,71 @@ def resume_refusal(run, *, resume=True):
     if run.status in {"failed", "blocked"}:
         if not resume or not run.resume_available:
             return "Explicit safe recovery is required."
-        from startup_updates.models import MonthlyUpdateDraft
+        return revision_refusal(run) or access_refusal(run)
+    return None
 
-        request = run.run_request or {}
-        saved = request.get("saved_revisions") or {}
-        if request.get("update_id") and not saved:
+
+def revision_refusal(run):
+    """Distinguish a superseded draft from transient delivery or permission problems."""
+    from startup_updates.models import MonthlyUpdateDraft
+
+    request = run.run_request or {}
+    saved = request.get("saved_revisions") or {}
+    if request.get("organization_id") and str(request["organization_id"]) != str(run.organization_id):
+        return "The draft changed; recovery cannot overwrite it."
+    if request.get("creation_key") and not request.get("update_id") and not saved:
+        if MonthlyUpdateDraft.objects.filter(organization_id=run.organization_id,
+                creation_key=request["creation_key"], current_revision__isnull=False).exists():
+            return "The draft changed; recovery cannot overwrite it."
+    if request.get("update_id") and not saved:
+        index = getattr(run, "display_revisions", None)
+        if index is not None:
+            key = (run.organization_id, str(request["update_id"]))
+            current = index.get(key, object())
+            if getattr(run, "display_periods", None) and request.get("target_month") and (
+                    run.display_periods.get(key) != str(request["target_month"])[:7]):
+                return "The draft changed; recovery cannot overwrite it."
+        else:
             draft = MonthlyUpdateDraft.objects.filter(
                 pk=request["update_id"], organization_id=run.organization_id
             ).first()
-            if draft is None or draft.current_revision_id != request.get(
-                "base_revision"
-            ):
+            current = draft.current_revision_id if draft is not None else object()
+            if draft and request.get("target_month") and str(draft.month)[:7] != str(request["target_month"])[:7]:
                 return "The draft changed; recovery cannot overwrite it."
-        for month, pin in saved.items():
-            if not MonthlyUpdateDraft.objects.filter(
-                organization_id=run.organization_id,
-                month=month,
-                current_revision_id=pin["revision_id"],
-            ).exists():
+        if current != request.get("base_revision"):
+            return "The draft changed; recovery cannot overwrite it."
+    for month, pin in saved.items():
+        if getattr(run, "display_saved", None) is not None:
+            if (run.organization_id, str(month), pin["revision_id"]) not in run.display_saved:
                 return "The saved draft changed; recovery cannot overwrite it."
+            continue
+        if not MonthlyUpdateDraft.objects.filter(
+            organization_id=run.organization_id, month=month, current_revision_id=pin["revision_id"]
+        ).exists():
+            return "The saved draft changed; recovery cannot overwrite it."
     return None
+
+
+def access_refusal(run):
+    """Project the same authority checks as worker admission, without pinning a new account."""
+    request = run.run_request or {}
+    if not (request.get("binding_id") or request.get("source_connection_pins")):
+        return None
+    if not hasattr(run, "recovery_authorized"):
+        from startup_updates.recovery_access import check_access
+        check_access([run])
+    if not run.recovery_authorized:
+        return "The startup membership or selected account changed."
+    return None
+
+
+def superseded(run):
+    """Only failed attempts whose exact target changed are obsolete."""
+    return bool(run and run.status in {"failed", "blocked"} and revision_refusal(run))
 
 
 def claim_execution(run, *, owner, resume=False):
     """Advance an execution token under the caller's run-row transaction lock."""
-    require_worker_ownership(run)
     if not isinstance(owner, str) or not owner.strip() or len(owner) > 200:
         raise ValidationError({"owner": "A worker identity is required."})
     refusal = resume_refusal(run, resume=resume)

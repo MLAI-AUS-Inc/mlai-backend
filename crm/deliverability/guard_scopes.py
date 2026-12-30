@@ -1,7 +1,7 @@
 """Window evaluation and amber recovery, independent of provider delivery effects."""
 
 from dataclasses import replace
-from datetime import timedelta
+from datetime import date, timedelta
 
 from django.db import transaction
 from django.db.models import Q
@@ -81,10 +81,13 @@ def run_scopes(*, now):
             if kind == 'config':
                 clear = check.get('status') == 'pass' and check.get('critical') == []
             elif kind == 'heartbeat':
-                clear = check.get('grade') == 'pass'
+                # A provider without a test inbox is a gap in coverage, not a sign of spam.
+                clear = check.get('grade') == 'pass' or check.get('reason') == 'coverage_incomplete'
             elif key == 'postmaster_spam_rate':
-                known = [row['spam_rate'] for row in check.get('days', {}).values() if type(row.get('spam_rate')) in (int, float)]
-                clear = bool(known) and max(known) < policy.value('CRM_GUARD_POSTMASTER_AMBER', stream)
+                from .monitors.postmaster import guard_evidence
+                known = [guard_evidence(stream, date.fromisoformat(day)) for day, row in check.get('days', {}).items()
+                    if type(row.get('spam_rate')) in (int, float)]
+                clear = bool(known) and not any(level for level, _, _ in known)
             elif key == 'postmaster_compliance':
                 clear = check.get('compliance', {}).get('status') == 'compliant'
             if incident and not clear:

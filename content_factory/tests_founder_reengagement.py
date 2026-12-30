@@ -1,9 +1,9 @@
 """E11: the read-only re-engagement report on a fixture cohort (plan section 6.7, decision D14).
 
 Acceptance: the report is deterministic on a fixture cohort, and every deep
-link lands in a setup page the organisation's owner can open, legacy cohort
-included. The command never sends: a send refuses without the owner's
-go-ahead and is still a dry run with it.
+link lands in a setup page the organisation's owner can open. The command
+never sends: a send refuses without the owner's go-ahead and is still a dry
+run with it.
 """
 import json
 import tempfile
@@ -86,7 +86,7 @@ class ReengagementReportTests(TestCase):
         Contact.objects.create(email="jo@example.test", source="import", email_status="unsubscribed")
         self.orgs["dup"], _ = self.startup(self.ada, "acme-two-example.com", name="Acme Two")
         self.orgs["ownerless"], _ = self.startup(None, "ownerless-example.com", name="Ownerless")
-        # Legacy cohort, shared workspace: the owner is the first active member.
+        # Shared workspace: the owner is the first active member.
         shared_org = Organization.objects.create(domain="shared-example.com", name="Shared")
         shared = VibeRaisingCompany.objects.create(profile=None, organization=shared_org, domain="shared-example.com",
                                                    name="Shared", membership_policy=VibeRaisingCompany.SHARED_ACCESS)
@@ -95,11 +95,11 @@ class ReengagementReportTests(TestCase):
         StartupMembership.objects.create(company=shared, user=self.lu, joined_at=NOW - timedelta(days=20),
                                          source="test")
         self.orgs["shared"] = shared_org
-        # New-journey cohort, authorised GitHub but never chose a repository.
+        # Authorised GitHub but never chose a repository.
         self.orgs["norepo"], _ = self.startup(self.max, "norepo-example.com", name="No Repo")
         OrganizationContentConfig.objects.create(
             organization=self.orgs["norepo"],
-            pillar_strategy={cohorts.MARKER_KEY: cohorts._base_marker(cohorts.NEW_JOURNEY, "create", [])})
+            pillar_strategy={cohorts.MARKER_KEY: cohorts._base_marker("create")})
         WebsiteConnection.objects.create(organization=self.orgs["norepo"], github_repo="")
         # Connected or configured startups are not in the cohort.
         connected, _ = self.startup(self.user("zed@example.test"), "connected-example.com")
@@ -131,8 +131,6 @@ class ReengagementReportTests(TestCase):
         self.assertEqual(rows[self.orgs["norepo"].pk]["setup"]["ask"], "choose_repository")
         self.assertEqual(rows[self.orgs["real"].pk]["setup"]["current"], "github")
         self.assertIn(rows[self.orgs["real"].pk]["setup"]["source"], {"local", "e6"})
-        self.assertEqual(rows[self.orgs["norepo"].pk]["cohort"], "new_journey")
-        self.assertEqual(rows[self.orgs["real"].pk]["cohort"], "legacy")
 
     def test_report_and_drafts_are_deterministic(self):
         first = reengagement.dumps(self.report())
@@ -156,7 +154,7 @@ class ReengagementReportTests(TestCase):
             parts = urlsplit(row["link"])
             query = parse_qs(parts.query)
             self.assertEqual(f"{parts.scheme}://{parts.netloc}", CHAT)
-            # Never the cohort-gated /my-startup/start, which sends legacy accounts to the old form.
+            # Never /my-startup/start, which shows somebody without a startup the older form.
             self.assertEqual(parts.path, "/my-startup/onboarding")
             self.assertEqual(query["company_id"], [row["companyId"]])
             self.assertTrue(row["linkVisibleToOwner"], row)

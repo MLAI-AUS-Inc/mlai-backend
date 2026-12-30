@@ -9,7 +9,8 @@ import tempfile
 import unittest
 
 from scripts.validate_articles_deploy_config import (
-    COUNT_KEYS, FLAG_KEYS, KEYS, POSITIVE_KEYS, validate, validate_single,
+    ARTICLE_ORGANIZATIONS, COUNT_KEYS, FLAG_KEYS, KEYS, POSITIVE_KEYS, article_organization_ids, component_organizations,
+    validate, validate_single,
 )
 
 
@@ -17,12 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = '[{"start": "2026-11-07T22:00:00Z", "end": "2026-11-08T03:00:00Z"}]'
 # The P1 founder journey keys that are neither switches nor counts.
 JOURNEY_VALUES = {
-    "ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS": "mlai.au,fixture.example.com",
-    "ARTICLES_READINESS_DOMAINS": "talathrive.com,fixture.example.com",
-    "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS": "mlai.au,talathrive.com",
-    "MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT": "2026-11-07T09:00:00+11:00",
+    "WEBSITE_ADAPTER_DAILY_USD": "0",
+    "ARTICLES_COMPONENTS_ORGANIZATIONS": "17, 43",
+    "ARTICLES_DIRECTORY_ORGANIZATIONS": "17, 43",
+    "ARTICLES_QUICK_ANSWERS_ORGANIZATIONS": "17",
     "MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT": "2026-11-21T09:00:00+11:00",
-    "MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS": "123, pawshare.com.au",
     "COMMUNITY_CHAT_INVITE_RESOLVE_RATE": "30/minute",
     "CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE": "2026-11-07T09:00:00+11:00",
     "CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_SINCE": "2026-11-07T09:00:00+11:00",
@@ -39,6 +39,36 @@ class ArticlesDeployConfigTests(unittest.TestCase):
                 validate({"CONTENT_FACTORY_READ_ONLY": value})
             self.assertNotIn(value, str(caught.exception))
 
+    def test_only_full_catalogue_accepts_exact_automatic_mode(self):
+        key = "ARTICLES_COMPONENTS_ORGANIZATIONS"
+        validate_single(key, "automatic")
+        self.assertEqual(component_organizations("automatic"), {"automatic"})
+        self.assertEqual(component_organizations("1, 43"), {"1", "43"})
+        self.assertFalse(component_organizations("disabled"))
+        with self.assertRaises(ValueError):
+            validate_single("ARTICLES_QUICK_ANSWERS_ORGANIZATIONS", "automatic")
+        for bad in ("automatic,1", "Automatic", " automatic", "automatic ", "automatic,disabled", "*", "all"):
+            self.assertFalse(component_organizations(bad))
+            with self.assertRaises(ValueError):
+                validate_single(key, bad)
+
+    def test_component_rollout_requires_explicit_organization_ids_or_disabled(self):
+        self.assertEqual(article_organization_ids(""), frozenset())
+        self.assertEqual(article_organization_ids("disabled"), frozenset())
+        self.assertEqual(article_organization_ids("17, 43,17"), {"17", "43"})
+        for key in ARTICLE_ORGANIZATIONS:
+            self.assertIn(key, KEYS)
+            validate_single(key, "disabled")
+            validate_single(key, "1,9223372036854775807")
+            for value in ("*", "true", "disabled," + JOURNEY_VALUES[key], JOURNEY_VALUES[key] + ",",
+                          "0", "-1", "+9", "007", "1,,2", "7, 0", "1 2", "１２", "7,１２",
+                          "9223372036854775808", "9" * 5000, "aabbccdd-1234-4a34-8123-123456789abc",
+                          JOURNEY_VALUES[key] + "\nINJECTED=1"):
+                self.assertEqual(article_organization_ids(value), frozenset())
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError) as caught:
+                    validate_single(key, value)
+                self.assertNotIn(value, str(caught.exception))
+
     def test_every_setting_is_optional(self):
         validate({})
         validate({key: "" for key in KEYS})
@@ -49,12 +79,9 @@ class ArticlesDeployConfigTests(unittest.TestCase):
                   **{key: "600" for key in POSITIVE_KEYS},
                   "ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE": "2026-10-30",
                   "ARTICLES_WORKSHOP_WINDOWS": WINDOWS,
-                  "ARTICLES_RUN_CONTROL_MODEL_USD": "2.50",
-                  "ARTICLES_RUN_CONTROL_MODEL_TOKENS": "400000",
                   **JOURNEY_VALUES})
-        validate({"MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT": "2026-11-07T22:00Z",
+        validate({"MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT": "2026-11-07T22:00Z",
                   "CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE": "disabled",
-                  "MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS": "none",
                   "COMMUNITY_CHAT_INVITE_RESOLVE_RATE": "10/m"})
         validate({**{key: "false" for key in FLAG_KEYS},
                   **{key: "25" for key in COUNT_KEYS},
@@ -63,23 +90,6 @@ class ArticlesDeployConfigTests(unittest.TestCase):
         validate({"ARTICLES_WORKSHOP_WINDOWS":
                   '[{"start":"2026-11-08T09:00+11:00","end":"2026-11-08T14:00+11:00"},'
                   '{"start":"2026-11-15T09:00:00+11:00","end":"2026-11-15T14:00:00+11:00"}]'})
-
-    def test_sdk_control_needs_a_positive_allowance_in_the_same_release(self):
-        # Plan B14: the switch never ships without the backend's model allowance.
-        for allowance in ({}, {"ARTICLES_RUN_CONTROL_MODEL_USD": "2.50"},
-                          {"ARTICLES_RUN_CONTROL_MODEL_TOKENS": "400000"}):
-            with self.subTest(allowance=allowance), self.assertRaisesRegex(ValueError, "needs positive"):
-                validate({"ARTICLES_RUN_SDK_CONTROL_ENABLED": "true", **allowance})
-        for key, value in (("ARTICLES_RUN_CONTROL_MODEL_USD", "0"), ("ARTICLES_RUN_CONTROL_MODEL_USD", "0.0"),
-                           ("ARTICLES_RUN_CONTROL_MODEL_USD", "-1"), ("ARTICLES_RUN_CONTROL_MODEL_USD", "1e3"),
-                           ("ARTICLES_RUN_CONTROL_MODEL_TOKENS", "0"), ("ARTICLES_RUN_CONTROL_MODEL_TOKENS", "20000001")):
-            with self.subTest(key=key, value=value), self.assertRaises(ValueError) as caught:
-                validate({"ARTICLES_RUN_SDK_CONTROL_ENABLED": "true", "ARTICLES_RUN_CONTROL_MODEL_USD": "2.50",
-                          "ARTICLES_RUN_CONTROL_MODEL_TOKENS": "400000", key: value})
-            self.assertTrue(str(caught.exception).startswith(key + " must be"))
-        validate({"ARTICLES_RUN_SDK_CONTROL_ENABLED": "false"})
-        validate({"ARTICLES_RUN_SDK_CONTROL_ENABLED": "true", "ARTICLES_RUN_CONTROL_MODEL_USD": "0.75",
-                  "ARTICLES_RUN_CONTROL_MODEL_TOKENS": "1"})
 
     def test_malformed_settings_fail_without_echoing_them(self):
         for key, value in (("ARTICLES_FREE_FIRST_ARTICLE_ENABLED", "yes-sensitive"),
@@ -108,18 +118,17 @@ class ArticlesDeployConfigTests(unittest.TestCase):
                            ("ARTICLES_WORKSHOP_WINDOWS", '[{"start": "2026-11-07T22:00:00Z", "end": "2026-11-31T03:00:00Z"}]'),
                            ("ARTICLES_WORKSHOP_WINDOWS", '[{"start": "2026-11-07T22:00:00Z", "end": "$sensitive"}]'),
                            ("ARTICLES_WORKSHOP_WINDOWS", "[" + ",".join([WINDOWS[1:-1]] * 51) + "]"),
-                           ("ARTICLES_FIRST_ARTICLE_GOAL_ENABLED", "true\nsensitive"),
-                           ("MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED", "on"),
+                           ("ARTICLES_FIRST_ARTICLE_CARD_ENABLED", "true\nsensitive"),
+                           ("MY_STARTUP_TEAM_ENABLED", "on"),
                            ("COMMUNITY_CHAT_INVITE_TOKEN_MAX_TTL_HOURS", "0"),
                            # The backend ignores a naive launch time, so the launch would never happen.
-                           ("MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT", "2026-11-07T09:00:00"),
-                           ("MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT", "sensitive"),
-                           ("MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS", "pawshare.com.au;sensitive"),
-                           ("MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS", "123,,sensitive"),
-                           ("MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS", "a" * 2001),
+                           ("MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT", "2026-11-07T09:00:00"),
+                           ("MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT", "sensitive"),
                            ("COMMUNITY_CHAT_INVITE_RESOLVE_RATE", "30/fortnight"),
                            ("COMMUNITY_CHAT_INVITE_RESOLVE_RATE", "0/minute"),
-                           ("COMMUNITY_CHAT_INVITE_RESOLVE_RATE", "sensitive")):
+                           ("COMMUNITY_CHAT_INVITE_RESOLVE_RATE", "sensitive"),
+                           ("WEBSITE_ADAPTER_DAILY_USD", "-5"),
+                           ("WEBSITE_ADAPTER_DAILY_USD", "sensitive")):
             with self.subTest(key=key, value=value[:40]), self.assertRaises(ValueError) as caught:
                 validate({key: value})
             self.assertNotIn("sensitive", str(caught.exception))
@@ -155,7 +164,8 @@ class ArticlesDeployConfigTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, (key, result.stderr))
             before = env_file.read_bytes()
             for key, value in (("ARTICLES_FREE_FIRST_ARTICLE_ENABLED", "sensitive"),
-                               ("ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED", "sensitive"),
+                               ("ARTICLES_COMPONENTS_ORGANIZATIONS", "17,0"),
+                               ("ARTICLES_QUICK_ANSWERS_ORGANIZATIONS", "17,sensitive"),
                                ("AUTH_THROTTLE_IP_VERIFY_PER_10M", "0"),
                                ("ARTICLES_WORKSHOP_WINDOWS", '[{"start": "sensitive"}]')):
                 result = upsert(key, value)
@@ -169,14 +179,11 @@ class ArticlesDeployConfigTests(unittest.TestCase):
             self.assertEqual(text.count("ARTICLES_FREE_FIRST_ARTICLE_ENABLED="), 1)
             self.assertIn("AUTH_THROTTLE_IP_DEVICE_AUTH_PER_10M=7\n", text)
             self.assertIn(f"ARTICLES_WORKSHOP_WINDOWS={WINDOWS}\n", text)
-            self.assertIn("MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=true\n", text)
-            fixture_review = "ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED"
-            self.assertIn(f"{fixture_review}=true\n", text)
-            self.assertEqual(upsert(fixture_review, "false").returncode, 0)
-            self.assertIn(f"{fixture_review}=false\n", env_file.read_text())
+            self.assertIn("MY_STARTUP_TEAM_ENABLED=true\n", text)
             for key, value in JOURNEY_VALUES.items():
                 self.assertIn(f"{key}={value}\n", text)
-            for key in ("CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE", "CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_SINCE"):
+            for key in ("CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE", "CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_SINCE",
+                        *ARTICLE_ORGANIZATIONS):
                 self.assertEqual(upsert(key, "disabled").returncode, 0)
                 self.assertIn(f"{key}=disabled\n", env_file.read_text())
 
@@ -200,7 +207,6 @@ class ArticlesDeployConfigTests(unittest.TestCase):
         self.assertIn('    if [ -n "${!articles_setting}" ]; then\n'
                       '        install_remote_env_value "$articles_setting" "${!articles_setting}"', install)
 
-
     def test_every_founder_switch_can_be_set_by_a_release(self):
         # A switch missing here can only be changed by hand on the host.
         settings_source = (ROOT / "mlai/settings.py").read_text()
@@ -208,7 +214,7 @@ class ArticlesDeployConfigTests(unittest.TestCase):
             r"""_env_is_true\(\s*["']((?:ARTICLES|MY_STARTUP|CONTENT_FACTORY|WEBSITE)_[A-Z0-9_]+)["']"""
             r"""|getenv\(\s*["']((?:ARTICLES|MY_STARTUP|CONTENT_FACTORY|WEBSITE)_[A-Z0-9_]+)["']\s*,\s*["'](?:true|false)["']\s*\)\.lower\(\)""")
         switches = {first or second for first, second in boolean_reads.findall(settings_source)}
-        self.assertGreater(len(switches), 50)
+        self.assertGreater(len(switches), 30)
         self.assertEqual(sorted(switches - set(FLAG_KEYS)), [])
 
     def test_only_the_stuck_founder_alert_defaults_on(self):
@@ -265,7 +271,7 @@ class StaffConsoleFlagReleaseTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/deploy.yml").read_text()
         self.assertIn(f"{self.KEY}: ${{{{ vars.{self.KEY} || '' }}}}", workflow)
         self.assertNotIn(f"secrets.{self.KEY}", workflow)
-        self.assertEqual((ROOT / "scripts/upsert_env_value_from_stdin.sh").read_text().count(f"|{self.KEY}|"), 2)
+        self.assertEqual((ROOT / "scripts/upsert_env_value_from_stdin.sh").read_text().count(f" {self.KEY}|"), 2)
 
     def test_an_absent_or_empty_variable_keeps_the_host_value(self):
         for host in ("false", "true", None):

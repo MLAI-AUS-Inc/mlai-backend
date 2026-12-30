@@ -99,6 +99,7 @@ LEGACY_ACTIVE_SPELLINGS = frozenset({"pending", "starting", "in_progress"})
 ACTIVE_SNAPSHOT_STATUSES = ACTIVE | frozenset(EXTERNAL_LABELS[status] for status in ACTIVE) | LEGACY_ACTIVE_SPELLINGS
 # service_views imports this name as DURABLE_ACTIVE_RUN_STATUSES.
 ACTIVE_RUN_STATUSES = ACTIVE_SNAPSHOT_STATUSES
+# "article_revision" and "content_factory_article" start no more: rows of them are history and must be known as articles.
 ARTICLE_WORKFLOWS = frozenset(
     {
         "article_generation",
@@ -187,6 +188,10 @@ def clear_obsolete_active_run_blockers(
     if not isinstance(value, dict):
         return {}
     cleaned = dict(value)
+    if cleaned.get("precondition_status") == "precondition_failed":
+        # This flag alone makes Chat reopen the old repair on an active draft.
+        for key in ("precondition_status", "blocking_reason_code", "repair_error"):
+            cleaned.pop(key, None)
     for key in _OBSOLETE_ACTIVE_BLOCKER_KEYS:
         cleaned.pop(key, None)
 

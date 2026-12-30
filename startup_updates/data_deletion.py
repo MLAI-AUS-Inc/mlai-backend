@@ -25,6 +25,7 @@ from startup_updates.models import (
     LinearProjectUpdateArtifact,
     MonthlyUpdateDraft,
     MonthlyEvidenceSnapshot,
+    PulseAgentRequest,
     SlackChannelSelection,
     SlackMessageArtifact,
     SlackThreadArtifact,
@@ -528,6 +529,8 @@ def _delete_gmail_derived_outputs(
         )
         return counts
 
+    # An agent still writing must not save a draft after its startup's data is gone.
+    PulseAgentRequest.objects.filter(organization_id__in=organization_ids).delete()
     counts["monthlyDrafts"] = _delete_count(MonthlyUpdateDraft.objects.filter(organization_id__in=organization_ids))
     counts["evidenceSnapshots"] = _delete_count(MonthlyEvidenceSnapshot.objects.filter(organization_id__in=organization_ids))
     counts["startupEvents"] = _delete_count(StartupEvent.objects.filter(organization_id__in=organization_ids))

@@ -7,7 +7,9 @@ from .slack_channel_mirror import SlackChannelArchiveView, SlackChannelStatusVie
 from .slack_emoji_views import SlackEmojiDirectoryView
 from django.urls import include, path
 from .apple_iap_views import AppleIapView, AppleIapTransactionView, AppleIapNotificationView
+from .play_iap_views import PlayCatalogue, PlayTransaction
 from .privacy_views import AccountDeletionView, AiConsentView
+from .face_check import face_page, face_step
 from .turnstile_widget import email_code_widget
 from .email_change_views import EmailChangeView
 from .device_management_views import AccountDevicesView, AccountDeviceView
@@ -16,8 +18,19 @@ from .account_ban_views import AccountBanView
 from .member_entry_view import member_entry_status
 from .client_events import ClientEventsView
 from .desktop_installs import DesktopHeartbeatView
+from .socials_views import (
+    PersonalSocialCompleteView, PersonalSocialConnectView,
+    SocialsCalendarView, SocialsCancelView, SocialsMoveView, SocialsPostView,
+    SocialsUploadView, SocialsUploadCompleteView,
+)
 from .admin_member_progress_views import AdminMemberProgressView
-from .admin_wrapped_stats_views import AdminWrappedStatsView
+from .admin_wrapped_stats_views import AdminWrappedStatsSendView, AdminWrappedStatsView
+from . import wrapped_capture
+from .wrapped_views import (
+    AdminWrappedDetailView, AdminWrappedListView, AdminWrappedSelfieView, AdminWrappedStateView,
+    AdminWrappedUploadCompleteView, AdminWrappedUploadView, WrappedConfirmView, WrappedPhotoView,
+    WrappedCaptureView, WrappedShareView, WrappedStartView, WrappedUploadView, WrappedView,
+)
 from .admin_views import (
     AdminAccessView,
     AdminBadgeProposalsView,
@@ -28,6 +41,7 @@ from .admin_views import (
     AdminTeamSearchView,
     AdminTeamView,
 )
+from .message_deletion import ModerateMessageDeleteView
 from .permission_views import ChatPermissionsView, RelayChatRoleView, ChatModeratorView, ChatMemberRolesView, ChatAdminView
 
 from .views import (
@@ -90,6 +104,7 @@ from .mentoring_views import (
     MentoringAdminSessionsView,
 )
 from .mentoring_booking_views import (
+    MentorCalendarCopyView,
     MentorBookingQuoteView,
     MentorInstantBookingView,
     MentorBookingAttemptView,
@@ -115,6 +130,7 @@ from .event_discount_views import MyEventDiscountsView
 from .member_perks_views import MemberPerksView
 from .insight_views import TokenInsightsView
 from .roo_avatar.views import RooAvatarView
+from .roo_avatar.portraits import portrait
 from .coworking_views import CoworkingTodayView
 from .meeting_room_views import (
     MeetingRoomAvailabilityView,
@@ -124,6 +140,7 @@ from .meeting_room_views import (
     MyMeetingRoomBookingsView,
 )
 from .slack_action_views import SlackMessageActionView
+from .slack_delivery import SlackDeliveryView
 from .slack_views import SlackAgentBotsView, SlackDmMirrorView, SlackDmStartView, SlackOwnerConversationOpenView, SlackOwnerConversationView, SlackUserDirectoryView, SlackMentionDirectoryView, SlackMentionMembershipView
 from .usage_views import (
     TokenUsageHistoryView,
@@ -160,6 +177,7 @@ urlpatterns = [
     path("mentor/application/check/", MentorApplicationCheckView.as_view(), name="community_chat_mentor_application_check"),
     path("mentor/application/", MentorApplicationView.as_view(), name="community_chat_mentor_application"),
     path("mentor/sessions/", MentorSessionsView.as_view(), name="community_chat_mentor_sessions"),
+    path("mentor/sessions/<uuid:session_id>/calendar.ics", MentorCalendarCopyView.as_view(), name="community_chat_mentor_calendar_copy"),
     path("mentor/sessions/<uuid:session_id>/accept/", MentorSessionAcceptView.as_view(), name="community_chat_mentor_session_accept"),
     path("mentor/sessions/<uuid:session_id>/decline/", MentorSessionDeclineView.as_view(), name="community_chat_mentor_session_decline"),
     path("mentor/sessions/<uuid:session_id>/cancel/", MentorSessionCancelView.as_view(), name="community_chat_mentor_session_cancel"),
@@ -181,12 +199,15 @@ urlpatterns = [
     path("mentor/admin/mentors/<int:profile_id>/unpause/", MentoringAdminMentorUnpauseView.as_view(), name="community_chat_mentor_admin_mentor_unpause"),
     path("mentor/admin/sessions/", MentoringAdminSessionsView.as_view(), name="community_chat_mentor_admin_sessions"),
     path("roo/command/", RooCommandView.as_view(), name="community_chat_roo_command"),
+    path("roo-avatar/portrait/v1/<str:artwork>", portrait, name="community_chat_roo_portrait"),
     path("roo-avatar/", RooAvatarView.as_view(), name="community_chat_roo_avatar"),
     path("event-discounts/events/<str:event_id>/", MemberPerksView.as_view(), name="community_chat_member_perks"),
     path("event-discounts/", MyEventDiscountsView.as_view(), name="community_chat_event_discounts"),
     path("usage/insights/", TokenInsightsView.as_view(), name="community_chat_token_insights"),
     path("account-bans/", AccountBanView.as_view(), name="community_chat_account_bans"),
     path("account-bans/<int:ban_id>/", AccountBanView.as_view(), name="community_chat_account_ban"),
+    path("play-iap/", PlayCatalogue.as_view(), name="community_chat_play_iap"),
+    path("play-iap/transactions/", PlayTransaction.as_view(), name="community_chat_play_transaction"),
     path("apple-iap/", AppleIapView.as_view(), name="community_chat_apple_iap"),
     path("apple-iap/transactions/", AppleIapTransactionView.as_view(), name="community_chat_apple_transaction"),
     path("apple-iap/notifications/production/", AppleIapNotificationView.as_view(), {"environment": "production"}),
@@ -216,6 +237,45 @@ urlpatterns = [
     path("admin/themes/<slug:theme_id>/accept/", ThemeAcceptanceView.as_view(), name="community_chat_theme_acceptance"),
     path("admin/member-progress/", AdminMemberProgressView.as_view(), name="community_chat_admin_member_progress"),
     path("admin/wrapped-stats/", AdminWrappedStatsView.as_view(), name="community_chat_admin_wrapped_stats"),
+    # MLAI Wrapped self-serve (docs/community-chat-wrapped.md): the member's own Wrapped, then the operator's queue.
+    path("wrapped/", WrappedView.as_view(), name="community_chat_wrapped"),
+    path("wrapped/start/", WrappedStartView.as_view(), name="community_chat_wrapped_start"),
+    path("wrapped/capture/", WrappedCaptureView.as_view(), name="wrapped_capture"),
+    path("wrapped/upload/", WrappedUploadView.as_view(), name="community_chat_wrapped_upload"),
+    path("wrapped/camera/", wrapped_capture.camera, name="wrapped_camera"),
+    path("wrapped/camera/step/", wrapped_capture.step, name="wrapped_camera_step"),
+    path("wrapped/confirm/", WrappedConfirmView.as_view(), name="community_chat_wrapped_confirm"),
+    path("wrapped/share/", WrappedShareView.as_view(), name="community_chat_wrapped_share"),
+    path("wrapped/photos/<int:number>/", WrappedPhotoView.as_view(), name="community_chat_wrapped_photo"),
+    path("admin/wrapped/", AdminWrappedListView.as_view(), name="community_chat_admin_wrapped"),
+    path("admin/wrapped/<uuid:request_id>/", AdminWrappedDetailView.as_view(), name="community_chat_admin_wrapped_detail"),
+    path("admin/wrapped/<uuid:request_id>/selfie/", AdminWrappedSelfieView.as_view(),
+         name="community_chat_admin_wrapped_selfie"),
+    path("admin/wrapped/<uuid:request_id>/upload/", AdminWrappedUploadView.as_view(),
+         name="community_chat_admin_wrapped_upload"),
+    path("admin/wrapped/<uuid:request_id>/upload/complete/", AdminWrappedUploadCompleteView.as_view(),
+         name="community_chat_admin_wrapped_upload_complete"),
+    path("admin/wrapped/<uuid:request_id>/state/", AdminWrappedStateView.as_view(),
+         name="community_chat_admin_wrapped_state"),
+    path(
+        "admin/wrapped-stats/media-intel/",
+        AdminWrappedStatsSendView.as_view(),
+        name="community_chat_admin_wrapped_stats_media_intel",
+    ),
+    path("shop/", include("shop.member_urls")),
+    path("admin/shop/", include("shop.urls")),
+    path("admin/socials/", SocialsCalendarView.as_view(), name="community_chat_socials"),
+    path("admin/socials/personal/connect/", PersonalSocialConnectView.as_view(),
+         name="community_chat_socials_personal_connect"),
+    path("admin/socials/personal/complete/", PersonalSocialCompleteView.as_view(),
+         name="community_chat_socials_personal_complete"),
+    # Old servers ignored unknown fields. Advanced posts must never fall back to text.
+    path("admin/socials/posts/", SocialsPostView.as_view(), name="community_chat_socials_post"),
+    path("admin/socials/uploads/", SocialsUploadView.as_view(), name="community_chat_socials_upload"),
+    path("admin/socials/uploads/complete/", SocialsUploadCompleteView.as_view(),
+         name="community_chat_socials_upload_complete"),
+    path("admin/socials/<slug:post_id>/move/", SocialsMoveView.as_view(), name="community_chat_socials_move"),
+    path("admin/socials/<slug:post_id>/cancel/", SocialsCancelView.as_view(), name="community_chat_socials_cancel"),
     path("admin/team/", AdminTeamView.as_view(), name="community_chat_admin_team"),
     path("admin/team/search/", AdminTeamSearchView.as_view(), name="community_chat_admin_team_search"),
     path("admin/team/<int:member_id>/", AdminTeamMemberView.as_view(), name="community_chat_admin_team_member"),
@@ -231,6 +291,7 @@ urlpatterns = [
     path("meeting-rooms/my-bookings/", MyMeetingRoomBookingsView.as_view(), name="community_chat_meeting_room_my_bookings"),
     path("meeting-rooms/cancel/", MeetingRoomCancelView.as_view(), name="community_chat_meeting_room_cancel"),
     path("slack/emoji/", SlackEmojiDirectoryView.as_view(), name="community_chat_slack_emoji"),
+    path("slack/delivery/", SlackDeliveryView.as_view(), name="community_chat_slack_delivery"),
     path("slack/message/", SlackMessageActionView.as_view(), name="community_chat_slack_message"),
     path("slack/", SlackDmMirrorView.as_view(), name="community_chat_slack"),
     path("slack/conversations/", SlackOwnerConversationView.as_view(), name="community_chat_slack_conversations"),
@@ -319,6 +380,8 @@ urlpatterns = [
     ),
     path("auth/session/refresh/", AccountSessionRefreshView.as_view(), name="community_chat_session_refresh"),
     path("auth/session/logout/", AccountSessionLogoutView.as_view(), name="community_chat_session_logout"),
+    path("auth/email-code/face/", face_page, name="chat_face_page"),
+    path("auth/email-code/face/step/", face_step, name="chat_face_step"),
     path("auth/email-code/turnstile/", email_code_widget, name="community_chat_email_code_turnstile"),
     path("auth/email-code/request/", EmailCodeRequestView.as_view(), name="community_chat_email_code_request"),
     path("auth/email-code/verify/", EmailCodeVerifyView.as_view(), name="community_chat_email_code_verify"),
@@ -342,6 +405,11 @@ urlpatterns = [
     path("session/", SessionView.as_view(), name="community_chat_session"),
     path("client-events/", ClientEventsView.as_view(), name="community_chat_client_events"),
     path("desktop/heartbeat/", DesktopHeartbeatView.as_view(), name="community_chat_desktop_heartbeat"),
+    path(
+        "messages/moderate-delete/",
+        ModerateMessageDeleteView.as_view(),
+        name="community_chat_moderate_delete",
+    ),
     path(
         "messages/delete-slack-origin/",
         SlackOriginMessageDeleteView.as_view(),
@@ -377,7 +445,6 @@ urlpatterns[_admin_access + 1:_admin_access + 1] = [
         ("admin/startups/health/", "FounderHealthView"),
         ("admin/startups/<int:organization_id>/", "StartupDetailView"),
         ("admin/startups/<int:organization_id>/actions/", "StartupActionView"),
-        ("admin/startups/<int:organization_id>/runs/<str:run_id>/safety/", "StartupSafetyStateView"),
         ("admin/alerts/", "AlertListView"),
         ("admin/alerts/<str:alert_id>/ack/", "AlertAckView"),
     )
@@ -386,6 +453,7 @@ urlpatterns[_admin_access + 1:_admin_access + 1] = [
 
 urlpatterns[_admin_access + 1:_admin_access + 1] = [
     path(route, lazy_view("community_chat.startup_portfolio_views", view)) for route, view in (
+        ("admin/startups/security/", "SecurityScansView"),
         ("admin/startups/portfolio/", "ListView"),
         ("admin/startups/portfolio/trends/", "TrendsView"),
         ("admin/startups/portfolio/reminders/preview/", "ReminderPreviewView"),

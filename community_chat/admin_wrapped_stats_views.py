@@ -6,6 +6,7 @@ from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.response import Response
 
+from . import media_intel
 from .admin_access import AdminError, member_progress_capabilities
 from .admin_member_progress_data import local_day
 from .admin_views import MlaiAdminView
@@ -36,32 +37,82 @@ class WrappedStatsParameters(serializers.Serializer):
         return attrs
 
 
+SCOPE_TITLES = {"committee": "Committee", "members": "Selected members", "all": "All members"}
+
+
+def parameters(request, data):
+    """Apply Member progress's gate, then validate the selection before reading any member records."""
+    if "member_progress" not in member_progress_capabilities(request.user):
+        raise AdminError()
+    query = WrappedStatsParameters(data=data)
+    query.is_valid(raise_exception=True)
+    return query.validated_data
+
+
+def build_sheet(params):
+    """The year's sheet for the selection: the CSV, its review and notes, and who was selected."""
+    now = timezone.now()
+    people, selection = wrapped_people(
+        params["year"], now, scope=params["scope"], member_ids=params["member"],
+    )
+    try:
+        result = sheet(people)
+    except ValueError as error:
+        raise serializers.ValidationError({"scope": str(error)}) from None
+    return dict(
+        year=params["year"], scope=params["scope"], as_of=year_bounds(params["year"], now)[1],
+        selection=selection, **result,
+    )
+
+
 class AdminWrappedStatsView(MlaiAdminView):
     """Return the media-intel CSV plus the name review an admin confirms before upload."""
 
     def get(self, request):
-        if "member_progress" not in member_progress_capabilities(request.user):
-            raise AdminError()
-        query = WrappedStatsParameters(data={
+        params = parameters(request, {
             "year": request.query_params.get("year"),
             "scope": request.query_params.get("scope", "committee"),
             "member": request.query_params.getlist("member"),
         })
-        query.is_valid(raise_exception=True)
-        params = query.validated_data
-        now = timezone.now()
-        people, selection = wrapped_people(
-            params["year"], now, scope=params["scope"], member_ids=params["member"],
-        )
-        try:
-            result = sheet(people)
-        except ValueError as error:
-            raise serializers.ValidationError({"scope": str(error)}) from None
+        result = build_sheet(params)
         logger.info(
             "Wrapped stats exported by account %s: year %s, scope %s, %s rows",
             request.user.pk, params["year"], params["scope"], result["rows"],
         )
-        return Response(dict(
-            year=params["year"], scope=params["scope"], as_of=year_bounds(params["year"], now)[1],
-            selection=selection, **result,
-        ))
+        return Response(result)
+
+
+class AdminWrappedStatsSendView(MlaiAdminView):
+    """Build the same sheet and upload it to media-intel as a stat sheet in one step."""
+
+    def post(self, request):
+        data = request.data
+        params = parameters(request, {
+            "year": data.get("year"),
+            "scope": data.get("scope", "committee"),
+            "member": data.get("member", []),
+        })
+        if not media_intel.configured():
+            return self.media_intel_error(media_intel.not_connected())
+        result = build_sheet(params)
+        name = f"MLAI Wrapped {params['year']} - {SCOPE_TITLES[params['scope']]}"
+        try:
+            uploaded = media_intel.upload_stat_sheet(result["csv"], name)
+        except media_intel.MediaIntelError as error:
+            logger.warning(
+                "Wrapped stats send by account %s failed: year %s, scope %s, %s",
+                request.user.pk, params["year"], params["scope"], error.code,
+            )
+            return self.media_intel_error(error)
+        logger.info(
+            "Wrapped stats sent to media-intel by account %s: year %s, scope %s, %s rows, sheet %s, "
+            "%s matched, %s unmatched, %s ambiguous",
+            request.user.pk, params["year"], params["scope"], result["rows"], uploaded["id"],
+            len(uploaded["matched"]), len(uploaded["unmatched"]), len(uploaded["ambiguous"]),
+        )
+        result.pop("csv")
+        return Response(dict(media_intel=uploaded, **result), status=201)
+
+    @staticmethod
+    def media_intel_error(error):
+        return Response({"error": error.code, "message": error.message}, status=error.status)

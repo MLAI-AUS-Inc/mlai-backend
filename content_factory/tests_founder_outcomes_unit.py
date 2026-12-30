@@ -1,11 +1,10 @@
-"""Plan F2: six founder outcomes, chosen by the server, and the registry copy ratchet.
+"""Plan F2: what a founder sees about a monthly update, chosen by the server, and the registry copy ratchet.
 
 No database.
 """
 import json
 from datetime import datetime, timezone as dt_timezone
 from pathlib import Path
-from types import SimpleNamespace
 
 from django.test import SimpleTestCase
 
@@ -15,34 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STOPPED_AT = datetime(2026, 12, 4, 5, 0, tzinfo=dt_timezone.utc)  # Friday 4 pm Melbourne
 
 
-class OutcomeTests(SimpleTestCase):
-    def test_copy_ids_map_to_one_outcome(self):
-        cases = {"ask_review_draft": "your_turn", "fixing": "fixing", "stopped": "cant_do_yet",
-                 "done_copy_ready_strategy": "done", "working": "working", "working_slow": "working",
-                 "working_publishing": "working"}
-        for copy_id, expected in cases.items():
-            with self.subTest(copy_id=copy_id):
-                self.assertEqual(outcomes.outcome_for_copy(copy_id), expected)
-
-    def test_every_registry_copy_id_has_an_outcome(self):
-        registry = json.loads((ROOT / "contracts" / "failure-codes.json").read_text())
-        for copy_id in registry["founder_copy_ids"]:
-            self.assertIn(outcomes.outcome_for_copy(copy_id), outcomes.OUTCOMES)
-
-    def test_fixing_says_when_the_founder_hears_back(self):
-        run = SimpleNamespace(result={}, updated_at=STOPPED_AT)
-        decision = outcomes.with_outcome({"copyId": "fixing", "state": "working"}, run=run)
-        self.assertEqual(decision["outcome"], "fixing")
-        self.assertTrue(decision["dueBy"].startswith("2026-12-07"))  # Monday
-        self.assertTrue(decision["body"].endswith("We'll update you by Monday 7 December."))
-        self.assertIsNone(decision["retryAt"])
-
-    def test_a_booked_self_heal_attempt_is_retrying(self):
-        run = SimpleNamespace(result={"self_heal_v1": {"mode": "policy", "next_at": "2026-12-07T05:40:00+00:00"}},
-                              updated_at=STOPPED_AT)
-        decision = outcomes.with_outcome({"copyId": "working", "state": "working"}, run=run)
-        self.assertEqual((decision["outcome"], decision["retryAt"]), ("retrying", "2026-12-07T05:40:00+00:00"))
-
+class MonthlyOutcomeTests(SimpleTestCase):
     def test_monthly(self):
         self.assertEqual(outcomes.monthly_outcome(status="completed", kind=None, founder_can_fix=False, next_retry_at=None), "done")
         self.assertEqual(outcomes.monthly_outcome(status="failed", kind="no_facts", founder_can_fix=True, next_retry_at=None), "your_turn")

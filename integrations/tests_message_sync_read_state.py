@@ -1,14 +1,17 @@
 """Account fairness, lease fencing and cold-client unread cache regressions."""
 from contextlib import contextmanager
 from unittest.mock import patch, Mock
+import uuid
 
 from django.test import TransactionTestCase, override_settings, skipUnlessDBFeature
 from django.utils import timezone
 from django.contrib.auth import get_user_model
 
+from community_chat.inbox_accounts import account_key
 from community_chat.tests.test_slack_dm_io_authority import SlackDmIoAuthorityFixture
-from integrations.models import ExternalServiceConnection, SlackDmMirrorGrant
+from integrations.models import CommunityBridgeChannel, ExternalServiceConnection, SlackDmMirrorGrant
 from integrations.services import slack_dm_mirror as dm, slack_chat_read_state as reads
+from integrations.services.message_sync import inbox_exports as exports
 from integrations.services.message_sync import read_state as sync
 from integrations.services.message_sync.scheduler import BudgetDeferred, LeaseLost
 from integrations.services.message_sync import receipts
@@ -416,3 +419,155 @@ class BackgroundReadStateTests(SlackDmIoAuthorityFixture, TransactionTestCase):
         jobs = BridgeSyncJob.objects.filter(pk__in=[lease.job_id for lease in claimed]).order_by('last_served_at')
         observed = [owners[job.state_id] for job in jobs]
         self.assertEqual(observed[:2], [self.grant.pk, small.pk])
+
+
+@override_settings(
+    MESSAGE_SYNC_ENABLED=True, MESSAGE_SYNC_INBOX_READ_EXPORT=True, MESSAGE_SYNC_INBOX_CURSOR_PUSH=False,
+    MLAI_CHAT_ACCOUNT_KEY_SECRET='synthetic-export-secret-for-integration-tests',
+)
+class InboxExportRetryTests(SlackDmIoAuthorityFixture, TransactionTestCase):
+    """Use real account, device, link and receipt rows. Only the two transports are synthetic."""
+
+    def setUp(self):
+        super().setUp()
+        reads.cache.clear()
+        self.connection.scopes = [*self.connection.scopes, 'channels:read', 'channels:write']
+        self.connection.save(update_fields=['scopes'])
+        self.authority = dm._capture_slack_grant_api_authority(self.grant)
+        self.conversation.participant_buzz_pubkeys = [self.owner_key]
+        self.conversation.save(update_fields=['participant_buzz_pubkeys'])
+        self.community = str(uuid.uuid4())
+        self.enterContext(patch('community_chat.adapter._request', return_value=({'community_id': self.community}, 200)))
+        self.clock = self.enterContext(patch.object(exports, 'time')).time
+        self.clock.return_value = timezone.now().timestamp()
+        self.marks = []
+        self.slack = self.enterContext(patch.object(dm, '_invoke_slack_with_locked_connection', side_effect=self.provider))
+
+    def provider(self, authority, connection, method, *, channel, **kwargs):
+        if method == 'conversations_info':
+            return {'ok': True, 'channel': {'id': channel, 'is_member': True, 'last_read': '100.000000'}}
+        self.assertEqual(method, 'conversations_mark')
+        self.marks.append((channel, kwargs['ts']))
+        return {'ok': True}
+
+    def export(self, room, event, *, revision=1, op='read', frontier='102000001'):
+        return {'type': 'read_cursor', 'community_id': self.community,
+                'account_key': account_key(self.community, self.user.pk), 'channel_id': str(room),
+                'read_through_event': event, 'read_through_us': frontier, 'op': op, 'revision': str(revision)}
+
+    def state(self, payload):
+        self.connection.refresh_from_db()
+        key = exports.room_key(self.community, payload['channel_id'])
+        return self.connection.sync_cursor[exports.KEY][key]
+
+    def flush(self, *, retry=None):
+        if retry:
+            self.clock.return_value = self.state(retry)['waiting_anchor']['due'] + 1
+        return exports.flush_once(self.grant, self.authority, {self.owner_key})
+
+    def ready_dm(self):
+        self.conversation.deliveries.create(
+            source_platform='slack', source_message_id='102.000001', source_author_id='UOTHER',
+            operation='create', status='completed', available_at=timezone.now(), completed_at=timezone.now(),
+            metadata={'participant_hash': self.conversation.participant_hash, 'destination_message_id': 'b' * 64},
+        )
+        return self.export(self.conversation.mlai_channel_id, 'b' * 64)
+
+    def waiting_dm(self, *, revision=1, op='read'):
+        delivery = self.conversation.deliveries.create(
+            source_platform='buzz', source_message_id='c' * 64, source_author_id=self.owner_key,
+            operation='create', status='pending', available_at=timezone.now(),
+            metadata={'participant_hash': self.conversation.participant_hash},
+        )
+        payload = self.export(self.conversation.mlai_channel_id, delivery.source_message_id,
+                              op=op, revision=revision, frontier='103000000')
+        self.assertEqual(exports.accept(payload), {'status': 'queued'})
+        return payload, delivery
+
+    def complete_dm(self, delivery):
+        delivery.status = 'completed'
+        delivery.completed_at = timezone.now()
+        delivery.metadata = {**delivery.metadata, 'slack_ts': '105.000001'}
+        delivery.save(update_fields=['status', 'completed_at', 'metadata'])
+
+    def test_waiting_public_create_keeps_its_fence_while_another_room_confirms(self):
+        room = CommunityBridgeChannel.objects.create(
+            slack_workspace_id=self.grant.slack_workspace_id, slack_channel_id='CPUBLIC', audience='community',
+            destination_platform='buzz', destination_channel_id=str(uuid.uuid4()), slack_visibility='public',
+            slack_seen_at=timezone.now(), mirror_decision='mirror',
+        )
+        delivery = room.deliveries.create(
+            source_platform='buzz', source_channel_id=room.destination_channel_id, source_message_id='a' * 64,
+            target_platform='slack', target_channel_id=room.slack_channel_id, delivery_type='create',
+            status='failed', attempts=1, available_at=timezone.now(),
+        )
+        blocked = self.export(room.destination_channel_id, delivery.source_message_id)
+        self.assertEqual(exports.accept(blocked), {'status': 'queued'})
+        initial = self.state(blocked)
+        self.assertEqual((initial['received'], initial['applied']), (1, 0))
+        self.assertNotIn('pending', initial)
+        self.clock.return_value += 1
+        self.assertEqual(exports.accept(blocked), {'status': 'duplicate'})
+        self.assertEqual(self.state(blocked), initial)
+        self.assertIsNone(self.flush(retry=blocked))
+        retry = self.state(blocked)
+        self.assertGreater(retry['waiting_anchor']['due'], self.clock.return_value)
+        self.assertFalse(self.connection.sync_cursor.get(receipts.KEY))
+        self.slack.assert_not_called()
+
+        ready = self.ready_dm()
+        self.assertEqual(exports.accept(ready), {'status': 'queued'})
+        self.assertEqual(self.flush(), 1)
+        self.assertEqual(self.marks, [('DIOAUTH', '102.000001')])
+        self.assertEqual(self.state(ready)['applied'], 1)
+        self.assertEqual(self.state(blocked)['applied'], 0)
+
+        from integrations.services.community_bridge.store import complete_create_delivery
+        complete_create_delivery(delivery_id=delivery.pk, destination_message_id='107.000001',
+                                 destination_channel_id=room.slack_channel_id)
+        self.assertEqual(self.flush(retry=blocked), 1)
+        self.assertEqual(self.marks[-1], ('CPUBLIC', '107.000001'))
+        self.assertEqual(self.state(blocked)['applied'], 1)
+        self.assertFalse(self.connection.sync_cursor.get(receipts.KEY))
+        self.assertEqual(exports.accept(blocked), {'status': 'duplicate'})
+        self.assertIsNone(self.flush())
+        self.assertEqual(len(self.marks), 2)
+
+    def test_waiting_explicit_unread_cancels_older_dm_read_before_its_link_arrives(self):
+        older = self.ready_dm()
+        self.assertEqual(exports.accept(older), {'status': 'queued'})
+        self.assertEqual(self.state(older)['pending']['source_ts'], '102.000001')
+        self.assertTrue(self.connection.sync_cursor[receipts.KEY])
+        newer, delivery = self.waiting_dm(revision=2, op='unread')
+        self.assertEqual(exports.accept(older), {'status': 'duplicate'})
+        self.assertEqual(self.state(newer)['applied'], 0)
+        self.assertFalse(self.connection.sync_cursor.get(receipts.KEY))
+        self.assertIsNone(receipts.flush_read_once(self.grant, self.authority, {self.owner_key}))
+        self.complete_dm(delivery)
+        self.slack.assert_not_called()
+        self.assertEqual(self.flush(retry=newer), 1)
+        self.assertEqual(self.marks, [('DIOAUTH', '105.000000')])
+        self.assertEqual(self.state(newer)['applied'], 2)
+
+    def test_reenrolled_device_cannot_resume_an_earlier_waiting_dm_read(self):
+        from community_chat.models import CommunityChatDevice
+        payload, delivery = self.waiting_dm()
+        CommunityChatDevice.objects.filter(user=self.user).update(status='revoked', revoked_at=timezone.now())
+        CommunityChatDevice.objects.create(user=self.user, public_key=self.owner_key,
+                                           status='verified', verified_at=timezone.now())
+        self.complete_dm(delivery)
+        self.assertEqual(self.flush(retry=payload), 0)
+        self.assertEqual(self.state(payload), {'received': 1, 'applied': 1})
+        self.assertFalse(self.connection.sync_cursor.get(receipts.KEY))
+        self.assertIsNone(self.flush())
+        self.slack.assert_not_called()
+
+    def test_changed_dm_audience_does_not_inherit_an_earlier_waiting_read(self):
+        payload, delivery = self.waiting_dm()
+        self.conversation.participant_hash = 'd' * 64
+        self.conversation.save(update_fields=['participant_hash'])
+        self.complete_dm(delivery)
+        self.assertEqual(self.flush(retry=payload), 0)
+        self.assertEqual(self.state(payload), {'received': 1, 'applied': 1})
+        self.assertFalse(self.connection.sync_cursor.get(receipts.KEY))
+        self.slack.assert_not_called()

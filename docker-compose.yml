@@ -12,6 +12,26 @@ x-logging: &default-logging
     max-file: "5"
 
 services:
+  mentor-booking-worker:
+    command: >-
+      sh -ec 'python manage.py migrate --check --noinput;
+      exec python manage.py run_mentor_booking_worker'
+    restart: unless-stopped
+    stop_grace_period: 120s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; raise SystemExit(time.time()-os.path.getmtime('/tmp/mlai-mentor-booking.ok')>60)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+    image: mlai-backend-web
+    logging: *default-logging
+    env_file: [.env]
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      RUN_MIGRATIONS_ON_START: "0"
+    depends_on: [db]
+
   mentor-intro-worker:
     profiles: [mentor-introductions]
     build:
@@ -80,6 +100,52 @@ services:
       retries: 3
       start_period: 300s
 
+  shop-worker:
+    profiles: [shop]
+    image: mlai-backend-web
+    logging: *default-logging
+    command: >-
+      sh -ec 'exec python manage.py run_periodic_command reconcile_shop
+      --poll-seconds 30 --health-file /tmp/mlai-shop.ok'
+    env_file: [.env]
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      RUN_MIGRATIONS_ON_START: "0"
+    depends_on: [db]
+    restart: unless-stopped
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; p='/tmp/mlai-shop.ok'; raise SystemExit(0 if os.path.isfile(p) and time.time()-os.path.getmtime(p)<600 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 300s
+
+  # MLAI Wrapped: deletes photos at their deadline, empties storage for withdrawn
+  # requests and retries admin alerts. It has its own switch, so it keeps
+  # cleaning up after the member card is hidden.
+  wrapped-worker:
+    profiles: [wrapped]
+    image: mlai-backend-web
+    logging: *default-logging
+    command: >-
+      sh -ec 'python manage.py migrate --check --noinput;
+      exec python manage.py run_periodic_command process_wrapped
+      --poll-seconds 30 --health-file /tmp/mlai-wrapped.ok --continue-on-error'
+    env_file: [.env]
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      RUN_MIGRATIONS_ON_START: "0"
+    depends_on: [db]
+    restart: unless-stopped
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; p='/tmp/mlai-wrapped.ok'; raise SystemExit(0 if os.path.isfile(p) and time.time()-os.path.getmtime(p)<600 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 300s
+
   roo-points-worker:
     profiles: [roo-points]
     image: mlai-backend-web
@@ -105,6 +171,7 @@ services:
     command: sh /app/scripts/start-web.sh
     environment:
       AGENT_RUNTIME_GROK_ROUTINE_FILE: /run/mlai/grok/routines.json
+      AGENT_RUNTIME_PRIVATE_INBOX_FILE: /run/mlai/grok/private-inboxes.json
       APP_ENV: ${APP_ENV:-production}
       RUN_MIGRATIONS_ON_START: "0"
       JOBS_SCRAPE_HEADLESS: ${JOBS_SCRAPE_HEADLESS:-true}
@@ -112,10 +179,24 @@ services:
       - "127.0.0.1:8001:8000"
     env_file:
       - .env
+      # Keep private review credentials out of scheduler and worker containers.
+      - path: /etc/mlai/private-reviews/runtime.env
+        required: false
+      - path: /etc/mlai/muse-review/runtime.env
+        required: false
+      - path: /etc/mlai/chat-turnstile/runtime.env
+        required: false
+      - path: /etc/mlai/chat-moderation/runtime.env
+        required: false
+      - path: /etc/mlai/socials/runtime.env
+        required: false
+      - path: /etc/mlai/google-play/runtime.env
+        required: false
     volumes:
       - ${STUDIO_REPORT_SOURCE_DIR:-./data/studio-report-source}:/app/studio-report-source
       - ${AGENT_RUNTIME_GROK_ROUTINE_SECRET_DIR:-/etc/mlai/grok-routines}:/run/mlai/grok:ro
       - ${AGENT_RUNTIME_DOT_MATRIX_SECRET_DIR:-/etc/mlai/dot-matrix}:/run/mlai/dot-matrix:ro
+      - /etc/mlai/google-play/credentials:/run/mlai/google-play:ro
     depends_on:
       - db
     restart: unless-stopped
@@ -140,6 +221,7 @@ services:
     command: sh /app/scripts/start-web.sh
     environment:
       AGENT_RUNTIME_GROK_ROUTINE_FILE: /run/mlai/grok/routines.json
+      AGENT_RUNTIME_PRIVATE_INBOX_FILE: /run/mlai/grok/private-inboxes.json
       APP_ENV: ${APP_ENV:-production}
       RUN_MIGRATIONS_ON_START: "0"
       JOBS_SCRAPE_HEADLESS: ${JOBS_SCRAPE_HEADLESS:-true}
@@ -147,10 +229,23 @@ services:
       - "127.0.0.1:8002:8000"
     env_file:
       - .env
+      - path: /etc/mlai/private-reviews/runtime.env
+        required: false
+      - path: /etc/mlai/muse-review/runtime.env
+        required: false
+      - path: /etc/mlai/chat-turnstile/runtime.env
+        required: false
+      - path: /etc/mlai/chat-moderation/runtime.env
+        required: false
+      - path: /etc/mlai/socials/runtime.env
+        required: false
+      - path: /etc/mlai/google-play/runtime.env
+        required: false
     volumes:
       - ${STUDIO_REPORT_SOURCE_DIR:-./data/studio-report-source}:/app/studio-report-source
       - ${AGENT_RUNTIME_GROK_ROUTINE_SECRET_DIR:-/etc/mlai/grok-routines}:/run/mlai/grok:ro
       - ${AGENT_RUNTIME_DOT_MATRIX_SECRET_DIR:-/etc/mlai/dot-matrix}:/run/mlai/dot-matrix:ro
+      - /etc/mlai/google-play/credentials:/run/mlai/google-play:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; req=urllib.request.Request('http://127.0.0.1:8000/healthz/live', headers={'Connection':'close','X-Forwarded-Proto':'https'}); resp=urllib.request.urlopen(req, timeout=5); body=resp.read(); resp.close(); raise SystemExit(0 if body else 1)"]
@@ -498,6 +593,7 @@ services:
       '
     environment:
       AGENT_RUNTIME_GROK_ROUTINE_FILE: /run/mlai/grok/routines.json
+      AGENT_RUNTIME_PRIVATE_INBOX_FILE: /run/mlai/grok/private-inboxes.json
       APP_ENV: ${APP_ENV:-production}
     env_file:
       - .env

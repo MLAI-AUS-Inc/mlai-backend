@@ -7,8 +7,6 @@ from django.utils import timezone
 from organizations.models import Organization
 from integrations.fields import LegacyPlaintextEncryptedTextField
 
-from .auth import content_factory_github_connection_state
-
 
 class OrganizationContentConfig(models.Model):
     """Content factory configuration per organization."""
@@ -180,18 +178,6 @@ class OrganizationContentConfig(models.Model):
 
     class Meta:
         db_table = 'content_factory_org_config'
-
-    @property
-    def has_github_token(self) -> bool:
-        return bool(str(self.github_token_encrypted or "").strip())
-
-    @property
-    def has_github_repo(self) -> bool:
-        return bool(str(self.github_repo or "").strip())
-
-    @property
-    def github_connection_state(self) -> str:
-        return content_factory_github_connection_state(self)
 
 
 class WebsiteBaselineSnapshot(models.Model):
@@ -484,21 +470,6 @@ class ContentFactoryJob(models.Model):
     class Meta:
         db_table = 'content_factory_job'
         ordering = ['-created_at']
-
-    @classmethod
-    def from_db(cls, db, field_names, values):
-        """Capture loaded metadata for an explicit concurrency-safe fact patch."""
-        instance = super().from_db(db, field_names, values)
-        from .run_backend_facts import capture_fact_baseline
-        capture_fact_baseline(instance)
-        return instance
-
-    def refresh_from_db(self, using=None, fields=None, from_queryset=None):
-        """Refresh the pure metadata baseline together with a refreshed value."""
-        super().refresh_from_db(using=using, fields=fields, from_queryset=from_queryset)
-        if fields is None or "request_meta" in fields:
-            from .run_backend_facts import capture_fact_baseline
-            capture_fact_baseline(self)
 
     def __str__(self):
         return f"{self.job_id} ({self.status}) - {self.domain}"
@@ -1123,15 +1094,12 @@ class WrittenArticle(models.Model):
     # proving "this content is really in the code on main".
     merge_commit_sha = models.CharField(max_length=64, blank=True, default="")
 
-    # Source-of-truth facts. An article counts as "published" only once its
-    # content is confirmed present on origin's default branch (main). This is set
-    # by the reconciler when the PR is observed merged into main (see
-    # article_publish_status.refresh_publish_statuses) and never downgrades; it is
-    # independent of the weaker sitemap-based `live_*` signal below.
+    # Set when GitHub says that the article's pull request was merged into the
+    # website's main branch (article_publish_status.apply_pull_request_state).
+    # Never taken back, and independent of the `live_*` facts below.
     on_main_verified_at = models.DateTimeField(null=True, blank=True)
     on_main_commit_sha = models.CharField(max_length=64, blank=True, default="")
-    # Repo path of the article's content/registry file, captured from publish
-    # evidence; lets the reconciler verify the file literally exists on main.
+    # Where the older website setup put the article's file. Nothing fills it any more.
     content_path = models.CharField(max_length=500, blank=True, default="")
 
     live_url = models.URLField(
@@ -1172,8 +1140,7 @@ class WrittenArticle(models.Model):
     conversion_intent = models.CharField(max_length=10, null=True, blank=True)
     editorial_provenance_status = models.CharField(max_length=32, default="unknown")
 
-    # run_id of the most recent *writing* run (never a publish child); powers
-    # the dashboard "Edit & republish" link back to the run review page.
+    # run_id of the run that wrote this article last.
     source_run_id = models.CharField(max_length=100, blank=True, default="")
 
     # Timestamps
@@ -1981,4 +1948,39 @@ class ArticleVoiceReshape(models.Model):
             models.UniqueConstraint(
                 fields=["installation"], condition=models.Q(state__in=("queued", "sending", "waiting")),
                 name="one_active_voice_reshape_per_agent"),
+        ]
+
+
+class PrivateArticleBrief(models.Model):
+    """One author's unfinished article request, independent of orders and catalogue approvals.
+
+    A discard erases the contents and the body digest. The key digest remains
+    to prevent a delayed creation request from bringing the text back.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name="+")
+    company = models.ForeignKey("founder_tools.VibeRaisingCompany", on_delete=models.CASCADE, related_name="+")
+    create_key_hash = models.CharField(max_length=64)
+    create_body_hash = models.CharField(max_length=64, null=True)
+    revision = models.PositiveBigIntegerField(default=1)
+    content = models.JSONField(default=dict)
+    saved_at = models.DateTimeField(default=timezone.now)
+    discarded_at = models.DateTimeField(null=True)
+
+    class Meta:
+        db_table = "content_factory_private_article_brief"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["owner", "organization", "company", "create_key_hash"],
+                name="cf_private_brief_create",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["owner", "organization", "company", "-saved_at", "id"],
+                condition=models.Q(discarded_at__isnull=True),
+                name="cf_private_brief_active",
+            ),
         ]

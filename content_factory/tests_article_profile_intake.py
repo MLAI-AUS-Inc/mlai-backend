@@ -40,7 +40,7 @@ class ArticleProfileIntakeTests(CardFixture, TestCase):
         old = self.api.get(f"{self.url}/?{self.params}").data
         self.assertNotIn("profileIntake", old)
         hint = self.hint()
-        self.assertEqual(hint["profileIntake"]["missingFields"], ["oneLiner", "targetAudience", "readerTask"])
+        self.assertEqual(hint["profileIntake"]["missingFields"], ["oneLiner", "targetAudience"])
         definitions = _schema()["$defs"]
         _validate(hint, definitions["FirstArticleCard"], definitions)
         self.site_profile(primaryCallToAction={"label": "Buy our plan", "url": f"https://{self.org.domain}/buy"})
@@ -71,6 +71,26 @@ class ArticleProfileIntakeTests(CardFixture, TestCase):
         self.assertEqual((brief["reader_task"], brief["conversion_intent"], brief["offer_id"]),
                          (self.facts["readerTask"], "none", None))
         self.assertFalse(review_payload(self.strategy())["cta_options"])
+
+    def test_a_founder_who_said_who_reads_it_is_not_asked_what_for(self):
+        """The home page asked "What should readers be able to do after reading?" before the free first article. No other way
+        to start one asks that, and it has the same answer."""
+        answered = self.save({key: self.facts[key] for key in ("oneLiner", "targetAudience")})
+        self.assertEqual(answered.status_code, 200, answered.data)
+        self.assertNotIn("profileIntake", answered.data)
+        self.assertNotIn("readerTask", self.strategy()[KEY]["answers"])
+        self.assertNotIn("profileIntake", self.hint())
+        own_words = self.save({"readerTask": self.facts["readerTask"]})     # From an app that had asked before.
+        self.assertEqual(own_words.status_code, 200, own_words.data)
+        result = self.press()
+        self.assertIn(result.status_code, (200, 201), result.data)
+        self.assertEqual(self.runs().get().run_request["editorial_brief"]["reader_task"], self.facts["readerTask"])
+
+    def test_an_article_starts_without_a_word_about_what_it_is_for(self):
+        self.save({key: self.facts[key] for key in ("oneLiner", "targetAudience")})
+        result = self.press()
+        self.assertIn(result.status_code, (200, 201), result.data)
+        self.assertEqual(self.runs().get().run_request["editorial_brief"]["reader_task"], "Understand small software teams")
 
     def test_existing_fact_and_approved_offer_survive_intake(self):
         profile = StartupProfile.objects.get(organization=self.org)

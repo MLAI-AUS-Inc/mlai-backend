@@ -7,6 +7,7 @@ from integrations.services.luma import (
     LumaAPIError,
     LumaAttendeeReportService,
     LumaConfigurationError,
+    community_luma_cache_scope,
 )
 
 
@@ -14,7 +15,7 @@ def public_event(event_id):
     """Find an upcoming public event in the complete cached community calendar."""
     if not event_id:
         return None
-    key = "community-chat:volunteer-public-events:v2"
+    key = f"community-chat:volunteer-public-events:v2:{community_luma_cache_scope()}"
     events = cache.get(key)
     if events is None:
         try:

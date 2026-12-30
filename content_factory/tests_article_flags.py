@@ -14,14 +14,14 @@ class ArticleFlagsTests(SimpleTestCase):
     def rows(self):
         return {row["name"]: row for row in flag_rows()}
 
-    @override_settings(ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED=True, ARTICLES_MERGE_WORKER_ENABLED=False,
+    @override_settings(ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED=True, ARTICLES_VOICE_RESHAPE_ENABLED=False,
                        CONTENT_FACTORY_API_KEY="sensitive-key", ARTICLES_GOAL_NOTIFIER_PRIVATE_KEY="")
     def test_every_setting_with_its_effective_value_and_no_secret(self):
-        with patch.dict(os.environ, {"ARTICLES_MERGE_WORKER_ENABLED": "false"}):
+        with patch.dict(os.environ, {"ARTICLES_VOICE_RESHAPE_ENABLED": "false"}):
             rows = self.rows()
         self.assertEqual(rows["ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED"]["value"], "true")
-        self.assertEqual(rows["ARTICLES_MERGE_WORKER_ENABLED"], {
-            "name": "ARTICLES_MERGE_WORKER_ENABLED", "value": "false", "source": "env", "deploy": True, "secret": False})
+        self.assertEqual(rows["ARTICLES_VOICE_RESHAPE_ENABLED"], {
+            "name": "ARTICLES_VOICE_RESHAPE_ENABLED", "value": "false", "source": "env", "deploy": True, "secret": False})
         self.assertEqual(rows["CONTENT_FACTORY_API_KEY"]["value"], "set")
         self.assertEqual(rows["ARTICLES_GOAL_NOTIFIER_PRIVATE_KEY"]["value"], "unset")
         # Release-installed settings outside the prefixes are listed too.

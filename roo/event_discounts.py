@@ -16,7 +16,10 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from integrations.services.luma_event_discounts import LumaEventDiscountError, LumaEventDiscountService
-from integrations.services.luma import LumaAPIError, LumaAttendeeReportService, LumaConfigurationError
+from integrations.services.luma import (
+    LumaAPIError, LumaAttendeeReportService, LumaConfigurationError,
+    community_luma_cache_scope, community_luma_keys,
+)
 from .models import EventDiscountOffer, EventDiscountQuote, EventDiscountRedemption, PointsAccount, RewardsCatalog
 from .permissions import InsufficientBalanceError
 from .services import PointsService
@@ -45,7 +48,7 @@ def feature_enabled():
     return bool(
         getattr(settings, "ROO_EVENT_DISCOUNTS_ENABLED", False)
         and re.fullmatch(r"T[A-Z0-9]+", getattr(settings, "ROO_EVENT_DISCOUNTS_SLACK_TEAM_ID", ""))
-        and str(getattr(settings, "LUMA_API_KEY", "") or "").strip()
+        and community_luma_keys()
         and str(getattr(settings, "ROO_API_KEY", "") or "").strip()
     )
 
@@ -59,7 +62,7 @@ def account_perks_enabled():
     """Direct member redemption needs provider access and supervised recovery."""
     return bool(getattr(settings, "ROO_EVENT_DISCOUNTS_ENABLED", False)
         and getattr(settings, "ROO_EVENT_DISCOUNT_WORKER_ENABLED", False)
-        and str(getattr(settings, "LUMA_API_KEY", "") or "").strip())
+        and community_luma_keys())
 
 
 def _account_scope(user):
@@ -154,8 +157,7 @@ def _available_offer(offer, now):
 
 def _name_candidates(offers, query):
     """Match canonical public event titles as well as administrator reward labels."""
-    key_fingerprint = hashlib.sha256(str(getattr(settings, "LUMA_API_KEY", "")).encode()).hexdigest()[:16]
-    cache_key = "roo:event-discount-discovery:v1:" + key_fingerprint
+    cache_key = "roo:event-discount-discovery:v1:" + community_luma_cache_scope()
     events = cache.get(cache_key)
     if events is None:
         try:
@@ -164,8 +166,11 @@ def _name_candidates(offers, query):
             raise EventDiscountError("event_discovery_unavailable", "Event details are temporarily unavailable. Try the event ID or ask again shortly.", 503) from exc
         cache.set(cache_key, events, timeout=60)
     needle = query.casefold()
-    titles = {event["id"]: event["name"] for event in events if needle in event["name"].casefold()}
-    candidates = list(offers.filter(Q(reward__name__icontains=query) | Q(event_id__in=titles)).order_by("event_id")[:11])
+    titles = {event["id"]: event["name"] for event in events}
+    matching = [key for key, title in titles.items() if needle in title.casefold()]
+    candidates = list(offers.filter(
+        Q(reward__name__icontains=query) | Q(event_id__in=matching), event_id__in=titles,
+    ).order_by("event_id")[:11])
     return candidates, titles
 
 
@@ -237,7 +242,7 @@ class EventDiscountService:
             raise EventDiscountError("offer_unavailable", "No eligible event discount matches that request.", 404)
         if len(candidates) != 1:
             raise EventDiscountError("ambiguous_event", "Choose one event by its event ID.", extra={
-                "candidates": [{"offer_id": str(row.pk), "event_id": row.event_id, "event_name": titles.get(row.event_id, row.reward.name)} for row in candidates[:10]],
+                "candidates": [{"offer_id": str(row.pk), "event_id": row.event_id, "event_name": titles[row.event_id]} for row in candidates[:10]],
             })
         offer = candidates[0]
         now = timezone.now()

@@ -4,7 +4,7 @@ The integrations worker tracks one shared discussion UUID per project or event. 
 
 ## Configure a source
 
-Set `MANAGED_CHANNEL_SOURCES` to a JSON object in the web and worker environments. The following example contains placeholders for identities an operator must verify. `enabled` permits receipt intake and source reads. `write_chat`, `write_backlinks` and `slack_events` independently enable delivery to a destination. Use one installation per combination of relay community, provider and provider workspace or calendar.
+Set `MANAGED_CHANNEL_SOURCES` to a JSON object in the web and worker environments. The following example contains placeholders for identities an operator must verify. `enabled` permits receipt intake and source reads. `write_chat`, `write_backlinks` and `slack_events` independently enable delivery to a destination. Use one installation per combination of relay community, provider and provider workspace or calendar. Keep both Luma calendars in the existing installation during a calendar transition.
 
 ```json
 {
@@ -36,6 +36,23 @@ For a Linear project with a Slack identity, configure `slack_workspace_id` and t
 The Luma adapter verifies the server key's calendar identity and reads approved native and external listings. Public rooms require an explicit audience decision. External listings lack a source visibility field and require `public_external_listings` or a verified private roster. Collection and expiry use UTC instants while projection retains the event timezone. Cancellation is retained on a durable source reference. Previously approved events confirmed absent from the calendar become Removed.
 
 Linear-to-Plane mirrors must carry source provenance that matches the import checkpoint. To cut over a verified mirror, add its Plane project ID to the Plane installation's `authoritative_project_ids`. Both provider references stay attached to the same entity. Neither names nor similar URLs qualify as identity evidence. Missing permission triggers revalidation. Signed removal plus targeted not-found can retire a project. A full scan omitting a project alone cannot prove deletion. Linear backlinks use an integration-owned project resource. The installed Plane fork has no supported project resource writer.
+
+## Move Luma event rooms to Australian AI
+
+Keep the existing `luma` installation, community UUID, audience rules, bindings and writer settings. Add `"primary_calendar_id": "cal-6pbDQirawtBYeVZ"` to that installation in both web and worker environments. Leave `scope` set to `cal-gl037DQRq7lOnFs` permanently. The registry uses this original MLAI scope and each event ID to find existing rooms. A separate installation would create a second set of room identities.
+
+Keep `LUMA_LEGACY_SYNC_ENABLED=true` during the transition. The worker verifies each API key against its calendar ID. Configure both subscriptions to send `calendar.event.added`, `event.created`, `event.updated` and `event.canceled` to `POST /api/v1/integrations/managed-channels/webhooks/luma`.
+
+| Calendar | Worker API key | Web signing secret |
+| --- | --- | --- |
+| Australian AI | `LUMA_AUSTRALIAN_AI_API_KEY` | `MANAGED_CHANNEL_AUSTRALIAN_AI_WEBHOOK_SECRET` |
+| MLAI | `LUMA_API_KEY` | `MANAGED_CHANNEL_LUMA_WEBHOOK_SECRET` |
+
+Use a distinct webhook secret for each subscription. The signed event's calendar ID must match the signer. For [calendar.event.added](https://docs.luma.com/reference/webhook_calendar_event_added), Luma can omit the listing calendar ID and report a different event owner. This action only queues an inventory refresh. The worker reads both complete inventories before updating a room.
+
+Preview with `python manage.py sync_managed_channels --installation luma`. Check that an event listed on both calendars has one binding and that MLAI-only events remain present. Australian AI supplies the title and schedule for shared IDs. A private or unlisted copy prevents public projection. Removal requires a complete scan and an explicit absence or rejection from each calendar's lookup. A failed or inconclusive read preserves the existing state.
+
+When ready to retire MLAI, review MLAI-only rooms first. Setting `LUMA_LEGACY_SYNC_ENABLED=false` stops legacy reads and webhook acceptance for this installation. The next complete scan can mark remaining MLAI-only events removed after confirmation against Australian AI. Leave `primary_calendar_id` and `scope` intact. Installations without `primary_calendar_id` continue to use their original key and secret.
 
 ## Classify an existing shared room
 

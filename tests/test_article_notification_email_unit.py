@@ -53,33 +53,25 @@ class ArticleNotificationEmailTests(SimpleTestCase):
         self.assertEqual([action["option_index"] for action in actions[:2]], [0, 1])
         self.assertEqual(actions[2]["channel_id"], self.channel.id)
 
-    def test_content_ready_keeps_primary_and_secondary_destinations(self):
-        review_url = "https://chat.example.test/review?one=1&two=2"
-        preview_url = "https://preview.example.test/ready"
-        pr_url = "https://github.com/example/project/pull/3"
+    def test_an_article_that_is_ready_has_one_way_to_go(self):
+        url = "https://chat.example.test/article?one=1&two=2"
         with (
             patch.object(notifications, "resolve_automation_run", return_value=self.run),
-            patch.object(notifications, "_founder_tools_run_url", return_value=review_url),
+            patch.object(notifications, "_founder_tools_run_url", return_value=url) as address,
             patch.object(notifications, "_fan_out_event", side_effect=lambda **kw: kw["build_kwargs"](self.channel)),
         ):
             message = notifications.send_content_ready({
-                "title": 'Article <draft>', "preview_url": preview_url, "pr_url": pr_url,
+                "title": "Article <draft>", "preview_url": "https://preview.example.test/ready",
+                "pr_url": "https://github.com/example/project/pull/3",
             })
+        address.assert_called_once_with("article-run")
+        self.assertEqual(message["text"], f"Article <draft> is ready for founder.example.test.\nRead and edit it: {url}")
         self.assertIn("Article &lt;draft&gt;", message["html_body"])
-        for url in (review_url, preview_url, pr_url):
-            self.assertIn(url, message["text"])
-            self.assertIn(f'href="{url.replace("&", "&amp;")}"', message["html_body"])
-        self.assertLess(message["html_body"].index("Review and approve"), message["html_body"].index(preview_url))
-        self.assertLess(message["html_body"].index(preview_url), message["html_body"].index(pr_url))
-
-    def test_review_email_keeps_the_copyable_link_below_the_primary_button(self):
-        review_url = "https://chat.example.test/review?one=1&two=2"
-        with patch.object(notifications, "_review_ready_url", return_value=review_url):
-            html = notifications._review_ready_email_html(self.run, {"title": "My article"}, self.channel)
-        escaped_url = review_url.replace("&", "&amp;")
-        self.assertEqual(html.count(f'href="{escaped_url}"'), 2)
-        self.assertLess(html.index("Review article"), html.index(f">{escaped_url}</a>"))
-        self.assertIn("Manage notifications</a>", html)
+        self.assertIn("Read and edit it", message["html_body"])
+        self.assertIn(f'href="{url.replace("&", "&amp;")}"', message["html_body"])
+        for older in ("preview.example.test", "github.com/example"):
+            self.assertNotIn(older, message["html_body"] + message["text"])
+        self.assertEqual(message["whatsapp_variables"], {"1": "Article <draft>", "2": "founder.example.test", "3": url})
 
     @override_settings(COMMUNITY_CHAT_FRONTEND_URL="https://chat.example.test")
     def test_research_empty_uses_the_same_message_and_edit_settings_destination_in_both_parts(self):

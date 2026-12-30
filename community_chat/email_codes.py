@@ -51,6 +51,11 @@ def code_digest(challenge_id, code):
     return _hmac_hex("code", f"{challenge_id.hex}:{code}")
 
 
+def pending_face_digest(challenge_id, token):
+    """A pending email link can never match a normal sign-in code."""
+    return _hmac_hex("signup-face-v1", f"{challenge_id.hex}:{token}")
+
+
 def is_email_code_eligible(user):
     return bool(
         user
@@ -83,7 +88,6 @@ def issue_email_code_challenge(
         and not canonical_email.endswith("@slack.placeholder.com")
     )
     challenge_id = uuid.uuid4()
-    code = f"{secrets.randbelow(1_000_000):06d}"
     now = timezone.now()
     with transaction.atomic():
         if user is not None:
@@ -119,11 +123,19 @@ def issue_email_code_challenge(
             updated_at=now,
         )
         active.update(invalidated_at=now, encrypted_signup_email="")
+        # Keep eligibility private. The API response and device binding stay identical.
+        face_required = signup and settings.COMMUNITY_CHAT_SIGNUP_FACE_CHECK_ENABLED
+        if face_required:
+            code = "face." + secrets.token_urlsafe(32)
+            proof_digest = pending_face_digest(challenge_id, code)
+        else:
+            code = f"{secrets.randbelow(1_000_000):06d}"
+            proof_digest = code_digest(challenge_id, code)
         challenge = CommunityChatEmailCodeChallenge.objects.create(
             id=challenge_id,
             user=eligible_user,
             email_digest=digest,
-            code_digest=code_digest(challenge_id, code),
+            code_digest=proof_digest,
             client_id=client_id,
             installation_id=installation_id,
             origin=origin,

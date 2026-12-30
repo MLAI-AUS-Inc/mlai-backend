@@ -7,6 +7,7 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Sum, Q
 from django.utils import timezone
+from community_chat import arcade_passes
 from startup_updates.benefits import has_monthly_update_discount
 from .cybertest_personal_scope import personal_binding, workspace_id as personal_workspace_id
 from .cybertest_models import CybertestCheckout as Receipt
@@ -70,7 +71,7 @@ def free_repository_ids():
 
 
 def _sponsored(normalized):
-    """MLAI's own repositories are checked for free; everything else is paid."""
+    """Identify company repositories with existing MLAI sponsorship."""
     return not personal_binding(normalized) and bool(normalized.get('purchase')) and normalized.get('repository_id') in free_repository_ids()
 
 
@@ -78,7 +79,29 @@ def is_sponsored(row):
     return (row.pricing_snapshot or {}).get('sponsored') is True
 
 
-def _quote_price(contract, payer, *, sponsored):
+def _arcade_scan(row):
+    return is_sponsored(row) and row.pricing_snapshot.get('arcade_prize') == 'security_scan'
+
+
+def _require_arcade_pass(row, user, *, consume=False):
+    if not _arcade_scan(row):
+        return
+    # Multiple quotes can preview the same prize. Only an authorized charge
+    # can consume it, and a lost race must never become a paid checkout.
+    applied = (arcade_passes.redeem(user, 'security_scan', row.points, str(row.pk))
+               if consume else arcade_passes.available(user, 'security_scan', row.points))
+    if not applied:
+        raise CheckoutError('ARCADE_PRIZE_UNAVAILABLE', 'Your free security scan is no longer available. Request a new quote.')
+
+
+def _restore_arcade_pass(row):
+    if _arcade_scan(row) and (
+        row.user_id is None or not arcade_passes.restore(row.user, 'security_scan', str(row.pk))
+    ):
+        raise CheckoutError('REFUND_REVIEW_REQUIRED', 'The free security scan could not be restored.')
+
+
+def _quote_price(contract, payer, *, sponsored, test_mode):
     if not contract:
         return price_points(getattr(settings, 'CYBERTEST_AUDIT_POINTS', 10)), {}
     # The versioned plan price stays stable for consent and delivery digests.
@@ -86,10 +109,15 @@ def _quote_price(contract, payer, *, sponsored):
     if sponsored:
         return standard_points, {'sponsored': True}
     discounted = payer is not None and has_monthly_update_discount(payer)
-    return (standard_points // 2 if discounted else standard_points), {
+    points = standard_points // 2 if discounted else standard_points
+    snapshot = {
         'standard_points': standard_points,
         'monthly_update_discount_applied': discounted,
     }
+    if (not test_mode and contract['phase'] == 'basic' and payer is not None
+            and arcade_passes.available(payer, 'security_scan', points)):
+        snapshot.update(sponsored=True, arcade_prize='security_scan')
+    return points, snapshot
 
 
 def _unexpired(row):
@@ -203,7 +231,7 @@ def create_quote(checkout_id, token, intent, *, execution_plan=None):
     sponsored = _sponsored(normalized)
     if contract and not sponsored and payer is None:
         payer = get_user_model().objects.filter(pk=normalized['mlai_user_id'], is_active=True).first()
-    points, price_snapshot = _quote_price(contract, payer, sponsored=sponsored)
+    points, price_snapshot = _quote_price(contract, payer, sponsored=sponsored, test_mode=test_mode)
     row,_=Receipt.objects.get_or_create(pk=_uuid(checkout_id),defaults={
         'binding':normalized,'binding_sha256':digest,'handoff_hash':secret_hash,
         'points':points,
@@ -222,7 +250,9 @@ def preview(checkout_id, token, user, *, native_scope=None):
     from .cybertest_native_session import require_native_receipt
     row=_get(checkout_id);_handoff(row,token);_current_mode(row);_payer(row,user)
     require_native_receipt(native_scope, row.binding)
-    if row.status in ('quoted','authorized'):_unexpired(row)
+    if row.status in ('quoted','authorized'):
+        _unexpired(row)
+        _require_arcade_pass(row, user)
     return {**receipt_status(row),'available_points':balance(user,test_mode=row.test_mode)}
 
 
@@ -237,6 +267,7 @@ def confirm(checkout_id, token, user, *, expected_points, native_scope=None):
     if row.status not in ('quoted','authorized'):
         raise CheckoutError('CHECKOUT_CLOSED','This checkout can no longer start an audit.')
     _unexpired(row)
+    _require_arcade_pass(row, user)
     if not is_sponsored(row) and balance(user,test_mode=row.test_mode)<row.points:
         raise CheckoutError('INSUFFICIENT_ROO_POINTS','There are not enough Roo points.',402)
     row.user=user;row.status='authorized';row.save(update_fields=['user','status','updated_at'])
@@ -265,7 +296,7 @@ def charge(checkout_id, audit_id, intent):
     user=get_user_model().objects.select_for_update().get(pk=row.user_id)
     _payer(row,user)
     if is_sponsored(row):
-        pass  # MLAI's own checks: nothing is spent, so nothing is refunded later.
+        _require_arcade_pass(row, user, consume=True)
     elif row.test_mode:
         if balance(user,test_mode=True)<row.points:
             raise CheckoutError('INSUFFICIENT_ROO_POINTS','There are not enough Roo points.',402)
@@ -300,6 +331,7 @@ def refund_start_failure(checkout_id, audit_id, failure_code):
         raise CheckoutError('REFUND_REVIEW_REQUIRED','Paid work may have started; this charge needs review.')
     if failure_code not in ('PREPARATION_FAILED','CANCELLED_BEFORE_START','QUEUE_START_FAILED'):
         raise CheckoutError('INVALID_FAILURE','A known startup failure is required.',400)
+    _restore_arcade_pass(row)
     if not row.test_mode and not is_sponsored(row):
         if row.user_id is None:raise CheckoutError('REFUND_REVIEW_REQUIRED','The payer account is unavailable.')
         row.refund_ledger,_=PointsService.refund(user=row.user,delta=row.points,source='TOOLS',
@@ -384,6 +416,13 @@ def recover_quote(intent, token, *, parent_checkout_id=None, backend_answer=None
                          Q(status__in=['charged','started']))
     row=rows.select_for_update().order_by('-created_at','-id').first()
     if row is None:return None
+    if row.status in ('quoted', 'authorized') and _arcade_scan(row):
+        payer = get_user_model().objects.filter(pk=normalized['mlai_user_id'], is_active=True).first()
+        if payer is None or not arcade_passes.available(payer, 'security_scan', row.points):
+            # An expired prize offer cannot recover as a paid authorization.
+            row.status = 'cancelled'
+            row.save(update_fields=['status', 'updated_at'])
+            return None
     if backend_answer is not None and row.phase_contract['executionPlan'].get('backendAnswer') != backend_answer:
         if row.status != 'quoted':
             raise CheckoutError('BACKEND_ANSWER_LOCKED', 'This check already has an approved plan. Open the existing check.')

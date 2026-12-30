@@ -35,7 +35,7 @@ from startup_updates.models import StartupMetricObservation, UserStartupBinding
 from integrations.models import ReconciliationProfile
 from integrations.services.reconciliation import (
     ReconciliationReportService,
-    luma_api_key_for_organization,
+    luma_service_for_organization,
 )
 from integrations.services.xero_reconciliation import persist_report
 
@@ -265,7 +265,7 @@ class StripeFinancialWebhookView(APIView):
                 )
             try:
                 report = ReconciliationReportService(
-                    luma_api_key=luma_api_key_for_organization(organization)
+                    luma_service=luma_service_for_organization(organization)
                 ).build_payout(payout_id)
                 profile = ReconciliationProfile.objects.filter(organization=organization).first()
                 records = persist_report(

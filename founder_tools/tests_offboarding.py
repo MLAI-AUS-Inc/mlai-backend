@@ -16,6 +16,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from content_factory.models import OrganizationContentConfig
+from founder_articles.models import Article, ArticleEdit
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 from integrations.models import (
     ExternalServiceConnection,
@@ -120,8 +121,8 @@ class CompanyOffboardingTests(TestCase):
         self.assertEqual(set(config.pillar_strategy), {"previous_owner"})
         self.assertEqual(config.pillar_strategy["previous_owner"]["user_id"], self.user.id)
         # That record is bookkeeping: the deleted startup gets no nightly island refresh.
-        from content_factory.services.island_refresh_scheduler import _eligible_configs
-        self.assertNotIn(organization.pk, [row.organization_id for row in _eligible_configs()])
+        from content_factory.services.island_refresh_scheduler import _partition_configs
+        self.assertNotIn(organization.pk, [row.organization_id for row in _partition_configs()[0]])
         # Organisation and its domain remain reserved until ownership review.
         self.assertTrue(Organization.objects.filter(pk=organization.pk).exists())
 
@@ -137,6 +138,20 @@ class CompanyOffboardingTests(TestCase):
         )
         self.assertEqual(again.status_code, 409)
         self.assertEqual(again.data["code"], "company_domain_claimed")
+
+    def test_delete_takes_the_saved_articles_along(self):
+        company, sibling = self._create_company("Acme Inc.", "acme.com"), self._create_company("Beta", "beta.example")
+        ours = Article.objects.create(organization=company.organization, document={"title": "Ours"})
+        ArticleEdit.objects.create(article=ours, number=1, press="a-press", change={})
+        theirs = Article.objects.create(organization=sibling.organization, document={"title": "Theirs"})
+
+        with patch(_REVOKE, return_value=_REVOKE_OK):
+            response = self.client.delete(_company_url(company.id))
+
+        self.assertEqual(response.status_code, 200)
+        # Neither the founder who adds the startup again nor the next owner of the domain finds them.
+        self.assertEqual(list(Article.objects.all()), [theirs])
+        self.assertFalse(ArticleEdit.objects.exists())
 
     def test_delete_repoints_active_company_to_a_sibling(self):
         company_a = self._create_company("Alpha", "alpha.example")
@@ -171,6 +186,7 @@ class CompanyOffboardingTests(TestCase):
         from datetime import date
 
         self._add_monthly_update(organization, date(2026, 6, 1))
+        Article.objects.create(organization=organization, document={"title": "Ours"})
 
         # A second founder shares the org (legacy first-claim tenancy).
         other = User.objects.create_user(
@@ -198,6 +214,7 @@ class CompanyOffboardingTests(TestCase):
         # ...but the shared org's data is preserved for the co-founder.
         self.assertTrue(MonthlyUpdateDraft.objects.filter(organization=organization).exists())
         self.assertTrue(OrganizationContentConfig.objects.filter(organization=organization).exists())
+        self.assertTrue(Article.objects.filter(organization=organization).exists())
 
     def test_cannot_delete_another_founders_company(self):
         stranger = User.objects.create_user(

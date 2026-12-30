@@ -257,14 +257,19 @@ def recent_messages(binding, before=None, rich=False):
     return dot_timeline.recent_messages(binding, before, rich)
 
 
-def send_text(binding, text, transaction_id):
+def send_text(binding, text, transaction_id, *, reply_to=None):
     if (not isinstance(text, str) or not text.strip() or not 1 <= len(text.encode()) <= 12000
             or "\x00" in text or not isinstance(transaction_id, str) or not TXN_ID.fullmatch(transaction_id)):
         raise ValidationError("Enter a message of up to 12,000 bytes.")
     # Approval commands are consumed by BridgeV2. Keep text separate from votes.
     if text.lstrip().casefold().startswith("!"):
         raise ValidationError("Use the choices on the approval card.")
-    return binding.send("m.room.message", "mlai-text-" + transaction_id, {"msgtype": "m.text", "body": text})
+    content = {"msgtype": "m.text", "body": text}
+    if reply_to is not None:
+        from .dot_interactions import require_target
+        require_target(binding, reply_to)
+        content["m.relates_to"] = {"m.in_reply_to": {"event_id": reply_to}}
+    return binding.send("m.room.message", "mlai-text-" + transaction_id, content)
 
 
 def vote(binding, event_id, choice, *, binding_revision=None):

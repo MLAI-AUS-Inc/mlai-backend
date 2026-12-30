@@ -21,13 +21,20 @@ def _exact(value, expected):
         and all(type(value[key]) is type(item) and value[key] == item for key, item in expected.items()))
 
 
+DETAILS = {
+    'operation_conflict': 'Review the original article request before trying again.',
+    'in_progress': 'The original article request is still being confirmed.',
+    'permission_denied': "An article uses the startup's points. Ask its founder to let you use them.",
+    'refunded': 'That article stopped, and its points are back. Press again to start a new one.',
+}
+
+
 class PaidArticleCommandRefusal(ValueError):
     def __init__(self, reason='operation_conflict', *, status=409):
-        if reason not in {'operation_conflict', 'in_progress', 'permission_denied', 'refunded'}:
+        if reason not in DETAILS:
             raise ValueError('Unknown article command refusal.')
         self.reason, self.status = reason, status
-        super().__init__('The original article request is still being confirmed.' if reason == 'in_progress'
-            else 'Review the original article request before trying again.')
+        super().__init__(DETAILS[reason])
 
 
 def _identity(data, header):
@@ -135,38 +142,17 @@ def _replay(context, receipt):
     if (row.state == 'delivered' and (not row.run_id or run is None)
             or run is None and row.run_id):
         raise PaidArticleCommandRefusal()
-    if run is not None:
-        if (run.workflow != 'article_generation' or run.domain != request.get('domain')
-                or row.run_id and row.run_id != run.run_id):
-            raise PaidArticleCommandRefusal()
-        from .run_ownership import WIRE_REQUEST_KEY, owner_receipt, wire_identity
-        try:
-            admission = owner_receipt(run)
-            if (admission is not None and not _exact(request.get(WIRE_REQUEST_KEY), wire_identity(admission))
-                    or admission is None and WIRE_REQUEST_KEY in request):
-                raise PaidArticleCommandRefusal()
-        except ValueError:
-            raise PaidArticleCommandRefusal()
-        from .website_run_authority import event_owned
-        if event_owned(run):
-            from .run_terminal_settlement import terminal_execution_closed
-            try:
-                if terminal_execution_closed(run):
-                    raise PaidArticleCommandRefusal()
-            except PaidArticleCommandRefusal:
-                raise
-            except ValueError:
-                raise PaidArticleCommandRefusal()
-    else:
-        from .run_ownership import WIRE_REQUEST_KEY
-        if WIRE_REQUEST_KEY in request:
-            raise PaidArticleCommandRefusal()
+    from .discovery_handoff import STARTED_ARTICLES
+    # The writer's first report gives the run the name of its own workflow.
+    if run is not None and (run.workflow not in (*STARTED_ARTICLES, "confirmed_topic") or run.domain != request.get('domain')
+            or row.run_id and row.run_id != run.run_id):
+        raise PaidArticleCommandRefusal()
     run_id = run.run_id if run is not None else row.run_id or key
     return Response({'run_id': run_id, 'runId': run_id,
         'status': run.status if run is not None else 'queued'}, status=202)
 
 
-def _claim(context, user, data, header, *, allow_new):
+def _claim(context, user, data, header):
     from founder_tools import startup_team
     from roo.models import Ledger
     from workflow_runs.models import ContentFactoryRun
@@ -183,7 +169,7 @@ def _claim(context, user, data, header, *, allow_new):
             raise PaidArticleCommandRefusal()
         receipt = commands.get(digest)
         if receipt is None:
-            if (not allow_new or len(commands) >= MAX_COMMANDS
+            if (len(commands) >= MAX_COMMANDS
                     or ContentFactoryDispatchOutbox.objects.filter(client_request_id=key).exists()
                     or ContentFactoryRun.objects.filter(run_request__client_request_id=key).exists()
                     or Ledger.objects.filter(kind='SPEND', idempotency_key='content_factory:charge:' + key).exists()):
@@ -212,8 +198,6 @@ def _claim(context, user, data, header, *, allow_new):
             replay = _replay(context, receipt)
             if replay is not None:
                 return None, replay
-            if not allow_new:
-                raise PaidArticleCommandRefusal()
             if active:
                 raise PaidArticleCommandRefusal('in_progress')
         receipt['lease_token'] = secrets.token_hex(16)
@@ -250,13 +234,12 @@ def recheck_current_claim(context, user, payload):
 
 def portable_member_context(*, user, actor_id, domain, article_request):
     """A paid HTTP claim can authorize only a source-free portable member draft."""
+    from .portable_drafts import explicit_portable_request
     active = _active_claim.get()
     if active is None:
         return None
     from core.actor_ids import actor_ids_for_user
     from founder_tools import startup_team
-    from .founder_journey_cohort import is_new_journey
-    from .portable_drafts import explicit_portable_request
     from .website_contract import CONNECTION_FIELDS, SECRET_KEYS
     context, original_user, (_, original) = active
     forbidden = {*CONNECTION_FIELDS, *SECRET_KEYS, 'operation_id', 'operation_attempt', 'deletion_epoch',
@@ -264,7 +247,7 @@ def portable_member_context(*, user, actor_id, domain, article_request):
         'installation_id', 'connection_role', 'verification'}
     if (user.pk != original_user.pk or domain != context.organization.domain
             or article_request.get('client_request_id') != original['client_request_id']
-            or not is_new_journey(context.organization) or not explicit_portable_request(article_request)
+            or not explicit_portable_request(article_request)
             or article_request.get('github_repo') not in (None, '')
             or any(key in article_request for key in forbidden)
             or actor_id not in actor_ids_for_user(user)
@@ -324,10 +307,8 @@ def _retained_header(context, header):
     strategy = OrganizationContentConfig.objects.filter(organization=context.organization).values_list(
         'pillar_strategy', flat=True).first()
     if isinstance(strategy, dict) and KEY in strategy:
-        from .founder_journey_cohort import is_new_journey
         commands = strategy[KEY]
-        if (not isinstance(commands, dict) or not is_new_journey(context.organization)
-                or hashlib.sha256(header.encode()).hexdigest() in commands):
+        if (not isinstance(commands, dict) or hashlib.sha256(header.encode()).hexdigest() in commands):
             return True
     return ContentFactoryDispatchOutbox.objects.filter(client_request_id=header,
         payload__has_key=OUTBOX_KEY).exists()
@@ -337,38 +318,20 @@ def execute(*, context, user, data, header, start):
     """Only explicit keyed v2 HTTP commands gain this durable replay contract."""
     from content_factory.service_capabilities import require_writable
     require_writable()
-    from .founder_journey_cohort import is_new_journey
     if not isinstance(data, dict) or not (data.get('client_request_id') or data.get('clientRequestId')):
         if _retained_header(context, header):
             exc = PaidArticleCommandRefusal()
             return Response({'code': 'operation_conflict', 'reason': exc.reason,
                 'detail': str(exc), 'retryable': False}, status=exc.status)
         return start()
-    allow_new = is_new_journey(context.organization)
-    if not allow_new:
-        # Switches govern new enrollment; a retained command never loses its
-        # body binding or falls through to an old dispatcher after a flag flip.
-        from .models import OrganizationContentConfig
-        from .dispatch_models import ContentFactoryDispatchOutbox
-        strategy = OrganizationContentConfig.objects.filter(organization=context.organization).values_list('pillar_strategy', flat=True).first()
-        present = isinstance(strategy, dict) and KEY in strategy
-        key = data.get('client_request_id', data.get('clientRequestId'))
-        original = ContentFactoryDispatchOutbox.objects.filter(client_request_id=key).first() if type(key) is str else None
-        recorded_outbox = original is not None and isinstance(original.payload, dict) and OUTBOX_KEY in original.payload
-        if not recorded_outbox and not present:
-            return start()
     claim = None
     try:
-        claim, replay = _claim(context, user, data, header, allow_new=allow_new)
+        claim, replay = _claim(context, user, data, header)
         if replay is not None:
             return replay
         token = _active_claim.set((context, user, claim))
         try:
-            from .run_ownership import RunOwnershipConflict
-            try:
-                return start()
-            except RunOwnershipConflict:
-                raise PaidArticleCommandRefusal()
+            return start()
         finally:
             _active_claim.reset(token)
     except PaidArticleCommandRefusal as exc:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from integrations.services.slack_source_privacy import is_members_source, slack_source_queryset
+from integrations.services import slack_chat_setup
 
 import logging
 import hashlib
@@ -54,6 +55,7 @@ from startup_updates.models import (
 )
 from startup_updates.metric_catalog import LUMA_METRIC_KEYS, startup_update_metric_label
 from integrations.services.gmail import build_gmail_service, get_message_metadata, list_message_page
+from integrations.services.luma_accounts import luma_connection_key
 from integrations.services.luma import (
     LumaAPIError,
     LumaAttendeeReportService,
@@ -224,6 +226,12 @@ class ConnectorConfigurationError(Exception):
 
 class ConnectorOAuthError(Exception):
     pass
+
+
+class SlackIdentityConflict(ConnectorOAuthError):
+    """A current Slack authorization belongs to a different identity."""
+
+    activation_error = "identity_conflict"
 
 
 class ConnectorStateError(ConnectorOAuthError):
@@ -1138,6 +1146,9 @@ def build_authorization_url(request, provider: str) -> str:
             "redirect_uri": settings.SLACK_OAUTH_REDIRECT_URI,
             "state": state,
         }
+        if ((getattr(request, "chat_oauth_context", None) or {}).get("flow") == slack_chat_setup.FLOW
+                and getattr(settings, "MESSAGE_SYNC_SLACK_BOT_WORKSPACE_ID", "")):
+            params["team"] = settings.MESSAGE_SYNC_SLACK_BOT_WORKSPACE_ID
         if bot_scopes:
             params["scope"] = ",".join(bot_scopes)
         if user_scopes:
@@ -1157,7 +1168,7 @@ def build_authorization_url(request, provider: str) -> str:
     raise ConnectorConfigurationError("Unsupported connector provider.")
 
 
-def build_community_chat_slack_authorization_url(user) -> str:
+def build_community_chat_slack_authorization_url(user, *, moderation_session=None) -> str:
     """Build a Slack user-token OAuth URL for an authenticated Chat account."""
 
     configuration_error = _provider_configuration_error(ExternalServiceProvider.SLACK)
@@ -1180,7 +1191,17 @@ def build_community_chat_slack_authorization_url(user) -> str:
             "COMMUNITY_CHAT_FRONTEND_URL must be a trusted absolute Chat origin."
         )
     next_url = f"{frontend_url}/?slack_connected=true"
-    organization = active_organization_for_user(user)
+    organization = active_organization_for_user(user) if moderation_session is None else None
+    context = {"flow": "community_chat_delete"}
+    if moderation_session is not None:
+        team = getattr(settings, "MESSAGE_SYNC_SLACK_BOT_WORKSPACE_ID", "")
+        if not team or moderation_session.user_id != user.pk:
+            raise ConnectorConfigurationError("Slack moderation is unavailable.")
+        context = {
+            "flow": slack_chat_setup.MODERATION_FLOW,
+            "slack_session_id": str(moderation_session.pk),
+            "slack_workspace": team,
+        }
     state = signing.dumps(
         {
             "provider": ExternalServiceProvider.SLACK,
@@ -1188,7 +1209,7 @@ def build_community_chat_slack_authorization_url(user) -> str:
             "nonce": secrets.token_urlsafe(24),
             "next": next_url,
             "organization_id": organization.id if organization else None,
-            "flow": "community_chat_delete",
+            **context,
             SLACK_OAUTH_STATE_GENERATION_KEY: current_slack_oauth_generation(user.pk),
         },
         salt=CONNECTOR_OAUTH_STATE_SIGNING_SALT,
@@ -1199,6 +1220,10 @@ def build_community_chat_slack_authorization_url(user) -> str:
         "redirect_uri": settings.SLACK_OAUTH_REDIRECT_URI,
         "state": state,
     }
+    if moderation_session is not None:
+        params["team"] = context["slack_workspace"]
+        params["user_scope"] = ",".join(slack_chat_setup.MODERATION_SCOPES)
+        return "https://slack.com/oauth/v2/authorize?" + urllib.parse.urlencode(params)
     bot_scopes = _slack_oauth_bot_scope_list()
     user_scopes = _slack_oauth_user_scope_list()
     if bot_scopes:
@@ -1827,6 +1852,7 @@ def _store_slack_connection(
     token_data: dict[str, Any],
     *,
     expected_generation: int,
+    moderation_state=None,
 ) -> ExternalServiceConnection:
     team = token_data.get("team") if isinstance(token_data.get("team"), dict) else {}
     authed_user = token_data.get("authed_user") if isinstance(token_data.get("authed_user"), dict) else {}
@@ -1838,6 +1864,8 @@ def _store_slack_connection(
     refresh_token = str(authed_user.get("refresh_token") or token_data.get("refresh_token") or "")
     scopes = _as_scope_list(authed_user.get("scope") or token_data.get("scope")) or _slack_oauth_user_scope_list()
     provider_metadata = {key: value for key, value in token_data.items() if key not in {"access_token", "refresh_token"}}
+    # Only a fresh signed Chat moderation callback can issue this marker.
+    provider_metadata.pop(slack_chat_setup.MODERATION_KEY, None)
     provider_metadata["token_source"] = "authed_user" if user_access_token else "bot"
     provider_metadata["bot_token_present"] = bool(bot_access_token)
     provider_metadata["team"] = team
@@ -1958,6 +1986,31 @@ def _store_slack_connection(
                     )
                     connection = None
             if not identity_conflict:
+                if moderation_state is not None:
+                    from .slack_dm_mirror import SlackSetupError
+
+                    # Never infer write scopes from a bot, the configured defaults,
+                    # or the previous connection. Preserve existing wider grants.
+                    granted = set(_as_scope_list(authed_user.get("scope")))
+                    existing_actor = (connection.provider_metadata or {}).get("authed_user") if connection else None
+                    if (moderation_state.get("flow") != slack_chat_setup.MODERATION_FLOW
+                            or organization is not None or team_id != moderation_state.get("slack_workspace")
+                            or not user_access_token.startswith(("xoxp-", "xoxe.xoxp-"))
+                            or not granted.issuperset(slack_chat_setup.MODERATION_SCOPES)
+                            or (connection and not granted.issuperset(connection.scopes or []))
+                            or (existing_actor and (not isinstance(existing_actor, dict)
+                                                   or existing_actor.get("id") != incoming_slack_user_id))
+                            or not slack_chat_setup.session_current(
+                                locked_user.pk, moderation_state.get("slack_session_id"), moderation=True,
+                            )):
+                        raise ConnectorOAuthError("Reconnect Slack from MLAI Chat with the correct permissions.")
+                    try:
+                        slack_chat_setup.check_moderation_owner(locked_user, team_id, incoming_slack_user_id)
+                    except SlackSetupError as exc:
+                        raise SlackIdentityConflict(str(exc)) from exc
+                    provider_metadata[slack_chat_setup.MODERATION_KEY] = slack_chat_setup.moderation_stamp(
+                        locked_user, team_id, incoming_slack_user_id, current_generation,
+                    )
                 from .source_accounts import preserve_report_account
                 preserve_report_account(locked_user, organization, "slack", ExternalServiceConnection.objects.filter(
                     user=locked_user, organization=organization, provider="slack").exclude(status="disconnected"))
@@ -1999,7 +2052,7 @@ def _store_slack_connection(
     if stale_callback:
         raise ConnectorOAuthError("Slack was disconnected while authorization was in progress. Try again.")
     if identity_conflict:
-        raise ConnectorOAuthError(
+        raise SlackIdentityConflict(
             "Disconnect the existing Slack DM mirror before authorizing a different Slack identity."
         )
     if organization_access_lost:
@@ -2090,6 +2143,22 @@ def complete_oauth_callback(request, provider: str) -> str:
 
     state_payload = _consume_state(request, provider, str(request.GET.get("state") or ""))
     next_url = normalize_connector_next(state_payload.get("next"))
+    chat_import = provider == "slack" and state_payload.get("flow") == slack_chat_setup.FLOW
+    moderation = provider == "slack" and state_payload.get("flow") == slack_chat_setup.MODERATION_FLOW
+    if moderation and not slack_chat_setup.session_current(
+            request.user.pk, state_payload.get("slack_session_id"), moderation=True):
+        raise ConnectorStateError("Verify this device and reopen the message in MLAI Chat.")
+    if chat_import:
+        from .slack_dm_mirror import SlackSetupError
+        if not slack_chat_setup.import_options(next_url):
+            raise ConnectorStateError("Invalid Slack return destination.")
+        if not slack_chat_setup.session_current(request.user.pk, state_payload.get("slack_session_id")):
+            slack_chat_setup.record_result(request.user.pk, "device")
+            return slack_chat_setup.error_url("device")
+    elif provider == "slack" and slack_chat_setup.import_options(next_url):
+        # Pre-upgrade states lack a signed Chat import choice. Ask the owner
+        # to restart, without exchanging a code or saving any credentials.
+        return slack_chat_setup.error_url("other")
     organization_id = state_payload.get("organization_id")
     if organization_id is not None:
         try:
@@ -2104,7 +2173,8 @@ def complete_oauth_callback(request, provider: str) -> str:
                 "The startup selected for this connector no longer exists."
             )
     else:
-        organization = resolve_connector_organization(request.user)
+        # A moderation grant belongs to the Chat member, never their startup.
+        organization = None if moderation else resolve_connector_organization(request.user)
 
     if provider == ExternalServiceProvider.BANK_FEED:
         job_ids = [
@@ -2152,11 +2222,19 @@ def complete_oauth_callback(request, provider: str) -> str:
                 expected_slack_generation = int(state_payload.get(SLACK_OAUTH_STATE_GENERATION_KEY))
             except (TypeError, ValueError):
                 expected_slack_generation = -1
+            token_data = _exchange_slack_code(code)
+            if chat_import:
+                try:
+                    slack_chat_setup.validate_identity(request.user, token_data)
+                except SlackSetupError as exc:
+                    slack_chat_setup.record_result(request.user.pk, exc.reason)
+                    return slack_chat_setup.error_url(exc.reason)
             connection = _store_slack_connection(
                 request.user,
                 organization,
-                _exchange_slack_code(code),
+                token_data,
                 expected_generation=expected_slack_generation,
+                moderation_state=state_payload if moderation else None,
             )
         elif provider == ExternalServiceProvider.LINEAR:
             connection = _store_linear_connection(request.user, organization, _exchange_linear_code(code))
@@ -2170,26 +2248,25 @@ def complete_oauth_callback(request, provider: str) -> str:
         "Stored external service connection",
         extra={"provider": provider, "connection_id": connection.id, "user_id": request.user.id},
     )
-    if provider == ExternalServiceProvider.SLACK:
-        from integrations.services.slack_dm_mirror import (
-            activate_connection,
-        )
+    if chat_import:
+        from .slack_dm_mirror import activate_connection
+        from . import slack_owner_inventory
 
+        days, inventory = slack_chat_setup.import_options(next_url)
         try:
-            from urllib.parse import parse_qs, urlsplit
-
-            options = parse_qs(urlsplit(next_url).query)
-            selected_history = options.get("slack_history_days")
-            history_days = 0 if selected_history == ["0"] else 30 if selected_history == ["30"] else 7
-            activate_connection(
-                connection, history_days=history_days,
-                include_private_channels=options.get("slack_private_channels") == ["1"],
-            )
+            grant = activate_connection(connection, history_days=days, include_private_channels=True)
+            if inventory:
+                if not slack_owner_inventory.enabled():
+                    raise SlackSetupError("other")
+                slack_owner_inventory.grant_metadata_consent(grant)
         except Exception as exc:
-            logger.warning(
-                "Slack connected but DM mirroring could not activate",
-                extra={"connection_id": connection.id, "user_id": request.user.id, "error": str(exc)},
-            )
+            reason = exc.reason if isinstance(exc, SlackSetupError) else "other"
+            logger.warning("Slack import activation failed", extra={
+                "connection_id": connection.id, "reason": reason, "error_type": type(exc).__name__,
+            })
+            slack_chat_setup.record_result(request.user.pk, reason)
+            return slack_chat_setup.error_url(reason)
+        slack_chat_setup.record_result(request.user.pk)
     return next_url
 
 
@@ -6407,8 +6484,15 @@ def serialize_luma_events(user, *, cursor: Optional[str] = None, limit: int = 50
         }
 
     limit = min(max(int(limit or 50), 1), 100)
-    service = LumaAttendeeReportService(api_key=connection.access_token)
-    page = service.list_ended_events(cursor=cursor, limit=limit)
+    service = LumaAttendeeReportService(api_key=luma_connection_key(connection))
+    try:
+        page = service.list_ended_events(cursor=cursor, limit=limit)
+    except LumaConfigurationError as exc:
+        raise ConnectorConfigurationError("Reconnect Luma to refresh the event list.") from exc
+    except LumaAPIError as exc:
+        if cursor and exc.status_code == 400:
+            raise ConnectorConfigurationError("Reload the Luma event list from the first page.") from exc
+        raise
     event_rows = []
     with transaction.atomic():
         for event in page.get("events", []):
@@ -6565,6 +6649,8 @@ def _serialize_external_source(user, provider: str, organization=_ACTIVE_ORG) ->
         payload["eventSelectionMode"] = "target_month"
         payload["event_selection_mode"] = "target_month"
     if provider == ExternalServiceProvider.LINEAR:
+        from startup_updates.linear_import import describe
+        payload.update(describe(connection))
         payload["projectSelectionMode"] = "recent_activity"
         payload["project_selection_mode"] = "recent_activity"
         payload["activityWindowDays"] = LINEAR_ACTIVITY_WINDOW_DAYS

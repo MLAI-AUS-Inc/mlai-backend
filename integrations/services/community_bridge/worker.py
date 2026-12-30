@@ -121,6 +121,8 @@ class CommunityBridgeDiscordClient(discord.Client):
                 self.slack_dm_history_loop.change_interval(seconds=1.0)
             self.slack_dm_history_loop.start()
             self.slack_dm_delivery_loop.start()
+            if settings.MESSAGE_SYNC_DM_COMPOSE_ENABLED:
+                self.dm_compose_loop.start()
             self.sync_inbox_loop.start()
             self.slack_read_state_loop.start()
             self._slack_dm_maintenance_started = True
@@ -138,6 +140,7 @@ class CommunityBridgeDiscordClient(discord.Client):
                      self.slack_user_directory_loop):
             loop.cancel()
         self.member_channel_maintenance_loop.cancel()
+        self.dm_compose_loop.cancel()
         await super().close()
 
     async def on_message(self, message: discord.Message) -> None:
@@ -228,7 +231,15 @@ class CommunityBridgeDiscordClient(discord.Client):
 
     @tasks.loop(seconds=1.0)
     async def delivery_loop(self) -> None:
+        if message_sync_enabled():
+            await self._dispatch_public_deliveries(limit=20, continuous=True)
+            return
         await self.process_public_deliveries_once(limit=20)
+
+    @tasks.loop(seconds=0.75)
+    async def dm_compose_loop(self):
+        """Keep user-initiated provisioning separate from background history."""
+        await _run_compose_workers()
 
     @tasks.loop(seconds=5.0)
     async def slack_dm_discovery_loop(self) -> None:
@@ -265,7 +276,7 @@ class CommunityBridgeDiscordClient(discord.Client):
             if time.monotonic() - self._history_seed_at >= 5:
                 await asyncio.to_thread(seed_states)
                 self._history_seed_at = time.monotonic()
-            completed = await asyncio.gather(*(asyncio.to_thread(process_history_once, seed=False) for _ in range(4)))
+            completed = await asyncio.gather(*(asyncio.to_thread(_history_turn, slot) for slot in range(4)))
             self._history_completed_count += sum(completed)
             if time.monotonic() - self._history_heartbeat_at >= 10:
                 await asyncio.to_thread(heartbeat, WORKER_ID, "history", completed=self._history_completed_count)
@@ -354,23 +365,56 @@ class CommunityBridgeDiscordClient(discord.Client):
             self._delivery_heartbeat_at[lane] = time.monotonic()
 
     async def process_public_deliveries_once(self, limit: int = 10) -> None:
+        """Drain a bounded number of claims and await all admitted sends."""
+        await self._dispatch_public_deliveries(limit=limit)
+
+    async def _dispatch_public_deliveries(self, *, limit: int, poll_seconds=1.0, continuous=False):
+        """Refill free slots with a single claimant, keeping the legacy path serial."""
         async def deliver(delivery):
             try:
                 await self._process_claimed_public_delivery(delivery)
             except LeaseLost:
                 logger.info("message_sync_stale_delivery_discarded delivery_id=%s", delivery["id"])
-        remaining = max(1, limit)
-        while remaining:
-            # Claim only when an execution slot is available. Leasing a large
-            # serial batch lets later rows expire before their first send.
-            batch_size = min(4 if message_sync_enabled() else 1, remaining)
-            deliveries = await asyncio.to_thread(claim_ready_deliveries, batch_size)
-            if not deliveries:
-                await self._record_delivery_health("public_delivery")
-                break
-            remaining -= len(deliveries)
-            await asyncio.gather(*(deliver(delivery) for delivery in deliveries))
-            await self._record_delivery_health("public_delivery")
+
+        slots = 4 if message_sync_enabled() else 1
+        budget = remaining = max(1, limit)
+        active = set()
+        try:
+            while True:
+                # Claim only for immediately available slots. A single batch
+                # runs lease recovery once even when all four slots are idle.
+                free = min(slots - len(active), remaining)
+                if free:
+                    deliveries = await asyncio.to_thread(claim_ready_deliveries, free)
+                    remaining -= len(deliveries)
+                    active.update(asyncio.create_task(deliver(row)) for row in deliveries)
+                    if not deliveries:
+                        await self._record_delivery_health("public_delivery")
+
+                if continuous and (not remaining or not active):
+                    # A new budget window must not wait for the previous
+                    # window's slowest delivery. It still occupies its slot.
+                    await asyncio.sleep(poll_seconds)
+                    remaining = budget
+                    done = {task for task in active if task.done()}
+                elif not active:
+                    return
+                else:
+                    # Even a single in-flight row could take a long time.
+                    # Poll for new rooms while capacity is available.
+                    timeout = poll_seconds if remaining and len(active) < slots else None
+                    done, _ = await asyncio.wait(active, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+
+                for task in done:
+                    task.result()
+                active.difference_update(done)
+                if done:
+                    await self._record_delivery_health("public_delivery")
+        finally:
+            for task in active:
+                task.cancel()
+            if active:
+                await asyncio.gather(*active, return_exceptions=True)
 
     async def _process_claimed_public_delivery(self, delivery: dict) -> None:
         with delivery_context(delivery):
@@ -1050,6 +1094,9 @@ async def _run_headless_delivery_worker(client: CommunityBridgeDiscordClient) ->
             await asyncio.sleep(1.0 if message_sync_enabled() else HISTORY_REQUEST_INTERVAL_SECONDS)
 
     async def delivery_loop():
+        if message_sync_enabled():
+            await client._dispatch_public_deliveries(limit=20, poll_seconds=poll_seconds, continuous=True)
+            return
         while True:
             await client.process_public_deliveries_once(limit=20)
             await asyncio.sleep(poll_seconds)
@@ -1083,6 +1130,8 @@ async def _run_headless_delivery_worker(client: CommunityBridgeDiscordClient) ->
             await asyncio.sleep(5.0)
 
     async with asyncio.TaskGroup() as group:
+        if settings.MESSAGE_SYNC_DM_COMPOSE_ENABLED:
+            group.create_task(_run_compose_workers())
         group.create_task(inbox_loop())
         group.create_task(read_state_loop())
         group.create_task(_run_discovery_loop())
@@ -1093,10 +1142,22 @@ async def _run_headless_delivery_worker(client: CommunityBridgeDiscordClient) ->
         group.create_task(member_channel_loop())
 
 
+async def _run_compose_workers():
+    from integrations.services.slack_dm_operations import process_compose
+
+    # Independent slots keep a single slow Slack account from blocking others.
+    await run_slots(lambda _: process_compose(), slots=2, idle_seconds=0.75)
+
+
+def _history_turn(slot):
+    """One slot checks for blocked live callbacks first, then joins ordinary repair."""
+    return process_history_once(seed=False, prefer_import=slot % 2 == 0, prefer_live=slot == 1)
+
+
 async def _run_history_workers():
-    """Reserve half the slots for initial imports; half retain ordinary fairness."""
+    """Share four slots across live verification, imports and ordinary repair."""
     await run_lane(
-        lambda slot: process_history_once(seed=False, prefer_import=slot % 2 == 0),
+        _history_turn,
         worker_id=WORKER_ID, lane="history", slots=4, seed=seed_states,
     )
 

@@ -36,7 +36,8 @@ HTTP layer is `community_chat/mentoring_views.py`.
   each session.
 - Each request carries a brief: stage, biggest struggle, outcome wanted, and an
   optional link.
-- A request charges nothing. Points are taken when the mentor accepts.
+- A request charges nothing. When the mentor accepts, an eligible Arcade
+  pass covers the session or the founder pays the quoted Roo price.
 - A request expires after 48 hours unanswered, or at the session start time if
   that is sooner. Expiry and auto-completion are applied lazily whenever
   sessions or availability are read. There is no worker.
@@ -58,7 +59,7 @@ Everything returns 404 `mentor_booking_disabled` while the flag is off.
 | POST `mentor/calendar-connections/google/authorize/` | Start Google consent. A signed-in mobile client may request `native_return: true` while retaining `/mentoring/settings` as the web fallback. When the response advertises `native_return: true`, the callback uses `mlaichat://connections?intent=mentoring_calendar` with status only. The app refreshes its own connections. |
 | POST `mentor/sessions/` | Founder request: `mentor_id` (whole number), `starts_at`, `brief`, `client_request_id`, and `expected_price` (required, the whole-number price the founder was shown) |
 | GET `mentor/sessions/?role=founder\|mentor&status=` | My sessions |
-| POST `mentor/application/check/` | Invited user checks an invite `{token}`: `state` ready, submitted or approved. 404 `invite_invalid`, 403 `invite_wrong_user` (the detail names the invited address, masked, for an address-only invite), 410 `invite_expired` or `invite_revoked` |
+| POST `mentor/application/check/` | Invited user checks an invite `{token}`: `state` ready, submitted, approved, declined or paused. 404 `invite_invalid`, 403 `invite_wrong_user` (the detail names the invited address, masked, for an address-only invite), 410 `invite_expired` or `invite_revoked` |
 | POST `mentor/application/` | Invited user submits the profile form with `token`; creates or updates their profile with `is_active` false. 409 `invite_used`, 409 `already_a_mentor` |
 | POST `mentor/sessions/<uuid>/accept/` | Mentor accepts; the founder is charged now (409 `founder_insufficient_points` and the request stays open if they cannot pay) |
 | POST `mentor/sessions/<uuid>/meeting/retry/` | Mentor asks for the Meet link again when `meeting_status` is `failed` or `unavailable` (409 `meeting_pending` while one is being made) |
@@ -115,8 +116,30 @@ The home endpoint exposes `feature_flags.mentor_booking`.
 
 ## Points flow
 
+Both in-person and video sessions use the [community spending limit](roo-chat-only-points.md#mobile-roo-points-wallet).
+Purchased website top-ups and earned points can pay for sessions. Apple
+in-app credits only fund digital tools. Both instant bookings and mentor
+acceptance check the eligible funds when charging the founder.
+
+An [Arcade mentorship pass](mlai-arcade.md) covers one session with a positive
+published price **below 100 Roo**. The signed-in founder sees `arcade_pass` on
+eligible directory entries and instant quotes. A true value means the founder
+owes no Roo. Keep sending the published `price_roo` as `expected_price`. This
+preserves the mentor's payout and the price-change check. On a legacy request
+shown as free, include `require_arcade_pass: true`. Instant quotes bind this
+condition in their signature.
+
+The first eligible booking to reach payment uses the pass automatically, at
+instant booking or on mentor acceptance. A pending request does not reserve a
+pass. If a pass promised on a quote or request has already been used, payment
+fails with 409 `arcade_pass_unavailable` and no Roo is spent. The founder's
+session and instant attempt include `arcade_pass` to identify the payment
+terms. Cancellation before the session starts or failed instant setup
+restores the same pass. No wallet debit or refund occurs on a pass booking.
+The mentor still receives the full saved price on completion.
+
 All movements use `PointsService`, ledger source `MANUAL`, reference type
-`MENTOR_SESSION`, so no `roo` migration is needed.
+`MENTOR_SESSION`. The following payment rules apply when paying with Roo.
 
 1. Request: nothing is charged. The service only checks the founder's available
    balance and returns 409 `insufficient_points` early if it is below the price.
@@ -357,3 +380,47 @@ All routes are under `/api/v1/community-chat/` with trailing slashes. The direct
 Directory entries and the owner profile include `completed_sessions`, `rated_sessions`, `rating_average`, `level` and `rank_name`. The first counter includes sessions whose stored status is completed. Each eligible founder rating contributes one, two or three points for sad, neutral or happy. The aggregate uses the current rating on the completed session, excludes missing, no-show and suspected mail-scanner answers, and rounds to one decimal place. Both the rating count and average are withheld as null until three distinct founders have rated. When there is no eligible feedback the count is zero and the average is null. Neither the mentor’s owner endpoint nor the directory exposes individual votes or comments. Level and rank come from the same reviewed, published community progression used for member profiles. Unpublished or unreconciled values are null.
 
 The owner profile and a ready invitation expose `price_options_roo` in ascending order. Session length remains a separate field. Existing clients may echo an unchanged historical price, and new selections must use one of the offered tiers.
+
+## Mentor settings update contract
+
+The private profile includes application_state and profile_version. Return profile_version
+on partial PUT to detect stale edits. A conflict returns settings_changed. Only material
+scheduling changes advance booking_revision or trigger calendar verification. Preserve
+booking_revision on scheduling writes. Pausing and resuming preserve the saved meeting
+policy. Enabling capture from off requires confirm_capture set to true with the required
+policy. Older clients must update before enabling it. An omitted policy stays unchanged.
+
+## Instant booking pickup and personal calendar copies
+
+The instant flow uses `POST mentor/bookings/quote/` for a fresh check, then
+`POST mentor/bookings/` to recheck conflicts and commit the hold, payment and
+attempt together. A 202 response means setup is still in progress. The attempt
+includes `location_type`. Resume from `GET mentor/booking-attempts/` or
+`GET mentor/booking-attempts/<id>/`. Confirmed bookings move to My sessions.
+
+The required `mentor-booking-worker` service runs `run_mentor_booking_worker`.
+It checks the indexed outbox every 500 ms with up to two concurrent operations.
+Only committed provisioning and reconciliation rows are eligible. No wake
+message is needed. A missed poll recovers on the next tick. Scheduled discovery
+retains its normal cadence and handles fallback, invitations and cleanup. Both
+paths validate the selected generation and due time under the same claim lock.
+Known events waiting for Meet get lookup retries after 2, 5 and 10 seconds,
+then the normal 30 seconds. Unknown writes keep their original backoff.
+
+For staging, collect INFO lines from `mentoring.booking_timing` on web, worker
+and scheduler. Compare `duration_ms` distributions for availability, quote,
+submit, pickup_worker, pickup_sweep, provider_provisioning, provider_reconciling
+and confirmation. Quote includes its availability check. First pickup and
+confirmation measure age from outbox insertion just before commit, so include
+commit overhead. Keep host clocks aligned. Target first pickup below 2000 ms
+separately from Google work. Check the worker health marker, backlog and
+concurrency under expected load, then verify recovery with the worker paused in
+a synthetic staging environment. A healthy poll alone cannot prove low latency.
+
+`GET mentor/sessions/<uuid>/calendar.ics` downloads a private, non-cacheable
+text/calendar snapshot. Only the founder and mentor of an accepted, unended
+session can read it (otherwise 404 for signed-in users). Video requires a
+created, validated Meet URL (409 while unavailable). Google invitation delivery
+may still be pending. Times are UTC and the copy has its own stable UID. No
+provider read, invitation, subscription, payment or session change occurs.
+Imported copies do not receive updates and may appear beside a Google invite.

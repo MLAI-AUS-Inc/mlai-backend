@@ -2,7 +2,7 @@
 
 Never run against production without the owner's go-ahead for that run. First
 confirm the production value of MY_STARTUP_ONE_FIELD_START_ENABLED (plan A1):
-while it is off, new-journey orgs also get no first-profile seeds.
+while it is off, new orgs also get no first-profile seeds.
 """
 from __future__ import annotations
 

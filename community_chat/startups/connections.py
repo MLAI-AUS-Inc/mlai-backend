@@ -2,13 +2,12 @@
 import hashlib
 import re
 import secrets
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import urlencode
 from uuid import UUID
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core import signing
 from django.core.cache import cache
-from django.core.exceptions import ValidationError as DjangoValidationError
 from django.http import HttpResponseBadRequest, QueryDict
 from django.shortcuts import redirect
 from django.urls import reverse
@@ -23,6 +22,7 @@ from founder_tools.models import VibeRaisingCompany
 from integrations.api_views_connectors import HumanitixConnectView, LumaConnectView
 from integrations.models import ExternalServiceConnection, GoogleConnection
 from integrations.services.external_connectors import disconnect_external_connection
+from integrations.services.github_callback_reasons import NO_WEBSITE, NO_WEBSITE_DETAIL, log_return
 from integrations.views import connector_connect
 from startup_updates.data_deletion import disconnect_gmail_for_user
 from .lifecycle import HIDDEN_PULSE_PROVIDERS, OAUTH_PROVIDERS, UPDATE_PROVIDERS
@@ -107,55 +107,10 @@ def consume_ticket(ticket):
     return payload
 
 
-def github_settings_return(value, company_id):
-    """Keep GitHub consent in its editor, with an owned website setup return."""
-    if not isinstance(value, str) or len(value) > 2000:
-        return None
-    try:
-        parsed = urlsplit(value)
-    except ValueError:
-        return None
-    query = parse_qs(parsed.query)
-    if parsed.path == "/my-startup/website":
-        # P1.14: the new-journey website page (accepted only while the
-        # GitHub callback redirects are on; see github_callback_reasons).
-        from integrations.services.github_callback_reasons import website_settings_return
-        return website_settings_return(value, company_id)
-    if parsed.path != "/my-startup/connections/github" or query.get("company_id") != [str(company_id)]:
-        return None
-    target = {"company_id": str(company_id)}
-    try:
-        previous = urlsplit(query.get("return_to", query.get("returnTo", [""]))[0])
-    except ValueError:
-        previous = urlsplit("")
-    previous_query = parse_qs(previous.query)
-    step = previous_query.get("step", [""])[0]
-    if (not previous.scheme and not previous.netloc and previous.path == "/my-startup/onboarding"
-            and previous_query.get("company_id") == [str(company_id)] and step in {"repository", "articles"}):
-        target["return_to"] = "/my-startup/onboarding?" + urlencode({"step": step, "company_id": str(company_id)})
-    return "/my-startup/connections/github?" + urlencode(target)
-
-
-def _new_journey_organization(company):
-    """The company's existing organisation when it is in the new journey, else None."""
-    if getattr(company, "organization_id", None) is None:
-        return None
-    from integrations.services.github_callback_reasons import is_new_journey_organization
-    organization = company.organization
-    return organization if is_new_journey_organization(organization) else None
-
-
-def _new_journey_github_refusal(company):
-    """IF-P1-08: a new-journey startup without a website cannot start a GitHub connection."""
-    organization = _new_journey_organization(company)
-    if organization is None:
-        return None
+def _has_website(company):
+    """A startup needs an established organisation and public address before travel."""
     from content_factory.founder_journey_cohort import organization_has_website
-    if organization_has_website(organization):
-        return None
-    from integrations.services.github_callback_reasons import NO_WEBSITE, NO_WEBSITE_DETAIL, log_return
-    log_return(organization, NO_WEBSITE)
-    return Response({"detail": NO_WEBSITE_DETAIL, "reason": NO_WEBSITE}, status=409)
+    return bool(company.organization_id and organization_has_website(company.organization))
 
 
 def _peek_github_ticket(ticket):
@@ -176,9 +131,8 @@ def _peek_github_ticket(ticket):
 def _bad_ticket_is_signed(ticket):
     """Whether a bad GitHub ticket is one we signed (expired, replayed or for an ended session).
 
-    Such a ticket goes to the fixed route for every cohort, so Chat can
-    restart the connection in one click. A tampered ticket keeps today's 400.
-    Nothing in it is used.
+    Such a ticket goes to the fixed route, so Chat can restart the connection
+    in one click. A tampered ticket keeps today's 400. Nothing in it is used.
     """
     try:
         payload = signing.loads(ticket, salt=SALT)
@@ -187,37 +141,20 @@ def _bad_ticket_is_signed(ticket):
     return isinstance(payload, dict) and payload.get("provider") == "github"
 
 
-def _bad_ticket_is_new_journey(ticket):
-    """Whether a bad GitHub ticket goes to the fixed route rather than today's 400.
-
-    Only a ticket whose signature still checks out (expired, replayed, or for
-    a revoked Chat session) and whose company's organisation is new-journey.
-    Its age is deliberately not checked: it is read only to find the cohort,
-    and the fixed route carries nothing from it. A tampered or unsigned
-    ticket, and every legacy one, keeps today's 400.
-    """
-    try:
-        payload = signing.loads(ticket, salt=SALT)
-        if not isinstance(payload, dict) or payload.get("provider") != "github":
-            return False
-        company = VibeRaisingCompany.objects.select_related("organization").filter(
-            pk=payload["company"], profile__user_id=payload["uid"]).first()
-    except (signing.BadSignature, KeyError, ValueError, TypeError, DjangoValidationError):
-        return False
-    return company is not None and _new_journey_organization(company) is not None
-
-
-def _new_journey_return(payload, company):
-    """The new-journey return: the website page on the web, today's native link on the desktop."""
+def _github_return(payload, company):
+    """Where a founder comes back to from GitHub: the website page, or the app they started in."""
     from integrations.services.github_callback_reasons import chat_return_url
-    return chat_return_url(company_id=company.pk, return_to=payload.get("return_to"),
-                           editor_return=github_settings_return(payload.get("github_settings_return"), company.pk))
+    return chat_return_url(company_id=company.pk, return_to=payload.get("return_to"))
 
 
-def _new_journey_redirect(reason, payload, company, organization):
+def _back_without_github(reason, payload, company):
     from integrations.services.github_callback_reasons import redirect_with_reason
-    return redirect_with_reason(reason, organization=organization, company_id=company.pk,
-                                return_url=_new_journey_return(payload, company))
+    from website_adapter import trips
+    if payload.get("attempt_id") and company.organization_id:
+        trips.ended(company.organization, reason, user=get_user_model().objects.get(pk=payload["uid"]),
+                    company_id=company.pk, attempt_id=payload["attempt_id"], launch_id=payload.get("launch_id"))
+    return redirect_with_reason(reason, organization=company.organization, company_id=company.pk,
+                                return_url=_github_return(payload, company))
 
 
 class ConnectView(ChatStartupAccess, APIView):
@@ -234,18 +171,36 @@ class ConnectView(ChatStartupAccess, APIView):
             raise ValidationError("This source does not support browser connection.")
         if provider in HIDDEN_PULSE_PROVIDERS:
             raise ValidationError({"detail": "Pulse does not read this tool yet."})
+        if provider == "github" and not _has_website(self.company):
+            log_return(self.company.organization, NO_WEBSITE)
+            return Response({"detail": NO_WEBSITE_DETAIL, "reason": NO_WEBSITE}, status=409)
+        attempt = {}
+        data = getattr(request, "data", {})
+        return_to = data.get("returnTo")
         if provider == "github":
-            refusal = _new_journey_github_refusal(self.company)
-            if refusal is not None:
-                return refusal
-        ticket = signing.dumps({"uid": request.user.pk, "company": str(self.company.pk),
+            from website_adapter import authority, trips
+            from website_adapter.connecting import CantConnect
+            if return_to not in (None, "mobile", "desktop-dev"):
+                raise ValidationError({"detail": "Choose a supported app to return to."})
+            if any(key in data for key in ("requestId", "expectedTargetRevision", "returnIntent", "version")) and not authority.enabled():
+                return Response({"detail": "Refresh your website and try again."}, status=409)
+            try:
+                attempt = trips.start(self.company.organization, request.user, self.company.pk, request.auth.pk, data,
+                                      deliberate=getattr(self, "website_setup", False))
+            except CantConnect as why:
+                return Response({"detail": why.words}, status=why.status)
+        ticket = signing.dumps({"uid": request.user.pk, "company": str(self.company.pk), **attempt,
             "session": str(request.auth.pk), "provider": provider,
-            "return_to": getattr(request, "data", {}).get("returnTo") if getattr(request, "data", {}).get("returnTo") in {"mobile", "desktop-dev"} else None,
-            "github_settings_return": github_settings_return(getattr(request, "data", {}).get("returnUrl"), self.company.pk) if provider == "github" else None,
-            "return_context": pulse_return_context(getattr(request, "data", {})) or None,
+            "return_to": return_to if return_to in ("mobile", "desktop-dev") else None,
+            **({"existing_installation": True} if provider == "github"
+               and getattr(request, "data", {}).get("existing_installation") is True else {}),
+            "return_context": None if provider == "github" else pulse_return_context(data) or None,
             "nonce": secrets.token_urlsafe(24)}, salt=SALT)
         url = request.build_absolute_uri(reverse("chat_startups_connect_browser"))
-        return Response({"authorizationUrl": f"{url}?{urlencode({'ticket': ticket})}"})
+        result = {"authorizationUrl": f"{url}?{urlencode({'ticket': ticket})}"}
+        if attempt and data.get("requestId"):
+            result["attemptId"] = attempt["attempt_id"]
+        return Response(result, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
 class DisconnectView(ChatStartupAccess, APIView):
@@ -307,11 +262,9 @@ def connect_browser(request):
     """Only signed server-selected company/provider data reaches the OAuth view."""
     from integrations.services import github_callback_reasons as reasons
     if not enabled():
-        if reasons.redirects_enabled():
-            peeked, peeked_company = _peek_github_ticket(request.GET.get("ticket", ""))
-            organization = _new_journey_organization(peeked_company) if peeked_company is not None else None
-            if organization is not None:
-                return _new_journey_redirect(reasons.UNAVAILABLE, peeked, peeked_company, organization)
+        peeked, peeked_company = _peek_github_ticket(request.GET.get("ticket", ""))
+        if peeked_company is not None:
+            return _back_without_github(reasons.UNAVAILABLE, peeked, peeked_company)
         from integrations.services.connector_returns import UNAVAILABLE
         returned = _bad_ticket_redirect(request.GET.get("ticket", ""), UNAVAILABLE)
         if returned is not None:
@@ -331,9 +284,7 @@ def connect_browser(request):
             raise ValueError("Unknown provider")
     except (signing.BadSignature, KeyError, ValueError, get_user_model().DoesNotExist, VibeRaisingCompany.DoesNotExist):
         bad_ticket = request.GET.get("ticket", "")
-        if (reasons.is_github_chat_ticket(bad_ticket)
-                and ((reasons.all_chat_returns_enabled() and _bad_ticket_is_signed(bad_ticket))
-                     or (reasons.redirects_enabled() and _bad_ticket_is_new_journey(bad_ticket)))):
+        if _bad_ticket_is_signed(bad_ticket):
             # Nothing in a bad ticket is used: the fixed route only.
             fixed = reasons.state_expired_redirect()
             if fixed is not None:
@@ -343,49 +294,51 @@ def connect_browser(request):
         if returned is not None:
             return returned
         return HttpResponseBadRequest("This connection link expired or was already used. Start again in MLAI Chat.")
-    new_journey_org = (_new_journey_organization(company)
-                       if provider == "github" and reasons.redirects_enabled() else None)
     request.user = user
     request.chat_oauth_context = {"chat_session_id": str(session.pk), "chat_company_id": str(company.pk), "user_id": user.pk}
     if getattr(company, "organization_id", None) is not None:
         request.chat_oauth_context["organization_id"] = company.organization_id
-    query = QueryDict(mutable=True)
-    frontend = settings.COMMUNITY_CHAT_FRONTEND_URL.rstrip("/")
-    return_url = chat_connection_return_url(company.pk, provider, context=payload.get("return_context"))
-    editor_return = github_settings_return(payload.get("github_settings_return"), company.pk)
-    if provider == "github" and editor_return:
-        return_url = f"{frontend}{editor_return}"
-    if new_journey_org is not None:
-        return_url = _new_journey_return(payload, company)
-    if payload.get("return_to") in {"mobile", "desktop-dev"}:
-        return_url = chat_connection_return_url(company.pk, provider, return_to=payload["return_to"])
-    query.update({"company_id": str(company.pk), "next": return_url})
-    if provider == "gmail":
-        query["scope"] = "gmail"
-    elif provider in {"google", "google_search_console"}:
-        query["scope"] = "website_baseline"
-    request.GET = query
     if provider == "github":
-        from founder_tools.services import ensure_company_organization, founder_actor_id_for_user
-        from integrations.services.github_connections import build_github_oauth_state, build_github_installation_url
-        from content_factory.founder_journey_cohort import organization_has_website
-        refuse_no_website = _new_journey_organization(company) is not None and not organization_has_website(company.organization)
-        organization = None if refuse_no_website else ensure_company_organization(company)
-        if organization is None:
-            # IF-P1-08: a new-journey startup without a website mints no GitHub state.
-            if refuse_no_website and new_journey_org is not None:
-                return _new_journey_redirect(reasons.NO_WEBSITE, payload, company, new_journey_org)
-            return HttpResponseBadRequest("Add your startup website in Startup details first.")
-        if not (getattr(settings, "GITHUB_OAUTH_CLIENT_ID", "") and getattr(settings, "GITHUB_OAUTH_CLIENT_SECRET", "")):
-            if new_journey_org is not None:
-                return _new_journey_redirect(reasons.UNAVAILABLE, payload, company, new_journey_org)
-            return HttpResponseBadRequest("GitHub is not available yet. Please try again later.")
-        state = build_github_oauth_state(domain=organization.domain,
-            slack_user_id=founder_actor_id_for_user(user), return_url=return_url,
-            chat_context={**request.chat_oauth_context, "organization_id": organization.pk})
-        response = redirect(build_github_installation_url(state.raw))
+        response = _to_github(request, payload, company)
     else:
+        query = QueryDict(mutable=True)
+        query.update({"company_id": str(company.pk), "next": chat_connection_return_url(
+            company.pk, provider, return_to=payload.get("return_to"), context=payload.get("return_context"))})
+        if provider == "gmail":
+            query["scope"] = "gmail"
+        elif provider in {"google", "google_search_console"}:
+            query["scope"] = "website_baseline"
+        request.GET = query
         response = connector_connect(request, "google" if provider == "google_search_console" else provider)
     response["Cache-Control"] = "no-store"
     response["Referrer-Policy"] = "no-referrer"
     return response
+
+
+def _to_github(request, payload, company):
+    from content_factory.founder_journey_cohort import organization_has_website
+    from founder_tools.services import founder_actor_id_for_user
+    from website_adapter import trips
+    from website_adapter.connecting import CantConnect
+    from integrations.services import github_callback_reasons as reasons
+    from integrations.services.github_connections import (
+        build_github_installation_url, build_github_oauth_state, existing_installation_authorization_url,
+    )
+    organization = company.organization
+    if not organization or not organization_has_website(organization):
+        return _back_without_github(reasons.NO_WEBSITE, payload, company)
+    try:
+        trips.advance(organization, request.user, company.pk, payload["session"], payload)
+    except CantConnect:
+        return reasons.state_expired_redirect() or HttpResponseBadRequest("Start again in MLAI Chat.")
+    if not (getattr(settings, "GITHUB_OAUTH_CLIENT_ID", "") and getattr(settings, "GITHUB_OAUTH_CLIENT_SECRET", "")):
+        return _back_without_github(reasons.UNAVAILABLE, payload, company)
+    existing_installation = payload.get("existing_installation") is True
+    state = build_github_oauth_state(domain=organization.domain,
+        slack_user_id=founder_actor_id_for_user(request.user), return_url=_github_return(payload, company),
+        chat_context={**request.chat_oauth_context, "organization_id": organization.pk,
+            "attempt_id": payload["attempt_id"], "launch_id": payload["launch_id"],
+            **({"existing_installation": True} if existing_installation else {})})
+    # Who only signs in again comes back without installation_id: GitHub is asked for theirs then.
+    return redirect(existing_installation_authorization_url(state.raw) if existing_installation
+                    else build_github_installation_url(state.raw))

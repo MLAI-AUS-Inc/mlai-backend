@@ -9,7 +9,7 @@ from rest_framework.exceptions import ValidationError
 
 from content_factory import article_voice as voice
 from content_factory import vibe_marketing_views as views
-from content_factory.editorial_catalog import merge_strategy, public_strategy
+from content_factory.editorial_catalog import public_strategy
 from content_factory.models import OrganizationContentConfig
 from organizations.models import Organization
 
@@ -122,14 +122,9 @@ class ArticleVoiceStorageTests(SimpleTestCase):
         self.assertIsNone(self.save(config, None, None))
         self.assertNotIn("article_voice", config.pillar_strategy)
 
-    def test_scans_cannot_erase_it_and_workers_do_not_receive_it_as_strategy(self):
-        existing = {"article_voice": {**profile(), "version": 4}, "pillars": ["old"]}
-        incoming = {"pillars": ["new"], "article_voice": {"schemaVersion": 1, "dimensions": {}}}
-        merged = merge_strategy(existing, incoming)
-        self.assertEqual(merged["article_voice"]["version"], 4)
-        self.assertEqual(merged["pillars"], ["new"])
-        self.assertNotIn("article_voice", public_strategy(merged))
-        self.assertNotIn("article_voice", merge_strategy({}, incoming))
+    def test_workers_do_not_receive_it_as_strategy(self):
+        strategy = {"article_voice": {**profile(), "version": 4}, "pillars": ["old"]}
+        self.assertEqual(public_strategy(strategy), {"pillars": ["old"]})
 
 
 class ArticleVoiceSettingsTests(SimpleTestCase):

@@ -46,18 +46,17 @@ from org_memory.models import (
     MemorySourceLifecycle,
     ServicePrincipal,
 )
+from startup_updates.data_deletion import delete_startup_data_for_organization
 from startup_updates.models import StartupProfile
 from workflow_runs.models import ContentFactoryRun
 
 User = get_user_model()
 
-# Both reused helpers reach content-factory over HTTP to cancel runs. We're
-# testing the command's orchestration, not those calls, so stub the seams.
+# The data deletion asks over HTTP for open runs to stop. We're testing the
+# command's orchestration, not that call, so stub the seam.
 CANCEL_SEAM = "startup_updates.data_deletion._cancel_open_startup_runs"
-SCAFFOLD_SEAM = "content_factory.vibe_marketing_views._call_content_factory_run_action"
 
 
-@patch(SCAFFOLD_SEAM, return_value={})
 @patch(CANCEL_SEAM, return_value=[])
 class TeardownCompanyTests(TestCase):
     DOMAIN = "teardownco.example.com"
@@ -225,16 +224,11 @@ class TeardownCompanyTests(TestCase):
         self.assertTrue(User.objects.filter(pk=self.user.pk).exists())
         self.assertTrue(VibeRaisingProfile.objects.filter(pk=self.profile.pk).exists())
 
-    def test_keep_org_resets_but_keeps_org(self, *_mocks):
-        self.config.articles_scaffolded = True
-        self.config.save(update_fields=["articles_scaffolded"])
-
-        self._run(apply=True, keep_org=True, no_storage=True)
+    def test_deleting_only_the_data_keeps_the_company(self, *_mocks):
+        """The first step of a teardown is a founder's own choice too: what MLAI remembered goes, the company stays."""
+        delete_startup_data_for_organization(self.org, requested_by_user_id=self.user.pk)
 
         self.assertTrue(Organization.objects.filter(pk=self.org.pk).exists())
-        self.config.refresh_from_db()
-        self.assertFalse(self.config.articles_scaffolded)
-        # Reset-in-place does not purge automations or residue.
         self.assertTrue(ResearchAutomation.objects.filter(pk=self.automation.pk).exists())
         self.assertTrue(ContentFactoryJob.objects.filter(pk=self.job.pk).exists())
         self.memory_source.refresh_from_db()

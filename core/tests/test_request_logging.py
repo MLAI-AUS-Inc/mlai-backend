@@ -35,6 +35,23 @@ class SafeRequestPathTests(SimpleTestCase):
         self.assertNotIn("secret-code", result)
         self.assertNotIn("signed-state", result)
 
+    def test_github_handoffs_never_log_provider_details_or_personal_scope(self):
+        from django.http import HttpResponse
+        from core.middleware import RequestLoggingMiddleware
+
+        for path in ("/integrations/callback/github", "/api/v1/community-chat/startups/connect/browser/"):
+            request = RequestFactory().get(path, {
+                "code": "private-code", "state": "private-state", "ticket": "private-ticket",
+                "error_description": "private-organisation", "installation_id": "private-scope",
+                "unrecognised": "private-value",
+            })
+            self.assertEqual(safe_request_path(request), path)
+            with self.assertLogs("core.middleware", level="INFO") as logs:
+                RequestLoggingMiddleware(lambda request: HttpResponse(status=302))(request)
+            for record in logs.output:
+                self.assertIn(path, record)
+                self.assertNotIn("private-", record)
+
     def test_auth_routes_omit_all_query_values_in_request_logs(self):
         from django.http import HttpResponse
         from core.middleware import RequestLoggingMiddleware

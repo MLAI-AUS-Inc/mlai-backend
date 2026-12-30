@@ -71,7 +71,7 @@ def startup_update_description(points=MONTHLY_POINTS):
     return (
         "You can publish without an ABN. For points, verify your ABN and describe this month’s progress. "
         "The limit is one reward per ABN per Melbourne calendar month across all profiles. "
-        f"The reward is {points} Roo points if you share publicly or with the MLAI community "
+        f"The reward is {points} Roo points if you share publicly or with the MLAI committee and approved mentors "
         "and we verify your registration, name and website. "
         f"Otherwise it’s {STANDARD_POINTS} Roo points, including for private updates. "
         "Only shared updates unlock discounts for 30 days from first approval."

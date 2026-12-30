@@ -582,6 +582,7 @@ class NarrativeTests(SimpleTestCase):
             stack.enter_context(patch.object(tools, "company_for", return_value=company))
             stack.enter_context(patch.object(tools, "_brief", return_value={}))
             stack.enter_context(patch.object(tools, "resolve_update", return_value=(draft, False)))
+            stack.enter_context(patch("startup_updates.agent_requests.own_apps_request", return_value=None))
             save = stack.enter_context(patch.object(tools, "save_revision"))
             capture = stack.enter_context(patch.object(tools, "capture_snapshot"))
             result = tools.save_draft.__wrapped__(principal(), arguments)
@@ -749,18 +750,11 @@ class ConnectionConfigurationTests(SimpleTestCase):
                 steps = " ".join(row["instructions"])
                 self.assertIn(row["name"], steps)
                 self.assertIn("sign in to MLAI", steps.replace("Sign in", "sign in"))
-                # Keep ChatGPT's exact button and authentication option labels
-                # visible. Explanatory copy should still use plain language.
-                if row["id"] == "chatgpt" and not row["installUrl"]:
-                    for label in ("Add custom MCP server", "choose OAuth"):
-                        self.assertIn(label, steps)
-                        steps = steps.replace(label, "")
-                    self.assertIn("owning founder", steps)
                 for jargon in ("MCP", "server URL", "remote", "OAuth", "→"):
                     self.assertNotIn(jargon, steps, (row["id"], jargon))
                 self.assertTrue(row["config"]["url"])
-            self.assertIn("connection link", " ".join(
-                next(item for item in rows if item["id"] == "codex")["instructions"]))
+            codex = " ".join(next(item for item in rows if item["id"] == "codex")["instructions"])
+            self.assertIn("listing" if unified else "connection link", codex)
 
     def test_codex_reuses_legacy_chatgpt_listing_without_duplicate_option(self):
         listing = "https://chatgpt.com/plugins/approved-openai-plugin?open_in_app"

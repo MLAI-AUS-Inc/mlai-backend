@@ -71,6 +71,12 @@ def update_account_profile(*, authenticated_session, values):
         if values["profile_version"] != profile_version_for_user(user):
             raise ProfileVersionConflict()
 
+        if avatar := values.get("avatar_url"):
+            from .roo_avatar.portraits import PREFIX
+            from .roo_avatar.services import current_portrait
+
+            if avatar.startswith(PREFIX) and avatar != current_portrait(user):
+                raise ValidationError({"avatar_url": "Reload your saved Roo outfit and try again."})
         changes = {}
         if "display_name" in values:
             from .onboarding import name_review_reasons

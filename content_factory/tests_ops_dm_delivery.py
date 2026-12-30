@@ -1,4 +1,4 @@
-"""Configured ops DMs retain provider acknowledgement and replay fences."""
+"""What staff is told in Slack arrives once: the answer is kept, and an unanswered message waits for its turn."""
 from contextlib import nullcontext
 from copy import deepcopy
 from datetime import timedelta
@@ -9,8 +9,7 @@ from uuid import uuid4
 from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
-from . import founder_journey_alerts as founder, reconciliation
-from . import website_operational_alert_delivery as website
+from . import founder_journey_alerts as founder
 
 
 DM = "D0123456789"
@@ -67,35 +66,10 @@ class OpsDirectMessageDeliveryTests(SimpleTestCase):
         self.assertEqual(target.receipt["state"], "pending")
         self.assertNotIn("message_id", target.receipt)
 
-    @override_settings(CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID=DM)
-    def test_refusal_dm_acknowledgement_is_saved_once(self):
-        now = timezone.now()
-        run = SimpleNamespace(pk=1, run_id="fixture-run", workflow="article_generation", save=Mock(),
-            result={"refusal_alert_reported": now.isoformat(),
-                    "authority_refusals": [{"code": "website_connection_changed"}] * 4})
-        query = Mock()
-        query.get.return_value = run
-        query.filter.return_value.first.return_value = run
-        with patch.object(reconciliation.transaction, "atomic", side_effect=lambda: nullcontext()), \
-                patch.object(reconciliation.ContentFactoryRun.objects, "filter", return_value=[run]), \
-                patch.object(reconciliation.ContentFactoryRun.objects, "select_for_update", return_value=query), \
-                patch(SLACK) as factory:
-            factory.return_value.chat_postMessage.return_value = {"ok": True, "ts": "2.3"}
-            self.assertEqual(reconciliation._deliver_pending_refusal_alerts(limit=1, now=now), 1)
-            self.assertEqual(reconciliation._deliver_pending_refusal_alerts(limit=1, now=now), 0)
-        self.assertEqual(factory.return_value.chat_postMessage.call_count, 1)
-        self.assertEqual(factory.return_value.chat_postMessage.call_args.kwargs["channel"], DM)
-        self.assertEqual(run.result["refusal_alert_delivery"]["message_id"], "2.3")
-
-    def test_website_dm_and_existing_channels_are_configured_but_user_ids_are_not(self):
+    def test_a_dm_and_a_channel_are_places_but_a_person_is_not(self):
         for destination in (DM, "C0123456789", "G0123456789"):
-            with self.subTest(destination=destination), override_settings(CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID=destination):
-                self.assertEqual(website.channel(), destination)
+            with self.subTest(destination=destination):
                 self.assertTrue(founder.SLACK_CHANNEL_PATTERN.fullmatch(destination))
         for destination in ("", "U0123456789", "#ops", "D123", "D0123456789/extra", "https://example.test"):
-            with self.subTest(destination=destination), override_settings(CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID=destination), \
-                    patch(SLACK) as factory:
-                self.assertIsNone(website.channel())
+            with self.subTest(destination=destination):
                 self.assertFalse(founder.SLACK_CHANNEL_PATTERN.fullmatch(destination))
-                self.assertEqual(reconciliation._deliver_pending_refusal_alerts(limit=1, now=timezone.now()), 0)
-                factory.assert_not_called()

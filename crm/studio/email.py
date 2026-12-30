@@ -15,9 +15,8 @@ from crm.models import Contact, EmailEvent
 from crm.resend_feedback import next_delivery_state
 from system_email import transport_resend
 
-from .access import actor_allowed
-from .models import StudioSalesEmail
-from .services import SalesError, require_staff
+from .models import StudioDeal, StudioSalesEmail
+from .services import SalesError, lock_deal, may_read_deal
 
 RETRY_WINDOW = timedelta(hours=23)
 MAX_ATTEMPTS = 8
@@ -54,14 +53,16 @@ def _linked_contact(deal, contact_id):
 
 
 def preview(actor, deal, *, contact_id, subject, body):
-    require_staff(actor)
+    if not may_read_deal(actor, deal):
+        raise SalesError("deal_not_found", 404)
     sender, reply_to = configuration()
     contact = _linked_contact(deal, contact_id)
     return {"sender": sender, "reply_to": reply_to, "recipient": contact.email, "subject": subject, "body": body}
 
 
+@transaction.atomic
 def queue(actor, deal, *, contact_id, subject, body, request_key, confirmed_recipient, confirmed_sender):
-    require_staff(actor)
+    deal = lock_deal(actor, deal.pk)
     if email := StudioSalesEmail.objects.filter(request_key=request_key).first():
         return _replay(email, actor, deal, contact_id, subject, body, confirmed_recipient, confirmed_sender)
     proposed = preview(actor, deal, contact_id=contact_id, subject=subject, body=body)
@@ -102,14 +103,17 @@ def _dispatch_one(now):
         sender, reply_to = configuration()
     except SalesError:
         return False  # Paused or disabled. Keep queued messages for review.
+    deal = StudioDeal.objects.select_for_update().get(pk=email.deal_id)
     contact = email.contact
     email.attempts += 1
     if email.created_at + RETRY_WINDOW <= now:
         email.status, email.failure_code = "unknown", "provider_retry_window_expired"
-    elif (not actor_allowed(email.actor) or (email.sender, email.reply_to) != (sender, reply_to)
+    elif (not may_read_deal(email.actor, deal) or (email.sender, email.reply_to) != (sender, reply_to)
           or contact.email != email.recipient or not _eligible(contact)
-          or not email.deal.contact_roles.filter(contact=contact).exists()):
-        email.status, email.failure_code = "cancelled", "eligibility_changed"
+          or not deal.contact_roles.filter(contact=contact).exists()):
+        # A worker can lose its transaction after the provider accepted a send.
+        # Even zero recorded attempts does not prove no earlier delivery.
+        email.status, email.failure_code = "unknown", "eligibility_changed"
     else:
         key = f"studio-sales-{email.pk}"
         try:

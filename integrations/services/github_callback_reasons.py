@@ -1,38 +1,24 @@
-"""P1.14: GitHub callbacks that never strand a new-journey founder.
+"""A founder comes back from GitHub, and never strands there.
 
-With ``MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED`` on, a GitHub
-connection started from MLAI Chat for a new-journey organisation
-(``founder_journey_cohort.is_new_journey``) never ends on a text error page.
-Every failure branch of the GitHub callback and of the Chat browser handoff
+A connection to GitHub starts in MLAI Chat and ends there, whatever happened
+on the way: every branch of the GitHub callback and of the Chat browser handoff
 returns a 302 back into the app with one typed reason from :data:`REASONS`
-(sent as the ``github`` query value on the web, or stored in the cohort
-marker on the desktop, whose native link carries no extra keys).
+(sent as the ``github`` query value on the web, or stored in the journey
+attempt on the server, since native links carry no extra keys).
 
 What this module owns:
 
 - :data:`REASONS`, the closed enum (never a ``code`` key);
 - the chat-state shape check (:func:`is_chat_shaped_state`), which decodes a
   state without trusting it, only to decide whether a bad state goes to the
-  fixed route (:func:`state_expired_redirect`) or keeps today's 400;
+  fixed route (:func:`state_expired_redirect`), where Chat can restart the
+  connection in one click;
 - the redirect builder (:func:`redirect_with_reason`);
-- :func:`begin_callback`, the gate that decides whether a callback takes the
-  new-journey path at all;
-- the binding helper (:func:`bind_new_journey_repository`), which binds the
-  repository that matches the domain (or the only one the founder can push
-  to) and starts website preparation.
+- :func:`begin_callback`, which checks a callback before anything is asked of
+  GitHub.
 
-With ``MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED`` (a kill switch,
-default on) the same typed redirects cover every Chat-started connection,
-legacy organisations included, and a bad Chat state or ticket of any cohort
-goes to the fixed route so Chat can restart the connection in one click. A
-legacy success keeps its return and picker, but first binds and starts setup
-when exactly one repository is named like the domain
-(:func:`bind_legacy_domain_repository`).
-
-Slack and user-level OAuth, a missing or non-chat state, and every flow
-with both flags off keep today's responses byte for byte:
-:func:`begin_callback` returns None for them and the callers run their
-unchanged code.
+Which repository holds the website, and the work on it, is
+``website_adapter.back_from_github``.
 
 Nothing from a state that failed validation is ever used: a bad chat-shaped
 state goes to :func:`state_expired_redirect`, which carries no company, no
@@ -45,22 +31,15 @@ import json
 import logging
 import re
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-from uuid import UUID
 
 from django.conf import settings
 from django.core import signing
 from django.core.cache import cache
-from django.utils import timezone
 
 logger = logging.getLogger(__name__)
-
-FLAG = "MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED"
-#: Kill switch (default on): every Chat-started connection, whatever its
-#: cohort, returns to Chat with a typed reason instead of a text page.
-ALL_CHAT_FLAG = "MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED"
 
 CONNECTED = "connected"
 MULTIPLE_REPOS = "multiple_repos"
@@ -89,44 +68,6 @@ _NATIVE_RETURNS = frozenset({"mobile", "desktop-dev"})
 # Bounds for decoding a state we do not trust yet.
 _MAX_STATE_LENGTH = 8192
 _MAX_DECODED_BYTES = 65536
-# Bind-time failures worth one fresh installation token before asking again.
-_REMINT_FAILURES = frozenset({"github_repository_unavailable", "github_access_unverified"})
-_TRANSIENT_FAILURES = frozenset({"github_repository_transient", "github_source_transient"})
-
-
-def redirects_enabled() -> bool:
-    """True when ``MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED`` is on (code default off)."""
-    return bool(getattr(settings, FLAG, False))
-
-
-def all_chat_returns_enabled() -> bool:
-    """True when every Chat-started GitHub connection returns with a typed reason (default on)."""
-    return bool(getattr(settings, ALL_CHAT_FLAG, True))
-
-
-def is_new_journey_organization(organization) -> bool:
-    """The cohort gate: the organisation is in the new journey (V2 on, not disabled)."""
-    if organization is None or not getattr(organization, "pk", None):
-        return False
-    from content_factory.founder_journey_cohort import is_new_journey
-    return bool(is_new_journey(organization))
-
-
-def gate_open(organization) -> bool:
-    """The flag is on and the organisation is in the new journey."""
-    return redirects_enabled() and is_new_journey_organization(organization)
-
-
-def chat_return_open(organization) -> bool:
-    """A Chat-started callback for ``organization`` returns to Chat on every failure.
-
-    True for every organisation while :data:`ALL_CHAT_FLAG` is on, and for a
-    new-journey one under the older flag. Binding the domain's repository
-    the new-journey way still needs :func:`gate_open`.
-    """
-    if organization is None or not getattr(organization, "pk", None):
-        return False
-    return all_chat_returns_enabled() or gate_open(organization)
 
 
 def log_return(organization, reason) -> None:
@@ -169,8 +110,8 @@ def is_chat_shaped_state(raw_state) -> bool:
     The Chat flow (``connect_browser``) signs an org-level state that carries a
     ``chat_context`` with the Chat session and company. This check does not
     verify the signature or the age: it only tells a Chat state (which, when
-    bad, goes to the fixed route) from every other state (which keeps today's
-    400). Nothing decoded here is used.
+    bad, goes to the fixed route) from everything else. Nothing decoded here is
+    used.
     """
     payload = _decode_untrusted(raw_state)
     if payload is None:
@@ -179,15 +120,6 @@ def is_chat_shaped_state(raw_state) -> bool:
     return (payload.get("type") == "org" and isinstance(payload.get("nonce"), str)
             and isinstance(context, dict) and bool(context.get("chat_company_id"))
             and bool(context.get("chat_session_id")))
-
-
-def is_github_chat_ticket(raw_ticket) -> bool:
-    """True when a Chat connect ticket decodes (unverified) to a GitHub handoff.
-
-    Like :func:`is_chat_shaped_state`, only a classification: nothing decoded is used.
-    """
-    payload = _decode_untrusted(raw_ticket)
-    return bool(payload and payload.get("provider") == "github" and payload.get("company") and payload.get("session"))
 
 
 # ---------------------------------------------------------------------------
@@ -199,7 +131,7 @@ def _frontend() -> str:
 
 
 def website_return_path(company_id) -> str:
-    """``/my-startup/website?company_id=<uuid>``: where a new-journey Chat flow returns on the web."""
+    """``/my-startup/website?company_id=<uuid>``: where a Chat flow returns on the web."""
     return WEBSITE_PATH + "?" + urlencode({"company_id": str(company_id)})
 
 
@@ -230,10 +162,9 @@ def redirect_with_reason(reason, *, organization, company_id, return_url):
     """A 302 back into the app with ``reason``, used only after the state or ticket validated.
 
     - Desktop (a native ``mlaichat://connections`` link): today's link, unchanged
-      (the native parser rejects other keys), and the reason is stored with
-      ``update_marker(org, github_return={"reason", "at"})``.
-    - Web: the validated ``return_url`` with ``github=<reason>``; an untrusted or
-      missing one falls back to ``/my-startup/website?company_id=<uuid>``.
+      (the native parser rejects other keys). The scoped attempt holds the outcome.
+    - Web always returns to the configured website page with the company
+      and a typed outcome. No caller-provided path or parameters survive.
     """
     from integrations.services.chat_oauth_return import native_chat_connection_return_url, oauth_return_redirect
     from integrations.services.github_connections import is_allowed_return_url
@@ -241,16 +172,10 @@ def redirect_with_reason(reason, *, organization, company_id, return_url):
         raise ValueError("Unknown GitHub return reason")
     log_return(organization, reason)
     native = native_chat_connection_return_url(return_url)
-    if native:
-        if organization is not None:
-            from content_factory.founder_journey_cohort import update_marker
-            try:
-                update_marker(organization, github_return={"reason": reason, "at": timezone.now().isoformat()})
-            except Exception:
-                logger.exception("founder_github_return_marker_failed org=%s", getattr(organization, "pk", None))
+    if native and native in {chat_return_url(company_id=company_id, return_to=mode) for mode in _NATIVE_RETURNS}:
         return oauth_return_redirect(native)
-    base = return_url if return_url and is_allowed_return_url(return_url) else ""
-    if not base and company_id:
+    base = ""
+    if company_id:
         candidate = _frontend() + website_return_path(company_id)
         base = candidate if is_allowed_return_url(candidate) else ""
     if not base:
@@ -259,38 +184,16 @@ def redirect_with_reason(reason, *, organization, company_id, return_url):
     return oauth_return_redirect(_with_reason(base, reason))
 
 
-def chat_return_url(*, company_id, return_to, editor_return) -> str:
-    """The return URL a new-journey Chat GitHub connection signs into its state.
+def chat_return_url(*, company_id, return_to) -> str:
+    """The return URL a Chat GitHub connection signs into its state.
 
-    The native link for the desktop, the owned GitHub editor when the client
-    asked for it, and otherwise the website page.
+    The native link for an installed app that asked for it, otherwise the
+    website page.
     """
     if return_to in _NATIVE_RETURNS:
         scheme = "mlaichat-dev" if return_to == "desktop-dev" else "mlaichat"
         return f"{scheme}://connections?" + urlencode({"company_id": str(company_id), "provider": "github"})
-    if editor_return:
-        return _frontend() + editor_return
     return _frontend() + website_return_path(company_id)
-
-
-def website_settings_return(value, company_id):
-    """``/my-startup/website?company_id=<uuid>`` when ``value`` is exactly that, else None.
-
-    Accepted by ``github_settings_return`` only while the flag is on.
-    """
-    if not redirects_enabled() or not isinstance(value, str) or len(value) > 2000:
-        return None
-    try:
-        parsed = urlsplit(value)
-        pairs = parse_qsl(parsed.query, keep_blank_values=True)
-        UUID(str(company_id))
-    except (ValueError, TypeError):
-        return None
-    if parsed.scheme or parsed.netloc or parsed.fragment or parsed.path != WEBSITE_PATH:
-        return None
-    if pairs != [("company_id", str(company_id))]:
-        return None
-    return website_return_path(company_id)
 
 
 # ---------------------------------------------------------------------------
@@ -299,17 +202,30 @@ def website_settings_return(value, company_id):
 
 @dataclass
 class ChatCallback:
-    """A GitHub callback on the new-journey path. ``response`` set means: return it now."""
+    """A founder's way back from GitHub. ``response`` set means: return it now."""
     oauth_state: object = None
+    user: object = None
     company: object = None
     organization: object = None
     response: object = None
-    #: False for a legacy (or redirect-flag-off) organisation: failures still
-    #: return with a reason, but success keeps the legacy return and picker.
-    new_journey: bool = True
+
+    attempt: dict = field(default_factory=dict)
+    facts: dict = field(default_factory=dict)
 
     def redirect(self, reason):
-        """A 302 with ``reason`` to this flow's validated return."""
+        """Record the result only for this verified actor's current attempt."""
+        from website_adapter import trips
+        if self.attempt and self.user and self.company:
+            from community_chat.startups.oauth_context import valid_chat_oauth_context
+            context = self.oauth_state.chat_context
+            if not valid_chat_oauth_context(context, self.user.pk):
+                from django.http import HttpResponseBadRequest
+                return state_expired_redirect() or HttpResponseBadRequest("Start again in MLAI Chat.")
+            try:
+                trips.ended(self.organization, reason, user=self.user, company_id=self.company.pk,
+                            attempt_id=context["attempt_id"], launch_id=context["launch_id"], **self.facts)
+            except Exception:
+                logger.warning("github_callback_status_unavailable org=%s", self.organization.pk)
         return redirect_with_reason(reason, organization=self.organization,
                                     company_id=getattr(self.company, "pk", None) or self._state_company_id(),
                                     return_url=getattr(self.oauth_state, "return_url", None))
@@ -318,75 +234,25 @@ class ChatCallback:
         context = getattr(self.oauth_state, "chat_context", None) or {}
         return context.get("chat_company_id") if isinstance(context, dict) else None
 
-    def refuse(self, reason, legacy_response):
-        """``legacy_response`` is ignored on this path: every failure is a redirect."""
-        return self.redirect(reason)
-
 
 def _used(raw_state) -> bool:
     return bool(cache.get("github-oauth-used:" + hashlib.sha256(raw_state.encode()).hexdigest()))
 
 
-def bad_state_redirect_applies(raw_state) -> bool:
-    """Whether a bad Chat-shaped state goes to the fixed route rather than today's 400.
-
-    Never while V2 is off (the kill switch and the time before launch keep
-    today's 400 for everyone). A state whose signature still checks out
-    (expired, replayed, or for a revoked Chat session) names its organisation,
-    which is read only to keep today's 400 for a legacy organisation; nothing
-    else in it is used, and the fixed route carries nothing from it. An
-    unsigned or tampered state names no organisation it can be trusted for,
-    so it takes the fixed route (contract IF-P1-17).
-    """
-    if all_chat_returns_enabled():
-        # Every Chat-started connection takes the fixed route, which lets
-        # Chat restart the connection in one click.
-        return True
-    from content_factory.founder_journey_cohort import v2_enabled
-    if not v2_enabled():
-        return False
-    from integrations.services.github_connections import GITHUB_OAUTH_STATE_SALT
-    try:
-        # Signature only: the age is deliberately not checked here.
-        payload = signing.loads(raw_state, salt=GITHUB_OAUTH_STATE_SALT)
-    except (signing.BadSignature, ValueError, TypeError):
-        return True
-    context = payload.get("chat_context") if isinstance(payload, dict) else None
-    organization_id = context.get("organization_id") if isinstance(context, dict) else None
-    if organization_id is None:
-        return True
-    from organizations.models import Organization
-    try:
-        organization = Organization.objects.filter(pk=organization_id).first()
-    except (ValueError, TypeError):
-        return True
-    return organization is None or is_new_journey_organization(organization)
-
-
-def _bad_state(raw_state):
-    if not bad_state_redirect_applies(raw_state):
-        return None
+def _bad_state():
     response = state_expired_redirect()
     return ChatCallback(response=response) if response is not None else None
 
 
 def begin_callback(request) -> Optional[ChatCallback]:
-    """Decide whether a GitHub callback takes the new-journey path.
+    """Check a callback of GitHub before anything is asked of GitHub.
 
-    Returns None for today's path (flag off, no state, a non-chat state, or a
-    valid Chat state of a legacy organisation): the caller then runs its
-    unchanged code, so those responses stay byte for byte. Otherwise returns
-    a :class:`ChatCallback`; when its ``response`` is set the caller returns
-    it at once (a bad state, a changed startup, an owner approval request, a
-    cancelled or failed authorization).
-
-    The legacy decision is a pure read: the state is only consumed once the
-    organisation is known to be new-journey. A bad Chat state takes the fixed
-    route only as :func:`bad_state_redirect_applies` decides; otherwise it
-    also returns None, and today's code answers its 400.
+    Returns None when it can't have started in Chat: there is no state, or it
+    has another shape. Otherwise returns a :class:`ChatCallback`; when its
+    ``response`` is set the caller returns it at once (a bad state, a changed
+    startup, an owner approval request, a cancelled or failed authorization).
+    The state is only consumed once the startup in it was found.
     """
-    if not (redirects_enabled() or all_chat_returns_enabled()):
-        return None
     raw_state = request.GET.get("state")
     if not raw_state or not is_chat_shaped_state(raw_state):
         return None
@@ -396,56 +262,58 @@ def begin_callback(request) -> Optional[ChatCallback]:
     try:
         payload = signing.loads(raw_state, salt=GITHUB_OAUTH_STATE_SALT, max_age=GITHUB_OAUTH_STATE_TIMEOUT_SECONDS)
     except (signing.BadSignature, ValueError, TypeError):
-        return _bad_state(raw_state)
+        return _bad_state()
     context = payload.get("chat_context") if isinstance(payload, dict) else None
     if not isinstance(context, dict) or payload.get("type") != "org" or _used(raw_state):
-        return _bad_state(raw_state)
+        return _bad_state()
     from community_chat.startups.oauth_context import valid_chat_oauth_context
     if not valid_chat_oauth_context(context, context.get("user_id")):
-        return _bad_state(raw_state)
+        return _bad_state()
     from organizations.models import Organization
     try:
         organization = Organization.objects.filter(pk=context.get("organization_id")).first() \
             if context.get("organization_id") is not None else None
     except (ValueError, TypeError):
         organization = None
-    if not chat_return_open(organization):
-        return None
     try:
-        oauth_state = validate_github_oauth_state(raw_state, request=request)
+        oauth_state = validate_github_oauth_state(raw_state)
     except ValueError:
-        return _bad_state(raw_state)
+        return _bad_state()
     from django.contrib.auth import get_user_model
     from founder_tools.membership import companies_for_user
 
     actor = get_user_model().objects.filter(pk=context["user_id"], is_active=True).first()
     company = companies_for_user(actor).filter(
         pk=context["chat_company_id"],
-        organization__domain=oauth_state.domain,
+        organization_id=context.get("organization_id"), organization__domain=oauth_state.domain,
     ).first()
-    flow = ChatCallback(oauth_state=oauth_state, company=company, organization=organization,
-                        new_journey=gate_open(organization))
+    flow = ChatCallback(oauth_state=oauth_state, user=actor, company=company, organization=organization)
     if company is None:
         flow.response = flow.redirect(STARTUP_CHANGED)
         return flow
     flow.organization = company.organization
-    if (request.GET.get("setup_action") or "") == "request":
-        # Remember who asked, so the owner's approval can connect this founder.
+    from website_adapter import authority, trips
+    from website_adapter.connecting import CantConnect
+    try:
+        flow.attempt = trips.advance(flow.organization, actor, company.pk, context["chat_session_id"], context, callback=True)
+    except CantConnect:
+        return _bad_state()
+    if not authority.public_url(flow.organization):
+        flow.response = flow.redirect(NO_WEBSITE)
+    elif request.GET.get("error"):
+        error = request.GET.get("error")
+        flow.response = flow.redirect(CANCELLED if error == "access_denied" else
+                                      UNAVAILABLE if error in ("temporarily_unavailable", "server_error") else AUTHORIZATION_FAILED)
+    elif (request.GET.get("setup_action") or "") == "request":
         from integrations.services import github_owner_requests as owner_requests
-        if owner_requests.enabled():
-            try:
-                # The founder's GitHub login lets the owner's approval be matched
-                # to this founder (GitHub names them as the requester), and to no one else.
-                logins = owner_requests.founder_github_logins(
-                    actor, owner_requests.login_from_code(request.GET.get("code")))
-                owner_requests.record_request(organization=company.organization, user_id=context["user_id"],
-                                              company_id=company.pk, github_logins=logins)
-            except Exception:
-                logger.exception("github_owner_request_record_failed org=%s",
-                                 getattr(company.organization, "pk", None))
+        try:
+            flow.facts = owner_requests.request_facts(flow, request.GET.get("code"))
+        except Exception:
+            # The owner request happened outside MLAI. Manual recheck stays available.
+            logger.warning("github_owner_request_unverified org=%s", flow.organization.pk)
         flow.response = flow.redirect(OWNER_APPROVAL_REQUESTED)
     elif not request.GET.get("code"):
-        flow.response = flow.redirect(CANCELLED if request.GET.get("error") == "access_denied" else AUTHORIZATION_FAILED)
+        flow.response = flow.redirect(AUTHORIZATION_FAILED)
     return flow
 
 
@@ -456,7 +324,8 @@ def transport_reason(exc) -> str:
     status = getattr(response, "status_code", None)
     if isinstance(exc, (http_client.exceptions.Timeout, http_client.exceptions.ConnectionError)):
         return UNAVAILABLE
-    if type(status) is int and (status == 429 or status >= 500):
+    if type(status) is int and (status == 429 or status >= 500 or status == 403 and (
+            response.headers.get("Retry-After") or response.headers.get("X-RateLimit-Remaining") == "0")):
         return UNAVAILABLE
     if status is None and not isinstance(exc, http_client.exceptions.HTTPError):
         return UNAVAILABLE
@@ -511,78 +380,6 @@ def domain_matches(domain, repositories) -> list:
             if _normalised(str(repo["full_name"]).split("/", 1)[1]) in keys]
 
 
-def match_repository(domain, repositories):
-    """``(reason, repo)``: the one repository to bind, or why there is none.
-
-    Exactly one candidate whose name matches the domain binds; with no match,
-    the only candidate binds. Several candidates without a single match give
-    ``multiple_repos``; no candidate gives ``no_repo``.
-    """
-    candidates = push_candidates(repositories)
-    if not candidates:
-        return NO_REPO, None
-    matches = domain_matches(domain, candidates)
-    if len(matches) == 1:
-        return CONNECTED, matches[0]
-    if not matches and len(candidates) == 1:
-        return CONNECTED, candidates[0]
-    return MULTIPLE_REPOS, None
-
-
-def _user_installations(access_token):
-    from integrations import http_client
-    response = http_client.get("https://api.github.com/user/installations",
-                               headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github.v3+json"},
-                               timeout=(3, 20))
-    response.raise_for_status()
-    installations = response.json().get("installations")
-    return [row for row in installations if isinstance(row, dict) and row.get("id")] if isinstance(installations, list) else []
-
-
-def _installation_repositories(access_token, installation_id):
-    from integrations import http_client
-    response = http_client.get(f"https://api.github.com/user/installations/{installation_id}/repositories",
-                               headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github.v3+json"},
-                               timeout=(3, 20))
-    response.raise_for_status()
-    repositories = response.json().get("repositories")
-    return repositories if isinstance(repositories, list) else []
-
-
-def resolve_installation_id(access_token, domain) -> Optional[str]:
-    """The installation to use when GitHub's callback carried no ``installation_id``.
-
-    Lists ``GET /user/installations`` with the founder's user token and
-    prefers the installation whose repositories include the domain-matching
-    repository; the only installation is used when none matches. Returns None
-    when there is none (the caller answers ``no_repo``).
-    """
-    try:
-        installations = _user_installations(access_token)
-    except Exception:
-        logger.warning("founder_github_installation_lookup_failed")
-        return None
-    if not installations:
-        return None
-    for installation in installations:
-        try:
-            repositories = _installation_repositories(access_token, installation["id"])
-        except Exception:
-            continue
-        keys = domain_name_keys(domain)
-        if any(_normalised(str(repo["full_name"]).split("/", 1)[1]) in keys for repo in push_candidates(repositories)):
-            return str(installation["id"])
-    return str(installations[0]["id"]) if len(installations) == 1 else None
-
-
-def _repository_owned_elsewhere(organization, repo) -> bool:
-    from content_factory.models import OrganizationContentConfig
-    from content_factory.website_models import WebsiteConnection
-    return (OrganizationContentConfig.objects.filter(github_repo__iexact=repo).exclude(organization=organization).exists()
-            or WebsiteConnection.objects.filter(github_repo__iexact=repo, state=WebsiteConnection.State.CONNECTED)
-            .exclude(organization=organization).exists())
-
-
 def same_repository(connection, repo) -> bool:
     """Whether GitHub's ``repo`` is the connection's repository: by permanent id,
     or by name when either side has no id."""
@@ -590,172 +387,3 @@ def same_repository(connection, repo) -> bool:
     if type(repository_id) is int and connection.repository_id:
         return repository_id == connection.repository_id
     return connection.github_repo.casefold() == str((repo or {}).get("full_name") or "").strip().casefold()
-
-
-def bind_installation_id(user, repo, fallback) -> str:
-    """The installation the bind mints its token for: the founder registry's, as
-    ``verify_repository_access`` resolves it, else the callback's ``fallback``."""
-    from integrations.services.github_installations import installation_for_repo
-    try:
-        installation = installation_for_repo(user, repo)
-    except Exception:
-        logger.warning("founder_github_installation_resolve_failed")
-        installation = None
-    resolved = getattr(installation, "installation_id", None) if installation is not None else None
-    return str(resolved or fallback or "")
-
-
-def remint_installation_token(installation_id, repo) -> bool:
-    """Drop the cached read token for ``repo`` and mint a fresh one, once. True when it minted."""
-    from integrations.services import github_app
-    if not installation_id:
-        return False
-    try:
-        cache.delete(github_app._cache_key(installation_id=str(installation_id), repository=str(repo), permission_mode="read"))
-        github_app.create_installation_access_token(installation_id=str(installation_id), repository=str(repo),
-                                                    permission_mode="read")
-    except Exception:
-        logger.warning("founder_github_token_remint_failed installation_id=%s", installation_id)
-        return False
-    return True
-
-
-def _failure_reason(exc) -> str:
-    failure = getattr(exc, "code", "")
-    if failure in _TRANSIENT_FAILURES or getattr(exc, "status", None) == 503:
-        return UNAVAILABLE
-    return REPOSITORY_ACCESS
-
-
-def bind_new_journey_repository(*, config, user, company, repositories, installation_id) -> str:
-    """Bind the domain's repository for a new-journey Chat connection and start setup.
-
-    Returns the reason for the redirect: ``connected`` after a bind (or when
-    the current connection already is that repository), ``multiple_repos``,
-    ``no_repo``, ``owned_elsewhere``, ``repository_access`` or ``unavailable``.
-
-    Calls ``website_connections.bind_website`` with an empty folder and branch
-    (the default branch is inferred from the repository), then
-    ``website_prepare.start_prepare``, and records ``ownerClickRequired`` on
-    the marker. Before answering ``repository_access`` after
-    ``github_repository_unavailable`` or an unverified token, the installation
-    token is re-minted once and the bind retried.
-    """
-    reason, repo = match_repository(config.organization.domain, repositories)
-    if repo is None:
-        return reason
-    return bind_repository(config=config, user=user, company=company, repo=repo,
-                           installation_id=installation_id, owner_click=True)
-
-
-def has_repository_setup(config) -> bool:
-    """Whether a legacy organisation already has repository setup a first bind would reset.
-
-    A stored repository, a website connection, saved templates or generated
-    components all count. ``bind_website``'s first bind archives templates
-    and clears repository-derived setup, so a legacy return only auto-binds
-    when there is none of it.
-    """
-    if config.website_connection_id or str(config.github_repo or "").strip():
-        return True
-    if any(getattr(config, key, None) for key in ("article_template", "design_guide", "resource_prompt")):
-        return True
-    from content_factory.models import GeneratedComponent
-    return GeneratedComponent.objects.filter(organization_id=config.organization_id).exists()
-
-
-def bind_legacy_domain_repository(*, config, user, company, repositories, installation_id) -> Optional[str]:
-    """A legacy Chat return: bind and start setup only for exactly one domain match.
-
-    The caller checks :func:`has_repository_setup` first (before the callback
-    stores a repository): an organisation with setup keeps today's return.
-
-    Returns the bound ``owner/name``, or None when there is no single
-    repository named like the domain (or it could not be bound), in which
-    case the founder lands on the repository picker as before.
-    """
-    matches = domain_matches(config.organization.domain, repositories)
-    if len(matches) != 1:
-        return None
-    reason = bind_repository(config=config, user=user, company=company, repo=matches[0],
-                             installation_id=installation_id, owner_click=False)
-    if reason != CONNECTED:
-        log_return(config.organization, reason)
-        return None
-    config.refresh_from_db()
-    return config.website_connection.github_repo if config.website_connection_id else None
-
-
-def bind_repository(*, config, user, company, repo, installation_id, owner_click) -> str:
-    """Bind ``repo`` (a GitHub repository dict) and start setup; the reason to return with."""
-    from content_factory import website_connections
-    from content_factory.founder_journey_cohort import update_marker
-    from content_factory.website_contract import WebsiteAuthorityError
-    organization = config.organization
-    full_name = str(repo["full_name"]).strip()
-    current = config.website_connection
-    if current is not None:
-        if not same_repository(current, repo) or current.state == "paused":
-            # A different or paused website stays as it is; the founder chooses explicitly.
-            return MULTIPLE_REPOS
-        if current.state == "connected" and current.github_repo.casefold() == full_name.casefold():
-            # Already connected under this name: nothing to refresh, so no
-            # GitHub round trip that a transient error could turn into a failure.
-            _start_prepare(config, company=company, user=user)
-            return CONNECTED
-        # The same repository, renamed or moved since: refresh its name
-        # and access. A connected website keeps its setup; a disconnected or
-        # revoked one is reconnected, which the founder asked for by connecting.
-        try:
-            website_connections.bind_website(config, user=user, repo=full_name, app_root=current.app_root,
-                branch=current.branch, site_url=current.site_url, repository_id=current.repository_id,
-                reconnect=current.state != "connected",
-                expected=website_connections.contract_for(current) if current.state != "connected" else None)
-        except WebsiteAuthorityError as exc:
-            logger.warning("founder_github_rebind_refused org=%s", organization.pk)
-            return _failure_reason(exc)
-        _start_prepare(config, company=company, user=user)
-        return CONNECTED
-    if _repository_owned_elsewhere(organization, full_name):
-        return OWNED_ELSEWHERE
-    reminted = False
-    while True:
-        try:
-            website_connections.bind_website(config, user=user, repo=full_name, app_root="", branch="")
-            break
-        except WebsiteAuthorityError as exc:
-            if not reminted and getattr(exc, "code", "") in _REMINT_FAILURES:
-                reminted = True
-                # Re-mint the token the retry reads: the installation the bind resolves.
-                if remint_installation_token(bind_installation_id(user, full_name, installation_id), full_name):
-                    continue
-            logger.warning("founder_github_bind_refused org=%s", organization.pk)
-            return _failure_reason(exc)
-    from integrations.services.github_owner_requests import clear_request
-    try:
-        config.refresh_from_db()
-        clear_request(config)
-    except Exception:
-        logger.exception("github_owner_request_clear_failed org=%s", organization.pk)
-    if owner_click:
-        try:
-            update_marker(organization, owner_click_required=True)
-        except Exception:
-            logger.exception("founder_github_owner_click_marker_failed org=%s", organization.pk)
-    _start_prepare(config, company=company, user=user)
-    return CONNECTED
-
-
-def _start_prepare(config, *, company, user) -> None:
-    from content_factory import website_prepare
-    try:
-        config.refresh_from_db()
-        operation = website_prepare.start_prepare(config, company_id=company.pk, user=user)
-    except Exception:
-        # The connection is bound; the website page shows the preparation state.
-        logger.exception("founder_github_prepare_start_failed org=%s", config.organization_id)
-        return
-    try:
-        website_prepare.advance_prepare(operation.pk)
-    except Exception:
-        logger.exception("founder_github_prepare_advance_failed org=%s", config.organization_id)

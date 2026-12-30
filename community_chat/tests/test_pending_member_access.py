@@ -11,11 +11,12 @@ from django.urls import URLPattern, URLResolver, get_resolver, resolve, reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from community_chat.models import CommunityChatDevice, CommunityMemberProfile
+from community_chat.models import AccountDeletionRequest, CommunityChatDevice, CommunityMemberProfile
+from community_chat.onboarding import onboarding_payload
 from community_chat.tests.test_account_profiles import credentials_for
 from content_factory.company_billing import CompanyBillingView
 from content_factory.founder_journey_testing import (
-    ALL_P1_FLAGS_ON, NAMED_LEGACY_ORGS, make_named_legacy_org, make_new_journey_org,
+    ALL_P1_FLAGS_ON, make_named_legacy_org, make_new_journey_org,
 )
 from founder_tools.my_startup.api import MyStartupViewMixin
 from founder_tools.my_startup.purchases import (
@@ -25,9 +26,7 @@ from roo.views import CurrentUserPurchaseView
 
 PREFIX = "/api/v1/my-startup/"
 ORIGIN = "https://chat.mlai.au"
-# Pending access follows the new-journey cohort, so it needs V2 and a past LAUNCHED_AT too.
-ON = dict(MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED=True, MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True,
-          MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT=ALL_P1_FLAGS_ON["MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT"])
+ON = dict(MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED=True)
 REFUSAL = {"error": "onboarding_required", "detail": "Complete your community application before joining MLAI Chat."}
 GUARDED = (CompanyBillingView, CurrentUserPurchaseView, StartupPurchaseCreateView, StartupPurchaseView,
            StartupPurchaseCheckoutView)
@@ -94,6 +93,64 @@ class PendingMemberAccessTests(TestCase):
         method = "post" if path.endswith(("purchases/", "checkout/")) or "checkout" in path else "get"
         return getattr(client, method)(path, {}, format="json")
 
+    def test_account_and_onboarding_report_the_live_startup_gate_independently_of_join_flow(self):
+        _, client = self.member(CommunityMemberProfile.Status.PENDING)
+        for one_step in (False, True):
+            for permitted in (True, False):
+                with self.subTest(one_step=one_step, permitted=permitted), override_settings(
+                    COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED=one_step,
+                    MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED=permitted,
+                ):
+                    for route in ("community_chat_account", "community_chat_onboarding"):
+                        result = client.get(reverse(route))
+                        state = result.data["onboarding"]
+                        self.assertEqual(state["status"], "pending_review")
+                        self.assertTrue(state["required"])
+                        self.assertIs(state["can_access_my_startup"], permitted)
+                        self.assertNotIn("next", result.data)
+                        self.assertIn("no-store", result["Cache-Control"])
+                    self.assertEqual(self.read(client).status_code, 200 if permitted else 403)
+
+    @override_settings(**ON)
+    def test_decisions_override_signup_and_one_step_flags_on_the_same_session(self):
+        user, client = self.member(CommunityMemberProfile.Status.PENDING)
+        with override_settings(COMMUNITY_CHAT_SIGNUP_ENABLED=False):
+            for status in ("pending_review", "approved", "suspended", "rejected", "incomplete"):
+                with self.subTest(status=status):
+                    CommunityMemberProfile.objects.filter(user=user).update(status=status)
+                    state = client.get(reverse("community_chat_onboarding")).data["onboarding"]
+                    permitted = status in ("pending_review", "approved")
+                    self.assertIs(state["required"], status != "approved")
+                    self.assertIs(state["can_access_my_startup"], permitted)
+                    self.assertEqual(self.read(client).status_code, 200 if permitted else 403)
+                    if not permitted:
+                        for path in ("team/join/", "team/requests/", "team/requests/status/"):
+                            self.assertEqual(client.post(PREFIX + path, {}, format="json").status_code, 403)
+        CommunityMemberProfile.objects.filter(user=user).delete()
+        self.assertIs(onboarding_payload(user)["can_access_my_startup"], False)
+        with override_settings(COMMUNITY_CHAT_SIGNUP_ENABLED=False):
+            self.assertIs(onboarding_payload(user)["can_access_my_startup"], True)
+            self.assertEqual(self.read(client).status_code, 200)
+
+    @override_settings(**ON)
+    def test_pending_exception_cannot_override_a_deletion_request_or_disabled_account(self):
+        user, client = self.member(CommunityMemberProfile.Status.PENDING)
+        AccountDeletionRequest.objects.create(
+            user=user, scope=AccountDeletionRequest.Scope.CHAT, policy_version="test",
+        )
+        state = client.get(reverse("community_chat_onboarding")).data["onboarding"]
+        self.assertEqual(state["status"], "suspended")
+        self.assertTrue(state["deletion_pending"])
+        self.assertIs(state["can_access_my_startup"], False)
+        for result in (self.read(client), client.post(PREFIX + "team/requests/status/", {}, format="json")):
+            self.assertEqual(result.status_code, 403)
+            self.assertEqual(result.data["error"], "account_deletion_pending")
+        inactive, other = self.member(CommunityMemberProfile.Status.PENDING)
+        inactive.is_active = False
+        inactive.save(update_fields=["is_active"])
+        self.assertIs(onboarding_payload(inactive)["can_access_my_startup"], False)
+        self.assertEqual(self.read(other).status_code, 401)
+
     def test_routes_cover_the_billing_facade_and_all_three_purchase_views(self):
         resolved = set(guarded_my_startup_paths().values())
         for view in (CompanyBillingView, StartupPurchaseCreateView, StartupPurchaseView, StartupPurchaseCheckoutView):
@@ -146,61 +203,28 @@ class PendingMemberAccessTests(TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.call_guarded(client, path).status_code, 403)
 
-    def test_legacy_founder_is_unchanged_with_every_flag_on(self):
-        legacy = make_named_legacy_org("vyavos")
-        CommunityChatDevice.objects.create(user=legacy.owner, public_key="d" * 64, status="verified",
+    def test_an_approved_founder_from_before_is_unchanged_with_every_flag_on(self):
+        older = make_named_legacy_org("vyavos")
+        CommunityChatDevice.objects.create(user=older.owner, public_key="d" * 64, status="verified",
                                            verified_at=timezone.now())
         client = APIClient()
-        client.credentials(HTTP_AUTHORIZATION=f"Bearer {credentials_for(legacy.owner).access_token}")
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {credentials_for(older.owner).access_token}")
         responses = {}
         for flags in ({}, ALL_P1_FLAGS_ON):
             with override_settings(**flags):
                 read = self.read(client)
                 billing = client.get(PREFIX + "vibe-marketing/company-billing/",
-                                     {"company_id": str(legacy.company.pk)})
+                                     {"company_id": str(older.company.pk)})
                 responses[bool(flags)] = (read.status_code, read.data, billing.status_code)
         self.assertEqual(responses[False], responses[True])
         self.assertEqual(responses[True][0], 200)
         self.assertNotEqual(responses[True][2], 403)
 
-    def test_pending_owner_of_a_new_journey_startup_reads_my_startup(self):
-        startup = make_new_journey_org()
-        _, client = self.member(CommunityMemberProfile.Status.PENDING, user=startup.owner)
-        with override_settings(**ALL_P1_FLAGS_ON):
-            self.assertEqual(self.read(client).status_code, 200)
-            billing = client.get(PREFIX + "vibe-marketing/company-billing/", {"company_id": str(startup.company.pk)})
-            self.assertEqual(billing.status_code, 403)
-            self.assertEqual(billing.data, REFUSAL)
-
-    def test_pending_owner_of_a_legacy_startup_is_refused_with_every_flag_on(self):
-        for name in NAMED_LEGACY_ORGS:
-            with self.subTest(org=name):
-                legacy = make_named_legacy_org(name)
-                _, client = self.member(CommunityMemberProfile.Status.PENDING, user=legacy.owner)
-                responses = {}
-                for flags in ({}, ALL_P1_FLAGS_ON):
-                    with override_settings(**flags):
-                        response = self.read(client)
-                        responses[bool(flags)] = (response.status_code, response.data)
-                self.assertEqual(responses[True], responses[False])
-                self.assertEqual(responses[True], (403, REFUSAL))
-
-    def test_pending_owner_of_a_legacy_and_a_new_startup_is_refused(self):
-        startup = make_new_journey_org()
-        legacy = make_named_legacy_org("talathrive")
-        legacy.company.profile = startup.owner.vibe_raising_profile
-        legacy.company.save(update_fields=["profile"])
-        _, client = self.member(CommunityMemberProfile.Status.PENDING, user=startup.owner)
-        with override_settings(**ALL_P1_FLAGS_ON):
-            self.assertEqual(self.read(client).status_code, 403)
-
-    def test_pending_member_without_a_startup_follows_the_new_startup_cohort(self):
-        _, client = self.member(CommunityMemberProfile.Status.PENDING)
-        for flags, expected in (
-            ({"MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED": True}, 403),
-            ({**ALL_P1_FLAGS_ON, "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED": False}, 403),
-            ({**ALL_P1_FLAGS_ON, "MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT": ""}, 403),
-            (ALL_P1_FLAGS_ON, 200),
-        ):
-            with self.subTest(flags=sorted(flags.items())), override_settings(**flags):
-                self.assertEqual(self.read(client).status_code, expected)
+    def test_a_pending_owner_reads_my_startup_however_old_the_startup_is(self):
+        for name, startup in (("new", make_new_journey_org()), ("from before", make_named_legacy_org("talathrive"))):
+            _, client = self.member(CommunityMemberProfile.Status.PENDING, user=startup.owner)
+            with self.subTest(name), override_settings(**ALL_P1_FLAGS_ON):
+                self.assertEqual(self.read(client).status_code, 200)
+                billing = client.get(PREFIX + "vibe-marketing/company-billing/", {"company_id": str(startup.company.pk)})
+                self.assertEqual(billing.status_code, 403)
+                self.assertEqual(billing.data, REFUSAL)

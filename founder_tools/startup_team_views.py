@@ -1,5 +1,9 @@
 """Authenticated Chat facade for team membership; tokens stay in request bodies."""
-from rest_framework.exceptions import NotFound
+from math import ceil
+
+from django.utils import timezone
+from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -21,12 +25,17 @@ class _TeamAccess(MyStartupAccess, APIView):
             payload = {'detail': exc.detail, 'reason': exc.reason}
             if exc.retry_at:
                 payload['retryAt'] = exc.retry_at.isoformat()
-            return Response(payload, status=exc.status)
+            response = Response(payload, status=exc.status)
+            if exc.retry_at and exc.status == 429:
+                response["Retry-After"] = str(max(1, ceil((exc.retry_at - timezone.now()).total_seconds())))
+            return response
         return super().handle_exception(exc)
 
 
 class TeamView(_TeamAccess):
     """Read owner management fields or a member's names-only team list."""
+    passive_session_read = True
+
     def get(self, request):
         return Response(teams.team_payload(organization=self.company.organization,
                                            user=request.user, company=self.company))
@@ -34,10 +43,29 @@ class TeamView(_TeamAccess):
 
 class JoinRequestView(_TeamAccess):
     """Exchange a user-bound opaque reference for a status-only join request."""
+    passive_session_read = True
     requires_company = False
+    account_scoped_reads = True
+
+    def get(self, request):
+        return Response({"requests": teams.requested_teams(request.user)})
 
     def post(self, request):
         return Response(teams.request_join(user=request.user, join_reference=request.data.get('joinReference')), status=202)
+
+
+class JoinRequestStatusView(_TeamAccess):
+    """Read a caller-bound result without replaying a membership action."""
+    requires_company = False
+    parser_classes = (JSONParser,)
+
+    def post(self, request):
+        data = request.data
+        if set(data) not in ({'domain'}, {'joinReference'}) or not all(isinstance(v, str) for v in data.values()):
+            raise ValidationError('Provide a single domain or join reference.')
+        return Response(teams.join_request_status(
+            user=request.user, domain=data.get('domain'), join_reference=data.get('joinReference'),
+        ))
 
 
 class JoinRequestDecisionView(_TeamAccess):

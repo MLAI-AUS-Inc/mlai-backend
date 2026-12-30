@@ -76,7 +76,7 @@ class NativeDatabaseTests(unittest.TestCase):
             runtime.revoke_installation(installation.pk, owner=self.owner)
         close_old_connections()
 
-    def source(self, _config, path, payload):
+    def source(self, _config, path, payload, *, timeout=10):
         self.source_calls.append((path, json.loads(json.dumps(payload))))
         if path == "/events":
             self.receipts.append(payload["id"])
@@ -90,9 +90,12 @@ class NativeDatabaseTests(unittest.TestCase):
             if directive["operation"] == "trigger":
                 return {"trigger": {**event, "context_policy": personal_context.CONTEXT_POLICY}}
             if directive["operation"] == "thread":
-                return {"messages": [{"id": "d" * 64, "text": "Synthetic invitation at 3 PM", "context_role": "source_data"},
-                    {"id": event["event_id"], "text": "Add this to my calendar", "context_role": "owner_instruction"}],
-                    "truncated": False, "visibility": "private", "channel_type": "dm"}
+                owner = {"author_id": event["author_pubkey"], "thread_id": event["root_event_id"]}
+                return {"messages": [
+                    {**owner, "id": "d" * 64, "text": "Synthetic invitation at 3 PM", "context_role": "source_data"},
+                    {**owner, "id": "e" * 64, "author_id": "b" * 64, "text": "Other member", "context_role": "source_data"},
+                    {**owner, "id": event["event_id"], "text": "Add this to my calendar", "context_role": "owner_instruction"}],
+                    "context_policy": personal_context.CONTEXT_POLICY, "truncated": False, "visibility": "private", "channel_type": "dm"}
             raise AssertionError("Unexpected personal operation")
         if directive["operation"] == "channels":
             return {"channels": [{"id": CHANNEL, "name": "dot-pilot"}]
@@ -164,7 +167,8 @@ class NativeDatabaseTests(unittest.TestCase):
         self.assertNotIn(private_channel, json.dumps(event.payload))
         self.assertEqual(native_invocations.list_pending_invocations(principal)["pending_count"], 1)
         thread = native_invocations.read_invocation_thread(principal, first.pk)
-        self.assertEqual(thread["messages"][0]["text"], "Synthetic invitation at 3 PM")
+        self.assertEqual([row["text"] for row in thread["messages"]],
+            ["Synthetic invitation at 3 PM", "Add this to my calendar"])
         result = native_invocations.reply_to_invocation(principal, first.pk, "Which date is the invitation for?", "personal-confirmation")
         self.assertEqual(result["status"], "pending")
         self.assertEqual(native_invocations.dispatch_native_replies(), 1)
@@ -321,13 +325,13 @@ class NativeDatabaseTests(unittest.TestCase):
         self.source_events = [self.metadata()]
         old_cursor = dict(installation.native_cursor)
         scans = 0
-        def failing(config, path, payload):
+        def failing(config, path, payload, *, timeout=10):
             nonlocal scans
             if path == "/query" and payload[0]["native_agent"]["operation"] == "mentions":
                 scans += 1
                 if scans == 2:
                     raise native_sources.SourceUnavailable()
-            return self.source(config, path, payload)
+            return self.source(config, path, payload, timeout=timeout)
         self.source_mock.side_effect = failing
         self.assertEqual(native_invocations.poll_native_mentions(), 0)
         self.assertFalse(AgentInvocation.objects.filter(installation=installation).exists())
@@ -344,9 +348,9 @@ class NativeDatabaseTests(unittest.TestCase):
         devices = self.caller_devices(33)
         message = self.metadata(caller=devices[0].public_key)
         scans = 0
-        def racing(config, path, payload):
+        def racing(config, path, payload, *, timeout=10):
             nonlocal scans
-            result = self.source(config, path, payload)
+            result = self.source(config, path, payload, timeout=timeout)
             if path == "/query" and payload[0]["native_agent"]["operation"] == "mentions":
                 scans += 1
                 if scans == 1:

@@ -25,7 +25,7 @@ from founder_tools.models import VibeRaisingCompany
 from founder_tools.services import get_founder_company_context
 from roo.models import Ledger
 from .catalog_commands import KEY, MAX_COMMANDS
-from .editorial_catalog import CATALOG_KEY, merge_strategy, public_strategy, review_payload
+from .editorial_catalog import CATALOG_KEY, public_strategy, review_payload
 from .editorial_views import mutate_catalog_response
 from .founder_journey_contract import FounderContractMismatch, _validate
 from .founder_journey_testing import ALL_P1_FLAGS_ON
@@ -266,19 +266,11 @@ class CatalogCommandTests(TransactionTestCase):
         self.assertEqual(replay["X-Catalog-Command-Revision"], "1")
         self.assertEqual(self.strategy(), before)
 
-    def test_completed_receipt_survives_flag_off_and_generated_strategy_replacement(self):
+    def test_a_receipt_stays_between_us_and_the_founder(self):
         body = self.initial(); self.assertEqual(self.send(body).status_code, 200)
-        original = self.strategy(); command = deepcopy(original[KEY])
-        merged = merge_strategy(original, {"pillars": ["new generated pillar"], KEY: {"forged": True}})
-        self.assertEqual(merged[KEY], command)
-        self.assertNotIn(KEY, public_strategy(merged))
-        self.assertEqual(public_strategy(merged), {"pillars": ["new generated pillar"], CATALOG_KEY: original[CATALOG_KEY]})
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-            replay = self.send(body)
-            new = self.send({**body, "expected_editorial_catalog_version": 1}, key="new-disabled-command")
-            self.assertEqual(new.status_code, 409, new.data)
-        self.assertEqual(replay.status_code, 200, replay.data)
-        self.assertEqual(self.strategy(), original)
+        strategy = self.strategy()
+        self.assertIn(KEY, strategy)
+        self.assertEqual(public_strategy(strategy), {CATALOG_KEY: strategy[CATALOG_KEY]})
 
     def test_invalid_receipt_or_same_revision_content_drift_fails_closed_without_repair(self):
         body = self.initial(); self.assertEqual(self.send(body).status_code, 200)
@@ -306,16 +298,10 @@ class CatalogCommandTests(TransactionTestCase):
         self.assertEqual(self.send({**body, "expected_editorial_catalog_version": 1}, key="new-after-capacity").status_code, 409)
         self.assertEqual(self.strategy(), value)
 
-    def test_keyless_legacy_and_service_catalog_semantics_remain_unchanged(self):
+    def test_a_save_without_a_key_leaves_no_receipt(self):
         body = self.initial()
         self.assertEqual(self.send(body, key=None).status_code, 200)
         self.assertEqual(self.send(body, key=None).status_code, 409)
-        self.assertNotIn(KEY, self.strategy())
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
-            current = self.current()
-            value = self.send({"expected_editorial_catalog_version": current["editorial_catalog_version"],
-                "audience_options": current["audience_options"]}, key="old-client-key")
-        self.assertEqual(value.status_code, 200, value.data)
         self.assertNotIn(KEY, self.strategy())
         result = mutate_catalog_response({"pk": self.org.pk}, {"expected_editorial_catalog_version": 1,
             "audience_options": self.current()["audience_options"]})

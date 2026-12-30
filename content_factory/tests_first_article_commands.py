@@ -16,12 +16,11 @@ from workflow_runs.models import ContentFactoryRun
 from . import first_article_commands as commands
 from . import vibe_marketing_views as views
 from .dispatch_models import ContentFactoryDispatchOutbox
+from .self_heal_testing import ALL_FLAGS_ON
 from .tests_content_first_article import CardFixture
-from .tests_run_event_authority import FLAGS, batch
-from .run_event_authority import receive_authoritative_run_events
 
 
-@override_settings(**FLAGS, ARTICLES_RUN_CONTROL_MODEL_USD='5', ARTICLES_RUN_CONTROL_MODEL_TOKENS=100000)
+@override_settings(**ALL_FLAGS_ON)
 class FirstArticleCommandTests(CardFixture, TransactionTestCase):
     def setUp(self):
         super().setUp()
@@ -31,7 +30,7 @@ class FirstArticleCommandTests(CardFixture, TransactionTestCase):
         def worker(url, *, json, **kwargs):
             import requests
             self.posted.append(deepcopy(json))
-            self.assertIn('backend_run_admission_v1', json)
+            self.assertIs(json['saved_article'], True)
             response = requests.Response(); response.status_code = 202
             response._content = b'{"run_id":"first-start-worker","status":"queued"}'
             response._content_consumed = True
@@ -45,8 +44,7 @@ class FirstArticleCommandTests(CardFixture, TransactionTestCase):
         return (client or self.client).post(self.url, body or self.body, format='json', HTTP_IDEMPOTENCY_KEY=key)
 
     def complete(self, run, status='completed'):
-        response = receive_authoritative_run_events(batch(run, [{'status': status}]))
-        self.assertEqual(response.status_code, 200, response.data)
+        ContentFactoryRun.objects.filter(pk=run.pk).update(status=status)
         run.refresh_from_db()
 
     def test_free_retry_after_terminal_replays_original_grant_and_run_without_dispatch(self):

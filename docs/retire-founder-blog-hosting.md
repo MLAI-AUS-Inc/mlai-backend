@@ -1,8 +1,8 @@
 # Founder blog hosting removal
 
-Founders host their own articles. Delivery is a repository pull request or a copy-ready draft. The cleanup removes the legacy hosted-site models, routes, scheduler, publishing adapters and operational commands. A saved hosted strategy uses the repository ladder, and a saved hosted publication request cannot enter repository dispatch. `WrittenArticle` and existing Run history remain available.
+Founders host their own articles. MLAI writes them and publishes them through the founder's own code on GitHub ([A founder's article](founder-articles.md), [A founder's website](website-adapter.md)). This cleanup, in November 2026, removed the legacy hosted-site models, routes, scheduler, publishing adapters and operational commands. `WrittenArticle` and existing Run history remain available.
 
-Temporary article previews, snapshot storage, preview quality review, exact-site approval, retry and hosted build verification remain supported. The `ARTICLES_HOSTED_VERIFICATION_ENABLED`, `ARTICLES_HOSTED_ATTESTATION_ENABLED` and `ARTICLES_HOSTED_ENVIRONMENT_RECOVERY_ENABLED` switches describe build verification and remain in use. They do not offer founder blog hosting.
+Temporary article previews, their quality review and hosted build verification were not part of it. The server lost them in December 2026 with the older website setup, and with them the switches `ARTICLES_HOSTED_VERIFICATION_ENABLED`, `ARTICLES_HOSTED_ATTESTATION_ENABLED` and `ARTICLES_HOSTED_ENVIRONMENT_RECOVERY_ENABLED`.
 
 ## Retirement before cleanup
 
@@ -28,11 +28,11 @@ Reversing the schema migration creates empty legacy tables. It does not restore 
 
 ## Configuration and final checks
 
-Remove only obsolete blog settings: backend `ARTICLES_HOSTED_SITES_ENABLED`, `HOSTED_PUBLISH_REQUIRES_RENDERED_PREVIEW`, `ARTICLES_HOSTED_AUTO_REGISTER_ENABLED` and `ARTICLES_HOSTED_RUNG_ORGANIZATIONS`; Content Factory `CONTENT_FACTORY_HOSTED_PROXY_SETUP_ENABLED` and `CONTENT_FACTORY_HOSTED_WORKERS_SUBDOMAIN`. Preserve preview and build-verification settings, all unrelated environment values, notification gates, caps and shared credentials.
+Remove only obsolete blog settings: backend `ARTICLES_HOSTED_SITES_ENABLED`, `HOSTED_PUBLISH_REQUIRES_RENDERED_PREVIEW`, `ARTICLES_HOSTED_AUTO_REGISTER_ENABLED` and `ARTICLES_HOSTED_RUNG_ORGANIZATIONS`; Content Factory `CONTENT_FACTORY_HOSTED_PROXY_SETUP_ENABLED` and `CONTENT_FACTORY_HOSTED_WORKERS_SUBDOMAIN`. Preserve all unrelated environment values, notification gates, caps and shared credentials.
 
 Review credential use before revocation. A shared preview token or the operator's personal Wrangler login is not a dedicated founder-blog credential. Do not revoke either as a substitute for removing the managed blog Worker.
 
-After cleanup, verify both tables and legacy service routes are absent, normal repository/copy-ready delivery remains available, temporary preview callbacks still authorize the original build nonce, and preview quality and build-verification checks still pass. Recheck every recorded PawShare article URL and the blog index on the founder's domain, and confirm the deleted Worker remains absent. Preserve unrelated configuration and existing operational receipts across both deployments.
+After cleanup, verify both tables and legacy service routes are absent and that articles can still be written and published. Recheck every recorded PawShare article URL and the blog index on the founder's domain, and confirm the deleted Worker remains absent. Preserve unrelated configuration and existing operational receipts across both deployments.
 
 ## Execution record
 

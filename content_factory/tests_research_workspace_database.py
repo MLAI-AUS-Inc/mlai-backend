@@ -2,23 +2,42 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
 from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun
 
 from .content_islands import seed_islands_from_bootstrap_pillars
-from .editorial_catalog import merge_strategy
 from .island_selection import selection_runs
 from .models import ContentIsland, ContentIslandKeyword, OrganizationContentConfig, ResearchedKeyword, TopicFeedback
-from .research_workspace import RESET_KEY, ResearchWorkspaceConflict, current_research_runs, require_current_research, reset_workspace
-from .run_ownership import reserve_admitted_run, user_principal
+from .p2_foundation import stamp_run_request
+from .research_workspace import (
+    ResearchWorkspaceConflict, current_research_runs, require_current_research, require_research_admission,
+    research_config, reset_workspace,
+)
 from .service_views import SEOClusterBulkUpsertView, SEOContentIslandBulkSyncView, SEOKeywordBulkUpsertView
 from .services.island_refresh_scheduler import dispatch_island_refresh
 
 
 class FounderFeedbackFenceTests(SimpleTestCase):
+    def test_retired_paid_search_has_an_explanation_and_no_selectable_result(self):
+        from . import research_history as history
+        context = SimpleNamespace(organization=SimpleNamespace(pk=7, domain="retired.example"))
+        run = SimpleNamespace(run_id="old-run", pk=27)
+        with patch.object(history, "research_config", return_value=None), \
+             patch.object(history, "_runs") as runs, \
+             patch.object(history, "_run_results") as project:
+            rows = runs.return_value.filter.return_value
+            rows.first.return_value = run
+            rows.exists.return_value = False
+            opened = history.research_run(context, "old-run")
+            self.assertEqual((opened["state"], opened["results"]), ("retired", []))
+            self.assertIsNone(history.resolve_selection(context, {
+                "runId": "old-run", "candidateId": "one", "resultRevision": 1,
+            }))
+            project.assert_not_called()
+
     def test_retired_feedback_stops_before_engagement_or_persistence(self):
         from .vibe_marketing_views import VibeMarketingTopicFeedbackView
         organization = SimpleNamespace(pk=7)
@@ -38,7 +57,6 @@ class FounderFeedbackFenceTests(SimpleTestCase):
         write.assert_not_called()
 
 
-@override_settings(ARTICLES_RUN_OWNERSHIP_ENABLED=True)
 class ResearchWorkspaceResetTests(TestCase):
     def setUp(self):
         self.org = Organization.objects.create(domain="reset.example.test", name="Reset")
@@ -56,12 +74,17 @@ class ResearchWorkspaceResetTests(TestCase):
         self.old_run.result["island_research_selection"] = {"selected_ids": ["old"]}
         self.old_run.save(update_fields=["status", "result"])
 
-    def admit(self, run_id=None, *, check_research_workspace=False):
+    def admit(self, run_id=None):
+        """Start research as the server does: the workspace is asked first, then the run is saved."""
         run_id = run_id or str(uuid4())
-        return reserve_admitted_run(
-            organization=self.org, principal=user_principal(1, "founder:1"), workflow="auto_discovery",
-            payload={"domain": self.org.domain, "client_request_id": run_id}, reserved_run_id=run_id,
-            check_research_workspace=check_research_workspace,
+        require_research_admission(research_config(self.org), self.org, run_id)
+        return self.save_started_run(run_id)
+
+    def save_started_run(self, run_id):
+        request = {"client_request_id": run_id}
+        stamp_run_request(request, organization=self.org)
+        return ContentFactoryRun.objects.create(
+            run_id=run_id, workflow="auto_discovery", domain=self.org.domain, organization=self.org, run_request=request,
         )
 
     def transition(self, action):
@@ -86,7 +109,6 @@ class ResearchWorkspaceResetTests(TestCase):
         self.assertNotIn("pillars", self.config.pillar_strategy)
         self.assertEqual(self.config.github_repo, "fixture/site")
         self.assertFalse(self.config.daily_discovery_enabled)
-        self.assertEqual(merge_strategy(self.config.pillar_strategy, {RESET_KEY: {"phase": "resumed"}})[RESET_KEY]["phase"], "cleared")
         self.assertEqual(list(ResearchedKeyword.objects.values_list("organization_id", flat=True)), [self.other.pk])
         self.assertFalse(ContentIsland.objects.filter(organization=self.org).exists())
         self.assertFalse(TopicFeedback.objects.filter(organization=self.org).exists())
@@ -107,13 +129,22 @@ class ResearchWorkspaceResetTests(TestCase):
         )
         self.assertEqual(self.callback(SEOKeywordBulkUpsertView, keywords=[{"keyword": "unadmitted"}],
                                       session_id=mirror.run_id).status_code, 409)
-        with override_settings(ARTICLES_RUN_OWNERSHIP_ENABLED=False):
-            with self.assertRaises(ResearchWorkspaceConflict):
-                self.admit(self.old_run.run_id, check_research_workspace=True)
-            fresh = self.admit(check_research_workspace=True)
+        with self.assertRaises(ResearchWorkspaceConflict):
+            self.admit(self.old_run.run_id)
+        fresh = self.admit()
         self.assertEqual(self.callback(SEOKeywordBulkUpsertView, keywords=[{"keyword": "Fresh idea"}],
                                       session_id=fresh.run_id).status_code, 200)
         self.assertTrue(ResearchedKeyword.objects.filter(organization=self.org, keyword="Fresh idea").exists())
+
+    def test_a_run_on_its_way_at_the_freeze_belongs_to_the_old_research(self):
+        self.transition("freeze")
+        # The worker had already taken it, so it is saved and ends while everything is paused.
+        late = self.save_started_run(str(uuid4()))
+        ContentFactoryRun.objects.filter(pk=late.pk).update(status="completed")
+        self.transition("clear")
+        self.transition("resume")
+        with self.assertRaises(ResearchWorkspaceConflict):
+            require_current_research(self.org, late)
 
     def test_changed_plan_and_in_flight_runs_fail_closed(self):
         self.transition("freeze")

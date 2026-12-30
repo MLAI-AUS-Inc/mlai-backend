@@ -49,7 +49,7 @@ def _message(targets) -> str:
         )
     lines.append(
         "To renew coworking at 4 points instead of 8 for 30 days, describe this month’s "
-        "progress in a new update and share it publicly or with the MLAI community. "
+        "progress in a new update and share it publicly or with the MLAI committee and approved mentors. "
         "Private updates and edits don’t renew the discount."
     )
     lines.append(

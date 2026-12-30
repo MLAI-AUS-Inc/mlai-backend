@@ -104,7 +104,7 @@ def issue_pair(grant, *, client_id, scopes, audience, family=None):
             "scope": " ".join(scopes)}, row
 
 
-def create_grant(owner, *, name, runtime, scopes, resources, expires_in_days, installation_id=None, client_app_id=None):
+def create_grant(owner, *, name, runtime, scopes, resources, expires_in_days, installation_id=None, client_app_id=None, hermes_review=False):
     from .sources import live_access
     if not set(scopes).issubset(permitted_scopes()) or not scopes:
         raise PermissionDenied("The requested capabilities are not enabled for this pilot.")
@@ -149,7 +149,7 @@ def create_grant(owner, *, name, runtime, scopes, resources, expires_in_days, in
         if not current.is_active:
             raise PermissionDenied("Account is no longer active.")
         for resource in resources:
-            if live_access(current, "messages:read", resource) is not True:
+            if live_access(current, "messages:read", resource, hermes=hermes_review) is not True:
                 raise PermissionDenied("Channel is not available to this member.")
         installation = AgentInstallation.objects.create(owner=current, name=name, runtime=runtime)
         grant = AgentGrant.objects.create(installation=installation, scopes=sorted(set(scopes)),

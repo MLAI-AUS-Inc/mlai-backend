@@ -124,11 +124,16 @@ def wake_source_revalidation(payload):
     from integrations.models import BridgeSyncState
     from integrations.services.message_sync.history import ensure_state
     from integrations.services.message_sync.head_repair import wake_head_locked
+    from integrations.services.message_sync.scheduler import schedule_job
     state = BridgeSyncState.objects.select_for_update().filter(public_channel=row).first()
     if state is None:
         seeded = ensure_state(row)
         state = BridgeSyncState.objects.select_for_update().get(pk=seeded.pk)
-    if state.workspace_id == row.slack_workspace_id and state.source_channel_id == row.slack_channel_id:
+    if (state.workspace_id == row.slack_workspace_id and state.source_channel_id == row.slack_channel_id
+            and state.status not in {"paused", "revoked"}):
+        # One request per room. Repeated inbox attempts preserve any worker's
+        # lease and the shared provider's retry deadline.
+        schedule_job(state, "authority")
         wake_head_locked(state)
 
 

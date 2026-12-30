@@ -56,7 +56,7 @@ class AdmissionNoticeReceiverTests(unittest.TestCase):
                    "_callback_event_emitted_at": lambda data: datetime.fromisoformat(data["emitted_at"])}
         tree = ast.parse((Path(__file__).parent / "service_views.py").read_text())
         names = {"_record_article_admission_attention", "_merge_django_owned_run_result"}
-        constants = {"_DJANGO_OWNED_RUN_RESULT_KEYS", "_DJANGO_OWNED_RUN_RESULT_PREFIXES"}
+        constants = {"_DJANGO_OWNED_RUN_RESULT_KEYS"}
         nodes = [node for node in tree.body if (isinstance(node, ast.FunctionDef) and node.name in names)
                  or (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in constants for t in node.targets))]
         view = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "ContentFactoryCallbackView")
@@ -66,7 +66,7 @@ class AdmissionNoticeReceiverTests(unittest.TestCase):
         self.handle = self.ns["_record_article_admission_attention"]
 
     def test_actual_route_does_not_call_terminal_capacity_or_error_handlers(self):
-        view = SimpleNamespace(_handle_generation_failed=Mock(), _handle_generation_blocked=Mock(), _handle_error=Mock())
+        view = SimpleNamespace(_handle_generation_failed=Mock(), _handle_content_ready=Mock(), _handle_topic_selection=Mock())
         result = self.ns["_dispatch_callback_event"](view, payload(), event_type="article_admission_attention", job_id="original")
         self.assertEqual(result.status_code, 200)
         for handler in vars(view).values():
@@ -145,15 +145,9 @@ class AdmissionNoticeReceiverTests(unittest.TestCase):
         self.assertEqual(updated["valuable_artifact"], "updated")
 
     def test_dashboard_remote_refresh_also_preserves_the_recorded_attempt(self):
-        tree = ast.parse((Path(__file__).parent / "vibe_marketing_views.py").read_text())
-        functions = {"_run_mapping", "_merge_django_owned_article_result"}
-        constants = {"PUBLISH_MERGE_EVIDENCE_RESULT_KEYS", "DJANGO_OWNED_ARTICLE_RESULT_KEYS", "DJANGO_OWNED_ARTICLE_RESULT_PREFIXES"}
-        nodes = [node for node in tree.body if (isinstance(node, ast.FunctionDef) and node.name in functions)
-                 or (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in constants for t in node.targets))]
-        scope = {"__name__": __name__, "__package__": __package__}
-        exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), "actual-dashboard-merge", "exec"), scope)
+        from .vibe_marketing_views import _merge_django_owned_article_result
         self.handle(payload())
-        updated = scope["_merge_django_owned_article_result"](self.run.result, {"status": "running"})
+        updated = _merge_django_owned_article_result(self.run.result, {"status": "running"})
         self.assertEqual(updated.get("article_admission_notice"), self.run.result["article_admission_notice"])
 
     def test_recovery_advice_is_not_accepted_as_arbitrary_callback_content(self):

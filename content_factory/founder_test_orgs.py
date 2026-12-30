@@ -1,8 +1,8 @@
 """One explicit test-organisation marker (plan F1, decision D8).
 
-The nightly, the fixture fleet and the UI canary run against production with
-marked test organisations. A marked organisation is MLAI's own test traffic,
-so it must never look like a founder: it is left out of every founder report
+MLAI tries things out against production with marked test organisations. A
+marked organisation is MLAI's own test traffic, so it must never look like a
+founder: it is left out of every founder report
 (the funnel, the daily founder-health report, the re-engagement report),
 never raises a stuck or journey alert, never reaches staff Slack, is never
 swept by self-heal and never counts in revenue numbers.
@@ -12,8 +12,7 @@ The source of truth is one private key in the organisation's content config,
 
     {"version": 1, "marked": true, "markedAt": "...", "reason": "...", "byUserId": 1}
 
-``editorial_catalog.merge_strategy`` keeps it across scans and
-``public_strategy`` hides it from workers (it is in
+``editorial_catalog.public_strategy`` hides it from workers (it is in
 ``p2_foundation.P2_PRIVATE_STRATEGY_KEYS``). It is written only by
 ``manage.py mark_test_organization``, a dry run unless ``--apply``. The
 ``FOUNDER_TEST_ORGANIZATION_IDS`` setting (organisation ids, comma separated)
@@ -23,10 +22,8 @@ Reads are one scalar query (``organization_id`` only) and never load a whole
 strategy document. Callers read :func:`test_organization_ids` once per sweep
 or report and filter with it; they never query per organisation.
 
-This marker does not loosen any guard. Spend ceilings, consent, the fleet's
-``sandbox_repo_owners`` and refused-domain list, Content Factory's
-``max_article_points`` cap and the no-delivery refunds all still apply to a
-marked organisation.
+This marker does not loosen any guard. Spend ceilings, consent and refunds all
+still apply to a marked organisation.
 """
 from __future__ import annotations
 

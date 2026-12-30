@@ -10,6 +10,7 @@ from django.utils import timezone
 from .cybertest_models import CybertestCheckout, CybertestCompanyBinding  # noqa: F401
 
 from .apple_models import AppleIapNotification, AppleIapTransaction  # noqa: F401
+from .play_models import GooglePlayPurchase  # noqa: F401
 from .event_discount_models import EventDiscountOffer, EventDiscountQuote, EventDiscountRedemption  # noqa: F401
 
 
@@ -1019,6 +1020,17 @@ class CoworkingBooking(models.Model):
     def __str__(self):
         return f"{self.user.email} - {self.date} ({self.status})"
 
+    @property
+    def arcade_pass(self) -> bool:
+        """A normal capacity booking whose full price was covered by Arcade."""
+        return (
+            self.booking_source == 'points'
+            and self.points_cost == 0
+            and (self.original_points_cost or 0) > 0
+            and self.purchased_points_cost_microroo == 0
+            and self.ledger_entry_id is None
+        )
+
 
 class OfficeManagerDay(models.Model):
     STATUS_CHOICES = (
@@ -1712,6 +1724,8 @@ class ChannelFirstPost(models.Model):
     """
     Track first posts in channels for point awards.
     """
+    AWARD_DESCRIPTION = "First channel post"
+
     slack_user_id = models.CharField(max_length=50)
     channel_id = models.CharField(max_length=50)
     posted_at = models.DateTimeField(auto_now_add=True)
@@ -1723,34 +1737,6 @@ class ChannelFirstPost(models.Model):
 
     def __str__(self):
         return f"{self.slack_user_id} in {self.channel_id}"
-
-
-class QuestProgress(models.Model):
-    """
-    Track quest progress for gamification.
-    One row per user per quest.
-    """
-    slack_user_id = models.CharField(max_length=50)
-    quest_id = models.CharField(max_length=50)
-    current_count = models.IntegerField(default=0)
-    completed = models.BooleanField(default=False)
-    first_progress_at = models.DateTimeField(auto_now_add=True)
-    completed_at = models.DateTimeField(null=True, blank=True)
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
-
-    class Meta:
-        verbose_name = "Quest Progress"
-        verbose_name_plural = "Quest Progress"
-        unique_together = ('slack_user_id', 'quest_id')
-        indexes = [
-            models.Index(fields=['slack_user_id']),
-            models.Index(fields=['slack_user_id', 'completed']),
-        ]
-
-    def __str__(self):
-        status = "✓" if self.completed else f"{self.current_count}"
-        return f"{self.slack_user_id} - {self.quest_id}: {status}"
 
 
 class PointsRequestScan(models.Model):

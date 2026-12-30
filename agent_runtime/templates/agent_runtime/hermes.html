@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connected agents · Roo private reviews</title>
+<style>
+  body { margin:3rem auto; max-width:45rem; padding:0 1rem; font:1rem/1.55 system-ui,sans-serif; color:#172e29; background:#f3f7f5 }
+  h1,h2 { line-height:1.25; margin:.4rem 0 1rem }
+  article,#connect { padding:1.4rem; margin:1.3rem 0; background:white; border:1px solid #d4e1dc; border-radius:.9rem }
+  label,details { display:block; margin:.8rem 0 }
+  button,select,textarea,input { font:inherit; padding:.5rem; border-radius:.4rem; border:1px solid #7d958b; max-width:100%; box-sizing:border-box }
+  button,summary { cursor:pointer; font-weight:600 }
+  button { background:#17513d; color:white; padding:.5rem .85rem; margin:.25rem .4rem .25rem 0; border:0 }
+  .stop { background:#862d24 }
+  button:disabled { opacity:.55; cursor:default }
+  textarea { width:100%; display:block }
+  section { margin-top:1rem; padding-top:1rem; border-top:1px solid #d4e1dc }
+  pre { white-space:pre-wrap; font:inherit; overflow-wrap:anywhere }
+  code,article { overflow-wrap:anywhere }
+  small { color:#415f55 }
+  #notice { color:#862d24 }
+</style>
+</head>
+<body>
+<main>
+  <small>MLAI · Connected agents</small>
+  <h1>Private reviews with Roo</h1>
+  <p>Choose one public Slack channel. For seven days, Roo can use your personal Slack connection, including one linked through MLAI Chat, to read this channel for reviews you request. Roo cannot read DMs or private channels. Roo sends the selected context to the configured model and saves the answer here. It cannot post the answer or message anyone.</p>
+  <p>In that channel, try <strong>@Roo summarise this thread in the background</strong>. Your request is public. The answer is available here while you have access.</p>
+  <form id="connect">
+    <label>Public Slack channel
+      <select name="resource" required><option value="">Choose a channel</option></select>
+    </label>
+    <p id="help">Checking your available channels…</p>
+    {% if schedules %}
+    <label><input name="schedule" type="checkbox"> Also let me schedule reviews here. This starts no reviews until I choose a time.</label>
+    {% endif %}
+    <button disabled>Allow access for seven days</button>
+  </form>
+  <p id="notice" role="alert"></p>
+  <h2>Your channels</h2>
+  {% for grant in agents %}
+    <article data-grant="{{ grant.pk }}" data-resource="{{ grant.resources.0 }}">
+      <h2>{{ grant.resources.0 }}</h2>
+      <p>Access expires {{ grant.expires_at|date:"j M Y H:i T" }}. Revoking access stops pending work and hides results.</p>
+      <button class="view">Show or refresh reviews</button>
+      <button class="revoke stop">Revoke access</button>
+      {% if schedules and "responsibilities:write" in grant.scopes %}
+      <details>
+        <summary>Schedule a private review</summary>
+        <form>
+          <label>What should Roo review?<textarea name="instruction" required maxlength="4000" rows="3"></textarea></label>
+          <label>First review in your local time <input type="datetime-local" name="first" required></label>
+          <label><input type="checkbox" name="repeat"> Repeat every 24 hours until stopped or access expires</label>
+          <button>Save schedule</button>
+        </form>
+      </details>
+      {% endif %}
+      <div class="results" aria-live="polite"></div>
+    </article>
+  {% empty %}
+    <p>No active review permissions.</p>
+  {% endfor %}
+</main>
+<script>
+"use strict";
+const notice = document.querySelector("#notice");
+const connect = document.querySelector("#connect");
+async function request(path, data) {
+  const response = await fetch("../" + path, {
+    method: data ? "POST" : "GET", credentials: "same-origin", redirect: "error", cache: "no-store",
+    headers: data ? {"Content-Type": "application/json"} : {},
+    body: data ? JSON.stringify(data) : undefined
+  });
+  if (!response.ok) throw Error("Request unavailable");
+  return response.json();
+}
+function action(node, fn) {
+  const form = node.tagName === "FORM";
+  const button = form ? node.querySelector("button") : node;
+  node.addEventListener(form ? "submit" : "click", async event => {
+    event.preventDefault();
+    button.disabled = true;
+    notice.textContent = "";
+    try { await fn(); }
+    catch { notice.textContent = "Couldn’t confirm this request. Refresh and check your permissions, schedule and results before retrying."; }
+    finally { button.disabled = false; }
+  });
+}
+function add(parent, tag, text) {
+  const item = document.createElement(tag);
+  item.textContent = text;
+  parent.append(item);
+  return item;
+}
+request("channels/").then(({channels, unavailable_count}) => {
+  for (const ch of channels) connect.elements.resource.add(new Option("#" + ch.name + " · " + ch.id, ch.resource));
+  connect.querySelector("button").disabled = channels.length === 0;
+  document.querySelector("#help").textContent = unavailable_count ? "Some channels were unavailable. Refresh to retry." :
+    channels.length ? "" : "Connect your personal Slack account and check that you belong to an eligible public channel.";
+}).catch(() => { document.querySelector("#help").textContent = "Couldn’t load channels. Check your sign-in and refresh."; });
+action(connect, async () => {
+  await request("connected/", {resource: connect.elements.resource.value, allow_schedules: !!connect.elements.schedule?.checked});
+  location.reload();
+});
+for (const card of document.querySelectorAll("article")) {
+  const base = "grants/" + encodeURIComponent(card.dataset.grant) + "/";
+  const results = card.querySelector(".results");
+  const local = date => new Date(date).toLocaleString();
+  function stop(parent, label, path) {
+    const button = add(parent, "button", label);
+    button.className = "stop";
+    action(button, async () => { await request(path, {}); await refresh(); });
+  }
+  async function refresh() {
+    results.replaceChildren();
+    const {tasks, schedules} = await request(base + "tasks/");
+    for (const item of schedules) {
+      const box = add(results, "section", "");
+      add(box, "strong", (item.interval_seconds ? "Every 24 hours · Next " : "Once · ") + local(item.next_run_at));
+      add(box, "p", item.instruction);
+      stop(box, "Stop schedule and pending reviews", "responsibilities/" + encodeURIComponent(item.id) + "/stop/");
+    }
+    if (!tasks.length) add(results, "p", "No reviews yet.");
+    for (const task of tasks) {
+      const box = add(results, "section", "");
+      add(box, "strong", task.status + " · " + local(task.created_at));
+      add(box, "p", task.instruction);
+      if (task.error) add(box, "p", task.error.replaceAll("_", " "));
+      if (task.text) add(box, "pre", task.text);
+      if (["queued","running","retry"].includes(task.status))
+        stop(box, "Cancel review", "tasks/" + encodeURIComponent(task.id) + "/cancel/");
+    }
+  }
+  action(card.querySelector(".view"), refresh);
+  action(card.querySelector(".revoke"), async () => {
+    if (!confirm("Stop all reviews for this channel and hide previous results?")) return;
+    await request(base + "revoke/", {});
+    card.remove();
+  });
+  const form = card.querySelector("form");
+  if (form) action(form, async () => {
+    const time = new Date(form.elements.first.value);
+    if (!(time > new Date())) { notice.textContent = "Choose a future time before access expires."; return; }
+    await request(base + "responsibilities/", {
+      resource: card.dataset.resource, name: "Private review", instruction: form.elements.instruction.value,
+      next_run_at: time.toISOString(), interval_seconds: form.elements.repeat.checked ? 86400 : null,
+      timezone_name: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+    });
+    form.reset();
+    await refresh();
+  });
+}
+</script>
+</body>
+</html>

@@ -31,7 +31,9 @@ POST_READ_ADMISSION_WAIT_SECONDS = 3
 
 
 class MemberHistoryDeferred(BudgetDeferred):
-    pass
+    """A room authority check used a turn and can be retried without penalty."""
+
+    return_history_turn = False
 
 
 class _SourceClosed(RuntimeError):
@@ -316,6 +318,17 @@ def run_page(lease, state, page):
     _defer(lease, original, "history_reader_retry")
 
 
+def refresh_community_source(lease, state):
+    """Recheck a stale Community room without fetching messages or advancing coverage."""
+    if lease.kind != "authority":
+        raise ValueError("community_authority_job_required")
+    if not state.public_channel_id or not access.community_source_needs_revalidation(state.public_channel):
+        # Another worker may already have refreshed the room or fenced it.
+        finish_job(lease, checkpoint={}, complete=True)
+        return
+    _run_community_page(lease, state, page=None)
+
+
 def _community_attempt(lease, state, page, authority):
     original, client, failure = state.public_channel, None, None
     with transaction.atomic():
@@ -330,6 +343,9 @@ def _community_attempt(lease, state, page, authority):
             # Only a previously approved public Community source may use an
             # aged proof for INFO-only renewal. Unknown/private/Connect shapes
             # remain closed, and no body is requested until INFO succeeds.
+            if lease.kind == "authority" and not access.community_source_needs_revalidation(row):
+                finish_job(lease, checkpoint={}, complete=True)
+                return
             if not _source_ready(row, allow_stale=True):
                 raise MemberHistoryDeferred(60)
             access.assert_reader_cohort_current(row.slack_workspace_id, {u.pk for u in locked[0]})
@@ -377,6 +393,9 @@ def _community_attempt(lease, state, page, authority):
                 # quota refusal must not leave callbacks permanently stale.
                 row.slack_seen_at = observed
                 row.save(update_fields=("slack_seen_at", "updated_at"))
+                if lease.kind == "authority":
+                    finish_job(lease, checkpoint={}, complete=True)
+                    return
                 with transaction.atomic():
                     page(bound_lease, current_state, client=client, member_authority=scope)
             except (BudgetDeferred, dm.SlackApiError, _SourceClosed) as error:

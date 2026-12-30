@@ -5,6 +5,7 @@ throwaway test database. No network IO is allowed.
 """
 from copy import deepcopy
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -12,16 +13,18 @@ from django.core.cache import cache
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
+from content_factory.content_first_article import profile_facts
 from content_factory.editorial_catalog import (
     approve_catalog, article_brief_for_catalog, catalog_payload, review_payload, update_catalog,
 )
 from content_factory.editorial_contract import (
     ArticleEditorialBrief, AudienceOption, normalize_cta_options, resolve_editorial_brief,
 )
-from content_factory.editorial_first_audience import country_from_location
+from content_factory.editorial_first_audience import country_from_location, market_of, shown_names
 from content_factory.models import OrganizationContentConfig
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 from organizations.models import Organization
+from startup_updates.models import StartupProfile
 
 LEGACY_URL = "/api/v1/vibe-marketing/editorial-catalog/first-audience/"
 STARTUP_URL = "/api/v1/my-startup/vibe-marketing/editorial-catalog/first-audience/"
@@ -92,7 +95,7 @@ class EditorialFirstAudienceTests(TestCase):
         self.assertTrue(audience["approved_at"])
         self.assertTrue(audience["allow_no_offer"])
         self.assertEqual(audience["description"], SENTENCE)
-        self.assertEqual(audience["name"], "Small cafe owners in Melbourne who")
+        self.assertEqual(audience["name"], "Small cafe owners in Melbourne")
         self.assertEqual(audience["reader_task"], f"Understand {SENTENCE[0].lower()}{SENTENCE[1:]}")
         receipt = catalog["approval_receipts"]["audience"][audience["id"]]
         self.assertEqual(receipt["approved_by"], f"user:{self.owner.pk}")
@@ -110,6 +113,19 @@ class EditorialFirstAudienceTests(TestCase):
         })
         self.assert_brief_admissible(brief)
         self.assertEqual(response.data["catalog"]["editorial_catalog_version"], 1)
+
+    def test_a_customer_filled_in_from_our_own_form_is_saved_in_plain_words(self):
+        """An overview's first lines stood in the field on a real startup, and named its customer 'Use this company as the "home'."""
+        raw = 'Use this company as the "home base" in articles for readers such as: - **Australian locum doctors:**'
+        StartupProfile.objects.create(organization=self.organization, target_audience=raw)
+        shown = self.client.get(f"/api/v1/my-startup/vibe-marketing/bootstrap/?company_id={self.company.pk}")
+        self.assertEqual(shown.data["startupProfile"]["targetAudience"], "Australian locum doctors")
+        self.assertEqual(profile_facts(self.company, self.organization, None)["targetAudience"], "Australian locum doctors")
+        response = self.post({"description": raw, "expected_editorial_catalog_version": 0}, url=STARTUP_URL)
+        self.assertEqual(response.status_code, 201, response.data)
+        [audience] = self.strategy()["editorial_catalog"]["audience_options"]
+        self.assertEqual((audience["name"], audience["description"], audience["reader_task"]),
+                         ("Australian locum doctors", "Australian locum doctors", "Understand Australian locum doctors"))
 
     def test_replay_is_idempotent_and_does_not_bump_the_catalogue_again(self):
         first = self.post({"description": SENTENCE, "expected_editorial_catalog_version": 0})
@@ -163,6 +179,22 @@ class EditorialFirstAudienceTests(TestCase):
         self.assertEqual(self.strategy(), strategy)
         self.assert_brief_admissible(response.data["editorial_brief"])
 
+    def test_the_answer_for_a_saved_customer_names_them_whole(self):
+        strategy = update_catalog({}, {"expected_editorial_catalog_version": 0, "audience_options": [
+            {"catalog_schema_version": 2, "id": "founders", "name": "First-time founders in Australia who are",
+             "description": "First-time founders in Australia who are building their first product",
+             "reader_task": "Understand their first product", "allow_no_offer": True}]})
+        strategy = approve_catalog(strategy, {"expected_editorial_catalog_version": 1,
+                                              "entries": review_payload(strategy)["review_entries"]},
+                                   actor_id="user:earlier-owner", approved_at=NOW)
+        self.store(strategy)
+
+        response = self.post({"description": SENTENCE, "expected_editorial_catalog_version": 2})
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["catalog"]["audience_names"], {"founders": "First-time founders in Australia"})
+        self.assertEqual(self.strategy(), strategy)
+
     def test_existing_offer_only_audience_uses_its_single_offer_or_no_brief(self):
         strategy = update_catalog({}, {
             "expected_editorial_catalog_version": 0,
@@ -210,6 +242,7 @@ class EditorialFirstAudienceTests(TestCase):
         for body in (
             {"description": "hi", "expected_editorial_catalog_version": 0},
             {"description": "x" * 281, "expected_editorial_catalog_version": 0},
+            {"description": 'Use this company as the "home base" in articles for readers such as:', "expected_editorial_catalog_version": 0},
             {"description": SENTENCE, "expected_editorial_catalog_version": "0"},
             {"description": SENTENCE, "name": "n" * 81, "expected_editorial_catalog_version": 0},
         ):
@@ -239,3 +272,32 @@ class CountryFromLocationTests(TestCase):
         ):
             with self.subTest(location=location):
                 self.assertEqual(country_from_location(location), expected)
+
+    def test_a_startup_that_names_no_place_is_where_its_website_is_at_home(self):
+        for location, domain, expected in (
+            ("", "harbour-clinic.com.sg", "SG"), ("", "kiwi-kayaks.nz", "NZ"), ("Online", "shop.co.uk", "GB"),
+            ("", "mlai.au", "AU"), ("", "example.com", "AU"), ("", "studio.vercel.app", "AU"), ("", "", "AU"), ("", None, "AU"),
+            # What a startup says about itself counts for more than its address.
+            ("Melbourne", "harbour-clinic.com.sg", "AU"), ("Singapore", "example.com.au", "SG"),
+        ):
+            with self.subTest(location=location, domain=domain):
+                startup = SimpleNamespace(company=SimpleNamespace(location=location), organization=SimpleNamespace(domain=domain))
+                self.assertEqual(market_of(startup), expected)
+
+
+class ShownNameTests(TestCase):
+    def test_a_name_that_was_cut_in_the_middle_of_a_thought_is_shown_whole_and_stays_as_it_was_saved(self):
+        def saved(identity, description, name=None):
+            return {"id": identity, "description": description, "name": name or " ".join(description.split()[:6])}
+
+        self.assertEqual(shown_names([
+            saved("founders", "First-time founders in Australia who are building their first web app"),
+            saved("patients", "Adults in Singapore with back, neck and joint pain"),
+            saved("doctors", "Use this company as the “home base” in articles for readers such as: – **Australian locum doctors:** "
+                             "they look for shifts – **Hospitals and clinics:** they need to fill rosters"),
+            # The first six words may say it all, and a founder's own name for them is theirs.
+            saved("owners", "Small cafe owners in regional Victoria who want more customers"),
+            saved("own", "Small cafe owners in Melbourne who want more customers", "Cafes"),
+            saved("short", "Cafe owners"),
+        ]), {"founders": "First-time founders in Australia", "patients": "Adults in Singapore with back, neck and joint pain",
+             "doctors": "Australian locum doctors, hospitals and clinics"})

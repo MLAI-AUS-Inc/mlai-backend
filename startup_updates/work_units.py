@@ -11,7 +11,6 @@ from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from content_factory.run_ownership import OWNER_RESULT_KEY
 from core.permissions import HasRooApiKey
 from integrations.services.external_connectors import ConnectorOAuthError
 from startup_updates.execution import validate_execution
@@ -51,7 +50,6 @@ def projected_run_authority(model_or_queryset, *, monthly=False, **lookup):
             has_slack_pin=Case(When(run_request__external_context__slack__has_key=SLACK_RUN_AUTHORITY_KEY,
                                     then=Value(True)), default=Value(False)),
             work_token=KeyTransform("token", KeyTransform("_pulse_execution", "result")),
-            backend_owned=Case(When(result__has_key=OWNER_RESULT_KEY, then=Value(True)), default=Value(False)),
         ),
         **lookup,
     )
@@ -61,7 +59,7 @@ def projected_run_authority(model_or_queryset, *, monthly=False, **lookup):
     if run.has_slack_pin:
         run.run_request["external_context"] = {"slack": {SLACK_RUN_AUTHORITY_KEY: run.slack_pin}}
     run.result = {"_pulse_execution": {"token": run.work_token}}
-    if run.backend_owned or is_held(run) or run.run_request.get("data_deleted") or run.status not in {"running", "queued"}:
+    if is_held(run) or run.run_request.get("data_deleted") or run.status not in {"running", "queued"}:
         raise RevisionConflict("This run is no longer accepting worker requests.")
     if run.organization_id is None or str(run.run_request.get("organization_id") or run.organization_id) != str(run.organization_id):
         raise RevisionConflict("The run's startup does not match its source authority.")

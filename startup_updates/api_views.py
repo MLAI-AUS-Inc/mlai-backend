@@ -1547,7 +1547,7 @@ class StartupUpdateClassificationBatchView(APIView):
         _update_run_step(run, step_key="relevance_classification")
 
         from startup_updates.source_evidence import classification_version
-        classifier_version = classification_version(run)
+        classifier_version = classification_version(run, serializer.validated_data.get("classifier_policy"))
         queryset = _apply_run_window(
             GmailMessageArtifact.objects.filter(
                 organization=organization,
@@ -1635,7 +1635,10 @@ class StartupUpdateClassificationResultsView(APIView):
             artifact.relevance_reason = item.get("relevance_reason", "")
             artifact.needs_thread_context = classified_needs_thread_context(item)
             from startup_updates.source_evidence import classification_version
-            artifact.header_values = {**(artifact.header_values or {}), "reporting_classifier_version": classification_version(run)}
+            artifact.header_values = {
+                **(artifact.header_values or {}),
+                "reporting_classifier_version": classification_version(run, item.get("classifier_policy")),
+            }
             artifact.classified_at = timezone.now()
             artifact.save(
                 update_fields=[
@@ -2762,14 +2765,23 @@ class StartupUpdateLinearBackfillView(APIView):
         cancelled_response = _reject_if_run_cancelled(run)
         if cancelled_response is not None:
             return cancelled_response
+        if run.status in {"completed", "denied", "failed", "blocked"}:
+            return Response({"error": "This Linear collection has ended."}, status=409)
         _update_run_step(run, step_key="linear_backfill")
 
         project_ids = _run_linear_project_ids(run)
         from integrations.services.source_accounts import connection_for_run
-        connection = connection_for_run(run, binding.user, organization, "linear")
+        connection = connection_for_run(run, binding.user, organization, "linear", lock_for_index=True)
         if connection is None:
             return Response({"error": "Linear is not connected."}, status=status.HTTP_400_BAD_REQUEST)
 
+        from startup_updates.linear_import import marker
+        from startup_updates.services import OPEN_RUN_STATUSES
+        lease = marker(connection)
+        if lease.get("run") and lease["run"] != run.run_id and not lease.get("manual") and (
+                ContentFactoryRun.objects.filter(run_id=lease["run"], organization=organization,
+                status__in=OPEN_RUN_STATUSES).exists()):
+            return Response({"error": "Another draft is importing Linear."}, status=409)
         if not project_ids and "automatic_source_scope" not in (run.run_request or {}):
             project_ids = [
                 selection.linear_project_id
@@ -2791,15 +2803,18 @@ class StartupUpdateLinearBackfillView(APIView):
             return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except ConnectorOAuthError as exc:
             return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        except requests.RequestException as exc:
-            return Response(
-                {
-                    "error": "Linear backfill timed out or failed while contacting Linear.",
-                    "detail": str(exc),
-                },
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
+        except requests.RequestException:
+            from startup_updates.linear_import import interrupted_page
+            interrupted_page(connection, run_id=run.run_id, scope=sorted(project_ids),
+                             generation=((run.result or {}).get("_pulse_execution") or {}).get("token"))
+            return Response({"error": "Linear backfill timed out or failed while contacting Linear."},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
+        from startup_updates.linear_import import record
+        record(connection, run_id=run.run_id,
+               generation=((run.result or {}).get("_pulse_execution") or {}).get("token"),
+               scope=sorted(project_ids), state="collecting" if sync_result.get("has_more") else "complete",
+               retry_after=sync_result.get("retry_after_seconds"))
         run_request = dict(run.run_request or {})
         run_request["linear_project_ids"] = project_ids
         if run_request.get("narrative_period") and not sync_result.get("has_more") and "linear" not in run_request.get("activity_prepared_sources", []):
@@ -4608,7 +4623,6 @@ class StartupUpdateOpenRunsView(APIView):
             limit = 100
 
         from django.db.models import Q
-        from content_factory.run_ownership import OWNER_RESULT_KEY
         from startup_updates.run_queue import HOLD_KEY
         try:
             after = max(0, int(request.query_params.get("after_id", 0)))
@@ -4617,8 +4631,7 @@ class StartupUpdateOpenRunsView(APIView):
         # Held runs wait behind another month and are released by the backend,
         # never by Valley's recovery. The marker is removed on release.
         rows = (ContentFactoryRun.objects.filter(workflow=STARTUP_UPDATE_WORKFLOW, id__gt=after)
-                .exclude(run_request__has_key=HOLD_KEY)
-                .exclude(result__has_key=OWNER_RESULT_KEY).order_by("id"))
+                .exclude(run_request__has_key=HOLD_KEY).order_by("id"))
         if request.query_params.get("view") == "heartbeat":
             return self._heartbeat_page(rows, min(limit, 50))
 

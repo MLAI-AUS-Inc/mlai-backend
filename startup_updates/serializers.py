@@ -127,10 +127,12 @@ class StartupUpdateThreadHydrationSerializer(serializers.Serializer):
 
 
 class StartupUpdateBatchQuerySerializer(serializers.Serializer):
+    classifier_policy = serializers.RegexField(r"^[0-9a-f]{64}$", required=False)
     limit = serializers.IntegerField(required=False, default=40, min_value=1, max_value=100)
 
 
 class ClassificationResultItemSerializer(serializers.Serializer):
+    classifier_policy = serializers.RegexField(r"^[0-9a-f]{64}$", required=False)
     gmail_message_id = serializers.CharField()
     relevance_label = serializers.ChoiceField(choices=GmailRelevanceLabel.choices)
     relevance_score = serializers.FloatField(required=False, default=0.0)
@@ -246,6 +248,7 @@ class MetricResultSerializer(serializers.Serializer):
 
 
 class ExtractionResultItemSerializer(serializers.Serializer):
+    extraction_policy = serializers.RegexField(r"^[0-9a-f]{64}$", required=False)
     source_fingerprint = serializers.CharField(required=False, allow_blank=True)
     gmail_thread_id = serializers.CharField()
     extraction_status = serializers.ChoiceField(
@@ -293,6 +296,7 @@ class LinearExtractionResultsSerializer(serializers.Serializer):
 
 
 class NotionExtractionResultItemSerializer(serializers.Serializer):
+    extraction_policy = serializers.RegexField(r"^[0-9a-f]{64}$", required=False)
     source_fingerprint = serializers.CharField(required=False, allow_blank=True)
     notion_page_id = serializers.CharField()
     notion_chunk_id = serializers.CharField(required=False, allow_blank=True, default="")

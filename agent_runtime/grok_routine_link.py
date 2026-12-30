@@ -182,6 +182,14 @@ def _record(row):
     return (row.native_cursor or {}).get(KEY, {})
 
 
+def draft_revision(row):
+    """Return the current linked DM fingerprint after the caller validated its context."""
+    record = _record(row)
+    if not record.get("channel") or not record.get("nonce") or not record.get("context"):
+        return None
+    return canonical_hash([record["context"], record["channel"], record["nonce"]])
+
+
 def _save(row, record):
     # Private-DM-only enrollments have no mention watch or polling cursor.
     row.native_cursor = {**(row.native_cursor or {}), KEY: record}

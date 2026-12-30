@@ -55,3 +55,15 @@ class MentorBookingAttemptListView(InstantBookingBaseView):
     """Recover participant-scoped pending work after a lost creation response."""
     def get(self, request):
         return Response({'attempts': instant_booking.list_attempts(request.user)})
+
+
+class MentorCalendarCopyView(MentoringBaseView):
+    """Download a static calendar entry without sending another invitation."""
+    def get(self, request, session_id):
+        from django.http import HttpResponse
+        from mentoring.calendar_copy import calendar_copy
+
+        response = HttpResponse(calendar_copy(session_id, request.user),
+                                content_type='text/calendar; charset=utf-8')
+        response['Content-Disposition'] = 'attachment; filename="vibe-mentoring.ics"'
+        return response

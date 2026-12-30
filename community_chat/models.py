@@ -21,6 +21,9 @@ from .onboarding_models import (  # noqa: F401 -- Django model discovery
     CommunityMemberReviewRule,
 )
 
+from .socials_models import PersonalSocialAccount, PersonalSocialProfile  # noqa: F401 -- model discovery
+from .wrapped_models import WrappedCleanup, WrappedEvent, WrappedRequest  # noqa: F401 -- Django model discovery
+
 from .volunteer.badges.public_room_scope import BadgePublicRoomScope  # noqa: F401 -- model discovery
 from .volunteer.models import (  # noqa: F401 -- Django model discovery
     BadgeDigestRun,
@@ -517,8 +520,8 @@ class TokenUsageAccount(models.Model):
     )
     token_hash = models.CharField(max_length=64, unique=True)
     is_public = models.BooleanField(default=True)
-    # Separate from local analysis consent: existing tips remain local until
-    # the member explicitly opts in to account-private cross-device syncing.
+    # Legacy columns retained for existing rows and explicit owner opt-out.
+    # New reports and opt-ins are disabled.
     insights_enabled = models.BooleanField(default=False)
     insights_reports = models.JSONField(default=dict, blank=True)
     last_report_at = models.DateTimeField(blank=True, null=True)

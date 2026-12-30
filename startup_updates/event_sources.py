@@ -45,9 +45,10 @@ def fetch_event_page(run, binding, provider, state):
         next_state = {"page": page + 1, "complete": not more}
     else:
         from integrations.services.luma import LumaAttendeeReportService
+        from integrations.services.luma_accounts import luma_connection_key
 
         payload = LumaAttendeeReportService(
-            api_key=connection.access_token
+            api_key=luma_connection_key(connection)
         ).list_ended_events(
             cursor=state.get("cursor"),
             limit=100,

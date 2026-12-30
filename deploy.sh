@@ -27,6 +27,8 @@ SLACK_MEMBER_CHANNEL_ALLOWED_IDS="${SLACK_MEMBER_CHANNEL_ALLOWED_IDS:-}"
 SLACK_VOICE_UPLOAD_CHANNELS="${SLACK_VOICE_UPLOAD_CHANNELS:-}"
 SLACK_AGENT_BOTS="${SLACK_AGENT_BOTS:-}"
 MESSAGE_SYNC_OPEN_PRIORITY_ENABLED="${MESSAGE_SYNC_OPEN_PRIORITY_ENABLED:-true}"
+MESSAGE_SYNC_DM_COMPOSE_ENABLED="${MESSAGE_SYNC_DM_COMPOSE_ENABLED:-false}"
+MESSAGE_SYNC_DM_PRIORITY_ENABLED="${MESSAGE_SYNC_DM_PRIORITY_ENABLED:-false}"
 MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED="${MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED:-false}"
 MESSAGE_SYNC_TARGETED_STAGED_ROUTING="${MESSAGE_SYNC_TARGETED_STAGED_ROUTING:-false}"
 MESSAGE_SYNC_DEVICE_FANOUT_BATCH="${MESSAGE_SYNC_DEVICE_FANOUT_BATCH:-0}"
@@ -42,6 +44,7 @@ python3 scripts/validate_inbox_deploy_config.py
 SLACK_OWNER_INVENTORY_ENABLED="${SLACK_OWNER_INVENTORY_ENABLED:-false}"
 COMMUNITY_CHAT_PASSWORD_AUTH_ENABLED="${COMMUNITY_CHAT_PASSWORD_AUTH_ENABLED:-false}"
 MLAI_MCP_ENABLED="${MLAI_MCP_ENABLED:-false}"
+export MLAI_MCP_REVIEW_PROFILE_SHA256="${MLAI_MCP_REVIEW_PROFILE_SHA256:-}"
 MLAI_MCP_COMMUNITY_ENABLED="${MLAI_MCP_COMMUNITY_ENABLED:-false}"
 MLAI_MCP_CATCH_UP_ENABLED="${MLAI_MCP_CATCH_UP_ENABLED:-false}"
 MLAI_MCP_COMMUNITY_RELAY_URL="${MLAI_MCP_COMMUNITY_RELAY_URL:-}"
@@ -51,10 +54,8 @@ export MLAI_MCP_ENABLED MLAI_MCP_COMMUNITY_ENABLED MLAI_MCP_CATCH_UP_ENABLED MLA
 export MLAI_MCP_COMMUNITY_SECRET MLAI_MCP_CLIENT_INSTALL_URLS
 VALLEY_MCP_ENABLED="${VALLEY_MCP_ENABLED:-false}"
 VALLEY_MCP_PUBLIC_BASE_URL="${VALLEY_MCP_PUBLIC_BASE_URL:-https://api.mlai.au}"
-WEBSITE_CONNECTION_WRITE_MODE="${WEBSITE_CONNECTION_WRITE_MODE:-disabled}"
-WEBSITE_CONNECTION_CANARY_DOMAINS="${WEBSITE_CONNECTION_CANARY_DOMAINS:-}"
 APPROVED_MIGRATION_PLAN_SHA256="${APPROVED_MIGRATION_PLAN_SHA256:-}"
-export WEBSITE_CONNECTION_WRITE_MODE WEBSITE_CONNECTION_CANARY_DOMAINS APPROVED_MIGRATION_PLAN_SHA256
+export APPROVED_MIGRATION_PLAN_SHA256
 python3 scripts/validate_website_deploy_config.py
 # Empty optional values retain the host's existing startup gate/ownership proof.
 COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED="${COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED:-}"
@@ -82,15 +83,32 @@ for system_email_setting in $SYSTEM_EMAIL_DEPLOY_SETTINGS; do
 done
 SYSTEM_EMAIL_RESEND_API_KEY="${SYSTEM_EMAIL_RESEND_API_KEY:-}"
 SYSTEM_EMAIL_RESEND_WEBHOOK_SECRET="${SYSTEM_EMAIL_RESEND_WEBHOOK_SECRET:-}"
-# Founder-journey Articles switches, caps, sign-in limits, article preview
-# switches, run snapshot switches and the P1 founder journey switches. Empty values keep the host's own, so a release never switches a
-# founder path off by omission.
-ARTICLES_DEPLOY_SETTINGS="ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS ARTICLES_READINESS_DOMAINS ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS ARTICLES_FREE_SETUP_RESEARCH_ENABLED ARTICLES_FREE_FIRST_ARTICLE_ENABLED ARTICLES_FIRST_ARTICLE_GOAL_ENABLED ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED CONTENT_FACTORY_READ_ONLY ARTICLES_RUN_JOB_DUAL_WRITE_ENABLED ARTICLES_RUN_JOB_SHADOW_READ_ENABLED ARTICLES_RUN_JOB_READ_ENABLED MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED MY_STARTUP_FOUNDER_JOURNEY_OPT_IN_ENABLED COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED COMMUNITY_CHAT_INVITE_TOKENS_ENABLED MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED COMMUNITY_CHAT_REVIEW_CLEARED_EMAIL_ENABLED COMMUNITY_CHAT_DEVICE_AUTH_V2_ENABLED MY_STARTUP_ONE_FIELD_START_ENABLED MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED MY_STARTUP_ONBOARDING_V3_ENABLED ARTICLES_FIRST_ARTICLE_CARD_ENABLED ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED ARTICLES_COPY_WITHOUT_PREVIEW_ENABLED ARTICLES_DRAFT_TOOLS_ENABLED ARTICLES_LIVE_URL_VERIFICATION_ENABLED MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED MY_STARTUP_STAFF_CONSOLE_ENABLED ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED ARTICLES_FOUNDER_ALERT_THREADS_ENABLED ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED ARTICLES_REPOSITORY_IDENTITY_REFRESH_ENABLED MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED ARTICLES_GITHUB_OWNER_APPROVAL_PICKUP_ENABLED ARTICLES_STAND_IN_PREVIEW_APPROVAL_ENABLED ARTICLES_READY_ON_MERGE_ENABLED ARTICLES_NO_WORKFLOW_ALL_COHORTS_ENABLED ARTICLES_STAFF_ALERT_RULES_ENABLED ARTICLES_STAFF_ESCALATION_LADDER_ENABLED ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE ARTICLES_PORTABLE_START_ALL_COHORTS_ENABLED ARTICLES_FAILURE_POLICY_V2_ENABLED ARTICLES_SELF_HEAL_POLICY_ENABLED ARTICLES_SELF_HEAL_REPORT_ENABLED ARTICLES_SELF_HEAL_CLASS_BEFORE_WALL_ENABLED ARTICLES_SELF_HEAL_PRESERVE_CODE_ENABLED ARTICLES_DISPATCH_RELIABILITY_ENABLED ARTICLES_NO_CODELESS_TERMINAL_ENABLED ARTICLES_NO_GENERIC_STOP_ENABLED ARTICLES_REGISTRY_REFUNDS_ENABLED ARTICLES_CHANNEL_SWITCH_ENABLED ARTICLES_SOURCE_REPIN_ENABLED ARTICLES_SOURCE_FOLLOW_ENABLED ARTICLES_PROOF_CARRY_FORWARD_ENABLED ARTICLES_CALLBACK_CONTRACT_FROM_RUN_ENABLED ARTICLES_SOURCE_CHECK_OWNS_PUSH_ENABLED ARTICLES_PREPARE_STICKY_STOP_ENABLED ARTICLES_SOURCE_SYNC_ENABLED ARTICLES_MODEL_LED_READY_ENABLED ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED ARTICLES_FOUNDER_HEALTH_REPORT_ENABLED MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED ARTICLES_CLOSE_SUPERSEDED_SETUP_PRS_ENABLED CONTENT_FACTORY_EDITORIAL_SUPERSEDED_OK ARTICLES_CONNECTION_REFUSAL_CODES_ENABLED ARTICLES_MERGE_WORKER_ENABLED ARTICLES_DEPLOYMENT_WATCH_SWEEP_ENABLED ARTICLES_GITHUB_INSTALLATION_WAKES_ENABLED ARTICLES_SETUP_EXAMPLE_AUTO_REMOVE_ENABLED ARTICLES_PUBLISH_REVIEWED_DRAFT_ENABLED MY_STARTUP_CANONICAL_ACTION_IDS_ENABLED MY_STARTUP_IDEMPOTENT_PROFILE_SAVE_ENABLED MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED MY_STARTUP_TURN_REMINDERS_ENABLED MY_STARTUP_TEAM_ENABLED MY_STARTUP_EMAIL_INVITES_ENABLED MY_STARTUP_TEAM_DOMAIN_AUTO_JOIN_ENABLED MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED MY_STARTUP_WEBSITE_CHECKS_BACKGROUND_ENABLED MY_STARTUP_DELIVERY_LINKS_ENABLED ARTICLES_RUN_OWNERSHIP_ENABLED ARTICLES_RUN_FACT_AUTHORITY_ENABLED ARTICLES_RUN_EVENT_AUTHORITY_ENABLED ARTICLES_RUN_SDK_CONTROL_ENABLED ARTICLES_ARTICLE_RECOVERY_ENABLED ARTICLES_HOSTED_VERIFICATION_ENABLED ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED ARTICLES_HOSTED_ENVIRONMENT_RECOVERY_ENABLED ARTICLES_HOSTED_ATTESTATION_ENABLED ARTICLES_PUBLISHING_INPUTS_V3_ENABLED ARTICLES_DEPLOYMENT_DETECTION_ENABLED ARTICLES_SITE_FINGERPRINT_ENABLED ARTICLES_EXISTING_INVENTORY_DISPLAY_ENABLED ARTICLES_GOAL_NOTIFICATIONS_ENABLED ARTICLES_SETUP_CONSENT_ENABLED ARTICLES_AUTO_PAGE_ENABLED ARTICLES_WEBSITE_STRATEGY_ENABLED ARTICLES_WEBSITE_GOAL_BUDGETS_ENABLED ARTICLES_COST_ACCOUNTING_ENABLED ARTICLES_OPERATIONAL_ALERTS_ENABLED ARTICLES_WEBSITE_EVENT_WAKES_ENABLED ARTICLES_WEBSITE_DOCTOR_ENABLED ARTICLES_WEBSITE_STATUS_V1_ENABLED ARTICLES_WEBSITE_CONSISTENCY_ENABLED ARTICLES_WEBSITE_GOAL_RUNNER_ENABLED ARTICLES_FAILURE_TAXONOMY_OBSERVE_ENABLED ARTICLES_FAILURE_TAXONOMY_POLICY_ENABLED CONTENT_FACTORY_WORKFLOW_ORDER_FORMATTING_ADMISSION_ENABLED CONTENT_FACTORY_SETUP_DELIVERY_V1_APPLY_ENABLED CONTENT_FACTORY_SETUP_DELIVERY_RECONCILIATION_ENABLED CONTENT_FACTORY_ARTICLE_DELIVERY_V1_APPLY_ENABLED WEBSITE_VERIFICATION_PAGE_REFRESH_ENABLED ARTICLES_REPO_HEALTH_SHADOW_ENABLED ARTICLES_REPO_HEALTH_ENABLED ARTICLES_REPO_HEALTH_FIX_PR_ENABLED ARTICLES_SINGLE_SOURCE_RESOLVER_ENABLED ARTICLES_STAFF_HOLD_ALERTS_ENABLED ARTICLES_READINESS_SHADOW_ENABLED ARTICLES_READINESS_READS_ENABLED ARTICLES_READINESS_RECHECK_RULES_ENABLED ARTICLES_READINESS_PIN_ENABLED ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED ARTICLES_VOICE_RESHAPE_ENABLED ARTICLES_FREE_SETUP_AUTOFILL_DAILY_CAP ARTICLES_FREE_SETUP_BASELINE_DAILY_CAP ARTICLES_FREE_FIRST_ARTICLE_DAILY_CAP ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD CONTENT_FACTORY_INTERACTIVE_QUEUE_SLOTS ARTICLES_PREPARE_SETUP_DISPATCH_LIMIT ARTICLES_SOURCE_SYNC_DAILY_SCAN_CAP ARTICLES_FOUNDER_JOURNEY_ALERTS_MAX_PER_TICK AUTH_THROTTLE_IP_CODE_REQUESTS_PER_HOUR AUTH_THROTTLE_IP_VERIFY_PER_10M AUTH_THROTTLE_IP_PASSWORD_PER_10M AUTH_THROTTLE_IP_BOOTSTRAP_AUTHENTICATED_PER_10M AUTH_THROTTLE_IP_DEVICE_AUTH_PER_10M COMMUNITY_CHAT_INVITE_TOKEN_DEFAULT_TTL_HOURS COMMUNITY_CHAT_INVITE_TOKEN_MAX_TTL_HOURS COMMUNITY_CHAT_DEVICE_AUTH_MAX_LIFETIME_SECONDS ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE ARTICLES_WORKSHOP_WINDOWS ARTICLES_RUN_CONTROL_MODEL_USD ARTICLES_RUN_CONTROL_MODEL_TOKENS MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS COMMUNITY_CHAT_INVITE_RESOLVE_RATE CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_SINCE"
+# Articles and My startup switches, caps and sign-in limits. Empty values keep
+# the host's own, so a release never switches a founder path off by omission.
+ARTICLES_DEPLOY_SETTINGS="WEBSITE_ADAPTER_DAILY_USD ARTICLES_FREE_SETUP_RESEARCH_ENABLED ARTICLES_FREE_FIRST_ARTICLE_ENABLED ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED CONTENT_FACTORY_READ_ONLY ARTICLES_RUN_JOB_DUAL_WRITE_ENABLED COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED COMMUNITY_CHAT_INVITE_TOKENS_ENABLED MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED COMMUNITY_CHAT_REVIEW_CLEARED_EMAIL_ENABLED COMMUNITY_CHAT_DEVICE_AUTH_V2_ENABLED MY_STARTUP_ONE_FIELD_START_ENABLED MY_STARTUP_INTAKE_ENABLED MY_STARTUP_INTAKE_LOOKUP_ENABLED MY_STARTUP_WEBSITE_RESEARCH_ENABLED MY_STARTUP_ARTICLE_BRIEFS_ENABLED MY_STARTUP_ARTICLE_ONLY_READER_ENABLED MY_STARTUP_REVIEWED_ORDERS_ENABLED WEBSITE_GITHUB_CONNECTION_V1 MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED MY_STARTUP_ONBOARDING_V3_ENABLED ARTICLES_DIRECTORY_V1_ENABLED ARTICLES_DIRECTORY_EMPTY_ENABLED ARTICLES_DIRECTORY_WRITES_PAUSED ARTICLES_FIRST_ARTICLE_CARD_ENABLED MY_STARTUP_STAFF_CONSOLE_ENABLED ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED ARTICLES_FOUNDER_ALERT_THREADS_ENABLED ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED ARTICLES_GITHUB_OWNER_APPROVAL_PICKUP_ENABLED ARTICLES_STAFF_ALERT_RULES_ENABLED ARTICLES_STAFF_ESCALATION_LADDER_ENABLED ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE ARTICLES_REQUIRE_CONNECTED_WEBSITE ARTICLES_FAILURE_POLICY_V2_ENABLED ARTICLES_SELF_HEAL_POLICY_ENABLED ARTICLES_SELF_HEAL_CLASS_BEFORE_WALL_ENABLED ARTICLES_SELF_HEAL_PRESERVE_CODE_ENABLED ARTICLES_DISPATCH_RELIABILITY_ENABLED ARTICLES_NO_GENERIC_STOP_ENABLED ARTICLES_FOUNDER_HEALTH_REPORT_ENABLED MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED CONTENT_FACTORY_EDITORIAL_SUPERSEDED_OK MY_STARTUP_IDEMPOTENT_PROFILE_SAVE_ENABLED MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED MY_STARTUP_TURN_REMINDERS_ENABLED MY_STARTUP_TEAM_ENABLED MY_STARTUP_EMAIL_INVITES_ENABLED MY_STARTUP_TEAM_DOMAIN_AUTO_JOIN_ENABLED MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED MY_STARTUP_DELIVERY_LINKS_ENABLED ARTICLES_VOICE_RESHAPE_ENABLED ARTICLES_FREE_SETUP_AUTOFILL_DAILY_CAP ARTICLES_FREE_SETUP_BASELINE_DAILY_CAP ARTICLES_FREE_FIRST_ARTICLE_DAILY_CAP ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD CONTENT_FACTORY_INTERACTIVE_QUEUE_SLOTS ARTICLES_FOUNDER_JOURNEY_ALERTS_MAX_PER_TICK AUTH_THROTTLE_IP_CODE_REQUESTS_PER_HOUR AUTH_THROTTLE_IP_VERIFY_PER_10M AUTH_THROTTLE_IP_PASSWORD_PER_10M AUTH_THROTTLE_IP_BOOTSTRAP_AUTHENTICATED_PER_10M AUTH_THROTTLE_IP_DEVICE_AUTH_PER_10M COMMUNITY_CHAT_INVITE_TOKEN_DEFAULT_TTL_HOURS COMMUNITY_CHAT_INVITE_TOKEN_MAX_TTL_HOURS COMMUNITY_CHAT_DEVICE_AUTH_MAX_LIFETIME_SECONDS ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE ARTICLES_WORKSHOP_WINDOWS MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT COMMUNITY_CHAT_INVITE_RESOLVE_RATE CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_SINCE ARTICLES_DIRECTORY_ORGANIZATIONS ARTICLES_QUICK_ANSWERS_ORGANIZATIONS ARTICLES_COMPONENTS_ORGANIZATIONS"
 for articles_setting in $ARTICLES_DEPLOY_SETTINGS; do
     printf -v "$articles_setting" '%s' "${!articles_setting:-}"
     export "$articles_setting"
 done
 python3 scripts/validate_articles_deploy_config.py
+# MLAI Wrapped: the master, live-capture, photo-upload and automatic-show
+# switches (each set on its own), the audience, and the media-intel connection
+# and Australian pins shows use.
+# Empty values keep the host's own, so a release never switches Wrapped on or
+# off, or clears a working connection, by omission.
+WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS="COMMUNITY_CHAT_WRAPPED_ENABLED COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED COMMUNITY_CHAT_WRAPPED_AUDIENCE COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED MEDIA_INTEL_BASE_URL MEDIA_INTEL_WORKSPACE_ID COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE COMMUNITY_CHAT_WRAPPED_AU_ORIGINS COMMUNITY_CHAT_WRAPPED_AU_BUCKET"
+# The host's backend origin, which the first Wrapped Australian origin must name.
+DEFAULT_BACKEND_URL="https://api.mlai.au"
+export DEFAULT_BACKEND_URL
+for wrapped_setting in $WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS; do
+    printf -v "$wrapped_setting" '%s' "${!wrapped_setting:-}"
+    export "$wrapped_setting"
+done
+MEDIA_INTEL_ACCESS_TOKEN="${MEDIA_INTEL_ACCESS_TOKEN:-}"
+export MEDIA_INTEL_ACCESS_TOKEN
+# Each value's own form now; the pins are checked against the host's selected
+# connection before rsync.
+python3 scripts/validate_wrapped_deploy_config.py --values-only
 MLAI_MCP_NATIVE_AGENTS_ENABLED="${MLAI_MCP_NATIVE_AGENTS_ENABLED:-false}"
 AGENT_RUNTIME_ENABLED="${AGENT_RUNTIME_ENABLED:-false}"
 AGENT_RUNTIME_NATIVE_ENABLED="${AGENT_RUNTIME_NATIVE_ENABLED:-false}"
@@ -164,7 +182,7 @@ case "$MESSAGE_SYNC_QUIET_HEAD_BACKOFF_ENABLED" in
     *) echo "MESSAGE_SYNC_QUIET_HEAD_BACKOFF_ENABLED must be true or false." >&2; exit 1 ;;
 esac
 export MESSAGE_SYNC_QUIET_HEAD_BACKOFF_ENABLED
-for responsiveness_flag in MESSAGE_SYNC_OPEN_PRIORITY_ENABLED MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED MESSAGE_SYNC_RECENT_HISTORY_ENABLED MESSAGE_SYNC_TARGETED_STAGED_ROUTING; do
+for responsiveness_flag in MESSAGE_SYNC_OPEN_PRIORITY_ENABLED MESSAGE_SYNC_DM_COMPOSE_ENABLED MESSAGE_SYNC_DM_PRIORITY_ENABLED MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED MESSAGE_SYNC_RECENT_HISTORY_ENABLED MESSAGE_SYNC_TARGETED_STAGED_ROUTING; do
     case "${!responsiveness_flag}" in
         true|TRUE|True) printf -v "$responsiveness_flag" '%s' true ;;
         false|FALSE|False) printf -v "$responsiveness_flag" '%s' false ;;
@@ -361,6 +379,7 @@ if [ "${#ROO_SIM_PATIENT_KEY}" -lt 32 ]; then
 fi
 python3 scripts/validate_linear_channel_issue_deploy_config.py
 python3 scripts/validate_message_sync_deploy_config.py
+python3 -I scripts/install_chat_moderation.py --validate
 if [ "$ORG_MEMORY_PRODUCTION_DEPLOY_ENABLED" = "true" ]; then
     if [[ ! "${ORG_MEMORY_PILOT_ALLOWLIST_KEY_VERSION:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
         echo "❌ ORG_MEMORY_PILOT_ALLOWLIST_KEY_VERSION must be supplied in the required format."
@@ -446,6 +465,31 @@ close_deploy_ssh_master() {
 # This durable host marker blocks queued and manual deployments before rsync.
 ssh "$DEPLOY_SSH_TARGET" 'test ! -e /etc/mlai/postgres/cutover-in-progress || { echo "Database cutover hold is active" >&2; exit 1; }'
 
+# Wrapped uses the dedicated COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_* connection
+# instead of the shared one whenever any of its fields is set on the host, and
+# a release never writes those fields. Check this release's pins against the
+# connection the backend will select before rsync or any .env write. Only the
+# dedicated origin and workspace leave the host; the token is reported only as
+# present (1) or absent (0).
+wrapped_host_connection=$(ssh "$DEPLOY_SSH_TARGET" "bash -s $PROJECT_DIR" <<'WRAPPED_HOST_CONNECTION'
+set -eu
+env_file="$1/.env"
+host_value() { if [ -f "$env_file" ]; then sed -n "s/^$1=//p" "$env_file" | tail -n 1; fi; }
+printf '%s\n' "$(host_value COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_BASE_URL)" "$(host_value COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_WORKSPACE_ID)"
+case "$(host_value COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ACCESS_TOKEN | tr -d "[:space:]\"'")" in
+    '') echo 0 ;;
+    *) echo 1 ;;
+esac
+WRAPPED_HOST_CONNECTION
+)
+{
+    IFS= read -r WRAPPED_HOST_DEDICATED_BASE_URL || true
+    IFS= read -r WRAPPED_HOST_DEDICATED_WORKSPACE_ID || true
+    IFS= read -r WRAPPED_HOST_DEDICATED_TOKEN_SET || true
+} <<< "$wrapped_host_connection"
+export WRAPPED_HOST_DEDICATED_BASE_URL WRAPPED_HOST_DEDICATED_WORKSPACE_ID WRAPPED_HOST_DEDICATED_TOKEN_SET
+python3 scripts/validate_wrapped_deploy_config.py
+
 # 1. Sync files to the server
 echo "📦 Syncing files..."
 rsync -avz -e "ssh $DEPLOY_SSH_OPTIONS" --delete --exclude-from scripts/deploy-excludes.txt . "$DEPLOY_SSH_TARGET:$PROJECT_DIR"
@@ -458,6 +502,15 @@ install_remote_env_secret() {
 }
 
 echo "🔐 Updating MLAI Chat credentials (values redacted)..."
+if [ -n "${COMMUNITY_CHAT_TURNSTILE_MODE:-}" ]; then
+    # The key pair is needed only in the two API slots, never in the shared worker .env.
+    printf '%s\n%s\n%s\n' "$COMMUNITY_CHAT_TURNSTILE_MODE" "${COMMUNITY_CHAT_TURNSTILE_SITE_KEY:-}" "${COMMUNITY_CHAT_TURNSTILE_SECRET:-}" \
+        | ssh "$DEPLOY_SSH_TARGET" "python3 -I $PROJECT_DIR/scripts/install_chat_turnstile.py"
+fi
+# Keep the optional admin credential out of the worker environment. Always
+# replace this file, including on a release that removes all delegation.
+python3 -I scripts/install_chat_moderation.py --pipe \
+    | ssh "$DEPLOY_SSH_TARGET" "python3 -I $PROJECT_DIR/scripts/install_chat_moderation.py --install"
 install_remote_env_secret COMMUNITY_CHAT_EMAIL_CODE_PEPPER "$COMMUNITY_CHAT_EMAIL_CODE_PEPPER"
 install_remote_env_secret COMMUNITY_CHAT_EMAIL_CODE_DELIVERY_SECRET "$COMMUNITY_CHAT_EMAIL_CODE_DELIVERY_SECRET"
 install_remote_env_secret COMMUNITY_CHAT_ADAPTER_TOKEN "$COMMUNITY_CHAT_ADAPTER_TOKEN"
@@ -486,6 +539,21 @@ for crm_delivery_secret in POSTMASTER_OAUTH_CLIENT_ID POSTMASTER_OAUTH_CLIENT_SE
         install_remote_env_secret "$crm_delivery_secret" "${!crm_delivery_secret}"
     fi
 done
+# App passwords for the test inboxes. Providers show them with spaces, which are not part of the password.
+for crm_seed_secret in CRM_SEED_GMAIL_PASSWORD CRM_SEED_YAHOO_PASSWORD CRM_SEED_ICLOUD_PASSWORD; do
+    crm_seed_value="${!crm_seed_secret:-}"
+    crm_seed_value="${crm_seed_value//[[:space:]]/}"
+    [ -n "$crm_seed_value" ] || continue
+    if ! [[ "$crm_seed_value" =~ ^[A-Za-z0-9-]{16,64}$ ]]; then
+        echo "::warning::$crm_seed_secret is not an app password; not installed"
+        continue
+    fi
+    install_remote_env_secret "$crm_seed_secret" "$crm_seed_value"
+done
+if [ -n "$MEDIA_INTEL_ACCESS_TOKEN" ]; then
+    echo "🔐 Updating media-intel credential (value redacted)..."
+    install_remote_env_secret MEDIA_INTEL_ACCESS_TOKEN "$MEDIA_INTEL_ACCESS_TOKEN"
+fi
 if [ -n "${KINDNESS_CREDITS_ENCODED:-}" ]; then
     echo "🔐 Updating Kindness participant credits (value redacted)..."
     install_remote_env_secret KINDNESS_CREDITS_ENCODED "$KINDNESS_CREDITS_ENCODED"
@@ -522,9 +590,7 @@ install_remote_env_value() {
 }
 
 # Always install optional empty values too: clearing a repository variable must
-# remove a previous release's canary list or exact migration approval.
-install_remote_env_value WEBSITE_CONNECTION_WRITE_MODE "$WEBSITE_CONNECTION_WRITE_MODE"
-install_remote_env_value WEBSITE_CONNECTION_CANARY_DOMAINS "$WEBSITE_CONNECTION_CANARY_DOMAINS"
+# remove a previous release's exact migration approval.
 install_remote_env_value APPROVED_MIGRATION_PLAN_SHA256 "$APPROVED_MIGRATION_PLAN_SHA256"
 install_remote_env_value MLAI_ARCADE_WELCOME_SHADOW "${MLAI_ARCADE_WELCOME_SHADOW:-false}"
 install_remote_env_value MLAI_ARCADE_WELCOME_PERCENT "${MLAI_ARCADE_WELCOME_PERCENT:-0}"
@@ -554,6 +620,8 @@ done
 
 echo "🔧 Updating MLAI and Valley MCP configuration..."
 install_remote_env_value MLAI_MCP_ENABLED "$MLAI_MCP_ENABLED"
+# Clearing the repository variable also disables the previous review profile.
+install_remote_env_value MLAI_MCP_REVIEW_PROFILE_SHA256 "$MLAI_MCP_REVIEW_PROFILE_SHA256"
 install_remote_env_value MLAI_MCP_COMMUNITY_ENABLED "$MLAI_MCP_COMMUNITY_ENABLED"
 install_remote_env_value MLAI_MCP_CATCH_UP_ENABLED "$MLAI_MCP_CATCH_UP_ENABLED"
 for mcp_setting in MLAI_MCP_COMMUNITY_RELAY_URL MLAI_MCP_COMMUNITY_SECRET MLAI_MCP_CLIENT_INSTALL_URLS; do
@@ -575,6 +643,11 @@ done
 for articles_setting in $ARTICLES_DEPLOY_SETTINGS; do
     if [ -n "${!articles_setting}" ]; then
         install_remote_env_value "$articles_setting" "${!articles_setting}"
+    fi
+done
+for wrapped_setting in $WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS; do
+    if [ -n "${!wrapped_setting}" ]; then
+        install_remote_env_value "$wrapped_setting" "${!wrapped_setting}"
     fi
 done
 if [ -n "$VALLEY_MCP_DOMAIN_VERIFICATION_TOKEN" ]; then
@@ -625,6 +698,8 @@ install_remote_env_value SLACK_AGENT_BOTS "$SLACK_AGENT_BOTS"
 install_remote_env_value COMMUNITY_BRIDGE_DEPENDENCY_VERDICTS_ENABLED "$COMMUNITY_BRIDGE_DEPENDENCY_VERDICTS_ENABLED"
 install_remote_env_value MESSAGE_SYNC_QUIET_HEAD_BACKOFF_ENABLED "$MESSAGE_SYNC_QUIET_HEAD_BACKOFF_ENABLED"
 install_remote_env_value MESSAGE_SYNC_OPEN_PRIORITY_ENABLED "$MESSAGE_SYNC_OPEN_PRIORITY_ENABLED"
+install_remote_env_value MESSAGE_SYNC_DM_COMPOSE_ENABLED "$MESSAGE_SYNC_DM_COMPOSE_ENABLED"
+install_remote_env_value MESSAGE_SYNC_DM_PRIORITY_ENABLED "$MESSAGE_SYNC_DM_PRIORITY_ENABLED"
 install_remote_env_value MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED "$MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED"
 install_remote_env_value MESSAGE_SYNC_UNREAD_PREFETCH_PER_HOUR "$MESSAGE_SYNC_UNREAD_PREFETCH_PER_HOUR"
 install_remote_env_value MESSAGE_SYNC_TARGETED_STAGED_ROUTING "$MESSAGE_SYNC_TARGETED_STAGED_ROUTING"
@@ -973,7 +1048,7 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
     # MLAI Chat remains a separately required credentialed origin.
     upsert_env_value CORS_ALLOWED_ORIGINS "https://mlai.au,https://www.mlai.au,https://ops.mlai.au,https://chat.mlai.au"
     upsert_env_value CSRF_TRUSTED_ORIGINS "https://mlai.au,https://www.mlai.au,https://api.mlai.au,https://ops.mlai.au,https://chat.mlai.au"
-    upsert_env_value DEFAULT_BACKEND_URL "https://api.mlai.au"
+    upsert_env_value DEFAULT_BACKEND_URL "$DEFAULT_BACKEND_URL"
     upsert_env_value DEFAULT_FRONTEND_URL "https://mlai.au"
     upsert_env_value COMMUNITY_CHAT_API_AUDIENCE "https://api.mlai.au"
     upsert_env_value COMMUNITY_CHAT_FRONTEND_URL "https://chat.mlai.au"
@@ -1135,6 +1210,22 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
     else
         docker compose stop managed-channel-worker || true
     fi
+    # A sales pause never stops the mail and payment worker. Allow a separate
+    # drain after hiding the member shop.
+    if printf '%s\n' "\$(read_env_value SHOP_ENABLED)" "\$(read_env_value SHOP_WORKER_ENABLED)" | grep -Ei '^[[:space:]]*(true|yes|on|1)[[:space:]]*$' >/dev/null; then
+        runtime_services+=("\${shop_runtime_services[@]}")
+    else
+        docker compose stop shop-worker || true
+        docker compose rm -f shop-worker || true
+    fi
+    # Hiding the Wrapped card never stops the worker that deletes members'
+    # photos and empties storage. Allow a separate drain after switching it off.
+    if printf '%s\n' "\$(read_env_value COMMUNITY_CHAT_WRAPPED_ENABLED)" "\$(read_env_value COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED)" | grep -Ei '^[[:space:]]*(true|yes|on|1)[[:space:]]*$' >/dev/null; then
+        runtime_services+=("\${wrapped_runtime_services[@]}")
+    else
+        docker compose stop wrapped-worker || true
+        docker compose rm -f wrapped-worker || true
+    fi
     # The reconciler remains independent from issuance so uncertain coupon
     # writes continue to drain when new quotes are switched off.
     if [ "\$(read_env_value ROO_EVENT_DISCOUNT_WORKER_ENABLED)" = "true" ]; then
@@ -1274,7 +1365,9 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
         local scheduler_tick_mtime=0
         local attempt
 
-        for attempt in \$(seq 1 24); do
+        # At least six minutes. A first round took up to 3 min 40 s, and Docker
+        # asks for it every 30 s.
+        for attempt in \$(seq 1 72); do
             scheduler_container_id=\$(docker compose ps -q scheduler || true)
             if [ -n "\$scheduler_container_id" ]; then
                 scheduler_image_id=\$(
@@ -1372,15 +1465,21 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
         return 1
     }
 
+    # "ready" also wants a round of the scheduler from the last five minutes.
+    # After a table change that is the new scheduler's first round, which came
+    # 3 min to 3 min 40 s after its start on 24 December 2026. 45 attempts
+    # lasted 3 min 20 s, and a release with nothing wrong ended red. 150 last
+    # 5 minutes when each is answered at once, and 11 on a server as busy as
+    # that one. "live" asks only whether this release serves.
     wait_for_origin_web_health() {
         local port="\$1" expected_release="\$2" expected_slot="\${3:-}"
-        local max_attempts="\${4:-45}" curl_timeout="\${5:-5}" retry_delay="\${6:-2}"
+        local max_attempts="\${4:-150}" curl_timeout="\${5:-5}" retry_delay="\${6:-2}" page="\${7:-ready}"
         local headers body attempt
         headers=\$(mktemp)
         for attempt in \$(seq 1 "\$max_attempts"); do
             body=\$(curl -fsS --max-time "\$curl_timeout" -D "\$headers" \
                 -H 'Host: api.mlai.au' -H 'X-Forwarded-Proto: https' \
-                "http://127.0.0.1:\$port/healthz/ready" 2>/dev/null || true)
+                "http://127.0.0.1:\$port/healthz/\$page" 2>/dev/null || true)
             if printf '%s\n' "\$body" | python3 -c \
                 'import json,sys; data=json.load(sys.stdin); sys.exit(0 if data.get("status") == "ok" and data.get("release") == sys.argv[1] else 1)' \
                 "\${expected_release:0:12}" 2>/dev/null \
@@ -1470,6 +1569,13 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
             fi
         done
         writer_watchdog_units_to_restore=()
+    }
+    say_how_the_writer_pause_ends() {
+        # Nothing else starts these units again, not even a release that ends green.
+        echo "   Once every service is up and 'migrate --check' is clean, on this host: rm \$writer_pause_sentinel"
+        if [ "\${#writer_watchdog_units_to_restore[@]}" -gt 0 ]; then
+            echo "   And then: systemctl start \${writer_watchdog_units_to_restore[*]}"
+        fi
     }
     pause_runtime_writers_for_migration() {
         local service container_ids container_id running
@@ -1568,12 +1674,13 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
             fi
 
             # A replacement web may be unhealthy. Serve from the still-healthy
-            # candidate while the old image is recreated on the normal slot.
-            wait_for_origin_web_health 8002 "$APP_RELEASE" "" 8 3 1 || return
+            # candidate while the old image is recreated on the normal slot. It
+            # may not be "ready", because the scheduler was replaced as well.
+            wait_for_origin_web_health 8002 "$APP_RELEASE" "" 8 3 1 live || return
             if ! grep -qx '# managed-mlai-backend-api target=candidate' "\$web_proxy_config"; then
                 drain_workers=\$(nginx_worker_snapshot) || return
                 bash "\$web_proxy_script" switch candidate || return
-                wait_for_origin_web_health 80 "$APP_RELEASE" candidate || return
+                wait_for_origin_web_health 80 "$APP_RELEASE" candidate 8 3 1 live || return
                 wait_for_nginx_workers_to_drain "\$drain_workers" || return
             fi
         fi
@@ -1708,9 +1815,11 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
                 rm -f "\$writer_pause_sentinel" || echo "❌ Clear the writer pause sentinel manually after recovery." >&2
             else
                 echo "❌ Host watchdog recovery is incomplete; writer pause sentinel remains." >&2
+                say_how_the_writer_pause_ends >&2
             fi
         else
             echo "❌ New runtime recovery is incomplete; writer watchdog remains paused." >&2
+            say_how_the_writer_pause_ends >&2
         fi
     }
 
@@ -1941,6 +2050,33 @@ PY
     echo "🚩 Applying the reviewed Slack owner inventory activation state..."
     upsert_env_value SLACK_OWNER_INVENTORY_ENABLED "\$slack_owner_inventory_enabled"
 
+
+    runtime_start_services=("\${runtime_services[@]}")
+    if [ "$MESSAGE_SYNC_DM_COMPOSE_ENABLED" = "true" ]; then
+        if [ "\$bridge_worker_enabled" != "1" ] || [ "$MESSAGE_SYNC_ENABLED" != "true" ]; then
+            echo "Resumable DM creation requires the production bridge worker and durable sync." >&2
+            false
+        fi
+        verify_current_main_release_on_host
+        new_runtime_replacement_started=1
+        docker compose up -d --no-deps --force-recreate bridge-worker
+        dm_worker_ready=0
+        for dm_attempt in {1..20}; do
+            if docker compose exec -T bridge-worker python manage.py message_sync_status --check --local-worker </dev/null >/dev/null 2>&1; then
+                dm_worker_ready=1
+                break
+            fi
+            sleep 3
+        done
+        [ "\$dm_worker_ready" = "1" ] || { echo "Bridge worker did not become ready for resumable DMs." >&2; false; }
+        runtime_start_services=()
+        for runtime_service in "\${runtime_services[@]}"; do
+            if [ "\$runtime_service" != "bridge-worker" ]; then
+                runtime_start_services+=("\$runtime_service")
+            fi
+        done
+    fi
+
     echo "🌐 Starting runtime services: \${runtime_services[*]}..."
     if [ "\$migrations_pending" != "1" ]; then
         verify_current_main_release_on_host
@@ -1986,11 +2122,27 @@ PY
             web_proxy_candidate_verified=1
         fi
     fi
+    if [ "\$migrations_pending" = "1" ]; then
+        # Nothing answers since the pause. Alone the web serves after 15 to 35 s,
+        # beside eighteen other services that start after two to three minutes.
+        # It can't be "ready" before the scheduler runs again, so ask for "live".
+        # The tables were checked right after the migration.
+        new_runtime_replacement_started=1
+        docker compose up -d --no-deps --force-recreate web
+        wait_for_origin_web_health 8001 "$APP_RELEASE" "" 60 5 2 live
+        services_beside_web=()
+        for runtime_service in "\${runtime_start_services[@]}"; do
+            if [ "\$runtime_service" != "web" ]; then
+                services_beside_web+=("\$runtime_service")
+            fi
+        done
+        runtime_start_services=("\${services_beside_web[@]}")
+    fi
     if [ "\$migrations_pending" != "1" ]; then
         verify_current_main_release_on_host
     fi
     new_runtime_replacement_started=1
-    docker compose up -d --no-deps --force-recreate "\${runtime_services[@]}"
+    docker compose up -d --no-deps --force-recreate "\${runtime_start_services[@]}"
     if [ "\$migrations_pending" != "1" ]; then
         wait_for_origin_web_health 8001 "$APP_RELEASE"
         verify_current_main_release_on_host
@@ -2035,6 +2187,16 @@ PY
         false
     fi
 
+    for dm_service in web bridge-worker; do
+        if [ "\$dm_service" = "bridge-worker" ] && [ "\$bridge_worker_enabled" != "1" ]; then continue; fi
+        dm_flags=\$(docker compose exec -T "\$dm_service" sh -lc 'printf "%s:%s" "\$MESSAGE_SYNC_DM_COMPOSE_ENABLED" "\$MESSAGE_SYNC_DM_PRIORITY_ENABLED"' </dev/null)
+        if [ "\$dm_flags" != "$MESSAGE_SYNC_DM_COMPOSE_ENABLED:$MESSAGE_SYNC_DM_PRIORITY_ENABLED" ]; then
+            echo "Unexpected Slack DM flags on \$dm_service." >&2
+            false
+        fi
+        echo "Slack DM compose and priority flags on \$dm_service are \$dm_flags."
+    done
+
     if [ "$MESSAGE_SYNC_ENABLED" = "true" ]; then
         if [ "$SLACK_OWNER_INVENTORY_ENABLED" = "true" ]; then
             echo "🔁 Verifying the bridge worker picked up the Slack owner inventory flag..."
@@ -2060,8 +2222,10 @@ PY
     fi
 
     echo "🩺 Verifying external health release..."
+    # After a code-only release the last round of the old scheduler can get too
+    # old here, while the new one still does its first. Leave time for that.
     release_ok=0
-    for attempt in \$(seq 1 12); do
+    for attempt in \$(seq 1 48); do
         health_body=\$(curl -fsS https://api.mlai.au/healthz/ready || true)
         if printf '%s\n' "\$health_body" | grep -F "\"release\": \"$APP_RELEASE_SHORT\"" >/dev/null; then
             release_ok=1
@@ -2077,7 +2241,7 @@ PY
 
     echo "🩺 Verifying the required scheduler reached a healthy successful tick..."
     scheduler_ok=0
-    for attempt in \$(seq 1 24); do
+    for attempt in \$(seq 1 72); do
         scheduler_container_id=\$(docker compose ps -q scheduler)
         if [ -n "\$scheduler_container_id" ]; then
             scheduler_health=\$(docker inspect --format \

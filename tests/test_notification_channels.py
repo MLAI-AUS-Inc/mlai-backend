@@ -12,12 +12,9 @@ from rest_framework.test import APIClient
 
 from content_factory.models import (
     AutomationRun,
-    AutomationRunStatus,
     NotificationChannel,
     NotificationChannelType,
     NotificationConsentState,
-    NotificationDelivery,
-    NotificationDeliveryStatus,
     OrganizationContentConfig,
     ResearchAutomation,
     ResearchAutomationStatus,
@@ -1004,42 +1001,56 @@ class NotificationChannelEndpointTests(TestCase):
         config.refresh_from_db()
         self.assertFalse(config.daily_discovery_enabled)
 
-    def test_automation_endpoint_enable_requires_channel(self):
-        response = self.client.post(
-            reverse("vibe-marketing-notification-automation"),
-            {"enabled": True, "timezone": "Australia/Melbourne"},
+    def _daily_research(self, enabled):
+        return self.client.put(
+            reverse("vibe-marketing-settings"),
+            {"dailyDiscoveryEnabled": enabled, "defaultTimezone": "Australia/Melbourne"},
             format="json",
         )
+
+    @patch(
+        "integrations.services.notification_channels.SlackService.lookup_user_by_email",
+        return_value=None,
+    )
+    def test_daily_research_needs_somewhere_to_send_its_topics(self, _mock_lookup):
+        response = self._daily_research(True)
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(response.data["code"], "no_verified_channels")
+        self.assertEqual(
+            response.data["detail"],
+            "Connect email, Slack or WhatsApp under Content notifications to turn on daily research.",
+        )
+        self.assertFalse(ResearchAutomation.objects.filter(organization=self.org).exists())
+        self.assertFalse(
+            OrganizationContentConfig.objects.filter(
+                organization=self.org, daily_discovery_enabled=True
+            ).exists()
+        )
 
-    def test_automation_endpoint_enable_with_channel_syncs_config(self):
-        NotificationChannel.objects.create(
-            organization=self.org,
-            channel_type=NotificationChannelType.EMAIL,
-            route_id="founder@example.com",
-            consent_state=NotificationConsentState.ACTIVE,
-        )
-        response = self.client.post(
-            reverse("vibe-marketing-notification-automation"),
-            {"enabled": True, "timezone": "Australia/Melbourne"},
-            format="json",
-        )
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertTrue(response.data["automation"]["enabled"])
-        self.assertTrue(response.data["dailyDiscoveryEnabled"])
-        config = OrganizationContentConfig.objects.get(organization=self.org)
-        self.assertTrue(config.daily_discovery_enabled)
+    def test_daily_research_is_turned_on_and_off_in_the_settings(self):
+        self._active_channel()
 
-        disable = self.client.post(
-            reverse("vibe-marketing-notification-automation"),
-            {"enabled": False},
-            format="json",
+        on = self._daily_research(True)
+        self.assertEqual(on.status_code, status.HTTP_200_OK)
+        self.assertTrue(on.data["settings"]["dailyDiscoveryEnabled"])
+        automation = ResearchAutomation.objects.get(organization=self.org)
+        self.assertEqual(automation.status, ResearchAutomationStatus.ACTIVE)
+        self.assertEqual(automation.timezone, "Australia/Melbourne")
+
+        off = self._daily_research(False)
+        self.assertEqual(off.status_code, status.HTTP_200_OK)
+        self.assertFalse(off.data["settings"]["dailyDiscoveryEnabled"])
+        automation.refresh_from_db()
+        self.assertEqual(automation.status, ResearchAutomationStatus.PAUSED)
+
+    def test_a_saved_switch_without_a_daily_research_reads_as_off(self):
+        self._active_channel()
+        OrganizationContentConfig.objects.update_or_create(
+            organization=self.org, defaults={"daily_discovery_enabled": True}
         )
-        self.assertEqual(disable.status_code, status.HTTP_200_OK)
-        self.assertFalse(disable.data["automation"]["enabled"])
-        config.refresh_from_db()
-        self.assertFalse(config.daily_discovery_enabled)
+        channels = self.client.get(reverse("vibe-marketing-notification-channels"))
+        self.assertFalse(channels.data["dailyDiscoveryEnabled"])
+        page = self.client.get(reverse("vibe-marketing-bootstrap"))
+        self.assertFalse(page.data["settings"]["dailyDiscoveryEnabled"])
 
     def _active_channel(
         self, channel_type=NotificationChannelType.EMAIL, route_id="founder@example.com"
@@ -1129,228 +1140,6 @@ class NotificationChannelEndpointTests(TestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
-    # --- type-based delivery endpoint (connect-on-enable) -------------------
-
-    def _delivery_url(self):
-        return reverse("vibe-marketing-notification-channel-delivery")
-
-    @patch(
-        "integrations.services.notification_channels.SlackService.send_dm",
-        return_value=(True, "1.0"),
-    )
-    def test_delivery_enable_slack_connects_and_enables(self, _mock_dm):
-        self.user.slack_id = "U1"
-        self.user.save(update_fields=["slack_id"])
-        response = self.client.post(
-            self._delivery_url(),
-            {"channelType": "slack", "enabled": True},
-            format="json",
-        )
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data["status"], "active")
-        slack = NotificationChannel.objects.get(
-            organization=self.org, channel_type=NotificationChannelType.SLACK
-        )
-        self.assertEqual(slack.consent_state, NotificationConsentState.ACTIVE)
-        self.assertTrue(slack.delivery_enabled)
-
-    @patch("integrations.services.notification_adapters.http_client.post")
-    def test_delivery_enable_email_activates_without_sending(self, mock_post):
-        response = self.client.post(
-            self._delivery_url(),
-            {"channelType": "email", "enabled": True},
-            format="json",
-        )
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data["status"], "active")
-        email = NotificationChannel.objects.get(
-            organization=self.org, channel_type=NotificationChannelType.EMAIL
-        )
-        self.assertEqual(email.consent_state, NotificationConsentState.ACTIVE)
-        self.assertTrue(email.delivery_enabled)
-        mock_post.assert_not_called()
-
-    def test_delivery_enable_email_when_active_enables_delivery(self):
-        email = NotificationChannel.objects.create(
-            organization=self.org,
-            channel_type=NotificationChannelType.EMAIL,
-            route_id="founder@example.com",
-            consent_state=NotificationConsentState.ACTIVE,
-            delivery_enabled=False,
-        )
-        response = self.client.post(
-            self._delivery_url(),
-            {"channelType": "email", "enabled": True},
-            format="json",
-        )
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data["status"], "active")
-        email.refresh_from_db()
-        self.assertTrue(email.delivery_enabled)
-
-    def test_delivery_disable_keeps_connection_and_needs_another_channel(self):
-        slack = self._active_channel(NotificationChannelType.SLACK, "U1")
-        self._active_channel(
-            NotificationChannelType.EMAIL, "founder@example.com"
-        )  # keeps guard satisfied
-        response = self.client.post(
-            self._delivery_url(),
-            {"channelType": "slack", "enabled": False},
-            format="json",
-        )
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data["status"], "disabled")
-        slack.refresh_from_db()
-        self.assertFalse(slack.delivery_enabled)
-        # Connection preserved (consent untouched), so re-enabling needs no reconnect.
-        self.assertEqual(slack.consent_state, NotificationConsentState.ACTIVE)
-
-    def test_delivery_disable_last_channel_blocked(self):
-        slack = self._active_channel(NotificationChannelType.SLACK, "U1")
-        response = self.client.post(
-            self._delivery_url(),
-            {"channelType": "slack", "enabled": False},
-            format="json",
-        )
-        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
-        self.assertEqual(response.data["code"], "last_delivery_channel")
-        slack.refresh_from_db()
-        self.assertTrue(slack.delivery_enabled)
-
-    def test_delivery_enable_whatsapp_without_channel_requires_setup(self):
-        response = self.client.post(
-            self._delivery_url(),
-            {"channelType": "whatsapp", "enabled": True},
-            format="json",
-        )
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(response.data["code"], "whatsapp_setup_required")
-
-    def test_delivery_invalid_type_and_missing_enabled(self):
-        bad_type = self.client.post(
-            self._delivery_url(),
-            {"channelType": "carrier-pigeon", "enabled": True},
-            format="json",
-        )
-        self.assertEqual(bad_type.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(bad_type.data["code"], "invalid_channel_type")
-        missing = self.client.post(
-            self._delivery_url(), {"channelType": "slack"}, format="json"
-        )
-        self.assertEqual(missing.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(missing.data["code"], "missing_enabled")
-
-    # --- Run today now (manual run) -----------------------------------------
-
-    def _run_now_url(self):
-        return reverse("vibe-marketing-notification-automation-run-now")
-
-    @patch("content_factory.notification_channel_views.start_manual_automation_run")
-    def test_run_now_accepts_and_returns_run_id(self, mock_start):
-        mock_start.return_value = {"status": "queued", "automation_run_id": "run-1"}
-        response = self.client.post(self._run_now_url(), {}, format="json")
-        self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
-        self.assertEqual(response.data["automationRunId"], "run-1")
-        self.assertFalse(response.data["reused"])
-
-    @patch("content_factory.notification_channel_views.start_manual_automation_run")
-    def test_run_now_reused_flag(self, mock_start):
-        mock_start.return_value = {
-            "status": "reused",
-            "automation_run_id": "run-1",
-            "run_status": "queued",
-        }
-        response = self.client.post(self._run_now_url(), {}, format="json")
-        self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
-        self.assertTrue(response.data["reused"])
-
-    @patch("content_factory.notification_channel_views.start_manual_automation_run")
-    def test_run_now_no_automation_400(self, mock_start):
-        mock_start.return_value = {"status": "no_automation"}
-        response = self.client.post(self._run_now_url(), {}, format="json")
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(response.data["code"], "automation_not_enabled")
-
-    @patch("content_factory.notification_channel_views.start_manual_automation_run")
-    def test_run_now_no_channels_400(self, mock_start):
-        mock_start.return_value = {"status": "no_delivery_channels"}
-        response = self.client.post(self._run_now_url(), {}, format="json")
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(response.data["code"], "no_delivery_channels")
-
-    @patch("content_factory.notification_channel_views.start_manual_automation_run")
-    def test_run_now_insufficient_points_402(self, mock_start):
-        mock_start.return_value = {
-            "status": "failed",
-            "error": "insufficient_roo_points",
-            "automation_run_id": "run-1",
-        }
-        response = self.client.post(self._run_now_url(), {}, format="json")
-        self.assertEqual(response.status_code, status.HTTP_402_PAYMENT_REQUIRED)
-        self.assertEqual(response.data["code"], "insufficient_roo_points")
-
-    def _manual_run(self, *, organization, run_status):
-        channel = NotificationChannel.objects.create(
-            organization=organization,
-            channel_type=NotificationChannelType.WHATSAPP,
-            route_id="+61400000000",
-            consent_state=NotificationConsentState.ACTIVE,
-        )
-        automation = ResearchAutomation.objects.create(
-            organization=organization,
-            notification_channel=channel,
-            status=ResearchAutomationStatus.ACTIVE,
-        )
-        run = AutomationRun.objects.create(
-            automation=automation,
-            local_date=timezone.now().date(),
-            slot_index=100,
-            scheduled_for_at=timezone.now(),
-            status=run_status,
-            idempotency_key=f"manual-{organization.id}",
-        )
-        return run, channel
-
-    def _run_status_url(self, run):
-        return reverse(
-            "vibe-marketing-notification-automation-run-status",
-            kwargs={"automation_run_id": run.id},
-        )
-
-    def test_run_status_sent_with_deliveries(self):
-        run, channel = self._manual_run(
-            organization=self.org, run_status=AutomationRunStatus.TOPIC_SELECTION_SENT
-        )
-        NotificationDelivery.objects.create(
-            automation_run=run,
-            channel=channel,
-            event_type="topic_selection",
-            status=NotificationDeliveryStatus.SENT,
-            idempotency_key=f"{run.id}:whatsapp:topic_selection",
-            delivered_at=timezone.now(),
-        )
-        response = self.client.get(self._run_status_url(run))
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data["phase"], "sent")
-        self.assertEqual(response.data["deliveries"][0]["channelType"], "whatsapp")
-        self.assertEqual(response.data["deliveries"][0]["status"], "sent")
-
-    def test_run_status_researching_when_queued(self):
-        run, _ = self._manual_run(
-            organization=self.org, run_status=AutomationRunStatus.QUEUED
-        )
-        response = self.client.get(self._run_status_url(run))
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data["phase"], "researching")
-
-    def test_run_status_org_scoped_404(self):
-        other = Organization.objects.create(name="Other", domain="other2.example.com")
-        run, _ = self._manual_run(
-            organization=other, run_status=AutomationRunStatus.QUEUED
-        )
-        response = self.client.get(self._run_status_url(run))
-        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
-
 
 class ActiveChannelsForRunTests(TestCase):
     """Fan-out targeting honours delivery_enabled (the single delivery seam)."""
@@ -1372,7 +1161,6 @@ class ActiveChannelsForRunTests(TestCase):
         )
 
     def _run(self):
-        from content_factory.models import AutomationRun
 
         return AutomationRun.objects.create(
             automation=self.automation,

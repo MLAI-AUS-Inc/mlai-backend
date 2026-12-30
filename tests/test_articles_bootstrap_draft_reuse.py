@@ -8,7 +8,7 @@ from django.test import SimpleTestCase
 from django.utils import timezone
 
 from content_factory import vibe_marketing_views as views
-from workflow_runs.models import ContentFactoryRun
+from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStep
 
 
 class BootstrapDraftReuseTests(SimpleTestCase):
@@ -80,3 +80,27 @@ class BootstrapDraftReuseTests(SimpleTestCase):
         self.assertIn("steps", self.loaded[0]._prefetched_objects_cache)
         self.assertNotIn("steps", outside._prefetched_objects_cache)
         self.assertNotIn("synthetic-large-review", str(drafts))
+
+
+class DraftIdentityTests(SimpleTestCase):
+    def test_every_try_of_an_article_leads_back_to_the_first(self):
+        tries = {"third": "second", "second": "first", "first": ""}
+        for run_id, known in (("third", tries), ("first", tries), ("second", {"second": "first"})):
+            with self.subTest(run_id=run_id, known=len(known)):
+                self.assertEqual(views._resolve_article_root_run_id(run_id, known), "first")
+        # Two that name each other come to an end as well.
+        self.assertIn(views._resolve_article_root_run_id("one", {"one": "two", "two": "one"}), {"one", "two"})
+
+    def test_only_a_finished_package_says_that_a_run_has_its_article(self):
+        def package(step_key, status, artifact):
+            run = ContentFactoryRun(id=1, run_id="draft-1", workflow="article_generation", status="running",
+                result={"status": "running"}, acceptance_summary={})
+            run._prefetched_objects_cache = {"steps": [ContentFactoryRunStep(step_key=step_key, status=status, artifacts=[artifact])]}
+            return views._content_package_from_run(run)
+
+        path = "steps/package_content_delivery/attempt-01/artifacts/delivery_package.json"
+        self.assertIsNone(package("fetch_org_config", "completed", "steps/fetch_org_config/attempt-01/artifacts/org_config_snapshot.json"))
+        self.assertIsNone(package("package_content_delivery", "running", path))
+        for artifact in (path, {"name": "delivery_package.json", "path": path}):
+            with self.subTest(artifact=type(artifact).__name__):
+                self.assertIsNotNone(package("package_content_delivery", "completed", artifact))

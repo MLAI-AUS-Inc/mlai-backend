@@ -25,6 +25,7 @@ outputs
 .worktrees
 .codex-work
 staticfiles
+community_chat/static/chat-face/v1/vendor
 docs
 plans
 tests

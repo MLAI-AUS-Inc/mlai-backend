@@ -17,9 +17,6 @@ from .views import (
     CommitteeCandidateEmailsView,
     # Activity views
     ChannelActivityView, FirstChannelPostAwardView,
-    # Quest views
-    QuestProgressView, UserQuestProgressView, QuestIncrementView,
-    QuestCompleteView, QuestCompletionStatusView,
 )
 from .coding_views import (
     CodingCallAdmitView,
@@ -157,18 +154,4 @@ urlpatterns = [
     path('activity/first-post-award/', FirstChannelPostAwardView.as_view(), name='first_post_award'),
     path('activity/first-post/', ChannelActivityView.as_view(), name='first_post_record'),
     path('activity/first-post/<str:slack_user_id>/<str:channel_id>/', ChannelActivityView.as_view(), name='first_post_check'),
-    
-    # ============================================================
-    # Quests
-    # ============================================================
-    # Increment progress
-    path('quests/progress/', QuestIncrementView.as_view(), name='quest_increment'),
-    # Mark as completed
-    path('quests/complete/', QuestCompleteView.as_view(), name='quest_complete'),
-    # Quick completion check
-    path('quests/<str:slack_user_id>/<str:quest_id>/completed/', QuestCompletionStatusView.as_view(), name='quest_completed'),
-    # Get specific quest progress
-    path('quests/<str:slack_user_id>/<str:quest_id>/', QuestProgressView.as_view(), name='quest_progress'),
-    # Get all quests for a user
-    path('quests/<str:slack_user_id>/', UserQuestProgressView.as_view(), name='user_quests'),
 ]

@@ -21,9 +21,11 @@ def json_value(value):
     return json.loads(json.dumps(value, cls=DjangoJSONEncoder))
 
 
-def classification_version(run):
+def classification_version(run, classifier_policy=None):
     request = run.run_request or {}
+    # Preserve the original cache key for old workers and their in-flight submissions.
     return content_hash({"version": EXTRACTION_VERSION, "context": json_value(request.get("startup_context", {})),
+        **({"classifier_policy": classifier_policy} if classifier_policy else {}),
         "period": {key: request.get(key) for key in ("backfill_window_start", "backfill_window_end", "draft_months", "reporting_timezone")}})
 
 

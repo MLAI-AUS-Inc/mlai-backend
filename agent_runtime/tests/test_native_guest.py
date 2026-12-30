@@ -1,6 +1,8 @@
 """Fixed guest replies and owner-chosen Dot avatars, without a database or network."""
 
+import hashlib
 import json
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
@@ -8,7 +10,7 @@ from uuid import uuid4
 from django.test import SimpleTestCase, override_settings
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from agent_runtime import native_crypto, native_guest, native_installations, native_sources
+from agent_runtime import native_crypto, native_guest, native_installations, native_providers, native_sources
 from agent_runtime.tests.test_native_pilot import CHANNEL, COMMUNITY, CONFIG, NOW, OWNER_KEY, fixture
 
 GUEST = "c" * 64
@@ -230,6 +232,53 @@ class DotPictureTests(SimpleTestCase):
         self.assertEqual(json.loads(renewed[0]["content"])["picture"], self.picture)
         self.assertNotIn("picture", json.loads(renewed[1]["content"]))
 
+    def test_personal_inboxes_preserve_custom_name_and_explicit_picture_on_reconnect(self):
+        self.grant.scopes = [native_providers.PRIVATE_DM_SCOPE]
+        conditions = f"created_at<{int(self.grant.expires_at.timestamp())}"
+        digest = hashlib.sha256(f"nostr:agent-auth:{self.installation.public_key}:{conditions}".encode()).digest()
+        self.installation.owner_attestation = [
+            "auth", self.installation.owner_device.public_key, conditions, OWNER_KEY.sign_schnorr(digest).hex(),
+        ]
+        self.enterContext(patch.object(native_providers, "private_dm_available", return_value=True))
+        for app, name in (("grok-bot", "My Grok"), ("meta-muse", "Studio"), ("claude-duet", "Duet")):
+            with self.subTest(app=app):
+                self.installation.app_id = app
+                self.installation.name = name
+                rows = iter([self.installation.owner, self.installation] * 2)
+                with patch.object(native_installations.runtime, "locked",
+                                  side_effect=lambda queryset: SimpleNamespace(get=lambda **kw: next(rows))):
+                    self.set_picture(self.picture)
+                    uploaded = self.sent[-1][1]
+                    self.assertEqual(uploaded["pubkey"], self.installation.public_key)
+                    self.assertEqual(json.loads(uploaded["content"])["display_name"], name)
+                    renewed = native_installations.profile_events(self.installation, self.grant, now=NOW)
+                    self.assertEqual(json.loads(renewed[0]["content"])["picture"], self.picture)
+                    self.assertNotIn("picture", json.loads(renewed[1]["content"]))
+                    self.set_picture(None)
+                    self.assertIsNone(native_installations.current_picture(self.installation))
+                    self.assertNotIn("picture", json.loads(self.sent[-1][1]["content"]))
+
+    def test_private_picture_requires_scoped_live_authority_at_signed_timestamp(self):
+        self.installation.app_id = "meta-muse"
+        self.enterContext(patch.object(native_providers, "private_dm_available", return_value=True))
+        expires = self.grant.expires_at
+        scope = [native_providers.PRIVATE_DM_SCOPE]
+        next_second = NOW + timedelta(seconds=1)
+        for scopes, expiry, bound in ((native_installations.DOT_SCOPES, expires, expires),
+                                      (scope, NOW, expires), (scope, expires, NOW),
+                                      (scope, next_second, expires), (scope, expires, next_second)):
+            with self.subTest(scopes=scopes, expiry=expiry, bound=bound):
+                self.grant.scopes = scopes
+                self.grant.expires_at = expiry
+                self.installation.owner_attestation[2] = f"created_at<{int(bound.timestamp())}"
+                rows = iter([self.installation.owner, self.installation])
+                with patch.object(native_installations.runtime, "locked",
+                                  side_effect=lambda queryset: SimpleNamespace(get=lambda **kw: next(rows))), \
+                        self.assertRaises(PermissionDenied):
+                    self.set_picture(self.picture)
+        self.transport.assert_not_called()
+        self.installation.save.assert_not_called()
+
     def test_picture_can_be_cleared(self):
         self.installation.profile_events = [{**self.installation.profile_events[0], "content": json.dumps(
             {"name": "My Dot", "picture": self.picture})}, self.installation.profile_events[1]]
@@ -246,7 +295,8 @@ class DotPictureTests(SimpleTestCase):
         self.installation.save.assert_not_called()
 
     def test_unconnected_or_community_agents_cannot_set_a_picture(self):
-        for field, value in (("app_id", "mlai-community"), ("state", "provisioning"), ("public_key", None)):
+        for field, value in (("app_id", "mlai-community"), ("app_id", "unregistered"),
+                             ("state", "provisioning"), ("public_key", None)):
             with self.subTest(field=field):
                 installation, _, _ = fixture()
                 setattr(installation, field, value)

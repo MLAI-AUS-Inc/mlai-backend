@@ -30,7 +30,7 @@ signup flag is disabled. The flag is not a suspension/revocation mechanism.
 
 ## Turnstile for sign-in and signup emails
 
-`COMMUNITY_CHAT_TURNSTILE_ENABLED` defaults to false. When enabled, every
+`COMMUNITY_CHAT_TURNSTILE_ENABLED` defaults to false. In strict mode, every
 `POST /api/v1/community-chat/auth/email-code/request/` needs a fresh
 `turnstile_token`, including signup and resends on all platforms. Code
 verification, session refreshes, shared website magic links and worker
@@ -78,14 +78,30 @@ The API marks successful demo responses with `"simulated": true`.
    Use comma-separated exact hostnames such as `api.mlai.au`, without schemes,
    ports or wildcards. Local loopback requires local debug mode and an explicit
    entry. Email workers need no Turnstile credentials.
-2. Keep enforcement off until compatible web, desktop and mobile clients
-   are available. Older clients cannot request codes once it is on. Test
+2. Test
    signup, sign-in, resend, expired proofs, immediate replay and an unavailable
    verifier in staging first. [Cloudflare test keys](https://developers.cloudflare.com/turnstile/troubleshooting/testing/)
    omit the action on success, so use a real staging widget to check the full
    contract. Never weaken validation for test keys.
-3. Set `COMMUNITY_CHAT_TURNSTILE_ENABLED=true` on all API web instances for
-   enforcement. To roll back, set it to false and reload the API instances.
+3. In the backend Actions settings, set the variable
+   `COMMUNITY_CHAT_TURNSTILE_SITE_KEY` and secret `COMMUNITY_CHAT_TURNSTILE_SECRET`.
+   Set the variable `COMMUNITY_CHAT_TURNSTILE_MODE` to `native-signin` during
+   rollout, then deploy through the normal main release. Deployment checks
+   changed credentials with Siteverify before replacing the web-only file
+   `/etc/mlai/chat-turnstile/runtime.env`. An unset mode leaves the file alone.
+4. Web requests always need a proof during rollout. Updated native apps send
+   `turnstile_supported: true` on the first request and every resend. They
+   receive the same challenge as web. While
+   `COMMUNITY_CHAT_TURNSTILE_LEGACY_NATIVE_SIGNIN=true`, a native request from
+   a matching app origin without either Turnstile field uses the existing
+   sign-in-only flow. The server forces onboarding version zero, retains
+   throttles and returns the same generic response regardless of membership.
+   New users on old apps must first sign up at https://chat.mlai.au/home.
+   Client claims can be imitated, so existing account email sends remain
+   exposed to rate-limited requests until this exception is retired.
+5. After compatible native versions are in use, set the mode to `strict` and
+   deploy. For emergency rollback use `off` and deploy. This removes the
+   web-only key pair and disables the check without a Cloudflare dependency.
    No schema change or email replay is needed.
 
 ## Public homepage sign-in button
@@ -111,7 +127,59 @@ the current `policy_version`, canonical policy URLs, own email/name, optional
 preferences and the allowed city/interest choices. It contains no review notes
 or other applicants' details. Account GET includes the same private state.
 
-PUT accepts one of two steps:
+### My Startup while an application is under review
+
+Password login, email-code verification, account restore and onboarding
+reads and saves share the same private `onboarding` projection. The optional
+boolean `can_access_my_startup` reports the current account decision. A
+pending applicant needs `MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED` to enter.
+The switch runs independently of one-step signup. Existing approved and
+previously verified members keep their usual access. Correction requests
+return to `incomplete`. Inactive, incomplete, rejected, suspended and
+deletion-pending accounts cannot use the pending exception.
+
+With `required: true`, Chat enrolment, company billing and points purchases
+remain blocked. Each [startup operation](my-startup-api.md#joining-an-existing-team)
+checks current account, team policy and role again. Roll out the server
+projection before clients enable pending entry. On older servers, approved
+members follow the ordinary path. For a missing or inconsistent pending
+result, refresh once and then show review status with a retry.
+
+These synthetic excerpts show the fields used for navigation.
+
+| Response | JSON excerpt |
+| --- | --- |
+| Email code verified for an incomplete application | `{"status":"onboarding_required","bootstrap_token":"","onboarding":{"status":"incomplete","required":true,"can_access_my_startup":false}}` |
+| GET account after approval | `{"onboarding":{"status":"approved","required":false,"can_access_my_startup":true}}` |
+| GET onboarding during review, pending access disabled | `{"onboarding":{"status":"pending_review","required":true,"join_flow":"one_step","can_access_my_startup":false}}` |
+| GET onboarding from an older server | `{"onboarding":{"status":"pending_review","required":true,"join_flow":"one_step"}}` |
+| PUT join during review, pending access enabled | `{"onboarding":{"status":"pending_review","required":true,"join_flow":"one_step","can_access_my_startup":true},"next":"my_startup"}` |
+
+### One-step application
+
+When `COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED` is on, `join_flow` is
+`one_step` and `intent_options` lists `startup`, `learn` and `explore`.
+A single PUT can submit a first name, optional surname, the combined
+agreement and the current policy version. Each name component allows
+up to 80 characters. An optional workshop `invite` supplies cohort
+information only. The client must submit the person's chosen intent.
+
+```json
+{"step":"join","first_name":"Alex","adult_and_terms":true,"policy_version":"2026-09-21","intent":"startup"}
+```
+
+Only a successful `join` PUT returns top-level `next`. It is `my_startup`
+for startup intent and `home` otherwise. This preference can accompany a
+pending decision. After an uncertain save, read the private state before
+retrying. The existing `joined` event with source `membership.submitted`
+records submission. Committee approval and team admission are separate
+decisions. No startup is created or joined by this step.
+
+### Two-step application
+
+The existing `basics` and `complete` steps remain available. With one-step
+signup off, the server returns `join_flow: "two_step"`, omits
+`intent_options` and refuses one-step fields.
 
 ```json
 {"step":"basics","first_name":"Alex","last_name":"Member","adult_confirmed":true,"accept_rules":true,"policy_version":"2026-09-21"}
@@ -187,3 +255,49 @@ regressions. PostgreSQL concurrency checks must cover simultaneous email
 verification and application submission. Exercise new signup, skip, resume,
 review/correction, old-client sign-in and cross-device approval against the
 deployed backend before enabling general signup.
+
+## Optional first-signup human check
+
+Enable `COMMUNITY_CHAT_SIGNUP_FACE_CHECK_ENABLED=true` on the production web
+service only after the updated email worker and page are running and
+`chat_sign_in_code` routes to Resend. The ordinary request, Turnstile,
+throttling, resend, device binding and verification contracts stay unchanged.
+Unknown eligible version-1 recipients get a single-use link in the
+`chat_signup_face` email. Returning members still receive their six digits
+directly. Earlier issued challenges keep their original flow.
+
+The link opens `/api/v1/community-chat/auth/email-code/face/` in a browser
+on any camera-equipped device. Its signed fragment is removed from the
+address bar. The page starts the camera only on request. The pinned
+MediaPipe model and WASM run locally, with remote connections restricted
+to the API origin. No face images, embeddings or landmark coordinates
+are sent. The signed link, prompt proofs and discrete movements with
+relative times go to the sibling `step/` endpoint. Treat the email link,
+POST data and code as secrets. Keep click tracking off for auth emails.
+
+The server asks for a random turn, then one or two blinks. It checks the
+sequence and timing and atomically swaps the pending digest for a single
+OTP digest. Only normal code consumption on the initiating installation
+can create an account. The original expiry and failed-attempt limits apply.
+Keep the initiating app or tab open. If a mail viewer blocks camera access,
+open the original email link in Safari or Chrome or use a second device.
+Camera permission waits over three seconds trigger a new turn prompt before
+the on-screen instructions start. Playback must begin within 15 seconds or
+the page stops the stream. The original email expiry still applies.
+A lost final response requires a new email. This is basic friction against
+static images. Scripted clients can fabricate gesture events. This feature
+cannot establish identity or a unique person.
+
+Use `?preview=1` without a fragment for a camera-only check that cannot issue
+a code. To test a fresh signup, open the email on a phone or computer,
+finish the prompts and enter the code back in the original app. Check
+resend, camera denial and a second sign-in. For rollback, turn off the
+issuance flag and roll the web service. Keep the updated page and worker
+serving outstanding links through the email TTL. There is no schema change.
+
+Local assets can be prepared with
+`python scripts/fetch_chat_face_assets.py community_chat/static/chat-face/v1/vendor`.
+The production build downloads and verifies the same pinned assets before
+static collection. The camera UI and gesture tracker are adapted from
+MLAI Chat's tools/human-check. MediaPipe license and notices ship under
+`/static/chat-face/v1/vendor/`.

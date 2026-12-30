@@ -22,6 +22,7 @@ from integrations.services.slack_dm_mirror import (
     REQUIRED_SCOPES,
     SlackDmMirrorCredentialError,
     SlackDmMirrorError,
+    SlackSetupError,
     SlackDmMirrorAuthorizationError,
     SlackDmMirrorRateLimited,
     SlackDmMirrorUpstreamError,
@@ -37,6 +38,7 @@ from integrations.services.slack_dm_mirror import (
     status_payload,
 )
 from integrations.views import mint_connector_connect_ticket
+from integrations.services import slack_chat_setup
 from integrations.services.message_sync.scheduler import BudgetDeferred
 
 from integrations.services.slack_chat_catalog import (
@@ -366,7 +368,7 @@ class SlackDmMirrorView(SlackDmMirrorApiView):
                     public_key=getattr(request, "community_chat_public_key", None),
                 )
             )
-        return Response(
+        response = Response(
             status_payload(
                 request.user,
                 authenticated_public_key=getattr(
@@ -375,6 +377,8 @@ class SlackDmMirrorView(SlackDmMirrorApiView):
                 catalog_kinds=request.headers.get("X-MLAI-Slack-Catalog-Kinds"),
             )
         )
+        response["Cache-Control"] = "private, no-store"
+        return response
 
     def post(self, request):
         include_inventory = request.data.get("include_inventory_metadata") is True
@@ -414,6 +418,7 @@ class SlackDmMirrorView(SlackDmMirrorApiView):
             )
         ):
             try:
+                slack_chat_setup.validate_connection(request.user, connection)
                 grant = activate_connection(
                     connection, history_days=history_days, include_private_channels=True
                 )
@@ -421,7 +426,11 @@ class SlackDmMirrorView(SlackDmMirrorApiView):
                     from integrations.services.slack_owner_inventory import grant_metadata_consent
                     grant_metadata_consent(grant)
             except SlackDmMirrorError as exc:
-                raise ValidationError({"slack": str(exc)}) from exc
+                reason = exc.reason if isinstance(exc, SlackSetupError) else "other"
+                slack_chat_setup.record_result(request.user.pk, reason)
+                return Response({"error": "slack_activation_failed", "activation_error": reason,
+                                 "detail": slack_chat_setup.ERRORS[reason]}, status=409)
+            slack_chat_setup.record_result(request.user.pk)
             return Response(
                 status_payload(
                     request.user,
@@ -456,8 +465,10 @@ class SlackDmMirrorView(SlackDmMirrorApiView):
                     if history_days == 0
                     else f"The last {history_days} days are imported. "
                 )
-                + "Private messages are "
-                "excluded from Roo, organization memory, public search, and analytics. "
+                + "This imports all eligible conversations in that window. Shared public channels appear separately. "
+                "Posting from Chat to public Slack requires AI sharing because Roo can read public history. "
+                "Imported private history is excluded from Roo, organization memory, public search, and analytics. "
+                "Sending to a Slack conversation that includes Roo requires AI sharing. "
                 "If you choose the Slack conversation inventory, its names and unread "
                 "metadata may include conversations older than the selected message window."
             ),
@@ -466,11 +477,15 @@ class SlackDmMirrorView(SlackDmMirrorApiView):
 
     @staticmethod
     def _authorization_url(request, *, history_days=30, include_inventory=False):
-        ticket = mint_connector_connect_ticket(request.user, "slack")
         frontend = str(settings.COMMUNITY_CHAT_FRONTEND_URL).strip().rstrip("/")
         next_url = f"{frontend}/home?slack=connected&slack_history_days={history_days}&slack_private_channels=1"
         if include_inventory:
             next_url += "&slack_inventory=1"
+        session = getattr(request, "community_chat_account_session", None)
+        ticket = mint_connector_connect_ticket(
+            request.user, "slack", next_url=next_url, session_id=str(session.pk) if session else "",
+        )
+        slack_chat_setup.record_result(request.user.pk)
         path = reverse("connector_connect", kwargs={"provider": "slack"})
         return request.build_absolute_uri(
             f"{path}?{urlencode({'ticket': ticket, 'next': next_url})}"
@@ -598,6 +613,7 @@ class SlackDmMirrorView(SlackDmMirrorApiView):
 
     def delete(self, request):
         revoke_user_grant(request.user)
+        slack_chat_setup.record_result(request.user.pk)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -723,7 +739,18 @@ class SlackDmStartView(SlackDmMirrorApiView):
                     )
                 }
             )
-        slack_user_ids = request.data.get("slack_user_ids")
+        if request.data.get("action") == "delivery_receipts":
+            from integrations.services.slack_dm_operations import delivery_receipts
+            try:
+                payload = delivery_receipts(
+                    request.user, public_key.lower(), request.data.get("channel_id"),
+                    request.data.get("event_ids"),
+                )
+            except SlackDmMirrorAuthorizationError:
+                return Response({"error": "slack_authority_changed"}, status=403)
+            return Response(payload, headers={"Cache-Control": "private, no-store"})
+        lookup_only = request.data.get("action") == "compose_status"
+        slack_user_ids = request.data.get("recipients" if lookup_only else "slack_user_ids")
         if slack_user_ids is None and request.data.get("slack_user_id"):
             slack_user_ids = [request.data.get("slack_user_id")]
         if not isinstance(slack_user_ids, list):
@@ -732,6 +759,14 @@ class SlackDmStartView(SlackDmMirrorApiView):
             )
         try:
             grant = active_grant_for_user(request.user)
+            if request.data.get("resumable") is True and settings.MESSAGE_SYNC_DM_COMPOSE_ENABLED:
+                from integrations.services.slack_dm_operations import request_compose
+                code, payload = request_compose(
+                    grant, public_key, slack_user_ids, request.data.get("request_id"), lookup_only=lookup_only,
+                )
+                return Response(payload, status=code, headers={"Cache-Control": "private, no-store"})
+            if lookup_only or request.data.get("request_id"):
+                return Response({"error": "dm_request_unavailable"}, status=409)
             payload = open_slack_dm(
                 grant,
                 slack_user_ids=slack_user_ids,

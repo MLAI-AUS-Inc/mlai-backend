@@ -20,7 +20,7 @@ from crm import blast_email, listmonk
 from crm.models import Blast, BlastDelivery, BlastWave, Contact, CrmAuditEvent, EmailEvent, SendingStream, StreamDay
 from crm.queries import banned
 
-from . import planner, policy, volume
+from . import lifecycle, planner, policy, volume
 
 ACTIVE = ('loading', 'running', 'paused')
 LIVE = ('queued', 'sending')
@@ -47,7 +47,9 @@ def consent_reason(delivery):
         return "You're getting this because you registered for this MLAI event."
     if delivery.consent_basis == 'inferred_attendance':
         return "You're getting this because you attended MLAI events and can opt out at any time."
-    stamp = contact.marketing_consent_at
+    stamp = lifecycle.chosen_consent_at(contact)
+    if stamp is None and contact.marketing_consent_at:
+        return "You're getting this because you're on the MLAI mailing list. You can opt out at any time."
     date = f' on {stamp.astimezone(volume.MELBOURNE).strftime("%-d %B %Y")}' if stamp else ''
     return f"You're getting this because you opted in to MLAI emails{date}."
 

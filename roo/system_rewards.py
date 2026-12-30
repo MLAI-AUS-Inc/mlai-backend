@@ -1,4 +1,4 @@
-"""Canonical recipients and operation keys for automatic link-love rewards."""
+"""Canonical recipients and operation keys for automatic community rewards."""
 
 import re
 import hashlib
@@ -126,9 +126,38 @@ def native_reward_user(profile_id, *, points, reason, idempotency_key):
         valid = isinstance(profile_id, str) and str(UUID(profile_id)) == profile_id
     except (ValueError, TypeError, AttributeError):
         valid = False
-    if (not valid or points != 2 or reason != "link-love"
-            or not re.fullmatch(r"link_love:C[A-Z0-9]+:[0-9]{10,}\.[0-9]+:profile:" + re.escape(profile_id), idempotency_key)):
-        raise ValueError("A canonical link-love recipient and stable operation key are required")
+    prefixes = {
+        "link-love": r"link_love:C[A-Z0-9]+:[0-9]{10,}\.[0-9]+",
+        "MLAI event photo engagement": r"event-photo:[0-9a-f]{64}:engagement",
+    }
+    if (not valid or points != 2 or reason not in prefixes
+            or not re.fullmatch(prefixes[reason] + r":profile:" + re.escape(profile_id), idempotency_key)):
+        raise ValueError("A canonical community reward recipient and stable operation key are required")
+    return _verified_recipient(profile_id)
+
+
+def native_meme_award(profile_id, *, points, reason, idempotency_key):
+    """Recheck the post and collapse both transports to the existing Slack root key."""
+    from integrations.services.community_bridge.roo_actor import MEME_ROOM, resolve_roo_actor
+
+    match = re.fullmatch(r"meme:chat:([0-9]{10,}\.[0-9]+):([UW][A-Z0-9]+):([0-9a-f]{64})", idempotency_key)
+    if (not match or points not in {1, 2, 3, 4, 10}
+            or reason != "Top-rated meme in #random-and-memes"):
+        raise ValueError("Invalid meme reward")
+    team, channel = MEME_ROOM
+    ts, sender, source = match.groups()
+    post = resolve_roo_actor(
+        workspace_id=team, channel_id=channel, message_id=ts, thread_ts=ts,
+        bridge_user_id=sender, purpose="community_post",
+    )
+    if (not post["images"] or post["source_event_id"] != source
+            or post["actor_profile_id"] != profile_id):
+        raise ValueError("Unverified meme recipient")
+    key = hashlib.sha256(f"slack:{team}:{channel}:{ts}".encode()).hexdigest()
+    return _verified_recipient(profile_id), "meme:" + key
+
+
+def _verified_recipient(profile_id):
     user = User.objects.filter(community_chat_profile_id=profile_id, is_active=True).first()
     if (user is None or not CommunityChatDevice.objects.filter(
             user=user, status=DeviceBindingStatus.VERIFIED, revoked_at__isnull=True).exists()
@@ -139,6 +168,14 @@ def native_reward_user(profile_id, *, points, reason, idempotency_key):
 
 def canonical_link_love_key(user, key, *, recipient, points, reason):
     """Use one ledger key across Slack/Chat aliases, retaining historical keys."""
+    if reason == "MLAI event photo engagement" and points == 2:
+        match = re.fullmatch(r"(event-photo:[0-9a-f]{64}:engagement:)" + re.escape(recipient), key)
+        if not match:
+            return key
+        # The caller holds the member lock. A later Slack link or rename
+        # cannot pay the same account twice for supporting the same post.
+        prior = Ledger.objects.filter(user=user, idempotency_key__startswith=match[1]).order_by("id").first()
+        return prior.idempotency_key if prior else match[1] + f"profile:{user.community_chat_profile_id}"
     if reason != "link-love" or points != 2:
         return key
     match = re.fullmatch(r"(link_love:C[A-Z0-9]+:[0-9]{10,}\.[0-9]+):" + re.escape(recipient), key)

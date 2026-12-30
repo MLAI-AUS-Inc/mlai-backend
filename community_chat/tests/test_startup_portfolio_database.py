@@ -10,11 +10,13 @@ from rest_framework.test import APIClient
 from community_chat.account_sessions import issue_account_session
 from community_chat.models import CommunityChatDevice, CommunityChatEmailCodeChallenge
 from content_factory.models import OrganizationContentConfig
+from content_factory.website_models import WebsiteConnection
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 from founder_tools.portfolio import local_day
 from founder_tools.portfolio_models import PortfolioInteraction
 from organizations.models import Organization
 from startup_updates.models import MonthlyUpdateDraft
+from website_adapter.models import WebsiteJob
 
 BASE = "/api/v1/community-chat/admin/startups/"
 ORIGIN = "https://chat.example"
@@ -94,6 +96,24 @@ class StartupPortfolioTests(TestCase):
             self.assertEqual(self.member_client.post(BASE + "portfolio/reminders/" + path, {}, format="json").status_code, 403)
         self.assertEqual(self.member_client.get(BASE + f"portfolio/reminders/{uuid4()}/").status_code, 403)
         self.assertEqual(self.member_client.patch(BASE + f"{self.org.pk}/follow-up/", {}, format="json").status_code, 403)
+
+    def test_a_website_counts_once_from_the_day_it_was_ready(self):
+        def seen():
+            page = self.admin_client.get(BASE + f"{self.org.pk}/portfolio/")
+            told = self.admin_client.get(BASE + f"{self.org.pk}/timeline/", {"kind": "website"})
+            return page.data["milestones"]["website"], [item["at"] for item in told.data["results"]]
+
+        day = timezone.now() - timedelta(days=5)
+        website = WebsiteConnection.objects.create(organization=self.org, github_repo="synthetic/website")
+        job = WebsiteJob.objects.create(connection=website, kind=WebsiteJob.CONNECT, state=WebsiteJob.WORKING)
+        self.assertEqual((seen()[0]["state"], seen()[1]), ("pending", []))
+        WebsiteJob.objects.filter(pk=job.pk).update(state=WebsiteJob.DONE, ended_at=day)
+        # Connected once more later. It is the same website.
+        WebsiteJob.objects.create(connection=website, kind=WebsiteJob.CONNECT, state=WebsiteJob.DONE, ended_at=day + timedelta(days=2))
+        self.assertEqual(seen(), ({"state": "reached", "at": day.isoformat()}, [day.isoformat()]))
+        # One from before the new setup keeps the day it was verified then.
+        WebsiteConnection.objects.filter(pk=website.pk).update(last_verified_at=day - timedelta(days=30))
+        self.assertEqual(seen()[1], [(day - timedelta(days=30)).isoformat()])
 
     def test_week_and_cohort_drill_down_match_admin_counts(self):
         from founder_tools.portfolio import PAGE_SIZE

@@ -45,7 +45,7 @@ class UnifiedOAuthTests(SimpleTestCase):
                 for extra in ({}, {"scope": " ".join(config.ALL_SCOPES)}):
                     intent = oauth.create_intent({**query, **extra})
                     self.assertTrue(intent["privateDraftsOnly"])
-                    self.assertEqual(set(intent["scopes"]), private_drafts.SCOPES)
+                    self.assertEqual(set(intent["scopes"]), private_drafts.DIRECTORY_SCOPES)
                 for forbidden in ("article:publish community:read article:generate", "article:draft:write",
                                   "startup:draft:write", " ".join(config.DOT_SCOPES)):
                     with self.assertRaises(oauth.OAuthError):
@@ -90,7 +90,7 @@ class UnifiedOAuthTests(SimpleTestCase):
         with self.settings(MLAI_MCP_CATCH_UP_ENABLED=True), patch("startup_updates.mcp.native_agents.available_tools") as native:
             self.assertEqual({tool["name"] for tool in registry.catalogue(value)}, private_drafts.TOOLS)
             native.assert_not_called()
-            for name in ("add_me_to_mlai_chat", "publish_article", "get_article_run", "get_agent_account"):
+            for name in ("add_me_to_mlai_chat", "prepare_article_publication", "get_article_run", "get_agent_account"):
                 with self.assertRaises(ValidationError):
                     registry.call(value, name, {})
                 self.assertEqual(registry.required_scopes(config.mlai_url(), name, private=True), [])
@@ -198,6 +198,30 @@ class UnifiedOAuthTests(SimpleTestCase):
         self.assertTrue(all(item["config"]["url"] == config.mlai_url() for item in rows))
         self.assertNotIn("Valley", json.dumps(rows))
 
+    def test_claude_opens_the_published_directory_listing(self):
+        claude = next(item for item in config.client_catalog() if item["id"] == "claude")
+        self.assertEqual(claude["installUrl"], config.CLAUDE_DIRECTORY_URL)
+        self.assertEqual(claude["method"], "directory")
+        self.assertIn("connector directory", claude["instructions"][0])
+        self.assertNotIn("custom connector", json.dumps(claude).lower())
+        override = "https://claude.ai/directory/other-listing"
+        with override_settings(MLAI_MCP_CLIENT_INSTALL_URLS={"claude": override}):
+            claude = next(item for item in config.client_catalog() if item["id"] == "claude")
+        self.assertEqual(claude["installUrl"], override)
+
+    def test_chatgpt_and_codex_open_the_approved_openai_listing(self):
+        rows = {item["id"]: item for item in config.client_catalog()}
+        for client in ("chatgpt", "codex"):
+            self.assertEqual(rows[client]["installUrl"], config.OPENAI_DIRECTORY_URL)
+            self.assertEqual(rows[client]["method"], "directory")
+            self.assertIn("allow monthly updates", " ".join(rows[client]["instructions"]))
+            self.assertIn("Socials calendar on a verified device", " ".join(rows[client]["instructions"]))
+        self.assertEqual(rows["cursor"]["method"], "deeplink")
+        override = "https://chatgpt.com/plugins/other-listing"
+        with override_settings(MLAI_MCP_CLIENT_INSTALL_URLS={"chatgpt": override}):
+            rows = {item["id"]: item for item in config.client_catalog()}
+        self.assertEqual({rows["chatgpt"]["installUrl"], rows["codex"]["installUrl"]}, {override})
+
     def test_canonical_endpoint_remains_independently_disabled(self):
         with override_settings(MLAI_MCP_ENABLED=False):
             with self.assertRaises(oauth.OAuthError):
@@ -223,8 +247,8 @@ class UnifiedOAuthTests(SimpleTestCase):
     def test_real_unified_catalogue_has_explicit_permissions_and_annotations(self):
         value = oauth.Principal(Obj(pk=7), grant(resource=config.mlai_url(), scopes=sorted(config.ALL_SCOPES)))
         definitions = registry.catalogue(value)
-        self.assertEqual(len(definitions), 20)
-        self.assertEqual(len({item["name"] for item in definitions}), 20)
+        self.assertEqual(len(definitions), 19)
+        self.assertEqual(len({item["name"] for item in definitions}), 19)
         for item in definitions:
             with self.subTest(tool=item["name"]):
                 self.assertTrue(set(item["securitySchemes"][0]["scopes"]) <= config.ALL_SCOPES)

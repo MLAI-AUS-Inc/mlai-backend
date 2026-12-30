@@ -1,10 +1,36 @@
 """Recover only the replacement admitted by one original keyed topic switch."""
 from contextlib import contextmanager
 from copy import deepcopy
+import re
+import unicodedata
 
 from django.contrib.auth import get_user_model
 
 from . import first_article_commands as commands
+
+
+def same_topic(a, b):
+    """Ignore cosmetic differences in an explicit custom replacement."""
+    def words(text):
+        return re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text or "").casefold())
+    return words(a) == words(b)
+
+
+def safe_to_supersede(run):
+    """Never hide a delivered draft or change the reason for a previous stop."""
+    from .article_publication_evidence import delivered_content, publication_state, useful_delivery
+    from .founder_journey import ACTIVE_STATUSES
+    return (run.status in ACTIVE_STATUSES and not useful_delivery(run) and not delivered_content(run)
+            and publication_state(run) in {'none', 'setup_only'})
+
+
+def check_replacement(run, title):
+    """Check both old card paths before approving an audience or sending the stop."""
+    from .content_first_article import DETAIL_SWITCH_UNAVAILABLE, FirstArticleRefusal
+    request = run.run_request or {}
+    if (not safe_to_supersede(run) or request.get('reviewed_instructions')
+            or any(same_topic(title, request.get(field)) for field in ('topic', 'target_keyword'))):
+        raise FirstArticleRefusal(409, DETAIL_SWITCH_UNAVAILABLE, 'not_available')
 
 
 def _pending():
@@ -21,9 +47,9 @@ def _owner(context, user):
 
 def _source(context, payload):
     from workflow_runs.models import ContentFactoryRun
-    from .website_cancellation_retirement import run_binding
+    from .article_publication_evidence import run_binding
     target = payload['switch']
-    run = ContentFactoryRun.objects.filter(pk=target['run_pk'], organization=context.organization).first()
+    run = ContentFactoryRun.objects.select_for_update().filter(pk=target['run_pk'], organization=context.organization).first()
     if (run is None or run.run_id != target['run_id'] or run_binding(run) != target['binding']):
         commands._refuse()
     return run
@@ -51,46 +77,14 @@ def _cancelled(context, user, claim):
         return run, deepcopy(current.get('switch_cancellation'))
 
 
-def _retain_cancellation(context, user, claim, proof):
-    with _locked_claim(context, user, claim) as (config, strategy, current):
-        _source(context, current['payload'])
-        current['switch_cancellation'] = deepcopy(proof)
-        config.pillar_strategy = strategy
-        config.save(update_fields=['pillar_strategy', 'updated_at'])
-
-
 def _stop_original(context, user, claim):
     from . import vibe_marketing_views as views
-    from .article_publication_evidence import cancellation_receipt, useful_delivery, publication_state
+    from .article_publication_evidence import (cancellation_receipt, expected_article_cancellation, publication_state,
+                                               useful_delivery)
     from .first_article_entitlement import release_entitlement
     from .run_cancellation import cancellation_request_fields
-    from .run_reconciliation import authoritative_run
-    from .website_cancellation_retirement import expected_article_cancellation
 
     run, saved = _cancelled(context, user, claim)
-    if authoritative_run(run):
-        # A status hint or legacy cancellation receipt cannot release an owned
-        # grant. The existing closure controller owns the complete effect proof.
-        from .run_terminal_settlement import settle_authoritative_terminal, terminal_closed_without_effects
-        from .run_dispatch_settlement import _free_obligation_state
-        if not terminal_closed_without_effects(run):
-            if run.status not in {'cancelled', 'denied', 'failed', 'completed'}:
-                views._call_content_factory_run_action(run_id=run.run_id, action='cancel',
-                    payload={**cancellation_request_fields('superseded', 'system'),
-                        'expected_cancellation_v1': expected_article_cancellation(run)},
-                    workflow=run.workflow, control_user=user, control_command_key='switch-' + claim[0],
-                    expected_run_binding=claim[1]['payload']['switch']['binding'])
-            from .run_owned_observations import refresh_owned_run
-            refresh_owned_run(run)
-            run, _ = _cancelled(context, user, claim)
-            settle_authoritative_terminal(run.run_id,
-                expected_run_binding=claim[1]['payload']['switch']['binding'])
-            run.refresh_from_db()
-        if not terminal_closed_without_effects(run) or _free_obligation_state(run) != 'released':
-            _pending()
-        _retain_cancellation(context, user, claim, {'kind': 'owned_terminal_closure'})
-        return
-
     if saved is not None:
         try:
             receipt = cancellation_receipt(run, saved)
@@ -102,10 +96,12 @@ def _stop_original(context, user, claim):
             commands._refuse()
         return
 
+    if not safe_to_supersede(run):
+        commands._refuse('not_available')
     remote = views._call_content_factory_run_action(run_id=run.run_id, action='cancel',
         payload={**cancellation_request_fields('superseded', 'system'),
             'expected_cancellation_v1': expected_article_cancellation(run)},
-        workflow=run.workflow, control_user=user, control_command_key='switch-' + claim[0])
+        workflow=run.workflow)
     remote = remote if isinstance(remote, dict) else {}
     try:
         receipt = cancellation_receipt(run, remote)
@@ -125,7 +121,8 @@ def _stop_original(context, user, claim):
             checked = cancellation_receipt(run, {'article_cancellation_v1': receipt})
         except (ValueError, TypeError):
             commands._refuse()
-        if checked is None or useful_delivery(run) or publication_state(run) not in {'none', 'setup_only'}:
+        if (checked is None or not safe_to_supersede(run)
+                or publication_state(run, result=remote) not in {'none', 'setup_only'}):
             commands._refuse()
         release_entitlement(organization=context.organization, run=run, reason='superseded')
         views._cancel_local_article_run(run=run, organization=context.organization,
@@ -145,7 +142,7 @@ def switch_topic_command(context, user, data, header):
     from . import content_first_article as cards
     from .first_article_entitlement import entitlement_state
     from .founder_journey import project_founder_journey
-    from .website_cancellation_retirement import run_binding
+    from .article_publication_evidence import run_binding
 
     user = _owner(context, user)
     original_key, _ = commands.identity(header, data)
@@ -168,6 +165,7 @@ def switch_topic_command(context, user, data, header):
             commands._refuse()
         prepared = cards._prepare(context, press, config,
             audience_override={**press, 'audienceId': None, 'audienceDescription': None})
+        check_replacement(run, prepared['topic']['title'])
         brief = cards._approve(context, user, config, prepared)
         return {'data': cards._start_data(prepared['topic'], brief, client_request_id=client_key, expected=0),
             'switch': {'run_pk': run.pk, 'run_id': run.run_id, 'binding': binding}}, None

@@ -100,6 +100,7 @@ class OwnAiJourneyTests(SimpleTestCase):
         stack.enter_context(patch.object(tools, "resolve_update", side_effect=self.resolve_update))
         stack.enter_context(patch.object(tools, "capture_snapshot", return_value=Obj(payload={})))
         stack.enter_context(patch.object(tools, "save_revision", side_effect=self.save_revision))
+        stack.enter_context(patch("startup_updates.agent_requests.own_apps_request", return_value=None))
         # transaction.atomic needs a database; the body is what is under test.
         stack.enter_context(patch.object(tools, "save_draft", tools.save_draft.__wrapped__))
 
@@ -188,7 +189,7 @@ class OwnAiJourneyTests(SimpleTestCase):
             self.assertEqual(self.tool(access, "get_startup_account", {"companyId": COMPANY_ID}),
                 {"companyId": COMPANY_ID, "startup": {"name": self.company.name},
                  "connections": [{"provider": "stripe", "usableForUpdates": True}]})
-        for name in ("get_article_run", "get_article_capabilities", "publish_article", "prepare_article_publication",
+        for name in ("get_article_run", "get_article_capabilities", "prepare_article_publication",
                      "add_me_to_mlai_chat", "generate_article", "research_article_topics", "post_community_message"):
             with self.subTest(name=name):
                 result = json.loads(self.rpc(access, "tools/call", {"name": name, "arguments": {}}).content)["result"]
@@ -310,7 +311,7 @@ class OwnAiJourneyTests(SimpleTestCase):
         self.assertIn('resource_metadata="https://api.example.test/.well-known/oauth-protected-resource/mcp/mlai"', header)
         scope = re.search(r'scope="([^"]+)"', header).group(1)
         # Every permission an AI app can hold, so the founder can tick more than Pulse.
-        self.assertEqual(scope, "article:draft:write article:generate article:publish article:read community:read community:write startup:brief:read startup:draft:write")
+        self.assertEqual(scope, "article:draft:write article:generate article:publish article:read community:read community:write socials:schedule startup:brief:read startup:draft:write")
 
         # 2. Dynamic client registration, then the browser sign-in hand-off.
         registered = views.RegisterView.as_view(throttle_classes=())(self.factory.post("/mcp/oauth/register", {
@@ -1018,6 +1019,18 @@ class BriefAndSchemaTests(SimpleTestCase):
                 self.assertIn(brand, catalogue)
                 self.assertNotIn(absent, catalogue)
 
+    def test_private_brief_allows_sources_the_founder_asked_for(self):
+        company = Obj(pk=UUID(COMPANY_ID), name="Example", organization=Obj(pk=8, domain="example.test"))
+        with patch.object(tools.StartupProfile, "objects") as profiles, patch.object(tools.timezone, "now", return_value=NOW):
+            profiles.filter.return_value.first.return_value = None
+            text = " ".join(tools._brief(company, date(2026, 10, 1), brand="MLAI",
+                private_scopes=["startup:brief:read", "startup:draft:write"])["instructions"])
+        self.assertIn("what the user provided or asked you to use for this update", text)
+        self.assertIn("Save only on an explicit request", text)
+        # The founder chooses their other apps; the service never points at them.
+        for phrase in ("connected apps", "other connectors", "Search the user", "Gmail"):
+            self.assertNotIn(phrase, text)
+
     def test_a_whole_month_that_ends_daylight_saving_is_an_accepted_window(self):
         # October 2026 in Berlin is 31 days and one hour long.
         window = {"startInclusive": "2026-10-01T00:00:00+02:00", "endExclusive": "2026-11-01T00:00:00+01:00"}
@@ -1029,7 +1042,7 @@ class BriefAndSchemaTests(SimpleTestCase):
 @override_settings(**UNIFIED)
 class DraftTaskTests(SimpleTestCase):
     def setUp(self):
-        self.company = Obj(pk=UUID(COMPANY_ID), name='Example "Startup"', organization=Obj(pk=8))
+        self.company = Obj(pk=UUID(COMPANY_ID), name='Example "Startup"', organization_id=8, organization=Obj(pk=8))
         self.melbourne = ZoneInfo("Australia/Melbourne")
 
     def task(self, **changes):
@@ -1038,7 +1051,7 @@ class DraftTaskTests(SimpleTestCase):
 
     def test_finished_month_covers_the_whole_month_in_the_founder_timezone(self):
         task = self.task()
-        self.assertEqual(set(task), {"prompt", "month", "windowStart", "windowEnd", "requestId", "serviceName"})
+        self.assertEqual(set(task), {"prompt", "shortPrompt", "month", "windowStart", "windowEnd", "requestId", "serviceName"})
         self.assertEqual((task["month"], task["serviceName"]), ("2026-09", "MLAI"))
         self.assertEqual((task["windowStart"], task["windowEnd"]), ("2026-09-01T00:00:00+10:00", "2026-10-01T00:00:00+10:00"))
         prompt = task["prompt"]
@@ -1083,6 +1096,28 @@ class DraftTaskTests(SimpleTestCase):
         self.assertIn("pass updateId 41 exactly. It has no saved text yet, so omit expectedRevision", empty)
         self.assertNotIn("expectedRevision", json.loads(empty.split("Context: ", 1)[1].split("\n", 1)[0]))
 
+    def test_short_prompt_fits_a_link_and_reads_like_the_founder(self):
+        from urllib.parse import quote
+        text = self.task()["shortPrompt"]
+        self.assertTrue(text.startswith('Use MLAI to draft the September 2026 Pulse update for my startup, Example "Startup".'))
+        self.assertIn("for what happened from 1 September to 30 September.", text)
+        self.assertIn("work apps I have connected to you", text)
+        self.assertIn("don't change or send anything", text)
+        self.assertIn("save it to MLAI as a private draft, without publishing it", text)
+        for internal in ("companyId", "requestId", "save_narrative_draft", COMPANY_ID):
+            self.assertNotIn(internal, text)
+        self.assertLess(len(quote(text)), 2000)
+        self.assertIn("from 1 October to 20 October.", self.task(month="2026-10")["shortPrompt"])
+        first = datetime(2026, 10, 1, 2, 0, tzinfo=datetime_timezone.utc)
+        self.assertIn("happened from 1 October.", self.task(month="2026-10", now=first)["shortPrompt"])
+        self.company.name = "Long name " * 60
+        self.assertLess(len(quote(self.task(update=Obj(pk=41), expected_revision=507)["shortPrompt"])), 2000)
+
+    def test_short_prompt_names_the_open_draft(self):
+        text = self.task(update=Obj(pk=41), expected_revision=507)["shortPrompt"]
+        self.assertIn("over the private draft I already have for this month (update 41, from its latest revision)", text)
+        self.assertNotIn("507", text)
+
     def test_legacy_service_name_and_timezone_fallback(self):
         with override_settings(MLAI_MCP_ENABLED=False):
             task = self.task()
@@ -1095,7 +1130,8 @@ class DraftTaskTests(SimpleTestCase):
         user, session = account()
         request = APIRequestFactory().post(f"/api/v1/community-chat/startups/agent-draft-task/?company_id={COMPANY_ID}", body, format="json")
         force_authenticate(request, user=user, token=session)
-        with patch("community_chat.startups.views.get_object_or_404", return_value=self.company), \
+        with patch("community_chat.startups.views.user_may_use_organization", return_value=True), \
+             patch("community_chat.startups.views.get_object_or_404", return_value=self.company), \
                 patch("community_chat.startups.views.companies_for_user"), \
                 patch("startup_updates.models.StartupProfile.objects") as profiles, patch("startup_updates.models.MonthlyUpdateDraft.objects", Drafts(list(drafts))), \
                 patch("django.utils.timezone.now", return_value=NOW):
@@ -1105,7 +1141,7 @@ class DraftTaskTests(SimpleTestCase):
     def test_endpoint_returns_the_contract_and_binds_an_open_update_to_its_saved_revision(self):
         response = self.call({"month": "2026-09", "timezone": "Australia/Perth"})
         self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(set(response.data), {"prompt", "month", "windowStart", "windowEnd", "requestId", "serviceName"})
+        self.assertEqual(set(response.data), {"prompt", "shortPrompt", "month", "windowStart", "windowEnd", "requestId", "serviceName"})
         self.assertEqual(response.data["windowStart"], "2026-09-01T00:00:00+08:00")
         UUID(response.data["requestId"])
         self.assertEqual(response["Cache-Control"], "private, no-store")

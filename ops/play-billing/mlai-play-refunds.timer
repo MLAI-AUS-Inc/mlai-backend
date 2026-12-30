@@ -1,0 +1,11 @@
+[Unit]
+Description=Check MLAI Chat Google Play refunds hourly
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=120
+Unit=mlai-play-refunds.service
+
+[Install]
+WantedBy=timers.target

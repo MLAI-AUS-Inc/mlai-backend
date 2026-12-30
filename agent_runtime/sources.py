@@ -37,19 +37,21 @@ def parse_resource(resource):
     return match.groups()
 
 
-def public_member_channel(channel):
-    return bool(channel and channel.get("is_member") is True
+def public_member_channel(channel, *, own_memberships=False):
+    # Only the calling user's users.conversations page may omit is_member.
+    return bool(channel and channel.get("is_member", own_memberships) is True
                 and channel.get("is_channel") is True
                 and not any(channel.get(key) for key in
                             ("is_private", "is_im", "is_mpim", "is_ext_shared", "is_archived")))
 
 
 @contextmanager
-def slack_authority(owner, resource, *, write=False, expected_slack_user=None):
+def _slack_identity(owner, workspace, *, write=False, expected_slack_user=None, hermes=False):
     """Hold the existing user OAuth fence through each bounded provider read."""
     from integrations.models import ExternalServiceConnection, ExternalServiceProvider, ExternalServiceConnectionStatus
     from integrations.services.slack_oauth_authority import current_slack_oauth_generation, connection_slack_oauth_generation
-    workspace, channel_id = parse_resource(resource)
+    if hermes and (write or not getattr(settings, "AGENT_RUNTIME_HERMES_TASKS_ENABLED", False)):
+        raise PermissionDenied("Roo reviews are read-only.")
     if not getattr(settings, "AGENT_RUNTIME_SLACK_READ_ENABLED", False):
         raise PermissionDenied("Slack agent reads are disabled.")
     if write and not getattr(settings, "AGENT_RUNTIME_ACTIONS_ENABLED", False):
@@ -57,8 +59,6 @@ def slack_authority(owner, resource, *, write=False, expected_slack_user=None):
     allowed = set(getattr(settings, "AGENT_RUNTIME_SLACK_WORKSPACES", []))
     if workspace not in allowed:
         raise PermissionDenied("Workspace is outside the agent pilot.")
-    if channel_id not in set(getattr(settings, "AGENT_RUNTIME_SLACK_CHANNEL_IDS", [])):
-        raise PermissionDenied("Channel is outside the agent pilot.")
     with transaction.atomic():
         current_owner = get_user_model().objects.select_for_update().get(pk=owner.pk)
         if not current_owner.is_active:
@@ -70,6 +70,11 @@ def slack_authority(owner, resource, *, write=False, expected_slack_user=None):
             provider=ExternalServiceProvider.SLACK, external_account_id=workspace,
             status__in=(ExternalServiceConnectionStatus.CONNECTED, ExternalServiceConnectionStatus.SYNCING),
         ).order_by("-updated_at", "-id").first()
+        if connection is None and hermes:
+            # Only this member's existing personal Chat grant may identify an
+            # additional user token. Never select a connector by organization.
+            from .hermes_member import chat_connection
+            connection, _ = chat_connection(current_owner, workspace)
         if connection is None:
             raise PermissionDenied("Connect your personal Slack account first.")
         metadata = connection.provider_metadata or {}
@@ -89,13 +94,70 @@ def slack_authority(owner, resource, *, write=False, expected_slack_user=None):
             identity = _call(client, workspace, "auth_test")
             if identity.get("team_id") != workspace or identity.get("user_id") != slack_user or identity.get("bot_id"):
                 raise PermissionDenied("Slack identity does not match the member's user credential.")
-            info = _call(client, workspace, "conversations_info", channel=channel_id)
-            channel = info.get("channel", {})
-            if channel.get("id") != channel_id or not public_member_channel(channel):
-                raise PermissionDenied("This public channel is not currently available to the member.")
-            yield client, workspace, channel_id, channel
+            yield client
         except SlackApiError as exc:
             raise SourceUnavailable() from exc
+
+
+def _hermes_local_channel(channel, workspace):
+    teams = channel.get("shared_team_ids", [])
+    return (all(channel.get(key, workspace) == workspace for key in ("team_id", "context_team_id"))
+            and isinstance(teams, list) and all(team == workspace for team in teams)
+            and not any(channel.get(key) for key in (
+                "is_group", "is_shared", "is_org_shared", "is_ext_ws_shared", "is_ext_shared_channel",
+                "is_external_shared", "is_pending_ext_shared", "pending_shared", "pending_connected_team_ids",
+            )))
+
+
+@contextmanager
+def slack_authority(owner, resource, *, write=False, expected_slack_user=None, hermes=False):
+    workspace, channel_id = parse_resource(resource)
+    if channel_id not in set(getattr(settings, "AGENT_RUNTIME_SLACK_CHANNEL_IDS", [])):
+        raise PermissionDenied("Channel is outside the agent pilot.")
+    with _slack_identity(owner, workspace, write=write, expected_slack_user=expected_slack_user,
+                         hermes=hermes) as client:
+        info = _call(client, workspace, "conversations_info", channel=channel_id)
+        channel = info.get("channel")
+        if (not isinstance(channel, dict) or channel.get("id") != channel_id or not public_member_channel(channel)
+                or (hermes and not _hermes_local_channel(channel, workspace))):
+            raise PermissionDenied("This public channel is not currently available to the member.")
+        yield client, workspace, channel_id, channel
+
+
+def hermes_channel_choices(owner, workspace, channel_ids):
+    """List picker labels only. Consent and every read still require fresh conversations.info."""
+    allowed = set(channel_ids).intersection(settings.AGENT_RUNTIME_SLACK_CHANNEL_IDS)
+    allowed = {key for key in allowed if RESOURCE_RE.fullmatch(f"slack:{workspace}:{key}")}
+    if not allowed:
+        return [], 0
+    found = {}
+    cursors = set()
+    cursor = ""
+    with _slack_identity(owner, workspace, hermes=True) as client:
+        for _ in range(3):
+            page = _call(client, workspace, "users_conversations", types="public_channel",
+                         exclude_archived=True, limit=200, cursor=cursor)
+            channels = page.get("channels")
+            metadata = page.get("response_metadata", {})
+            if not isinstance(channels, list) or not isinstance(metadata, dict):
+                raise SourceUnavailable()
+            for channel in channels:
+                if not isinstance(channel, dict):
+                    continue
+                key = channel.get("id")
+                if not isinstance(key, str) or key not in allowed or channel.get("is_private") is not False:
+                    continue
+                if public_member_channel(channel, own_memberships=True) and _hermes_local_channel(channel, workspace):
+                    found[key] = {"resource": f"slack:{workspace}:{key}", "id": key,
+                                  "name": str(channel.get("name", ""))[:255]}
+            cursor = metadata.get("next_cursor", "")
+            if not isinstance(cursor, str) or len(cursor) > 2048 or cursor in cursors:
+                raise SourceUnavailable()
+            if not cursor or len(found) == len(allowed):
+                break
+            cursors.add(cursor)
+    results = [found[key] for key in channel_ids if key in found]
+    return results, len(allowed) - len(found) if cursor else 0
 
 
 def _call(client, workspace, method, **kwargs):
@@ -120,14 +182,14 @@ def _call(client, workspace, method, **kwargs):
         raise
 
 
-def live_access(owner, scope, resource):
+def live_access(owner, scope, resource, *, hermes=False):
     if str(resource).startswith("community:"):
         from .native_sources import live_access as native_access
         return native_access(owner, scope, resource)
     if scope not in {"messages:read", "messages:write", "events:read", "actions:propose"}:
         return False
     try:
-        with slack_authority(owner, resource, write=scope == "messages:write"):
+        with slack_authority(owner, resource, write=scope == "messages:write", hermes=hermes):
             return True
     except (PermissionDenied, ValidationError):
         return False
@@ -142,7 +204,7 @@ def access_checker_for(grant):
     return live_access
 
 
-def channel_summary(owner, resource, *, owner_public_key=None):
+def channel_summary(owner, resource, *, owner_public_key=None, hermes=False):
     if str(resource).startswith("community:"):
         from .native_sources import eligible_channels, parse_resource as parse_native
         community, channel_id = parse_native(resource)
@@ -150,7 +212,7 @@ def channel_summary(owner, resource, *, owner_public_key=None):
             if channel["id"] == channel_id:
                 return channel
         raise PermissionDenied("Native channel is unavailable.")
-    with slack_authority(owner, resource) as (_, _, channel_id, channel):
+    with slack_authority(owner, resource, hermes=hermes) as (_, _, channel_id, channel):
         return {"resource": resource, "id": channel_id, "name": str(channel.get("name", ""))[:255]}
 
 
@@ -162,7 +224,7 @@ def safe_message(message):
             "text": str(message.get("text", ""))[:20000], "trust": "untrusted_source_content"}
 
 
-def read_messages(owner, resource, *, thread_id=None, query=None, cursor="", limit=50):
+def read_messages(owner, resource, *, thread_id=None, query=None, cursor="", limit=50, hermes=False):
     if str(resource).startswith("community:"):
         raise PermissionDenied("Native context requires an authorized invocation.")
     limit = min(100, max(1, int(limit)))
@@ -170,7 +232,7 @@ def read_messages(owner, resource, *, thread_id=None, query=None, cursor="", lim
         raise ValidationError("Invalid source cursor or search query.")
     if thread_id is not None and not TIMESTAMP_RE.fullmatch(str(thread_id)):
         raise ValidationError("Invalid Slack thread timestamp.")
-    with slack_authority(owner, resource) as (client, workspace, channel_id, _):
+    with slack_authority(owner, resource, hermes=hermes) as (client, workspace, channel_id, _):
         kwargs = {"channel": channel_id, "limit": limit}
         if cursor:
             kwargs["cursor"] = cursor

@@ -58,18 +58,24 @@ def validate_profile_fields(data):
     return result
 
 
-def profile_details(organization):
-    """Return persisted optional profile fields, excluding unrelated configuration."""
+def _strategy(organization):
     from content_factory.models import OrganizationContentConfig
 
+    config = OrganizationContentConfig.objects.filter(organization=organization).first()
+    return config.pillar_strategy if config and isinstance(config.pillar_strategy, dict) else {}
+
+
+def profile_details(organization, strategy=None):
+    """Return persisted optional profile fields, excluding unrelated configuration.
+
+    ``strategy`` is what a caller has read already; without it, it is read now."""
     if organization is None:
         return {}
-    config = OrganizationContentConfig.objects.filter(organization=organization).first()
-    strategy = config.pillar_strategy if config and isinstance(config.pillar_strategy, dict) else {}
-    value = strategy.get(PROFILE_KEY)
+    value = (_strategy(organization) if strategy is None else strategy).get(PROFILE_KEY)
     if not isinstance(value, dict):
         return {}
-    return {key: deepcopy(value[key]) for key in ("founderProfiles", "hasRevenue") if key in value}
+    return {key: deepcopy(value[key]) for key in ("founderProfiles", "hasRevenue", "publicUrl", "websiteRevision")
+            if key in value}
 
 
 def save_profile_details(organization, data, *, config=None):
@@ -137,23 +143,21 @@ def lock_research_profile(profile):
     return VibeRaisingProfile.objects.select_for_update().get(pk=profile.pk)
 
 
-def organization_branding(organization):
-    """Read explicitly established organization branding, never a random founder logo."""
-    from content_factory.models import OrganizationContentConfig
+def organization_branding(organization, strategy=None):
+    """Read explicitly established organization branding, never a random founder logo.
 
+    ``strategy`` is what a caller has read already; without it, it is read now."""
     if organization is None or getattr(organization, "pk", None) is None:
         return {}
-    config = OrganizationContentConfig.objects.filter(organization=organization).first()
-    strategy = config.pillar_strategy if config and isinstance(config.pillar_strategy, dict) else {}
-    branding = strategy.get(BRANDING_KEY)
+    branding = (_strategy(organization) if strategy is None else strategy).get(BRANDING_KEY)
     if not isinstance(branding, dict) or "avatarUrl" not in branding:
         return {}
     return {"avatarUrl": str(branding.get("avatarUrl") or "")}
 
 
-def company_avatar_url(company):
+def company_avatar_url(company, strategy=None):
     """Prefer explicit canonical branding while preserving a legacy company's logo."""
-    branding = organization_branding(company.organization if company.organization_id else None)
+    branding = organization_branding(company.organization if company.organization_id else None, strategy)
     return branding.get("avatarUrl", company.avatar_url or "")
 
 
@@ -175,3 +179,38 @@ def save_company_branding(company, user, avatar_url):
         config.save(update_fields=["pillar_strategy", "updated_at"])
     company.avatar_url = avatar_url or None
     company.save(update_fields=["avatar_url", "updated_at"])
+
+
+def remember_public_address(organization, typed):
+    """Preserve a submitted publishing path only after the profile has accepted its host.
+
+    Older settings screens echo only the company host. Such an echo must not erase an
+    already saved project path. Website corrections have their own explicit command.
+    """
+    from urllib.parse import urlsplit
+
+    from content_factory.models import OrganizationContentConfig
+    from organizations.models import Organization
+    from website_adapter import authority
+    from website_adapter.connecting import CantConnect, _public
+    from .services import normalize_company_domain
+
+    if not organization or not authority.enabled() or not isinstance(typed, str) or not typed.strip():
+        return
+    try:
+        public = _public(typed)
+    except CantConnect:
+        return
+    with transaction.atomic():
+        org = Organization.objects.select_for_update().get(pk=organization.pk)
+        if normalize_company_domain(public) != normalize_company_domain(org.domain) or org.domain.endswith(".invalid"):
+            return
+        config, _ = OrganizationContentConfig.objects.select_for_update().get_or_create(organization=org)
+        strategy = dict(config.pillar_strategy or {})
+        current = dict(strategy.get(PROFILE_KEY) or {})
+        old = current.get("publicUrl", "")
+        if old == public or (old and not urlsplit(public).path and normalize_company_domain(old) == normalize_company_domain(public)):
+            return
+        current.update(publicUrl=public, websiteRevision=current.get("websiteRevision", 0) + 1)
+        config.pillar_strategy = {**strategy, PROFILE_KEY: current}
+        config.save(update_fields=["pillar_strategy", "updated_at"])

@@ -24,7 +24,8 @@ from integrations.models import (
 )
 from integrations.services.external_connectors import sync_xero_connection
 from integrations.services.finance import sync_stripe_connection
-from integrations.services.luma import LumaAttendeeReportService
+from integrations.services.luma import COMMUNITY_CALENDARS, LumaAttendeeReportService
+from integrations.services.luma_accounts import luma_connection_key
 from org_memory.models import (
     MemoryClassification,
     MemoryScopeStatus,
@@ -607,7 +608,14 @@ def _safe_event_values(selection, payload=None):
 def _luma_artifacts(configuration, scopes, scan_id):
     connection = configuration.connection
     event_ids = set(scopes["events"])
-    service = LumaAttendeeReportService(api_key=connection.access_token)
+    if configuration.organization_id != connection.organization_id:
+        raise StructuredAggregateProviderError("Provider connection is not accessible.")
+    key = luma_connection_key(connection)
+    service = LumaAttendeeReportService(api_key=key)
+    if key is COMMUNITY_CALENDARS:
+        # Cached upcoming selections can outlive a calendar or its management
+        # access. Reuse this scan's management routes for approved events only.
+        event_ids.intersection_update(row["id"] for row in service.list_all_events())
     returned = service.collect_ended_event_attendance(event_ids=event_ids)
     selections = {
         row.event_id: row

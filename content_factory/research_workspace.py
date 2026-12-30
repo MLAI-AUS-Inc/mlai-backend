@@ -13,8 +13,7 @@ from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun
 
 from . import models
-from .p2_foundation import RESEARCH_WORKSPACE_RESET_KEY as RESET_KEY
-from .run_ownership import OWNER_RESULT_KEY, owner_receipt
+from .p2_foundation import RESEARCH_WORKSPACE_RESET_KEY as RESET_KEY, STAMP_KEY
 from .vibe_marketing_workflows import DISCOVERY_WORKFLOWS
 
 RESEARCH_WORKFLOWS = DISCOVERY_WORKFLOWS | {"island_refresh"}
@@ -63,12 +62,16 @@ def _scheduled_runs(organization_id, cutoff):
 
 
 def current_research_runs(rows, config):
-    """Keep retired results out of current ideas while retaining their audit rows."""
+    """Keep retired results out of current ideas while retaining their audit rows.
+
+    After a reset only research counts that this server started itself. Its stamp
+    on the request says so; a worker's report can never bring that stamp along.
+    """
     cutoff = research_cutoff(config)
     if cutoff is None:
         return rows
     current = Q(organization_id=config.organization_id, created_at__gte=cutoff) & (
-        Q(**{f"result__{OWNER_RESULT_KEY}__schema_version": 1})
+        Q(run_request__has_key=STAMP_KEY)
         | _scheduled_runs(config.organization_id, cutoff)
     )
     return rows.filter(~Q(workflow__in=RESEARCH_WORKFLOWS) | current)
@@ -81,20 +84,12 @@ def accepts_research_write(config, run_id):
         return True
     if research_paused(config) or not run_id:
         return False
-    rows = ContentFactoryRun.objects.filter(
-        organization_id=config.organization_id, run_id=str(run_id), workflow__in=RESEARCH_WORKFLOWS,
-        created_at__gte=cutoff,
-    ).exclude(status__in={"cancelled", "failed", "blocked", "denied"})
+    saved = ContentFactoryRun.objects.filter(run_id=str(run_id))
+    if saved.exists():
+        return current_research_runs(saved.filter(workflow__in=RESEARCH_WORKFLOWS), config).exclude(
+            status__in={"cancelled", "failed", "blocked", "denied"}).exists()
     # A scheduled refresh can report before its run snapshot is mirrored. The
     # scheduler's saved provider ID is still sufficient, and is tenant scoped.
-    scheduled = _scheduled_runs(config.organization_id, cutoff)
-    if rows.filter(scheduled).exists():
-        return True
-    run = rows.first()
-    if owner_receipt(run) is not None:
-        return True
-    if ContentFactoryRun.objects.filter(run_id=str(run_id)).exists():
-        return False
     return models.ContentIslandRefreshDispatch.objects.filter(
         organization_id=config.organization_id, created_at__gte=cutoff,
         content_factory_run_id=str(run_id), status=models.ContentIslandRefreshDispatchStatus.QUEUED,
@@ -107,15 +102,14 @@ def require_current_research(organization, run):
         raise ResearchWorkspaceConflict("This research has been retired. Start a new research run.")
 
 
-def require_research_admission(config, organization, existing, dispatch_key):
-    """Serialize fresh research admission with a workspace reset."""
+def require_research_admission(config, organization, dispatch_key):
+    """Refuse research while its workspace is being reset, and a request from before the reset."""
     if research_paused(config):
         raise ResearchWorkspaceConflict(RESET_DETAIL)
     cutoff = research_cutoff(config)
-    retired = cutoff and _research_rows(organization).filter(created_at__lt=cutoff).filter(
+    if cutoff and _research_rows(organization).filter(created_at__lt=cutoff).filter(
         Q(run_request__client_request_id=dispatch_key) | Q(client_request_id=dispatch_key) | Q(run_id=dispatch_key),
-    ).exists()
-    if retired or (cutoff and existing is not None and existing.created_at < cutoff):
+    ).exists():
         raise ResearchWorkspaceConflict("This research has been retired. Start a new research run.")
 
 
@@ -174,15 +168,12 @@ def _snapshot(organization, config):
     pending_refreshes = list(models.ContentIslandRefreshDispatch.objects.filter(
         organization=organization, status=models.ContentIslandRefreshDispatchStatus.QUEUED,
     ).order_by("pk").values("id", "content_factory_run_id"))
-    pending_discoveries = list(models.ScheduledDiscoveryDispatch.objects.filter(
-        domain=organization.domain, state__in={"scheduled", "queued", "topic_selection_sent"},
-    ).order_by("pk").values("id", "state", "content_factory_job_id"))
     strategy = {key: value for key, value in (config.pillar_strategy or {}).items() if key in GENERATED_STRATEGY_KEYS}
     plan = {
         "organization_id": organization.pk, "domain": organization.domain, "reset": reset_state(config),
         "counts": {name: len(rows) for name, rows in data.items()}, "generated_strategy_keys": sorted(strategy),
         "active_runs": active, "automations": automations, "pending_slots": pending_slots,
-        "pending_refreshes": pending_refreshes, "pending_discoveries": pending_discoveries,
+        "pending_refreshes": pending_refreshes,
         "daily_discovery_enabled": config.daily_discovery_enabled,
     }
     reviewed = {**plan, "rows": data, "strategy": strategy}
@@ -210,18 +201,17 @@ def reset_workspace(organization, *, action="plan", reviewed_digest=None):
         models.AutomationRun.objects.filter(
             automation__organization=organization, status=models.AutomationRunStatus.SCHEDULED,
         ).update(status=models.AutomationRunStatus.CANCELLED, updated_at=timezone.now())
-        models.ScheduledDiscoveryDispatch.objects.filter(
-            domain=organization.domain, state=models.ScheduledDiscoveryDispatchState.SCHEDULED,
-        ).update(state=models.ScheduledDiscoveryDispatchState.CANCELLED, updated_at=timezone.now())
     elif action == "clear" and state and state["phase"] == "frozen":
-        if any(plan[key] for key in ("active_runs", "pending_slots", "pending_refreshes", "pending_discoveries")):
+        if any(plan[key] for key in ("active_runs", "pending_slots", "pending_refreshes")):
             raise ValueError("Stop and reconcile the listed research work before clearing its workspace.")
         for rows in _workspace_tables(organization).values():
             rows.delete()
         strategy = {key: value for key, value in strategy.items() if key not in GENERATED_STRATEGY_KEYS}
         state = {**state, "phase": "cleared", "reviewed_digest": reviewed_digest}
     elif action == "resume" and state and state["phase"] == "cleared":
-        state = {**state, "phase": "resumed"}
+        # Nothing starts between the freeze and here. A run that was on its way to the
+        # worker at the freeze may be saved only now: it belongs to the old research too.
+        state = {**state, "phase": "resumed", "cutoff": timezone.now().isoformat()}
     else:
         raise ValueError("The requested transition is not valid for the current research reset.")
     config.pillar_strategy = {**strategy, RESET_KEY: state}

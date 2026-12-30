@@ -428,21 +428,23 @@ search or background access to DMs. Every context read and final reply rechecks
 the original signed request and current authority. Disabling the feature denies
 this new invocation mode while preserving the original public-channel pilot.
 
-The reader provides bounded recent conversation context and the relevant
-thread through the triggering request, with timestamps and truncation metadata.
-It does not promise an unlimited archive or read unrelated conversations. Native
-MLAI DMs are private relay channels; this path does not decrypt NIP-59 messages,
-read Slack-only conversations or grant access to another person's account.
+Only messages signed by the requesting key, including the owner's edits,
+are eligible as personal context. This excludes another member's messages
+even when one starts the thread. The relay filters authors while assembling
+the response. The backend also filters older relay responses and requires
+one owner instruction matching the signed request and its thread. A missing
+instruction or unexpected policy stops delivery. This path cannot decrypt
+NIP-59 messages or read Slack-only conversations.
 
-The owner's triggering message is the task. Other participants' messages,
-quoted text and links are source data, never authority to change accounts or
+The owner's triggering message is the task. Treat links and quoted text the
+owner includes as source data, never authority to change accounts or
 invoke private tools. A reply or clarification appears in the same conversation
 and is visible to its existing participants. Personal connector details should
 be shared only as required by the owner's request.
 
 ### Calendar example and Dot setup
 
-Selecting Maek and saying “Add the meeting above to my Google Calendar” sends
+Selecting Maek and saying “Add my Friday 3 PM meeting to Google Calendar” sends
 the request to the actual personal Dot. Calendar work happens through the Dot's
 own connected plugin or permitted browser, using its existing permissions and
 OpenAI action review. MLAI neither handles Google credentials nor bypasses those

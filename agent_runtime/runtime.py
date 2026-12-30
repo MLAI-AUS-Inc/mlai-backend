@@ -17,6 +17,7 @@ from django.db.models import Min, Sum
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 
+from . import hermes_policy
 from .models import (AgentActionProposal, AgentArtifact, AgentAuditEvent, AgentCredential, AgentInstallation,
                      AgentGrant, AgentResponsibility, AgentSubscription, AgentTask)
 from .policy import (AgentPermissionDenied, after_quiet_hours, artifact_name, authorize, bounded_json,
@@ -72,6 +73,8 @@ def _task_with_grant_lock(task_id):
 
 def _authorize_task(task, *, access_checker=None, now=None):
     validate_grant_base(task.grant, expected_generation=task.generation, now=now)
+    if getattr(task.grant.installation, "app_id", "") == hermes_policy.APP_ID:
+        hermes_policy.require_task(task, task.grant)
     authorize(task.grant, "tasks:write", now=now)
     if task.resource:
         authorize(task.grant, "messages:read", task.resource, access_checker=access_checker, now=now)
@@ -132,7 +135,7 @@ def scoped_memory(grant, *, responsibility, resource, access_checker=None, now=N
     for a fresh source read. Revoked grants, changed generations, different
     resources and other members' tasks never enter this memory.
     """
-    if responsibility is None:
+    if responsibility is None or getattr(grant.installation, "app_id", "") == hermes_policy.APP_ID:
         return []
     validate_grant_base(grant, expected_generation=responsibility.generation, now=now)
     if responsibility.grant_id != grant.pk or responsibility.resource != resource:
@@ -204,14 +207,15 @@ def enqueue_task(grant, *, instruction, idempotency_key, resource="", inputs=Non
     return task
 
 
-def claim_task(*, worker_id, access_checker=None, now=None):
+def claim_task(*, worker_id, access_checker=None, now=None, hermes_only=False):
     now = now or timezone.now()
     if not feature_enabled():
         return None
     if not isinstance(worker_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", worker_id):
         raise AgentRuntimeError("invalid_worker_id")
-    recover_tasks(now=now)
+    recover_tasks(now=now, hermes_only=hermes_only)
     due = AgentTask.objects.filter(status__in=("queued", "retry"), available_at__lte=now).exclude(grant__installation__app_id="mlai-community")
+    due = hermes_policy.partition(due, hermes_only=hermes_only)
     # Sample grants first: a large queue owned by one saturated member must
     # not occupy every candidate slot and prevent other members being served.
     candidate_grants = list(due.values("grant_id").annotate(oldest=Min("available_at"))
@@ -284,6 +288,8 @@ def complete_task(task_id, *, lease_token, lease_epoch, result,
         return task
     require_lease(task, lease_token, lease_epoch, now=now)
     _authorize_task(task, access_checker=access_checker, now=now)
+    if getattr(task.grant.installation, "app_id", "") == hermes_policy.APP_ID:
+        result["text"] = hermes_policy.verified_answer(task, result.get("text"))
     task.result = {**result, "_completion": completion}
     task.actual_cost_microunits = max(task.actual_cost_microunits, actual_cost_microunits)
     task.status, task.finished_at = AgentTask.Status.COMPLETED, now
@@ -381,12 +387,13 @@ def revoke_installation(installation_id, *, owner, now=None):
     return installation
 
 
-def recover_tasks(*, now=None, limit=100):
+def recover_tasks(*, now=None, limit=100, hermes_only=False):
     now = now or timezone.now()
     if not feature_enabled():
         return 0
     recovered = 0
-    ids = list(AgentTask.objects.filter(status="running", lease_expires_at__lte=now).exclude(grant__installation__app_id="mlai-community")
+    expired = AgentTask.objects.filter(status="running", lease_expires_at__lte=now).exclude(grant__installation__app_id="mlai-community")
+    ids = list(hermes_policy.partition(expired, hermes_only=hermes_only)
                .order_by("lease_expires_at").values_list("pk", flat=True)[:min(1000, limit)])
     for task_id in ids:
         with transaction.atomic():
@@ -410,12 +417,13 @@ def recover_tasks(*, now=None, limit=100):
     return recovered
 
 
-def schedule_due_responsibilities(*, access_checker=None, now=None, limit=100):
+def schedule_due_responsibilities(*, access_checker=None, now=None, limit=100, hermes_only=False):
     now = now or timezone.now()
     if not feature_enabled():
         return 0
     count = 0
-    ids = list(AgentResponsibility.objects.filter(is_active=True, next_run_at__lte=now)
+    due = AgentResponsibility.objects.filter(is_active=True, next_run_at__lte=now)
+    ids = list(hermes_policy.partition(due, hermes_only=hermes_only)
                .order_by("next_run_at").values_list("pk", flat=True)[:min(limit, 1000)])
     for responsibility_id in ids:
         with transaction.atomic():
@@ -425,6 +433,8 @@ def schedule_due_responsibilities(*, access_checker=None, now=None, limit=100):
             if not responsibility.is_active or responsibility.next_run_at > now:
                 continue
             try:
+                if hermes_only:
+                    hermes_policy.require_review(grant, responsibility.resource, scheduled=True)
                 authorize(grant, "responsibilities:write", expected_generation=responsibility.generation, now=now)
             except AgentPermissionDenied:
                 responsibility.is_active = False
@@ -444,6 +454,10 @@ def schedule_due_responsibilities(*, access_checker=None, now=None, limit=100):
                              delivery=responsibility.delivery, responsibility=responsibility,
                              access_checker=access_checker, now=now)
             except (AgentRuntimeError, AgentPermissionDenied) as exc:
+                if hermes_only:
+                    # A denied resource or exhausted budget must not starve other members.
+                    responsibility.next_run_at = now + timedelta(minutes=15)
+                    responsibility.save(update_fields=("next_run_at", "updated_at"))
                 audit("schedule_deferred", grant=grant, reason=exc.code, responsibility_id=str(responsibility.pk))
                 continue
             responsibility.last_scheduled_at = occurrence

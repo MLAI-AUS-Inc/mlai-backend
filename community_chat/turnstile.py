@@ -47,6 +47,19 @@ def is_configured() -> bool:
     return True
 
 
+def legacy_native_signin_only(client_id, origin, data) -> bool:
+    """Identify the compatibility path. Callers must disable signup on this path."""
+    if (
+        not settings.COMMUNITY_CHAT_TURNSTILE_LEGACY_NATIVE_SIGNIN
+        or "turnstile_supported" in data
+        or "turnstile_token" in data
+    ):
+        return False
+    if client_id == "mlai-chat-desktop":
+        return origin in {"tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"}
+    return client_id in {"mlai-chat-ios", "mlai-chat-android"} and origin == "mlaichat://callback"
+
+
 @sensitive_variables("token", "payload")
 def require_email_code_token(token, remote_ip: str) -> None:
     """Verify a single-use proof before charging any email quota or issuing a code."""

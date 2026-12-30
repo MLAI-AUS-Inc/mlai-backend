@@ -118,7 +118,7 @@ class RecentHistoryPolicyTests(SimpleTestCase):
         from integrations.services.message_sync import scheduler
         old = {'recent_messages': 50, 'cursor': 'opaque-50', 'phase': 'recent_paused'}
         current = recent_history.request_batch(old, 'a' * 64)
-        job = SimpleNamespace(checkpoint=current, save=Mock())
+        job = SimpleNamespace(kind='archive', checkpoint=current, save=Mock())
         state = SimpleNamespace(save=Mock())
         lease = SimpleNamespace(kind='archive')
         with patch.object(scheduler.transaction, 'atomic', side_effect=nullcontext), patch.object(

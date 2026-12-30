@@ -32,15 +32,24 @@ def fence_current_page():
         locked_job(lease)
 
 
-def process_history_once(*, seed=True, prefer_import=False):
+def process_history_once(*, seed=True, prefer_import=False, prefer_live=False):
+    """Run one bounded verification or history operation under a room lease."""
     if not enabled():
         return 0
     if seed:
         seed_states()
-    lease = claim_job(kinds=["head", "archive", "thread"], prefer_import=prefer_import)
+    lease = claim_job(kinds=["authority"]) if prefer_live else None
+    if lease is None:
+        lease = claim_job(kinds=["head", "archive", "thread"], prefer_import=prefer_import)
     if lease is None:
         return 0
     try:
+        if lease.kind == "authority":
+            from .member_history import refresh_community_source
+            state = BridgeSyncState.objects.select_related("public_channel").get(pk=lease.state_id)
+            with job_context(lease), request_priority("foreground"):
+                refresh_community_source(lease, state)
+            return 1
         from integrations.services.slack_chat_refresh import prioritize_open_conversations
         states = prioritize_open_conversations(
             BridgeSyncState.objects.all(), conversation_field="private_conversation_id",
@@ -72,7 +81,12 @@ def process_history_once(*, seed=True, prefer_import=False):
         return 0
     except Exception as exc:
         try:
-            fail_job(lease, error_code=failure_code(exc), retry_after=exc.retry_after if isinstance(exc, BudgetDeferred) else None)
+            deferred = isinstance(exc, BudgetDeferred)
+            fail_job(
+                lease, error_code=failure_code(exc),
+                retry_after=exc.retry_after if deferred else None,
+                return_turn=deferred and exc.return_history_turn,
+            )
         except LeaseLost:
             pass
         if not isinstance(exc, BudgetDeferred):

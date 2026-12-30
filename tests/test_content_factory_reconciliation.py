@@ -32,16 +32,17 @@ from content_factory.reconciliation import (
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStatus
 
 
+# How every article is asked for: written as text and kept in MLAI Chat.
+KEPT = {"delivery_mode": "content_only", "delivery_mode_confirmed": True, "saved_article": True}
+
+
 def _make_run(run_id, *, workflow="direct_generate", status=ContentFactoryRunStatus.RUNNING, age_minutes=90):
     from content_factory.models import OrganizationContentConfig
     from organizations.models import Organization
-    from tests.website_fixtures import bind_config_fixture
     org, _ = Organization.objects.get_or_create(domain='example.com', defaults={'name': 'Example'})
-    config, _ = OrganizationContentConfig.objects.get_or_create(organization=org)
-    from content_factory.website_connections import contract_for
-    binding = contract_for(config.website_connection) if config.website_connection_id else bind_config_fixture(config)
+    OrganizationContentConfig.objects.get_or_create(organization=org)
     run = ContentFactoryRun.objects.create(
-        organization=org, run_request=binding,
+        organization=org, run_request=dict(KEPT) if workflow == "direct_generate" else {},
         run_id=run_id,
         workflow=workflow,
         domain="example.com",
@@ -206,6 +207,24 @@ class NightlyRefreshReconciliationTests(TestCase):
 
 @override_settings(CONTENT_FACTORY_URL="http://cf.test", CONTENT_FACTORY_API_KEY="test-key")
 class ReconciliationSweepTests(TestCase):
+    def test_what_was_ordered_outlives_an_answer_that_does_not_repeat_it(self):
+        """The worker says how a draft is getting on, not what it was asked for. The founder still needs that: for the
+        list, for "Try again", and so that the topic is free again when nothing came of it."""
+        run = _make_run("a-draft")
+        ordered = {"client_request_id": "an-order", "delivery_mode": "content_only", "delivery_mode_confirmed": True,
+                   "topic": "How to pick a street tree", "target_keyword": "street trees", "author_id": "7",
+                   "roo_points_cost": 12}
+        for status in ("running", "failed", "completed"):
+            with self.subTest(status):
+                ContentFactoryRun.objects.filter(pk=run.pk).update(
+                    run_request=ordered, status="running", reconciled_at=None, updated_at=timezone.now() - timedelta(hours=1))
+                said = {"run_id": run.run_id, "workflow": "direct_generate", "status": status,
+                        "last_progress_at": timezone.now().isoformat()}
+                with patch("content_factory.reconciliation.requests.get", return_value=_FakeResponse(200, said)):
+                    run_content_factory_reconciliation_sweep()
+                run.refresh_from_db()
+                self.assertEqual((run.status, run.run_request), (status, ordered))
+
     def test_placeholder_run_fails_without_probing_content_factory(self):
         _make_run("vibe-marketing-direct_generate-abc123", status=ContentFactoryRunStatus.QUEUED)
 
@@ -222,12 +241,12 @@ class ReconciliationSweepTests(TestCase):
         self.assertEqual(run.result["reconciliation"]["outcome"], "placeholder_never_dispatched")
 
     def test_stuck_run_adopts_remote_terminal_state(self):
-        _make_run("real-run-1", workflow="article_system_setup")
+        _make_run("real-run-1", workflow="direct_generate")
         remote = {
             "run_id": "real-run-1",
-            "workflow": "article_system_setup",
+            "workflow": "direct_generate",
             "status": "completed",
-            "current_step": "create_pull_request",
+            "current_step": "finalize",
             "step_states": {},
         }
 
@@ -242,7 +261,7 @@ class ReconciliationSweepTests(TestCase):
         self.assertEqual(summary["adopted"], 1)
         run = ContentFactoryRun.objects.get(run_id="real-run-1")
         self.assertEqual(run.status, ContentFactoryRunStatus.COMPLETED)
-        self.assertEqual(run.current_step, "create_pull_request")
+        self.assertEqual(run.current_step, "finalize")
         self.assertIsNotNone(run.reconciled_at)
 
     def test_remote_external_status_labels_are_normalized(self):
@@ -264,7 +283,7 @@ class ReconciliationSweepTests(TestCase):
         self.assertEqual(run.status, ContentFactoryRunStatus.BLOCKED)
 
     def test_run_missing_on_remote_fails_honestly(self):
-        _make_run("real-run-2", workflow="repo_scan", status=ContentFactoryRunStatus.QUEUED)
+        _make_run("real-run-2", workflow="direct_generate", status=ContentFactoryRunStatus.QUEUED)
 
         with patch(
             "content_factory.reconciliation.requests.get",
@@ -305,6 +324,51 @@ class ReconciliationSweepTests(TestCase):
 
         mock_get.assert_not_called()
         self.assertEqual(summary["checked"], 0)
+
+    def test_a_start_that_was_turned_down_is_known_after_a_minute(self):
+        run = _make_run("turned-down", workflow="article_generation", status=ContentFactoryRunStatus.QUEUED, age_minutes=2)
+        ContentFactoryRun.objects.filter(pk=run.pk).update(current_step="queued")
+        remote = {"run_id": "turned-down", "workflow": "article_generation", "status": "failed",
+                  "current_step": "dispatch_rejected", "error": "Dispatch rejected by backend: website_connection_required",
+                  "result": {"status": "failed", "error_code": "dispatch_rejected"}}
+        with patch("content_factory.reconciliation.requests.get", return_value=_FakeResponse(200, remote)):
+            summary = run_content_factory_reconciliation_sweep()
+        self.assertEqual(summary["adopted"], 1)
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.current_step), (ContentFactoryRunStatus.FAILED, "dispatch_rejected"))
+
+    def test_a_start_that_waits_for_its_turn_is_left_alone_until_it_is_stale(self):
+        for number, answer in enumerate((
+            _FakeResponse(200, {"run_id": "waits", "workflow": "article_generation", "status": "queued"}),
+            _FakeResponse(200), _FakeResponse(404, {"detail": "Run not found"}), _FakeResponse(503),
+        )):
+            with self.subTest(number=number):
+                run = _make_run(f"waits-{number}", workflow="article_generation", status=ContentFactoryRunStatus.QUEUED, age_minutes=2)
+                ContentFactoryRun.objects.filter(pk=run.pk).update(current_step="queued")
+                with patch("content_factory.reconciliation.requests.get", return_value=answer) as asked, \
+                        patch("content_factory.reconciliation.requests.post") as told:
+                    summary = run_content_factory_reconciliation_sweep()
+                    again = run_content_factory_reconciliation_sweep()
+                asked.assert_called_once()
+                told.assert_not_called()
+                self.assertEqual((summary["remote_active"], summary["errors"], again["checked"]), (1, 0, 0))
+                run.refresh_from_db()
+                self.assertEqual(run.status, ContentFactoryRunStatus.QUEUED)
+
+    def test_only_a_start_without_any_report_is_asked_about_early(self):
+        began = _make_run("began", workflow="article_generation", status=ContentFactoryRunStatus.QUEUED, age_minutes=5)
+        ContentFactoryRun.objects.filter(pk=began.pk).update(current_step="fetch_org_config")
+        new = _make_run("new", workflow="article_generation", status=ContentFactoryRunStatus.QUEUED, age_minutes=0)
+        ContentFactoryRun.objects.filter(pk=new.pk).update(current_step="queued")
+        unanswered = _make_run("order-key", workflow="article_generation", status=ContentFactoryRunStatus.QUEUED, age_minutes=5)
+        ContentFactoryRun.objects.filter(pk=unanswered.pk).update(
+            current_step="queued", run_request={**unanswered.run_request, "client_request_id": "order-key"})
+        placeholder = _make_run("vibe-marketing-direct_generate-new", status=ContentFactoryRunStatus.QUEUED, age_minutes=5)
+        ContentFactoryRun.objects.filter(pk=placeholder.pk).update(current_step="queued")
+        with patch("content_factory.reconciliation.requests.get") as asked:
+            summary = run_content_factory_reconciliation_sweep()
+        asked.assert_not_called()
+        self.assertEqual((summary["checked"], summary["failed_placeholder"]), (0, 0))
 
     def test_terminal_runs_are_not_probed(self):
         _make_run("real-run-done", status=ContentFactoryRunStatus.COMPLETED)
@@ -491,7 +555,7 @@ class ReconciliationSweepTests(TestCase):
 class ReconciliationUnconfiguredTests(TestCase):
     @override_settings(CONTENT_FACTORY_URL="", IS_LOCAL_ENV=False)
     def test_placeholders_still_fail_without_remote_config(self):
-        _make_run("vibe-marketing-repo_scan-def456", status=ContentFactoryRunStatus.QUEUED)
+        _make_run("vibe-marketing-direct_generate-def456", status=ContentFactoryRunStatus.QUEUED)
         _make_run("real-run-7", workflow="direct_generate")
 
         with patch("content_factory.reconciliation.requests.get") as mock_get:
@@ -500,7 +564,7 @@ class ReconciliationUnconfiguredTests(TestCase):
         mock_get.assert_not_called()
         self.assertEqual(summary["failed_placeholder"], 1)
         self.assertEqual(summary["errors"], 1)
-        placeholder = ContentFactoryRun.objects.get(run_id="vibe-marketing-repo_scan-def456")
+        placeholder = ContentFactoryRun.objects.get(run_id="vibe-marketing-direct_generate-def456")
         self.assertEqual(placeholder.status, ContentFactoryRunStatus.FAILED)
         real = ContentFactoryRun.objects.get(run_id="real-run-7")
         self.assertEqual(real.status, ContentFactoryRunStatus.RUNNING)

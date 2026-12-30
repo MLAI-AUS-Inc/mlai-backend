@@ -36,10 +36,6 @@ URL_FIELDS = frozenset(
         "return_url",
         "previewUrl",
         "preview_url",
-        "proxyPath",
-        "proxy_path",
-        "fallbackPreviewUrl",
-        "fallback_preview_url",
         "statusUrl",
     }
 )
@@ -93,10 +89,6 @@ def rewrite_url(value, *, company_id=""):
         or f"{parsed.scheme}://{parsed.netloc}" not in known_origins
     ):
         return value
-    if parsed.path.startswith("/api/v1/vibe-marketing/article-preview/"):
-        # Signed GET-only grants use their registered capability proxy. There
-        # is no account-authenticated startup alias for this route or its assets.
-        return value
     path = page_path(parsed.path)
     scheme, netloc = parsed.scheme, parsed.netloc
     if path:
@@ -104,11 +96,7 @@ def rewrite_url(value, *, company_id=""):
             target = urlsplit(frontend_origin())
             scheme, netloc = target.scheme, target.netloc
     elif parsed.path.startswith("/api/v1/vibe-marketing/"):
-        tail = parsed.path[len("/api/v1/") :]
-        if company_id and "/live-preview/" in tail:
-            path = f"{API_PREFIX}companies/{company_id}/{tail}"
-        else:
-            path = API_PREFIX + tail
+        path = API_PREFIX + parsed.path[len("/api/v1/") :]
     else:
         path = parsed.path
     query = []

@@ -29,6 +29,21 @@ class PortfolioView(StaffConsoleView):
         return response
 
 
+class SecurityScansView(PortfolioView):
+    """Startup staff can read count history, never the underlying reports."""
+
+    def get(self, request):
+        from .startup_scan_counts import CountsUnavailable, scan_page
+
+        offset = int(request.query_params.get("offset", "0"))
+        if offset < 0 or offset > 2147483647:
+            raise ValueError("Invalid offset")
+        try:
+            return Response(scan_page(offset))
+        except CountsUnavailable:
+            return Response({"detail": "Security scan counts are unavailable."}, status=503)
+
+
 class ListView(PortfolioView):
     def get(self, request):
         return Response(portfolio.list_page(request.query_params, actor=request.user, mentoring_access=mentoring_admin_level(request) == "edit"))

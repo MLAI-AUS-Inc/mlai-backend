@@ -1,3 +1,19 @@
+FROM python:3.11-slim AS chat-face
+COPY scripts/fetch_chat_face_assets.py /fetch.py
+RUN python /fetch.py /face-assets
+
+# A separate interpreter keeps vision dependencies out of the Django process.
+FROM python:3.11-slim AS wrapped-vision
+COPY requirements-wrapped.lock /tmp/
+# The upstream Linux vision wheel is x86-64 only. Other architectures leave
+# new captures disabled and can still serve existing videos.
+RUN mkdir /opt/wrapped && if [ "$(uname -m)" = x86_64 ]; then \
+      python -m venv /opt/wrapped && /opt/wrapped/bin/pip install --only-binary=:all: \
+      --no-cache-dir --no-deps --require-hashes -r /tmp/requirements-wrapped.lock; fi
+COPY --from=chat-face /face-assets/face_landmarker.task /opt/wrapped/
+COPY scripts/fetch_wrapped_model.py /fetch_wrapped.py
+RUN if [ -x /opt/wrapped/bin/python ]; then python /fetch_wrapped.py; fi
+
 FROM python:3.11-slim AS dependencies
 
 WORKDIR /build
@@ -26,7 +42,14 @@ RUN python -m playwright install --with-deps chromium
 
 FROM base AS application
 
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libegl1 libgles2 libstdc++6 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=wrapped-vision /opt/wrapped /opt/wrapped
+RUN if [ -x /opt/wrapped/bin/python ]; then MPLBACKEND=Agg MPLCONFIGDIR=/opt/wrapped/mpl \
+      /opt/wrapped/bin/python -I -c "import cv2, mediapipe as mp; cv2.FaceRecognizerSF.create('/opt/wrapped/sface.onnx', ''); mp.tasks.vision.FaceLandmarker.create_from_model_path('/opt/wrapped/face_landmarker.task').close()"; fi
+
 COPY . /app/
+COPY --from=chat-face /face-assets /app/community_chat/static/chat-face/v1/vendor
 
 # Collect static files with the same storage backend used at runtime. The
 # build-only flag avoids loading production secrets while still creating the

@@ -1,7 +1,7 @@
 """PKCE OAuth grants bound to one founder account and startup.
 
 Startup and article grants follow the account (user id and auth_version), so
-signing in again does not end them. Community and personal-agent grants act
+signing in again does not end them. Community, Socials and personal-agent grants act
 through one device session and stay bound to it. Security state is stored in
 the existing shared Redis cache. Losing that state revokes access. Cached
 access/refresh tokens and authorization codes are hashed.
@@ -34,7 +34,7 @@ from community_chat.onboarding import require_community_access
 from founder_tools.membership import active_memberships, companies_for_user
 from founder_tools.models import VibeRaisingCompany
 from . import private_drafts
-from .config import ALL_SCOPES, DOT_MESSAGES_SCOPE, DOT_SCOPES, SCOPES, availability, mcp_url, mlai_url, public_base, resource_scopes
+from .config import ALL_SCOPES, DOT_MESSAGES_SCOPE, DOT_SCOPES, SCOPES, SOCIALS_SCOPE, availability, is_mlai_resource, mcp_url, mlai_url, public_base, resource_scopes, socials_url
 
 CODE_TTL = 300
 INTENT_TTL = 600
@@ -48,6 +48,14 @@ REFRESH_LOCK_WAIT = 3
 INDEX_TTL = 730 * 86400
 PREFIX = "valley-mcp:"
 _CURSOR_OAUTH_REDIRECT_URI = "cursor://anysphere.cursor-mcp/oauth/callback"
+# Documented HTTPS callbacks only. A registered name or local CLI redirect
+# cannot select the isolated marketplace review flow.
+REVIEW_CALLBACKS = frozenset({
+    "https://claude.ai/api/mcp/auth_callback",
+    "https://www.cursor.com/agents/mcp/oauth/callback",
+    "https://www.cursor.com/bot/mcp/oauth/callback",
+    "https://grok.com/connectors-oauth-exchange-code/",
+})
 
 
 class OAuthError(ValueError):
@@ -95,7 +103,7 @@ def normal_resource(value):
 
 
 def session_bound(scopes):
-    """Community and personal-agent tools act through the consenting device session."""
+    """Community, Socials and personal-agent tools act through the consenting device session."""
     return any(not scope.startswith(("startup:", "article:")) for scope in scopes)
 
 
@@ -170,6 +178,9 @@ def register_client(data):
 
 
 def client_for(client_id):
+    from . import muse_review
+    if client_id == muse_review.CLIENT_ID:
+        return muse_review.client_metadata()
     static = getattr(settings, "VALLEY_MCP_OAUTH_CLIENTS", {})
     client = static.get(client_id) if isinstance(static, dict) else None
     client = client or cache.get(key("client", client_id))
@@ -225,6 +236,15 @@ def client_is_directory_app(grant):
         return False
 
 
+def _directory_scopes(requested):
+    """Restrict an offer without adding an unrequested read or write."""
+    scopes = set(requested) & private_drafts.DIRECTORY_SCOPES
+    for write, read in private_drafts.WRITE_REQUIRES.items():
+        if read not in scopes:
+            scopes.discard(write)
+    return scopes
+
+
 def create_intent(query):
     client_id = str(query.get("client_id") or "")
     client = client_for(client_id)
@@ -240,8 +260,8 @@ def create_intent(query):
         resource = mlai_url() if getattr(settings, "MLAI_MCP_ENABLED", False) else mcp_url()
     supported = resource_scopes(resource)
     if not supported:
-        raise OAuthError("invalid_target", "Choose the MLAI or Valley MCP resource.")
-    if resource == mlai_url() and not availability(resource)[0]:
+        raise OAuthError("invalid_target", "Choose a supported MLAI MCP resource.")
+    if is_mlai_resource(resource) and not availability(resource)[0]:
         raise OAuthError("temporarily_unavailable", "MLAI agent connections are not enabled yet.")
     challenge = str(query.get("code_challenge") or "")
     if query.get("code_challenge_method") != "S256" or not re.fullmatch(r"[A-Za-z0-9_-]{43}", challenge):
@@ -249,16 +269,17 @@ def create_intent(query):
     # Some native hosts omit scope entirely. Offer the new catalogue for
     # explicit consent; the UI selects only basic reads by default and approval
     # requires an explicit subset. Existing tokens/refresh are never expanded.
-    default = SCOPES if resource == mcp_url() else ALL_SCOPES
     # Hosts may add generic scopes such as offline_access. Ignore what this
     # resource does not offer; a request with nothing supported still fails.
-    scopes = set(str(query.get("scope") or " ".join(sorted(default))).split()) & supported
+    scopes = set(str(query.get("scope") or " ".join(sorted(supported))).split()) & supported
     private = resource == mlai_url() and _private_client(client.get("client_name"), callback_origin(callback))
-    if private:
-        scopes &= private_drafts.SCOPES
-        for write, read in private_drafts.WRITE_REQUIRES.items():
-            if read not in scopes:
-                scopes.discard(write)
+    from . import muse_review
+    testing = callback == muse_review.CALLBACK
+    if testing:
+        muse_review.require_client(client_id, resource)
+        scopes &= muse_review.SCOPES
+    if private or testing:
+        scopes = _directory_scopes(scopes)
     if not getattr(settings, "MLAI_MCP_CATCH_UP_ENABLED", False):
         scopes.discard("community:read-state")
     if not scopes:
@@ -270,22 +291,40 @@ def create_intent(query):
     value = {"requestId": request_id, "client_id": client_id, "clientName": str(client.get("client_name") or "Your AI agent"),
         "privateDraftsOnly": private, "redirect_uri": callback, "redirectOrigin": callback_origin(callback), "state": state, "code_challenge": challenge,
         "scopes": sorted(scopes), "resource": resource, "expiresAt": int(time.time()) + INTENT_TTL}
-    cache.set(key("intent", request_id), value, timeout=INTENT_TTL)
+    # Older requests and grants must never acquire publishing access through
+    # a refresh or a change in how a registered client is classified.
+    if private and SOCIALS_SCOPE in scopes:
+        value["directorySocials"] = True
+    # Portal test requests cannot be looked up or approved by a Chat session.
+    cache.set(key("muse-intent" if testing else "intent", request_id), value, timeout=INTENT_TTL)
     return value
 
 
-def intent_for(request_id):
+def intent_for(request_id, *, user=None):
+    from . import muse_review
     value = cache.get(key("intent", request_id))
-    if not value or value.get("expiresAt", 0) <= time.time():
+    if not value or value.get("expiresAt", 0) <= time.time() or value.get("redirect_uri") == muse_review.CALLBACK:
         raise ValidationError("This agent connection expired. Start again in your agent.")
-    if value.get("resource") == mlai_url() and not availability(value["resource"])[0]:
+    if is_mlai_resource(value.get("resource")) and not availability(value["resource"])[0]:
         raise ValidationError("MLAI agent connections are not enabled yet.")
     client = client_for(value["client_id"])
     if value["redirect_uri"] not in client.get("redirect_uris", []) or not resource_scopes(value["resource"]) or set(value["scopes"]) - resource_scopes(value["resource"]):
         raise ValidationError("This agent connection is no longer available.")
+    origin = callback_origin(value["redirect_uri"])
+    if origin != value.get("redirectOrigin"):
+        raise ValidationError("This agent connection is no longer available.")
+    if value["resource"] == mlai_url() and value["redirect_uri"] in REVIEW_CALLBACKS and user is not None:
+        # Only the authenticated synthetic reviewer gets the restricted scan.
+        # Recompute for both the consent screen and approval. Never cache a
+        # user-specific offer on a request opened before sign-in.
+        from .socials import is_reviewer
+        if is_reviewer(user):
+            scopes = _directory_scopes(value["scopes"])
+            value = {**value, "privateDraftsOnly": True, "scopes": sorted(scopes),
+                     "directorySocials": SOCIALS_SCOPE in scopes, "reviewCallback": value["redirect_uri"]}
     if value["resource"] == mlai_url() and (value.get("privateDraftsOnly") or
-            _private_client(client.get("client_name"), callback_origin(value["redirect_uri"]))):
-        if not private_drafts.valid_selection(value["scopes"]):
+            _private_client(client.get("client_name"), origin)):
+        if not private_drafts.valid_selection(value["scopes"], directory_socials=value.get("directorySocials")):
             raise ValidationError("The available permissions changed. Start a new connection.")
         value["privateDraftsOnly"] = True
     return value
@@ -375,25 +414,26 @@ def grant_subject(company_id):
     return str(_company_uuid(company_id)) if company_id else "account"
 
 
-def approve_intent(request_id, *, user, session, company_id, approve, scopes=None, community_channel_ids=None, native_installation_id=None):
+def approve_intent(request_id, *, user, session, company_id, approve, scopes=None, community_channel_ids=None, native_installation_id=None, social_account_ids=None):
     if not isinstance(approve, bool):
         raise ValidationError("Choose whether to connect this agent.")
     with lock("intent", request_id):
-        intent = intent_for(request_id)
+        intent = intent_for(request_id, user=user)
         if not _valid_session(session, timezone.now()) or session.user_id != user.pk:
             raise AuthenticationFailed("Sign in again to connect your agent.")
         assert_device_owner(session)
         if not approve:
             cache.delete(key("intent", request_id))
             return callback_url(intent, error="access_denied")
-        if intent["resource"] == mlai_url() and scopes is None:
+        if is_mlai_resource(intent["resource"]) and scopes is None:
             raise ValidationError("Choose the MLAI capabilities to authorise.")
         if scopes is not None and (not isinstance(scopes, list) or any(not isinstance(item, str) for item in scopes)):
             raise ValidationError("Permissions must be a list of scope names.")
         selected = set(intent["scopes"] if scopes is None else scopes)
         if not selected or selected - set(intent["scopes"]):
             raise ValidationError("Choose only permissions requested by this agent.")
-        if intent.get("privateDraftsOnly") and not private_drafts.valid_selection(selected):
+        directory = bool(intent.get("privateDraftsOnly"))
+        if directory and not private_drafts.valid_selection(selected, directory_socials=intent.get("directorySocials")):
             raise ValidationError("Select the matching read permission before enabling draft edits.")
         legacy = intent["resource"] == mcp_url()
         if legacy and selected != set(intent["scopes"]):
@@ -405,12 +445,22 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
             raise ValidationError("Select personal agent permissions before choosing an agent.")
         if DOT_MESSAGES_SCOPE in selected and not native:
             raise ValidationError("Select personal agent permissions before letting the agent message people.")
+        if company_id and (intent["resource"] == socials_url() or (directory and selected == {SOCIALS_SCOPE})):
+            raise ValidationError("The Socials connection cannot be linked to a startup.")
         needs_company = legacy or any(scope.startswith(("startup:", "article:")) for scope in selected)
         company = company_for(user, company_id) if needs_company or (company_id and not native) else None
         if intent.get("privateDraftsOnly") and "article:read" in selected:
             profile = company.profile
             if profile.user_id != user.pk or profile.role != profile.ROLE_FOUNDER:
                 raise ValidationError("Only the owning founder can access articles. Choose Pulse only or another startup.")
+        accounts = []
+        review = False
+        if SOCIALS_SCOPE in selected:
+            from .socials import is_reviewer, validate_selection
+            accounts = validate_selection(user, session, social_account_ids, intent=intent)
+            review = is_reviewer(user)
+        elif social_account_ids:
+            raise ValidationError("Select Socials before choosing social accounts.")
         channels = []
         if "community:read-state" in selected and "community:read" not in selected:
             raise ValidationError("Select Read community messages before letting your agent mark channels read.")
@@ -425,6 +475,10 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
             "privateDraftsOnly": bool(intent.get("privateDraftsOnly")),
             "clientName": intent["clientName"], "redirectOrigin": intent["redirectOrigin"], "scopes": sorted(selected), "resource": intent["resource"], "community_channels": channels,
             "createdAt": timezone.now().isoformat(), "expiresAt": int(time.time()) + (GRANT_TTL if native else grant_idle_ttl()), "revoked": False,
+            **({"social_accounts": accounts} if accounts else {}),
+            **({"directorySocials": True} if directory and accounts else {}),
+            **({"reviewCalendar": True} if review else {}),
+            **({"reviewCallback": intent["reviewCallback"]} if review and "reviewCallback" in intent else {}),
             **({} if session_bound(selected) else account_binding(session)),
             "revocation_epoch": cache.get(key("epoch", f"{user.pk}:{grant_subject(company.pk if company else None)}")) or ""}
         # A disconnect marker must outlive every grant issued after it.
@@ -459,9 +513,10 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
 
 @dataclass(frozen=True)
 class Principal:
-    """A validated account with a startup-scoped MCP grant."""
+    """A validated account and grant, with the live session for device-bound tools."""
     user: object
     grant: dict
+    session: CommunityChatAccountSession | None = None
 
 
 def valid_grant(grant_id, *, scope=None):
@@ -470,11 +525,11 @@ def valid_grant(grant_id, *, scope=None):
     # the same moment as a revocation can never write the grant back as live.
     if not grant or grant.get("revoked") or cache.get(key("revoked", grant_id)) or grant.get("expiresAt", 0) <= time.time() or not resource_scopes(grant.get("resource")) or set(grant.get("scopes", [])) - resource_scopes(grant.get("resource")):
         raise AuthenticationFailed("Agent authorisation expired or was revoked.")
-    if grant["resource"] == mlai_url() and not availability(grant["resource"])[0]:
+    if is_mlai_resource(grant["resource"]) and not availability(grant["resource"])[0]:
         raise AuthenticationFailed("MLAI agent connections are not enabled yet.")
     if client_is_directory_app(grant):
-        if not private_drafts.valid_selection(grant["scopes"]):
-            raise AuthenticationFailed("Reconnect MLAI to choose private draft permissions.")
+        if not private_drafts.valid_selection(grant["scopes"], directory_socials=grant.get("directorySocials")):
+            raise AuthenticationFailed("Reconnect MLAI to choose your permissions.")
         grant["privateDraftsOnly"] = True
     current_epoch = cache.get(key("epoch", f"{grant['user_id']}:{grant_subject(grant.get('company_id'))}")) or ""
     if grant.get("revocation_epoch", "") != current_epoch:
@@ -482,6 +537,7 @@ def valid_grant(grant_id, *, scope=None):
     user = get_user_model().objects.filter(pk=grant["user_id"], is_active=True).first()
     if user is None or user.auth_version != grant["auth_version"]:
         raise AuthenticationFailed("Account authorisation was revoked.")
+    session = None
     if session_bound(grant["scopes"]) or grant.get("binding") != "account":
         # Grants made before account binding keep their session check, so one
         # whose session was signed out or whose device was revoked stays ended.
@@ -503,7 +559,7 @@ def valid_grant(grant_id, *, scope=None):
         raise AuthenticationFailed("Startup authorisation is unavailable.")
     if scope and scope not in grant.get("scopes", []):
         raise PermissionDenied("This agent does not have the required permission.")
-    return Principal(user=user, grant=grant)
+    return Principal(user=user, grant=grant, session=session)
 
 
 def issue_tokens(grant_id, principal=None):
@@ -515,6 +571,15 @@ def issue_tokens(grant_id, principal=None):
     cache.set(key("refresh", refresh), {"grant_id": grant_id, "client_id": principal.grant["client_id"]}, timeout=remaining)
     return {"access_token": access, "token_type": "Bearer", "expires_in": min(ACCESS_TTL, remaining),
         "refresh_token": refresh, "scope": " ".join(principal.grant["scopes"])}
+
+
+def verify_pkce(data, challenge):
+    verifier = str(data.get("code_verifier") or "")
+    if not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier):
+        raise OAuthError("invalid_grant")
+    expected = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    if not hmac.compare_digest(expected, challenge):
+        raise OAuthError("invalid_grant")
 
 
 def token_exchange(data):
@@ -533,12 +598,7 @@ def token_exchange(data):
             record = cache.get(key("code", code))
             if not record or record["client_id"] != client_id or record["redirect_uri"] != data.get("redirect_uri") or record["resource"] != (resource or record["resource"]):
                 raise OAuthError("invalid_grant")
-            verifier = str(data.get("code_verifier") or "")
-            if not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier):
-                raise OAuthError("invalid_grant")
-            expected = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-            if not hmac.compare_digest(expected, record["code_challenge"]):
-                raise OAuthError("invalid_grant")
+            verify_pkce(data, record["code_challenge"])
             cache.delete(key("code", code))
             return issue_tokens(record["grant_id"])
     if data.get("grant_type") == "refresh_token":
@@ -571,7 +631,7 @@ def token_exchange(data):
             try:
                 # A refresh never alters the authorised scopes. Hosts often resend
                 # what they first asked for, so anything not granted is ignored.
-                principal = Principal(user=principal.user, grant=_slide_grant(principal.grant))
+                principal = Principal(user=principal.user, grant=_slide_grant(principal.grant), session=principal.session)
                 tokens = issue_tokens(record["grant_id"], principal)
                 remaining = max(1, int(principal.grant["expiresAt"] - time.time()))
                 cache.set(key("refresh", refresh), {**record, "spent": True}, timeout=remaining)
@@ -650,7 +710,7 @@ def _slide_grant(grant):
 
 def authenticate_token(raw_token, *, scope=None, resource=None):
     if not str(raw_token).startswith("valley_access_"):
-        raise AuthenticationFailed(f"Connect this agent to {'MLAI' if resource and resource == mlai_url() else 'Valley'} first.")
+        raise AuthenticationFailed(f"Connect this agent to {'MLAI' if is_mlai_resource(resource) else 'Valley'} first.")
     record = cache.get(key("access", raw_token))
     if not record:
         raise AuthenticationFailed("Agent access token expired.")

@@ -23,6 +23,8 @@ from content_factory.vibe_marketing_views import (
     _recent_article_drafts,
     _serialize_written_article,
 )
+from founder_articles import store
+from founder_articles.tests import sample
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStatus
@@ -65,10 +67,6 @@ class WrittenArticleDiscardTestCase(TestCase):
         )
         self.client.force_authenticate(user=self.user)
 
-        # Don't hit GitHub/sitemap during view tests; the refresh has its own suite.
-        refresh_patcher = mock.patch("content_factory.vibe_marketing_views.refresh_publish_statuses")
-        self.mock_refresh = refresh_patcher.start()
-        self.addCleanup(refresh_patcher.stop)
         remote_patcher = mock.patch(
             "content_factory.vibe_marketing_views._call_content_factory_run_action",
             return_value=REMOTE_OK,
@@ -102,12 +100,13 @@ class WrittenArticleDiscardTestCase(TestCase):
         fields.update(overrides)
         return ResearchedKeyword.objects.create(**fields)
 
-    def _run(self, run_id, *, status=ContentFactoryRunStatus.COMPLETED, result=None, workflow="article_generation"):
+    def _run(self, run_id, *, status=ContentFactoryRunStatus.COMPLETED, result=None, **request):
         return ContentFactoryRun.objects.create(
             run_id=run_id,
-            workflow=workflow,
+            workflow="article_generation",
             domain="mlai.au",
             status=status,
+            run_request={"saved_article": True, **request},
             result=result if result is not None else {},
         )
 
@@ -115,24 +114,19 @@ class WrittenArticleDiscardTestCase(TestCase):
         article = self._article(source_run_id="run-root")
         keyword = self._keyword(article)
         root = self._run("run-root", result=_delivery_result("meetup-article", "AI Meetup Article", "ai meetup"))
-        revision = self._run(
-            "run-rev",
-            status=ContentFactoryRunStatus.RUNNING,
-            workflow="article_revision",
-            result={"source_run_id": "run-root"},
-        )
+        again = self._run("run-again", status=ContentFactoryRunStatus.RUNNING, target_keyword="ai meetup")
 
         response = self.client.post(self._discard_url(article))
 
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.data["discarded"])
-        self.assertCountEqual(response.data["cancelledRunIds"], ["run-root", "run-rev"])
+        self.assertCountEqual(response.data["cancelledRunIds"], ["run-root", "run-again"])
         self.assertFalse(WrittenArticle.objects.filter(pk=article.pk).exists())
 
         root.refresh_from_db()
-        revision.refresh_from_db()
+        again.refresh_from_db()
         self.assertEqual(root.status, ContentFactoryRunStatus.CANCELLED)
-        self.assertEqual(revision.status, ContentFactoryRunStatus.CANCELLED)
+        self.assertEqual(again.status, ContentFactoryRunStatus.CANCELLED)
 
         keyword.refresh_from_db()
         self.assertEqual(keyword.status, KeywordStatus.PENDING)
@@ -157,9 +151,7 @@ class WrittenArticleDiscardTestCase(TestCase):
             self.assertEqual(response.status_code, 409)
             self.assertTrue(WrittenArticle.objects.filter(pk=article.pk).exists())
 
-    def test_discard_pr_closed_with_pr_evidence_succeeds(self):
-        # Anti-PROTECTED regression: the drafts group-cancel would skip runs
-        # carrying PR evidence; discard gates on publish_status instead.
+    def test_an_older_article_whose_pull_request_was_closed_goes_and_its_run_stays_history(self):
         article = self._article(
             publish_status=ArticlePublishStatus.PR_CLOSED,
             pr_url="https://github.com/MLAI-AUS-Inc/mlai-au/pull/990",
@@ -173,28 +165,15 @@ class WrittenArticleDiscardTestCase(TestCase):
                 "ai meetup",
                 pr_url="https://github.com/MLAI-AUS-Inc/mlai-au/pull/990",
             ),
+            saved_article=None,
         )
         response = self.client.post(self._discard_url(article))
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["cancelledRunIds"], [])
+        self.mock_remote.assert_not_called()
         run.refresh_from_db()
-        self.assertEqual(run.status, ContentFactoryRunStatus.CANCELLED)
+        self.assertEqual(run.status, ContentFactoryRunStatus.COMPLETED)
         self.assertFalse(WrittenArticle.objects.filter(pk=article.pk).exists())
-
-    def test_stale_written_with_open_pr_evidence_advances_then_blocks(self):
-        article = self._article(publish_status=ArticlePublishStatus.WRITTEN, source_run_id="run-root")
-        self._run(
-            "run-root",
-            result=_delivery_result(
-                "meetup-article",
-                "AI Meetup Article",
-                "ai meetup",
-                pr_url="https://github.com/MLAI-AUS-Inc/mlai-au/pull/991",
-            ),
-        )
-        response = self.client.post(self._discard_url(article))
-        self.assertEqual(response.status_code, 409)
-        article.refresh_from_db()
-        self.assertEqual(article.publish_status, ArticlePublishStatus.PR_OPEN)
 
     def test_remote_terminal_409_still_cancels_locally(self):
         self.mock_remote.return_value = REMOTE_TERMINAL_409
@@ -286,33 +265,6 @@ class SourceRunIdPersistenceTest(TestCase):
         article = _persist_article_memory_from_run(organization=self.organization, run=run)
         self.assertEqual(article.source_run_id, "run-write")
 
-    def test_revision_run_overwrites_source_run_id(self):
-        first = self._completed_run("run-write", _delivery_result("my-article", "My Article", "my keyword"))
-        _persist_article_memory_from_run(organization=self.organization, run=first)
-        revision = self._completed_run(
-            "run-rev",
-            {**_delivery_result("my-article", "My Article", "my keyword"), "source_run_id": "run-write"},
-            workflow="article_revision",
-        )
-        article = _persist_article_memory_from_run(organization=self.organization, run=revision)
-        self.assertEqual(article.source_run_id, "run-rev")
-
-    def test_publish_child_does_not_overwrite_source_run_id(self):
-        first = self._completed_run("run-write", _delivery_result("my-article", "My Article", "my keyword"))
-        _persist_article_memory_from_run(organization=self.organization, run=first)
-        publish_child = self._completed_run(
-            "run-publish",
-            {
-                **_delivery_result("my-article", "My Article", "my keyword"),
-                "source_run_id": "run-write",
-                "resolved_delivery_mode": "publish_code",
-                "pr_url": "https://github.com/MLAI-AUS-Inc/mlai-au/pull/990",
-            },
-        )
-        article = _persist_article_memory_from_run(organization=self.organization, run=publish_child)
-        self.assertEqual(article.source_run_id, "run-write")
-        self.assertEqual(article.publish_status, ArticlePublishStatus.PR_OPEN)
-
     def test_serializer_exposes_run_id(self):
         run = self._completed_run("run-write", _delivery_result("my-article", "My Article", "my keyword"))
         article = _persist_article_memory_from_run(organization=self.organization, run=run)
@@ -380,7 +332,7 @@ class BackfillMigrationTest(TestCase):
 
 
 class DraftTopicDedupTest(TestCase):
-    """Every edit / failed publish / restart / regeneration of a topic is one job."""
+    """Every attempt at a topic is one job."""
 
     def setUp(self):
         self.organization = Organization.objects.create(name="MLAI", domain="mlai.au")
@@ -392,16 +344,15 @@ class DraftTopicDedupTest(TestCase):
         status=ContentFactoryRunStatus.COMPLETED,
         result=None,
         run_request=None,
-        workflow="article_generation",
         updated_at=None,
     ):
         run = ContentFactoryRun.objects.create(
             run_id=run_id,
-            workflow=workflow,
+            workflow="article_generation",
             domain="mlai.au",
             status=status,
             result=result if result is not None else {},
-            run_request=run_request if run_request is not None else {},
+            run_request={"saved_article": True, **(run_request or {})},
         )
         if updated_at is not None:
             # auto_now clobbers an assignment made via save(); .update() bypasses it.
@@ -418,7 +369,7 @@ class DraftTopicDedupTest(TestCase):
             result=_delivery_result("ai-detectors", "how do ai detectors work", "how do ai detectors work"),
             updated_at=now - timedelta(days=2),
         )
-        # Middle: a blocked restart that carries NO source_run_id back to run-old.
+        # Middle: a blocked second try that says nothing of run-old.
         self._run(
             "run-mid",
             status=ContentFactoryRunStatus.BLOCKED,
@@ -429,8 +380,8 @@ class DraftTopicDedupTest(TestCase):
             ),
             updated_at=now - timedelta(days=1),
         )
-        # Newest: a completed draft ready for review (different title, same keyword).
-        self._run(
+        # Newest: a finished draft that is kept here (different title, same keyword).
+        newest = self._run(
             "run-new",
             status=ContentFactoryRunStatus.COMPLETED,
             result=_delivery_result(
@@ -440,6 +391,7 @@ class DraftTopicDedupTest(TestCase):
             ),
             updated_at=now,
         )
+        store.keep(newest, sample.article())
 
         drafts = _recent_article_drafts(self.organization)
 
@@ -461,37 +413,43 @@ class DraftTopicDedupTest(TestCase):
 
         self.assertSetEqual({d["runId"] for d in drafts}, {"run-a", "run-b"})
 
-    def test_group_members_spans_restart_without_lineage(self):
-        # A failed attempt and a restart with NO source_run_id linking them.
+    def test_group_members_spans_two_tries_that_know_nothing_of_each_other(self):
         self._run(
             "run-failed",
             status=ContentFactoryRunStatus.FAILED,
             result=_delivery_result("cofounder", "How to find a technical cofounder", "technical cofounder"),
         )
-        restarted = self._run(
-            "run-restarted",
+        second = self._run(
+            "run-second",
             status=ContentFactoryRunStatus.RUNNING,
             run_request={"target_keyword": "technical cofounder", "topic": "How to find a technical cofounder"},
         )
 
-        members = _article_draft_group_members(restarted, self.organization)
+        members = _article_draft_group_members(second, self.organization)
 
         # Deleting the card must cancel BOTH attempts, not just the clicked one.
-        self.assertSetEqual({m.run_id for m in members}, {"run-failed", "run-restarted"})
+        self.assertSetEqual({m.run_id for m in members}, {"run-failed", "run-second"})
 
-    def test_publish_child_groups_under_parent_keyword(self):
-        # Publish child shares lineage via source_run_id but carries no keyword of its own.
+    def test_a_run_from_before_is_no_card_and_no_member(self):
+        result = _delivery_result("cofounder", "How to find a technical cofounder", "technical cofounder")
+        self._run("run-from-before", result=result, run_request={"saved_article": None})
+        self.assertEqual(_recent_article_drafts(self.organization), [])
+        now = self._run("run-now", status=ContentFactoryRunStatus.RUNNING, result=result)
+        self.assertEqual([draft["runId"] for draft in _recent_article_drafts(self.organization)], ["run-now"])
+        self.assertEqual([m.run_id for m in _article_draft_group_members(now, self.organization)], ["run-now"])
+
+    def test_an_attempt_without_a_keyword_groups_under_the_run_it_came_from(self):
         self._run(
             "run-parent",
             status=ContentFactoryRunStatus.COMPLETED,
             result=_delivery_result("ai-detectors", "How Do AI Detectors Work", "how do ai detectors work"),
         )
         child = self._run(
-            "run-publish-child",
+            "run-child",
             status=ContentFactoryRunStatus.RUNNING,
             result={"source_run_id": "run-parent"},
         )
 
         members = _article_draft_group_members(child, self.organization)
 
-        self.assertSetEqual({m.run_id for m in members}, {"run-parent", "run-publish-child"})
+        self.assertSetEqual({m.run_id for m in members}, {"run-parent", "run-child"})

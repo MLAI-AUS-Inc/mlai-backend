@@ -1,6 +1,7 @@
 from django.test import TestCase
+from django.utils import timezone
 
-from content_factory.models import OrganizationContentConfig
+from content_factory.models import OrganizationContentConfig, WrittenArticle
 from content_factory.vibe_marketing_views import (
     _BOOTSTRAP_CACHE_DEFAULT_SECONDS,
     _bootstrap_state_fingerprint,
@@ -43,3 +44,16 @@ class BootstrapRunStateFingerprintTests(TestCase):
         self.assertNotEqual(pending, before)
         ContentFactoryRun.objects.filter(pk=self.run.pk).update(resume_available=True)
         self.assertNotEqual(self.fingerprint(), pending)
+
+    def test_an_article_that_goes_live_or_comes_off_changes_the_key(self):
+        one, two = (WrittenArticle.objects.create(organization=self.organization, title=name, slug=name) for name in ("one", "two"))
+        rows = WrittenArticle.objects.filter(organization=self.organization)
+        seen = [self.fingerprint()]
+        rows.filter(pk=one.pk).update(publish_status="live", live_verified_at=timezone.now())
+        seen.append(self.fingerprint())
+        rows.filter(pk=one.pk).update(publish_status="written", live_verified_at=None)
+        rows.filter(pk=two.pk).update(publish_status="live", live_verified_at=timezone.now())
+        seen.append(self.fingerprint())
+        rows.filter(pk=two.pk).update(publish_status="written", live_verified_at=None)
+        self.assertEqual(self.fingerprint(), seen[0])
+        self.assertEqual(len(set(seen)), 3)

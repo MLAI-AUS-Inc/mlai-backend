@@ -41,7 +41,8 @@ def source_capabilities(source, *, preferences=None):
         # "Reconnect" only for needs_reauth. Keep the stored value for diagnostics.
         source.update({"status": "needs_reauth", "connectionStatus": "error"})
     mode = "oauth" if provider in OAUTH_PROVIDERS else "api_key" if provider in API_KEY_PROVIDERS else None
-    ready = (source.get("status") in {"connected", "ready"} and source.get("usableForUpdates") is not False
+    ready = (not source.get("importState") and source.get("status") in {"connected", "ready"}
+        and source.get("usableForUpdates") is not False
         and source.get("available") is not False and not source.get("accountChoiceRequired"))
     usable = provider in UPDATE_PROVIDERS and ready and provider not in HIDDEN_PULSE_PROVIDERS
     # Only a working connection is included by default; a broken one must be

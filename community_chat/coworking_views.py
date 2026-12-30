@@ -11,7 +11,7 @@ from rest_framework.views import APIView
 
 from roo.models import CoworkingBooking
 from roo.permissions import InsufficientBalanceError
-from roo.services import CoworkingService
+from roo.services import CoworkingPriceChangedError, CoworkingService
 
 from .authentication import CommunityChatAccountAuthentication
 from .coworking_announcement import announce_booking
@@ -39,12 +39,13 @@ class CoworkingTodayView(APIView):
         return response
 
     @staticmethod
-    def _receipt(day, booking, points_cost):
+    def _receipt(day, booking, points_cost, arcade_pass):
         return {
             "date": day.isoformat(),
             "status": "booked" if booking else "available",
             "booking_id": str(booking.pk) if booking else None,
             "points_cost": points_cost,
+            **({"arcade_pass": True} if arcade_pass else {}),
             "resets_at": datetime.combine(
                 day + timedelta(days=1), time.min, tzinfo=MELBOURNE
             ).isoformat(),
@@ -55,12 +56,11 @@ class CoworkingTodayView(APIView):
         booking = CoworkingBooking.objects.filter(
             user=request.user, date=day, status="booked"
         ).first()
-        cost = (
-            booking.points_cost
-            if booking
-            else CoworkingService.get_coworking_cost(user=request.user, booking_date=day)
-        )
-        return Response(self._receipt(day, booking, cost))
+        if booking:
+            cost, arcade_pass = booking.points_cost, booking.arcade_pass
+        else:
+            cost, arcade_pass = CoworkingService.quote(request.user, day)
+        return Response(self._receipt(day, booking, cost, arcade_pass))
 
     def post(self, request):
         day = timezone.localdate(timezone=MELBOURNE)
@@ -76,11 +76,22 @@ class CoworkingTodayView(APIView):
                 },
                 status=409,
             )
+        expected = request.data.get("expected_points_cost")
+        if "expected_points_cost" in request.data and (type(expected) is not int or expected < 0):
+            return Response(
+                {"code": "invalid_price", "detail": "Please check the booking price."},
+                status=400,
+            )
         try:
             booking, created = CoworkingService.book(
                 user=request.user,
                 booking_date=day,
                 created_by_slack_id=request.user.slack_id or "",
+                expected_points_cost=expected,
+            )
+        except CoworkingPriceChangedError as error:
+            return Response(
+                {"code": "booking_price_changed", "detail": str(error)}, status=409
             )
         except InsufficientBalanceError:
             return Response(
@@ -100,6 +111,6 @@ class CoworkingTodayView(APIView):
             user = request.user
             transaction.on_commit(lambda: announce_booking(user, booking))
         return Response(
-            self._receipt(day, booking, booking.points_cost),
+            self._receipt(day, booking, booking.points_cost, booking.arcade_pass),
             status=201 if created else 200,
         )

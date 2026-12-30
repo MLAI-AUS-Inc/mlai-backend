@@ -22,7 +22,6 @@ from content_factory.models import ContentFactoryJob, OrganizationContentConfig
 from content_factory.service_views import _sync_generation_callback_to_run
 from content_factory.vibe_marketing_views import (
     CONTENT_FACTORY_DISPATCH_ABSENT_GRACE_SECONDS,
-    _article_system_publish_targets_provisional,
     _fail_unconfirmed_dispatch_run,
     _lookup_content_factory_dispatch_by_key,
     _mint_dispatch_client_request_id,
@@ -32,9 +31,11 @@ from content_factory.vibe_marketing_views import (
 )
 from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStatus
-from tests.website_fixtures import bind_config_fixture
 
 User = get_user_model()
+
+# What every article start carries: it is written to be kept in MLAI Chat.
+KEPT = {"delivery_mode": "content_only", "delivery_mode_confirmed": True, "saved_article": True, "github_repo": ""}
 
 REMOTE_SETTINGS = dict(
     CONTENT_FACTORY_URL="https://content-factory.test",
@@ -76,12 +77,11 @@ class QueueDispatchIdempotencyTest(TestCase):
             profile=SimpleNamespace(user=self.user),
             organization=self.org,
         )
-        self.config = OrganizationContentConfig.objects.create(
-            organization=self.org, github_repo="acme/site"
-        )
-        bind_config_fixture(self.config)
+        self.config = OrganizationContentConfig.objects.create(organization=self.org)
 
     def _queue(self, *, payload, endpoint="article", workflow="article_generation", billing=True):
+        if endpoint == "article":
+            payload = {**payload, **KEPT}
         billing_refund_context = None
         if billing:
             billing_refund_context = {
@@ -99,9 +99,9 @@ class QueueDispatchIdempotencyTest(TestCase):
         )
 
     def test_mint_dispatch_key_fits_varchar_100(self):
-        key = _mint_dispatch_client_request_id("article_system_setup")
+        key = _mint_dispatch_client_request_id("a_workflow_with_a_very_long_name" * 4)
         self.assertLessEqual(len(key), 100)
-        self.assertTrue(key.startswith("vibe-dispatch:article_system_setup:"))
+        self.assertTrue(_mint_dispatch_client_request_id("website_baseline").startswith("vibe-dispatch:website_baseline:"))
 
     def test_lost_response_recovered_by_key_lookup_one_run_zero_refund(self):
         """THE exit-criterion scenario: CF enqueues, the response is dropped,
@@ -216,34 +216,36 @@ class QueueDispatchIdempotencyTest(TestCase):
         self.assertTrue(_run_pending_remote_dispatch(run))
         self.assertEqual(run.run_request["pending_billing_refund"]["charged_user_id"], self.user.pk)
 
-    def test_unkeyed_scan_dispatch_stays_single_attempt(self):
-        payload = {"domain": "example.com", "github_repo": "acme/site"}
+    def test_a_start_without_a_key_gets_one_that_can_be_looked_up(self):
+        payload = {"domain": "example.com", "requested_topic_count": 3}
 
         with patch(
             "content_factory.vibe_marketing_views.http_client.post",
             side_effect=requests.exceptions.ReadTimeout("read timed out"),
-        ) as post, patch("content_factory.vibe_marketing_views.http_client.get") as lookup:
-            run = self._queue(payload=payload, endpoint="scan", workflow="repo_scan", billing=False)
+        ) as post, patch(
+            "content_factory.vibe_marketing_views.http_client.get",
+            side_effect=requests.exceptions.ConnectionError("lookup unreachable"),
+        ) as lookup:
+            run = self._queue(payload=payload, endpoint="discovery", workflow="auto_discovery", billing=False)
 
-        self.assertEqual(post.call_count, 1)
-        lookup.assert_not_called()
-        # The token still keys the provisional record (no invented id), but scan
-        # is not key-resolvable on the content-factory side: no pending marker.
-        self.assertTrue(run.run_id.startswith("vibe-dispatch:repo_scan:"))
-        self.assertFalse(_run_pending_remote_dispatch(run))
+        self.assertTrue(run.run_id.startswith("vibe-dispatch:auto_discovery:"))
+        self.assertTrue(_run_pending_remote_dispatch(run))
+        self.assertEqual([call.kwargs["json"]["client_request_id"] for call in post.call_args_list], [run.run_id] * 2)
+        self.assertEqual({call.kwargs["params"]["client_request_id"] for call in lookup.call_args_list}, {run.run_id})
 
 
 @override_settings(**REMOTE_SETTINGS)
 class DispatchTokenBindingTest(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(email="binding@example.com", password="password")
-        self.token = "vibe-dispatch:article_system_setup:bindme"
+        self.token = "vibe-article:1:bindme"
         self.run = ContentFactoryRun.objects.create(
             run_id=self.token,
-            workflow="article_system_setup",
+            workflow="article_generation",
             domain="example.com",
             status=ContentFactoryRunStatus.BLOCKED,
             run_request={
+                **KEPT,
                 "client_request_id": self.token,
                 "dispatch_pending_resolution": True,
                 "pending_billing_refund": {
@@ -260,13 +262,13 @@ class DispatchTokenBindingTest(TestCase):
     def test_poll_resolution_binds_token_run_to_real_run(self):
         with patch(
             "content_factory.vibe_marketing_views.http_client.get",
-            return_value=_lookup_response("dispatched", run_id="cf-real-setup-1", run_status="queued"),
+            return_value=_lookup_response("dispatched", run_id="cf-real-article-1", run_status="queued"),
         ):
             bound = _resolve_dispatch_token_run(self.run)
 
         self.assertIsNotNone(bound)
         self.assertEqual(bound.pk, self.run.pk)  # same row, re-keyed in place
-        self.assertEqual(bound.run_id, "cf-real-setup-1")
+        self.assertEqual(bound.run_id, "cf-real-article-1")
         self.assertEqual(bound.status, ContentFactoryRunStatus.QUEUED)
         self.assertFalse(run_is_dispatch_token_keyed(bound))
         self.assertEqual(ContentFactoryRun.objects.count(), 1)
@@ -309,7 +311,7 @@ class DispatchTokenBindingTest(TestCase):
             data={
                 "run_id": "cf-real-gen-1",
                 "client_request_id": self.token,
-                "workflow": "article_system_setup",
+                "workflow": "direct_generate",
                 "domain": "example.com",
             },
             run_status=ContentFactoryRunStatus.RUNNING,
@@ -323,7 +325,7 @@ class DispatchTokenBindingTest(TestCase):
     def test_callback_binding_merges_when_real_run_already_exists(self):
         real = ContentFactoryRun.objects.create(
             run_id="cf-real-existing-1",
-            workflow="article_system_setup",
+            workflow="direct_generate",
             domain="",
             status=ContentFactoryRunStatus.RUNNING,
             run_request={},
@@ -406,31 +408,3 @@ class DispatchLookupClassificationTest(TestCase):
     def test_transport_error_is_unknown(self):
         outcome, _ = self._lookup(side_effect=requests.exceptions.ConnectionError("down"))
         self.assertEqual(outcome, "unknown")
-
-
-class ProvisionalPublishTargetTest(TestCase):
-    def test_provisional_target_flag_passthrough(self):
-        provisional_config = SimpleNamespace(
-            publish_targets=[{"id": "t1", "kind": "hook", "provisional": True}]
-        )
-        verified_config = SimpleNamespace(publish_targets=[{"id": "t1", "kind": "hook"}])
-        bundle_only_config = SimpleNamespace(
-            publish_targets=[{"id": "t1", "publish_capability": "bundle_only", "provisional": True}]
-        )
-        self.assertTrue(_article_system_publish_targets_provisional(provisional_config))
-        self.assertFalse(_article_system_publish_targets_provisional(verified_config))
-        # A bundle-only fallback is not a live surface — no provisional signal.
-        self.assertFalse(_article_system_publish_targets_provisional(bundle_only_config))
-        self.assertFalse(_article_system_publish_targets_provisional(SimpleNamespace(publish_targets=[])))
-
-    def test_gate_meta_carries_provisional_flag(self):
-        from content_factory.vibe_marketing_views import _article_system_setup_gate
-
-        org = Organization.objects.create(domain="prov.example.com", name="Prov")
-        config = OrganizationContentConfig.objects.create(
-            organization=org,
-            github_repo="acme/site",
-            publish_targets=[{"id": "t1", "kind": "hook", "provisional": True}],
-        )
-        meta = _article_system_setup_gate(config, [], {})
-        self.assertTrue(meta["publishTargetsProvisional"])

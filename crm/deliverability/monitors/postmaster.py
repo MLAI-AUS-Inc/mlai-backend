@@ -105,6 +105,48 @@ def compliance(data, domain):
         value == 'COMPLIANT' for value in rows.values()) else 'no_data', 'requirements': rows}
 
 
+def _reports(row):
+    """Google mail sent that day, and the spam reports its published rate implies.
+
+    Any rate above zero is at least one report, including on a day without sends.
+    Our own sent count is used so that missing delivery receipts cannot hide reports.
+    """
+    rate = (row.postmaster or {}).get('spam_rate')
+    if type(rate) not in (int, float) or not math.isfinite(rate) or not 0 <= rate <= 1:
+        return None
+    google = (row.by_provider or {}).get('google')
+    sent = google.get('sent') if isinstance(google, dict) else 0
+    sent = sent if type(sent) is int and sent > 0 else 0
+    return sent, max(1, round(rate * sent)) if rate > 0 else 0
+
+
+def spam_evidence(stream, day, *, amber, red):
+    """Judge a day's rate with the reports behind it: (level, rate, reports).
+
+    At a few hundred emails a day a single report is far over Google's limits, so
+    a rate acts only when enough people reported, that day or over the past week.
+    """
+    start = day - timedelta(days=policy.value('CRM_GUARD_LOOKBACK_DAYS') - 1)
+    rows = {row.day: row for row in StreamDay.objects.filter(stream=stream, day__gte=start, day__lte=day)}
+    today = _reports(rows[day]) if day in rows else None
+    if today is None or not today[1]:
+        # A day nobody reported never re-raises an earlier day's incident.
+        return None, 0 if today else None, 0
+    week = [value for row in rows.values() if (value := _reports(row)) is not None]
+    sent, reports = sum(value[0] for value in week), sum(value[1] for value in week)
+    candidates = [(rows[day].postmaster['spam_rate'], today[1]), (min(1, reports / sent) if sent else 0, reports)]
+    for level, limit, minimum in (('red', red, 'CRM_GUARD_COMPLAINT_RED_MIN_COUNT'), ('amber', amber, 'CRM_GUARD_COMPLAINT_MIN_COUNT')):
+        for rate, count in candidates:
+            if rate >= limit and count >= policy.value(minimum, stream):
+                return level, rate, count
+    return None, candidates[0][0], today[1]
+
+
+def guard_evidence(stream, day):
+    return spam_evidence(stream, day, amber=policy.value('CRM_GUARD_POSTMASTER_AMBER', stream),
+        red=policy.value('CRM_GUARD_POSTMASTER_RED', stream))
+
+
 def check(stream, *, now):
     access = token()
     if not access:
@@ -132,11 +174,13 @@ def check(stream, *, now):
             # A sparse retry cannot erase previously reported metrics for that same day.
             day.postmaster = {**(day.postmaster or {}), **payload}
             day.save(update_fields=['postmaster'])
-        rate = values.get('spam_rate')
-        if rate is not None and rate >= policy.value('CRM_GUARD_POSTMASTER_AMBER', stream):
-            red = rate >= policy.value('CRM_GUARD_POSTMASTER_RED', stream)
+    # Every reported day is saved first, so the weekly view includes all of them.
+    for reported, values in stats.items():
+        level, rate, reports = guard_evidence(stream, date.fromisoformat(reported)) if 'spam_rate' in values else (None, None, 0)
+        if level:
+            red = level == 'red'
             detect(None, Signal('postmaster_spam_rate', 'red' if red else 'amber', rate,
-                policy.value('CRM_GUARD_POSTMASTER_RED' if red else 'CRM_GUARD_POSTMASTER_AMBER', stream), 1,
+                policy.value('CRM_GUARD_POSTMASTER_RED' if red else 'CRM_GUARD_POSTMASTER_AMBER', stream), reports,
                 'stop_stream' if red else 'slow_stream', evidence_key=scopes.evidence_key([reported, rate])), stream=stream, now=now)
     if comp['status'] == 'needs_work':
         detect(None, Signal('postmaster_compliance', 'amber', len([v for v in comp['requirements'].values() if v == 'NEEDS_WORK']),

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from django.db.models import Q
 from django.utils.text import slugify
@@ -11,6 +12,9 @@ from django.utils.text import slugify
 from content_factory.models import KeywordStatus, ResearchedKeyword, WrittenArticle
 from content_factory.topic_feedback import normalize_topic_feedback_keyword
 
+
+#: Why a topic is taken whose article is being written now.
+AT_WORK = "at_work"
 
 GENERIC_TOPIC_TOKENS = {
     "a",
@@ -130,6 +134,65 @@ def topic_content_tokens(value: Any) -> frozenset[str]:
     return frozenset(tokens)
 
 
+def _one_of(word: str) -> str:
+    """The word for one of it: "studios" is "studio". Good enough to compare two topics, never to show."""
+    if len(word) < 4 or word == "news" or word.endswith(("ss", "us", "is")):
+        return word
+    if word.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+    return word[:-1] if word.endswith("s") else word
+
+
+def _what_it_is_about(value: Any) -> tuple[str, ...]:
+    """Compare display choices without losing non-English names, single letters or travel direction."""
+    text = unicodedata.normalize("NFC", str(value or "").casefold())
+    words = re.findall(r"[^\W_]+", text)
+    parts = []
+    for word in words:
+        if word == "to" and parts:
+            parts.append(word)
+        elif word == "ai":
+            parts.extend(("artificial", "intelligence"))
+        elif word not in GENERIC_TOPIC_TOKENS:
+            parts.append(_one_of(word))
+    # Word order normally doesn't matter. Sydney to Tokyo and Tokyo to Sydney are different journeys.
+    return tuple(parts) if "to" in parts else tuple(sorted(set(parts)))
+
+
+class SaidOnce:
+    """Leaves out a topic that says what an earlier one of a list said already.
+
+    "Kayak hire Sydney", "kayaks for hire in Sydney" and "how to hire a kayak in Sydney" are one article: whoever writes
+    one of them loses the others, because it covers them. A place or a reader more is another topic. For what a founder
+    is shown only. What they press is looked up among all topics, so that a list from before still works.
+    """
+
+    def __init__(self):
+        self._said: set[tuple[str, ...]] = set()
+
+    def is_new(self, candidate: Dict[str, Any]) -> bool:
+        # A shared headline alone cannot erase a keyword's audience or location. Use a title
+        # as the comparison key only when the candidate has no meaningful keyword.
+        about = _what_it_is_about(candidate.get("keyword"))
+        if not about:
+            about = _what_it_is_about(candidate.get("title"))
+        elif "rental" in about and "hire" in _what_it_is_about(candidate.get("title")):
+            # Equate hire and rental only when the candidate's own headline uses hire.
+            about = tuple(sorted((set(about) - {"rental"}) | {"hire"})) if "to" not in about else about
+        if not about:
+            return True
+        if about in self._said:
+            return False
+        self._said.add(about)
+        return True
+
+
+def each_topic_once(candidates: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The topics in their order, without those that repeat an earlier one."""
+    said = SaidOnce()
+    return [candidate for candidate in candidates if said.is_new(candidate)]
+
+
 def canonical_topic_content(value: Any) -> str:
     return " ".join(sorted(topic_content_tokens(value)))
 
@@ -201,14 +264,36 @@ def _add_record(
         memory["slugs"].setdefault(record.slug, record)
 
 
-def build_topic_coverage_memory(organization, *, article_limit: Optional[int] = None) -> Dict[str, Any]:
+def _asked_for(organization, articles):
+    """What this startup's articles were asked for by: the writer often gives one another title and other search words.
+
+    Also those without a row in ``articles``. A run that stopped can leave a draft that is good enough, and gets no row
+    before its article is published.
+    """
+    from workflow_runs.models import ContentFactoryRun
+    from .run_cancellation import DRAFT_DELETED_AT_KEY
+
+    rows = {article.source_run_id: article for article in articles if article.source_run_id}
+    runs = ContentFactoryRun.objects.filter(organization=organization).filter(
+        Q(run_id__in=rows) | Q(founder_article__isnull=False, **{f"result__{DRAFT_DELETED_AT_KEY}__isnull": True}))
+    for run_id, *words in runs.values_list(
+            "run_id", "run_request__topic", "run_request__target_keyword", "founder_article__document__title"):
+        yield rows.get(run_id), words
+
+
+def build_topic_coverage_memory(
+    organization, *, article_limit: Optional[int] = None, at_work: Iterable = ()
+) -> Dict[str, Any]:
+    """The topics that this startup has an article about, or doesn't want, and those of the runs ``at_work``."""
     memory: Dict[str, Any] = {"records": [], "exact": {}, "slugs": {}, "seen": set()}
 
     article_qs = WrittenArticle.objects.filter(organization=organization).order_by("-created_at")
     if article_limit is not None:
         article_qs = article_qs[:article_limit]
-    for article in article_qs:
-        for text in _topic_text_candidates(article.primary_keyword, article.title, article.slug):
+    articles = list(article_qs)
+    named = [(article, (article.primary_keyword, article.title, article.slug)) for article in articles]
+    for article, words in [*named, *_asked_for(organization, articles)]:
+        for text in _topic_text_candidates(*words):
             _add_record(
                 memory,
                 text=text,
@@ -238,6 +323,10 @@ def build_topic_coverage_memory(organization, *, article_limit: Optional[int] = 
                 article=article,
                 keyword=keyword,
             )
+
+    for run in at_work:
+        for text in _topic_text_candidates(run.run_request.get("topic"), run.run_request.get("target_keyword")):
+            _add_record(memory, text=text, source="article_run", reason=AT_WORK)
 
     memory.pop("seen", None)
     # This memory is a snapshot for one bootstrap/request. Candidate lists and
@@ -291,17 +380,31 @@ def _close_topic_match(
     return None
 
 
+def _others_at_work(organization, order: str) -> list:
+    """The articles that are being written now, all but the one of this order."""
+    from founder_articles.runs import being_written
+
+    return [run for run in being_written(organization) if run.run_request.get("client_request_id") != order]
+
+
 def match_covered_topic(
     *,
     keyword: str,
     title: str = "",
     memory: Optional[Dict[str, Any]] = None,
     organization=None,
+    order: Optional[str] = None,
 ) -> Optional[CoveredTopicMatch]:
+    """What this startup has about a topic already, or why it doesn't want it.
+
+    ``order`` is the request id of an order to write about the topic, or "" when it has none. The same topic isn't written
+    about twice at a time, so articles that are at work count for it too. An order that is sent again after a lost answer
+    goes on with its own article.
+    """
     if memory is None:
         if organization is None:
             return None
-        memory = build_topic_coverage_memory(organization)
+        memory = build_topic_coverage_memory(organization, at_work=() if order is None else _others_at_work(organization, order))
 
     candidate_texts = _topic_text_candidates(keyword, title)
     cache = memory.get("_match_cache")
@@ -332,6 +435,8 @@ def match_covered_topic(
         candidate_tokens = topic_content_tokens(text)
         candidate_canonical = " ".join(sorted(candidate_tokens))
         for record in memory.get("records", []):
+            if order is not None and record.reason == AT_WORK:
+                continue  # Whether that article covers this topic too can be told once it is written.
             similarity = _close_topic_match(
                 text, candidate_tokens, record, candidate_canonical=candidate_canonical
             )

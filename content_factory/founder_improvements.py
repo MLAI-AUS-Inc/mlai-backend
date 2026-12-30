@@ -7,7 +7,6 @@ from django.conf import settings
 from django.db import transaction
 
 from .models import OrganizationContentConfig, WebsiteBaselineSnapshot
-from .p2_foundation import p2_applies
 
 STEPS = ("voice", "founders", "audience", "website_check")
 KEY = "article_improvements_v1"
@@ -51,7 +50,7 @@ def summary(organization, *, user=None):
     draft is deleted. Completion is a record of having tried an optional tool;
     removing an author or changing preferences cannot turn it into a gate.
     """
-    if not getattr(settings, "MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED", False) or not p2_applies(organization):
+    if not getattr(settings, "MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED", False):
         return None
     delivered = has_first_draft(organization)
     with transaction.atomic():

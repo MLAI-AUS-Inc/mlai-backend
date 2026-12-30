@@ -3,6 +3,7 @@
 from django.urls import URLPattern, URLResolver, include, path
 
 from content_factory import urls_vibe_marketing
+from content_factory.older_pages import OlderPageView
 from core import urls as auth_urls, urls_users
 from founder_tools import urls as founder_urls
 from integrations import api_urls as connector_urls
@@ -49,8 +50,6 @@ def selected_patterns(patterns, allowed):
     return result
 
 
-marketing = selected_patterns(urls_vibe_marketing.urlpatterns, MARKETING_VIEWS)
-preview = [item for item in marketing if "/live-preview/" in str(item.pattern)]
 urlpatterns = [
     path(
         "integrations/sources/connections/<int:connection_id>",
@@ -67,10 +66,8 @@ urlpatterns = [
     path("roo-link/complete/", CompleteRooLinkView.as_view()),
     path("handoff/redeem/", RedeemStartupHandoffView.as_view()),
     path("connectors/<str:provider>/connect/", MyStartupConnectorConnectView.as_view()),
-    path("", include([item for item in marketing if any(route in str(item.pattern)
-        for route in ("/article/reviewed-pr", "/article/download"))])),
-    path("vibe-marketing/", include(marketing)),
-    path("companies/<uuid:startup_company_id>/vibe-marketing/", include(preview)),
+    path("vibe-marketing/", include(selected_patterns(urls_vibe_marketing.urlpatterns, MARKETING_VIEWS))),
+    path("runs/<str:run_id>/<path:rest>", startup_view(OlderPageView)),
     path(
         "founder-tools/",
         include(selected_patterns(founder_urls.urlpatterns, FOUNDER_VIEWS)),

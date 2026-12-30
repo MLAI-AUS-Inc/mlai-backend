@@ -2,8 +2,7 @@
 
 Nothing here sends. Each rung names the existing sender that acts on it:
 
-- a generic or internal stop: a staff alert at once (``no_generic_stop`` and
-  the stuck sweep's stopped-operation alert);
+- a generic stop: a staff alert at once (``no_generic_stop``);
 - a failed run: a staff alert after :data:`FAILED_RUN_AFTER` (the stuck sweep,
   ``founder_stuck_alerts.run_stuck_after()``; six hours until
   ``ARTICLES_STAFF_ESCALATION_LADDER_ENABLED`` is on);
@@ -12,9 +11,7 @@ Nothing here sends. Each rung names the existing sender that acts on it:
   second sender;
 - anything still waiting on us after :data:`OWNER_AFTER`: one owner escalation
   through the stuck sweep (same channel, same kill switch), sent only with
-  ``ARTICLES_STAFF_ESCALATION_LADDER_ENABLED`` (shadow until then);
-- ``staff_fixing`` (B25): a named staff owner within one working day, a
-  founder update at 72 hours, and an end by day 7 (``website_staff_fixing``).
+  ``ARTICLES_STAFF_ESCALATION_LADDER_ENABLED`` (shadow until then).
 """
 from __future__ import annotations
 
@@ -22,13 +19,12 @@ from datetime import datetime, timedelta
 
 from django.utils import timezone
 
-GENERIC_OR_INTERNAL_AFTER = timedelta(0)
+GENERIC_AFTER = timedelta(0)
 FAILED_RUN_AFTER = timedelta(hours=2)
 OWNER_AFTER = timedelta(hours=48)
 # The owner rung is only sent for a stop that crossed 48 hours within this
 # horizon, so switching it on does not page the owner for months-old history.
 OWNER_HORIZON = timedelta(days=7)
-INTERNAL_KINDS = frozenset({"operation_retired_ask", "operation_budget"})
 
 
 def _moment(value):
@@ -43,47 +39,22 @@ def _moment(value):
     return None
 
 
-def _rung(rung_id, due, *, now, sender, done=None):
+def _rung(rung_id, due, *, now, sender):
     reached = now >= due
-    return {"id": rung_id, "dueAt": due.isoformat(), "reached": reached,
-            "done": bool(done) if done is not None else reached, "sender": sender}
-
-
-def generic_or_internal(condition) -> bool:
-    """A stop that is ours with no founder story: generic, unregistered, ask-less, or an internal hold."""
-    if condition.kind in INTERNAL_KINDS:
-        return True
-    from .no_generic_stop import generic_stop_reason
-    return generic_stop_reason(condition.code or None) is not None
+    return {"id": rung_id, "dueAt": due.isoformat(), "reached": reached, "done": reached, "sender": sender}
 
 
 def condition_kind(condition) -> str:
-    if condition.details.get("staff_fixing_since"):
-        return "staff_fixing"
-    if generic_or_internal(condition):
-        return "generic_or_internal_stop"
-    if condition.kind == "run_stopped":
-        return "failed_run"
-    return "stopped_step"
-
-
-def _staff_fixing_rungs(condition, *, now):
-    from .website_staff_fixing import FOUNDER_UPDATE_AFTER, LIFETIME, next_working_day
-    since = _moment(condition.details.get("staff_fixing_since")) or condition.stuck_since
-    return since, [
-        _rung("staff_owner_named", next_working_day(since), now=now, sender="staff_fixing_sweep",
-              done=bool(condition.details.get("staff_fixing_owner"))),
-        _rung("founder_update", since + FOUNDER_UPDATE_AFTER, now=now, sender="staff_fixing_sweep"),
-        _rung("day_7_exit", since + LIFETIME, now=now, sender="staff_fixing_sweep"),
-    ]
+    """A stop that is ours with no founder story (generic, unregistered, ask-less), or a failed run."""
+    from .no_generic_stop import generic_stop_reason
+    return "failed_run" if generic_stop_reason(condition.code or None) is None else "generic_or_internal_stop"
 
 
 def _stop_rungs(condition, kind, *, now):
     from .founder_stuck_alerts import escalation_ladder_enabled, run_stuck_after
     since = condition.stuck_since
     # The wait the stuck sweep really uses (two hours once the ladder is on, six in shadow).
-    first = run_stuck_after() if kind == "failed_run" else GENERIC_OR_INTERNAL_AFTER
-    sender = "generic_stop_alert" if kind == "generic_or_internal_stop" and condition.kind == "run_stopped" else "founder_stuck"
+    first, sender = (run_stuck_after(), "founder_stuck") if kind == "failed_run" else (GENERIC_AFTER, "generic_stop_alert")
     return since, [_rung("staff_alert", since + first, now=now, sender=sender),
                    _rung("owner", since + OWNER_AFTER, now=now,
                          sender="founder_stuck" if escalation_ladder_enabled() else "shadow_not_sent")]
@@ -111,8 +82,7 @@ def ladder(*, now, stuck=(), ask=None, ask_since=None) -> dict | None:
     if stuck:
         condition = min(stuck, key=lambda item: item.stuck_since)
         kind = condition_kind(condition)
-        since, rungs = (_staff_fixing_rungs(condition, now=now) if kind == "staff_fixing"
-                        else _stop_rungs(condition, kind, now=now))
+        since, rungs = _stop_rungs(condition, kind, now=now)
         return _shape(kind, since, rungs, now=now, waitingOn="mlai", stopCode=condition.code or None,
                       step=condition.step, conditions=len(stuck))
     since = _moment(ask_since)
@@ -139,8 +109,6 @@ def owner_escalations(conditions, *, now):
     from dataclasses import replace
     due = []
     for condition in conditions:
-        if condition.details.get("staff_fixing_since"):
-            continue  # B25 owns staff_fixing's bounds.
         age = now - condition.stuck_since
         if OWNER_AFTER <= age < OWNER_AFTER + OWNER_HORIZON:
             due.append(replace(condition, slot=f"{condition.slot}-owner",

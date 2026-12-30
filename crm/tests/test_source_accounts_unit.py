@@ -1,6 +1,7 @@
 """Combining approved calendars never multiplies guests or borrows access."""
 from unittest.mock import Mock, patch
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
+from crm.luma_sync import build_luma_service
 from crm.source_accounts import CombinedLumaSource
 from integrations.services.luma import LumaAPIError
 
@@ -48,3 +49,38 @@ class CombinedCalendarTests(SimpleTestCase):
                 "crm_sources":{"disabled":{"access":"manage","platform":"luma"}}}
             with self.assertRaises(LumaAPIError): source.list_guests(event_id="event")
         a.list_guests.assert_not_called()
+
+    @override_settings(LUMA_AUSTRALIAN_AI_API_KEY="new", LUMA_API_KEY="old", LUMA_LEGACY_SYNC_ENABLED=False)
+    @patch("crm.source_accounts.selected_luma_sources")
+    def test_legacy_opt_in_cannot_reactivate_retired_key(self, selected):
+        selected.return_value = [Mock(pk=10, access_token="old"), Mock(pk=18, access_token="other")]
+        self.assertEqual(list(build_luma_service().sources), ["australian_ai", "connection:18"])
+
+    @override_settings(LUMA_AUSTRALIAN_AI_API_KEY="new", LUMA_API_KEY="old")
+    @patch("crm.source_accounts.selected_luma_sources", return_value=[])
+    def test_community_sources_retain_authority_after_stored_route_reordering(self, _):
+        source = build_luma_service()
+        self.assertEqual(list(source.sources), ["australian_ai", "community"])
+        self.assertEqual([s.api_key for s in source.sources.values()], ["new", "old"])
+        access = {"platform": "luma", "access": "manage"}
+        primary = self.source([{**access, "id": "shared", "access": "view"}])
+        legacy = self.source([{**access, "id": "shared"}])
+        source.sources = {"australian_ai": primary, "community": legacy}
+        self.assertTrue(source.preserve_preferences)
+        self.assertEqual(source.list_crm_events()[0]["crm_sources"], {
+            "australian_ai": {**access, "access": "view"}, "community": access,
+        })
+        source.list_guests(event_id="shared")
+        legacy.list_guests.assert_called_once_with(event_id="shared", approval_status=None)
+        primary.list_guests.assert_not_called()
+        with patch("crm.models.CrmEvent.objects") as model:
+            model.filter.return_value.values_list.return_value.first.return_value = {
+                "crm_sources": {"community": access, "australian_ai": access},
+            }
+            source.list_guests(event_id="both")
+        primary.list_guests.assert_called_once_with(event_id="both", approval_status=None)
+        self.assertTrue(source.can_read_guests(access))
+        with override_settings(LUMA_LEGACY_SYNC_ENABLED=False):
+            retired = build_luma_service()
+            self.assertEqual(list(retired.sources), ["australian_ai"])
+            self.assertFalse(retired.can_read_guests(access))

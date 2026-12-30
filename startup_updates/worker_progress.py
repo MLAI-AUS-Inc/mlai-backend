@@ -8,7 +8,6 @@ from rest_framework.exceptions import ParseError, UnsupportedMediaType, Validati
 from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 
-from content_factory.run_ownership import OWNER_RESULT_KEY
 from startup_updates.execution import PULSE_CHECKPOINT_SIZE_ERROR, validate_execution
 from startup_updates.revisions import RevisionConflict
 from startup_updates.stage_progress import save_stage_progress, validate_stage_progress
@@ -116,11 +115,6 @@ def apply_pulse_progress(request, run_id):
     from startup_updates.api_views import _locked_pipeline_run_context, _slack_authority_error_response
     from integrations.services.external_connectors import ConnectorOAuthError
 
-    def load_progress_run(model_or_queryset, **lookup):
-        run = get_object_or_404(model_or_queryset, **lookup)
-        _require_progress_ownership(run)
-        return run
-
     data = _progress_payload(request)
     token = request.headers.get("X-Pulse-Execution-Token")
     if data["transition"] == "heartbeat":
@@ -129,7 +123,7 @@ def apply_pulse_progress(request, run_id):
         run = save_stage_progress(run_id, data, token)
     elif data["transition"] == "draft_saved":
         try:
-            run, organization, _, _, _ = _locked_pipeline_run_context(run_id, request=request, load=load_progress_run)
+            run, organization, _, _, _ = _locked_pipeline_run_context(run_id, request=request, load=get_object_or_404)
         except ConnectorOAuthError as exc:
             return _slack_authority_error_response(exc)
         validate_execution(run, token, required=True)
@@ -138,7 +132,7 @@ def apply_pulse_progress(request, run_id):
         _advance_saved_draft(run, organization, data["revision_ids"])
     else:
         # Failure reporting also works before source preflight succeeds.
-        run = load_progress_run(
+        run = get_object_or_404(
             ContentFactoryRun.objects.select_for_update(),
             run_id=run_id,
             workflow="startup_monthly_update",
@@ -164,7 +158,6 @@ def record_heartbeat(run_id, token):
     worker's next checkpoint compares against ``updated_at``.
     """
     from django.db import connection
-    from django.db.models import Case, Value, When
     from django.db.models.expressions import RawSQL
     from django.db.models.fields.json import KeyTextTransform, KeyTransform
     from django.shortcuts import get_object_or_404
@@ -172,14 +165,11 @@ def record_heartbeat(run_id, token):
     run = get_object_or_404(
         ContentFactoryRun.objects.select_for_update().only("status", "current_step", "updated_at").annotate(
             progress_execution=KeyTextTransform("token", KeyTransform("_pulse_execution", "result")),
-            admitted_owner=Case(When(result__has_key=OWNER_RESULT_KEY, then=Value(True)), default=Value(False)),
             held=KeyTransform("held", KeyTransform("pulse_queue", "run_request")),
         ),
         run_id=run_id,
         workflow="startup_monthly_update",
     )
-    if run.admitted_owner:
-        raise RevisionConflict("The backend owns progress for this run.")
     if run.held is True:
         raise RevisionConflict("This draft is waiting for another month to finish.")
     if not token or run.progress_execution is None or token != str(run.progress_execution):
@@ -201,12 +191,6 @@ def record_heartbeat(run_id, token):
     return {"status": run.status, "current_step": run.current_step, "last_heartbeat_at": now}
 
 
-def _require_progress_ownership(run):
-    if OWNER_RESULT_KEY in (run.result or {}):
-        raise RevisionConflict("The backend owns progress for this run.")
-
-
 def _require_active(run):
-    _require_progress_ownership(run)
     if run.status not in {ContentFactoryRunStatus.QUEUED, ContentFactoryRunStatus.RUNNING}:
         raise RevisionConflict("This run is no longer accepting work.")

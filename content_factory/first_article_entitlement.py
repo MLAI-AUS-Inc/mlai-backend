@@ -11,6 +11,7 @@ whose globally unique idempotency key names the organisation and the step::
     content_factory:first_article:org:{org}:attempt:{n}:released  released (terminal)
     content_factory:first_article:org:{org}:consumed              consumed (terminal, one per org)
     content_factory:first_article:org:{org}:topics                the free first topic batch
+    content_factory:first_article:org:{org}:consumed:again        delivered once more, after the first was given back
     content_factory:first_article:org:{org}:topics:released       that batch never started
     content_factory:first_article:org:{org}:topics:retry          its one free re-run
 
@@ -18,11 +19,12 @@ An attempt's reference_id is the ledger reference of its original request id,
 so a replay or transport retry finds the same row, and a consumed or released
 row carries the reference of the attempt it settles. The state is derived from
 these rows only: each attempt is reserved, then exactly one of consumed or
-released, and both are terminal.
+released, and both are terminal. One that has both rows was given back
+(return_entitlement), and the startup may have one more.
 
 An attempt's lineage is every article run stamped with its row id: the
-original run plus the restarts, re-pins, resumes, comments and revisions that
-run on its grant. A delivery anywhere in the lineage consumes the attempt (a
+original run, and for an article from before also the restarts and revisions
+that ran on its grant. A delivery anywhere in the lineage consumes the attempt (a
 restart that delivers after its original failed is the free article). A stop
 without delivery releases it only when no run of the lineage has delivered and
 no other run of it is still going, so a failed original whose restart is
@@ -35,7 +37,6 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import timedelta
-from types import SimpleNamespace
 from typing import Optional
 
 from django.conf import settings
@@ -85,8 +86,7 @@ STOPPED_STATUSES = frozenset({"completed", "failed", "cancelled", "denied", "blo
 FAILED_STATUSES = frozenset({"failed", "cancelled", "denied"})
 
 _KEY_PREFIX = "content_factory:first_article:org:"
-_KEY = re.compile(r"^content_factory:first_article:org:(\d+):(attempt:(\d+)(:released)?|consumed|topics(:released|:retry)?)$")
-_goal_conflict_logged = False
+_KEY = re.compile(r"^content_factory:first_article:org:(\d+):(attempt:(\d+)(:released)?|consumed(?::again)?|topics(:released|:retry)?)$")
 
 
 def _key(organization_id, suffix: str) -> str:
@@ -107,20 +107,8 @@ def _organization_id(organization, run=None) -> Optional[int]:
 
 
 def free_first_article_enabled() -> bool:
-    """True when free first articles are on and the goal-scoped billing path is off.
-
-    The first-article goal (website_first_article_billing) charges its own
-    spend. P0 refuses to combine the two, so the goal flag disables this one.
-    """
-    global _goal_conflict_logged
-    if not getattr(settings, "ARTICLES_FREE_FIRST_ARTICLE_ENABLED", False):
-        return False
-    if getattr(settings, "ARTICLES_FIRST_ARTICLE_GOAL_ENABLED", False):
-        if not _goal_conflict_logged:
-            logger.warning("first_article_entitlement_disabled reason=first_article_goal_enabled")
-            _goal_conflict_logged = True
-        return False
-    return True
+    """Whether a startup's first article is free at all."""
+    return bool(getattr(settings, "ARTICLES_FREE_FIRST_ARTICLE_ENABLED", False))
 
 
 @dataclass
@@ -128,9 +116,15 @@ class _Rows:
     attempts: dict = field(default_factory=dict)
     released: set = field(default_factory=set)
     consumed: object = None
+    returned: object = None         # The attempt that was used and given back: its website takes no articles.
     topics: object = None
     topics_released: bool = False
     topics_retry: object = None
+
+    @property
+    def tries(self) -> int:
+        """How many attempts count towards ``ATTEMPTS_ALLOWED``. One that was given back doesn't."""
+        return len(self.attempts) - (self.returned is not None)
 
     def attempt_state(self, number: int) -> str:
         if number in self.released:
@@ -145,7 +139,7 @@ class _Rows:
 
 def _rows(organization_id) -> _Rows:
     from roo.models import Ledger
-    rows = _Rows()
+    rows, used = _Rows(), {}
     for row in Ledger.objects.filter(reference_type=REFERENCE_TYPE, idempotency_key__startswith=_key(organization_id, "")):
         match = _KEY.match(row.idempotency_key or "")
         if not match or int(match.group(1)) != int(organization_id):
@@ -157,14 +151,19 @@ def _rows(organization_id) -> _Rows:
                 rows.released.add(number)
             else:
                 rows.attempts[number] = row
-        elif step == "consumed":
-            rows.consumed = row
+        elif step.startswith("consumed"):
+            used[step] = row
         elif step == "topics":
             rows.topics = row
         elif step == "topics:released":
             rows.topics_released = True
         elif step == "topics:retry":
             rows.topics_retry = row
+    rows.consumed = used.get("consumed")
+    if rows.consumed is not None:
+        number, attempt = rows.attempt_for_reference(rows.consumed.reference_id)
+        if number in rows.released:          # Only return_entitlement releases what was used.
+            rows.returned, rows.consumed = attempt, used.get("consumed:again")
     return rows
 
 
@@ -203,7 +202,7 @@ def _lock_normalised_email(organization_id, user) -> None:
     ``jo+b@``), which the per-user row lock does not cover, so two of them
     could otherwise reserve at once. A transaction-scoped advisory lock keyed
     on the normalised email, taken after the organisation and user row locks,
-    queues them. Legacy startups and the flag-off path take no extra lock.
+    queues them. The flag-off path takes no extra lock.
     """
     if connection.vendor != "postgresql":
         return
@@ -255,23 +254,19 @@ def normalised_email(email) -> str:
 
 
 def _normalises_email(organization) -> bool:
-    """P1.9: only a new-journey startup with ``MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED`` normalises."""
+    """P1.9: a startup normalises while ``MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED`` is on."""
     from django.conf import settings
     if organization is None or not getattr(organization, "pk", None):
         return False
-    if not getattr(settings, "MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED", False):
-        return False
-    from .founder_journey_cohort import is_new_journey
-    return is_new_journey(organization)
+    return bool(getattr(settings, "MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED", False))
 
 
 def _account_rows(user, *, now, organization=None):
     """Entitlement rows of every account sharing this account's email in the window.
 
-    Legacy startups (and every startup while the P1 flag is off) match the
-    email case-insensitively, as before. A new-journey startup matches the
-    normalised email, so ``jo+1@gmail.com`` and ``j.o@googlemail.com`` share
-    one cap.
+    Matches the normalised email, so ``jo+1@gmail.com`` and
+    ``j.o@googlemail.com`` share one cap. While the P1 flag is off it matches
+    the email case-insensitively, as before.
     """
     from django.db.models import Q
     from roo.models import Ledger
@@ -363,18 +358,12 @@ def _matching_attempt(rows: _Rows, request):
 
 
 def _delivered(run) -> bool:
-    # Plan C7 (D7): a run delivered as a content-files pull request is "delivered,
-    # not yet live". It is not the free article's delivery until one of its
-    # articles passes the live check of its real URL.
-    from .website_content_files import run_delivered_as_content_files, run_has_live_article
-    if run_delivered_as_content_files(run) and not run_has_live_article(run):
-        return False
-    from .run_reconciliation import authoritative_run
-    if authoritative_run(run):
-        from .run_verified_delivery import has_verified_delivery
-        return has_verified_delivery(run)
     from .article_publication_evidence import useful_delivery
     return getattr(run, "status", None) == "completed" or useful_delivery(run)
+
+
+def _given_back(rows: _Rows, run) -> bool:
+    return rows.returned is not None and str(_mapping(run.run_request).get("roo_points_ledger_id") or "") == str(rows.returned.pk)
 
 
 def _entitled_runs(organization_id, attempt=None):
@@ -407,9 +396,6 @@ def _release_blocked(organization_id, attempt, *, run=None, client_request_id=""
         same = (run is not None and other.pk == getattr(run, "pk", None)) or (client_request_id
             and str(_mapping(other.run_request).get("client_request_id") or "").strip() == client_request_id)
         if not same and str(other.status or "") not in STOPPED_STATUSES:
-            from .run_dispatch_settlement import dispatch_closed_without_effects
-            if dispatch_closed_without_effects(other):
-                continue
             return True
     return False
 
@@ -418,8 +404,7 @@ def is_established_publisher(organization, config=None) -> bool:
     """True for a startup that is past its first article (and so is not a new founder).
 
     It has a verified (connected or paused) website, a written or completed
-    article that was not the free one, or a paid article charge. The same rule
-    defines the cohort that keeps today's flow.
+    article that was not the free one, or a paid article charge.
     """
     return _established(organization, config, count_website=True)
 
@@ -427,17 +412,13 @@ def is_established_publisher(organization, config=None) -> bool:
 def verified_site_keeps_free_article(organization, config=None) -> bool:
     """P1 (IF-P1-03 fixture 7): a verified website alone does not use up a new founder's free article.
 
-    Only for a new-journey startup with ``ARTICLES_FIRST_ARTICLE_CARD_ENABLED``
-    on. Such a founder may verify the site before writing; a written, charged
-    or non-free completed article still makes them established. Legacy
-    startups keep :func:`is_established_publisher` as it is.
+    Only with ``ARTICLES_FIRST_ARTICLE_CARD_ENABLED``. A founder may verify the
+    site before writing; a written, charged or non-free completed article still
+    makes them established.
     """
     if organization is None or not getattr(organization, "pk", None):
         return False
-    if not getattr(settings, "ARTICLES_FIRST_ARTICLE_CARD_ENABLED", False):
-        return False
-    from .founder_journey_cohort import is_new_journey
-    return is_new_journey(organization, config if getattr(config, "pk", None) else None)
+    return bool(getattr(settings, "ARTICLES_FIRST_ARTICLE_CARD_ENABLED", False))
 
 
 def _established_for_entitlement(organization, config=None) -> bool:
@@ -462,16 +443,9 @@ def _established(organization, config, *, count_website: bool) -> bool:
         return True
     if any(not entitled_request(run.run_request) and _delivered(run) for run in runs.filter(status="completed")[:50]):
         return True
-    from .job_view import job_runs, read_job_flag
-
-    def paid_article(rows, meta_field, domain_field="domain"):
-        paid_jobs = rows.filter(**{f"{domain_field}__iexact": organization.domain}, billing_status__in=["charged", "reused"])
-        if domain_field == "job_domain":
-            paid_jobs = paid_jobs.order_by("-job_created_at")
-        return any(_mapping(meta).get("roo_points_action") not in TOPIC_ACTIONS
-            for meta in paid_jobs.values_list(meta_field, flat=True)[:50])
-    return read_job_flag("established_paid_job", from_job=lambda: paid_article(ContentFactoryJob.objects, "request_meta"),
-        from_run=lambda: paid_article(job_runs(), "job_meta", "job_domain"))
+    paid_jobs = ContentFactoryJob.objects.filter(domain__iexact=organization.domain, billing_status__in=["charged", "reused"])
+    return any(_mapping(meta).get("roo_points_action") not in TOPIC_ACTIONS
+        for meta in paid_jobs.values_list("request_meta", flat=True)[:50])
 
 
 def _topic_batch_free(organization, user, rows: _Rows, *, now, established: bool) -> bool:
@@ -501,11 +475,11 @@ def entitlement_state(organization, user, *, config=None, now=None) -> dict:
         return {**state, "limit": "established" if established else "disabled"}
     now = now or timezone.now()
     rows = _rows(organization.pk)
-    state["attempts_used"] = len(rows.attempts)
+    state["attempts_used"] = rows.tries
     runs = _entitled_runs(organization.pk)
     # Any run on the grant counts: a restart that delivered after its failed
     # original, or a late delivery after a release.
-    delivered = next((run for run in runs if _delivered(run)), None)
+    delivered = next((run for run in runs if _delivered(run) and not _given_back(rows, run)), None)
     if rows.consumed is not None or delivered is not None:
         # A late delivery of a released attempt still counts as the free article.
         run = delivered or _run_for_attempt(runs, next((row for row in rows.attempts.values()
@@ -519,9 +493,13 @@ def entitlement_state(organization, user, *, config=None, now=None) -> dict:
         return {**state, "status": "in_progress", "run_id": getattr(run, "run_id", None)}
     if established:
         return {**state, "limit": "established"}
-    if len(rows.attempts) >= ATTEMPTS_ALLOWED:
+    if rows.tries >= ATTEMPTS_ALLOWED:
         return {**state, "limit": "attempts"}
     if _account_limited(user, topics=False, now=now, organization=organization):
+        return {**state, "limit": "account"}
+    from founder_tools.startup_team import only_invited
+    if only_invited(user, organization, config):
+        # They write from the startup's points, if its founder lets them. The free article stays the founder's.
         return {**state, "limit": "account"}
     if _daily_cap_reached(now):
         return {**state, "limit": "daily_cap"}
@@ -545,9 +523,9 @@ def next_attempt_admissible(organization, user, run, *, config=None, now=None) -
     number, attempt = _matching_attempt(rows, getattr(run, "run_request", None))
     if attempt is None or rows.attempt_state(number) != "reserved" or rows.consumed is not None:
         return False
-    if len(rows.attempts) >= ATTEMPTS_ALLOWED:
+    if rows.tries >= ATTEMPTS_ALLOWED:
         return False
-    if any(_delivered(other) for other in _entitled_runs(organization.pk)):
+    if any(_delivered(other) and not _given_back(rows, other) for other in _entitled_runs(organization.pk)):
         return False
     if _established_for_entitlement(organization, config):
         return False
@@ -555,6 +533,11 @@ def next_attempt_admissible(organization, user, run, *, config=None, now=None) -
                         assume_released=frozenset({attempt.idempotency_key})):
         return False
     return not _daily_cap_reached(now)
+
+
+def tries_left(run) -> bool:
+    """Whether this run's startup may start one more free first article. A released attempt still counts."""
+    return _rows(run.organization_id).tries < ATTEMPTS_ALLOWED
 
 
 def reserve_allowed(data, config) -> bool:
@@ -615,9 +598,6 @@ def reserve_entitlement(*, organization, user, client_request_id, data, config):
 
 def consume_entitlement(*, organization, run) -> bool:
     """Consume the attempt covering this run's lineage; idempotent and never after a release."""
-    from .run_reconciliation import authoritative_run
-    if authoritative_run(run) and not _delivered(run):
-        return False
     organization_id = _organization_id(organization, run)
     request = _mapping(getattr(run, "run_request", None))
     if organization_id is None or not entitled_request(request):
@@ -633,7 +613,8 @@ def consume_entitlement(*, organization, run) -> bool:
             return state == "consumed"
         if rows.consumed is not None:
             return False
-        _write(organization_id=organization_id, suffix="consumed", user=attempt.user, reference_id=attempt.reference_id)
+        _write(organization_id=organization_id, suffix="consumed:again" if rows.returned else "consumed", user=attempt.user,
+            reference_id=attempt.reference_id)
     logger.info("first_article_entitlement_consumed org_id=%s attempt=%s run_id=%s", organization_id, number,
         getattr(run, "run_id", ""))
     return True
@@ -680,6 +661,31 @@ def _release(organization_id, request, *, reason, run=None, run_id="", client_re
     return True
 
 
+def return_entitlement(run) -> bool:
+    """Give a used free article back, though its draft is there; True only the first time.
+
+    For an article that was written while we got its website ready, when that website then takes no articles.
+    """
+    organization_id, request = _organization_id(None, run), _mapping(getattr(run, "run_request", None))
+    if organization_id is None or not entitled_request(request):
+        return False
+    settle_entitlement_for_run(run)
+    with transaction.atomic():
+        rows, number, attempt = _lock_attempt(organization_id, request)
+        if attempt is None or rows.returned is not None or rows.attempt_state(number) != "consumed":
+            return False
+        _write(organization_id=organization_id, suffix=f"attempt:{number}:released", user=attempt.user,
+            reference_id=attempt.reference_id)
+    logger.info("first_article_entitlement_returned org_id=%s attempt=%s run_id=%s", organization_id, number,
+        getattr(run, "run_id", ""))
+    return True
+
+
+def was_returned(run) -> bool:
+    """Whether the free article that this run used was given back."""
+    return bool(run.organization_id) and _given_back(_rows(run.organization_id), run)
+
+
 def settle_entitlement_for_run(run) -> None:
     """Consume the free article once any run of its lineage has delivered a draft (idempotent)."""
     if run is None or not entitled_request(getattr(run, "run_request", None)) or not _delivered(run):
@@ -704,7 +710,7 @@ def settle_owner_cancel(run, remote_data=None) -> Optional[str]:
     writing step settles like its failure did and is never consumed here.
     Without a valid receipt (a transport error, an older worker) the worker
     may still be writing, so this returns "stop_required": the caller keeps
-    the attempt reserved and queues the exhausted-run sweep to obtain the stop.
+    the attempt reserved and leaves it to the sweep for stopped articles to obtain the stop.
     Call before the local cancel overwrites the run's status and current step.
     """
     if run is None or not entitled_request(getattr(run, "run_request", None)):
@@ -741,7 +747,8 @@ def entitlement_payload(run) -> dict:
     attempt = next(((number, row) for number, row in rows.attempts.items() if str(row.pk) == stamp), None)
     if attempt is None:
         return {"entitlementStatus": None, "entitlementRetryAvailable": False}
-    status = rows.attempt_state(attempt[0])
+    # A draft whose free article was given back is still a finished draft: nothing there is to be tried again.
+    status = "consumed" if _given_back(rows, run) and _delivered(run) else rows.attempt_state(attempt[0])
     retry = False
     if status == "released":
         from organizations.models import Organization
@@ -830,6 +837,15 @@ def entitled_authorization(*, domain, action, ledger) -> dict:
         billing_status=BILLING_STATUS, ledger_id=getattr(ledger, "pk", ledger), entitlement=ENTITLEMENT)
 
 
+def topic_batch_stamp(organization) -> Optional[dict]:
+    """The billing stamp for another try of the free first batch that never ran, or None without a first try.
+
+    It stands on the grant of the first try. The free re-run stays with the founder.
+    """
+    grant = _rows(organization.pk).topics
+    return entitled_authorization(domain=organization.domain, action="topic_discovery", ledger=grant) if grant else None
+
+
 def lineage_entitlement(run):
     """The live (reserved or consumed) attempt that covers this run's article, else None.
 
@@ -848,7 +864,7 @@ def lineage_entitlement(run):
     return attempt[1]
 
 
-def _queue_alert(*, organization, alert_reason, run=None) -> Optional[str]:
+def _queue_alert(*, organization, alert_reason) -> Optional[str]:
     """Hand an ops alert to the founder-journey sweep (IF-15) and return its alert id.
 
     The sweep delivers the pending receipt. A failure to store the receipt is
@@ -856,10 +872,10 @@ def _queue_alert(*, organization, alert_reason, run=None) -> Optional[str]:
     """
     from .founder_journey_alerts import queue_founder_journey_alert
     try:
-        return queue_founder_journey_alert(organization=organization, alert_reason=alert_reason, run=run)
+        return queue_founder_journey_alert(organization=organization, alert_reason=alert_reason)
     except Exception:
-        logger.exception("founder_journey_alert_queue_failed alert_reason=%s org_id=%s run_id=%s", alert_reason,
-            getattr(organization, "pk", organization), getattr(run, "run_id", ""))
+        logger.exception("founder_journey_alert_queue_failed alert_reason=%s org_id=%s", alert_reason,
+            getattr(organization, "pk", organization))
         return None
 
 
@@ -868,38 +884,17 @@ def note_attempts_exhausted(organization) -> None:
     _queue_alert(organization=organization, alert_reason="first_article_attempts_exhausted")
 
 
-def _recent_child_runs(since) -> int:
-    from workflow_runs.models import ContentFactoryRun
-    return ContentFactoryRun.objects.filter(created_at__gte=since, run_request__roo_points_entitlement=ENTITLEMENT,
-        run_request__original_billing_source_run_id__isnull=False).count()
-
-
-def _check_spike(organization, run=None) -> None:
-    """Tell ops once an hour when free reservations and their child runs pass the threshold.
-
-    A child run that trips it is passed as ``run``, so each such spike gets its
-    own alert slot (IF-15) and a repeat by the same organisation on a later day
-    is delivered rather than folded into its first receipt.
-    """
+def _check_spike(organization) -> None:
+    """Tell ops once an hour when free reservations pass the threshold."""
     threshold = int(getattr(settings, "ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD", 0) or 0)
     if threshold <= 0:
         return
     now = timezone.now()
-    since = now - timedelta(hours=1)
-    count = _recent_reservations(since) + _recent_child_runs(since)
+    count = _recent_reservations(now - timedelta(hours=1))
     if count < threshold:
         return
     from django.core.cache import cache
     if not cache.add(f"first_article_entitlement_spike:{now:%Y%m%d%H}", 1, timeout=3600):
         return
     logger.warning("first_article_entitlement_spike work_last_hour=%s threshold=%s", count, threshold)
-    _queue_alert(organization=organization, alert_reason="free_cap_spike", run=run)
-
-
-def note_entitled_child_run(run) -> None:
-    """Count a revision, restart or comment run of the free article toward the spike alert."""
-    organization = getattr(run, "organization", None)
-    if organization is not None:
-        transaction.on_commit(lambda: _check_spike(organization, run=run), robust=True)
-
-
+    _queue_alert(organization=organization, alert_reason="free_cap_spike")

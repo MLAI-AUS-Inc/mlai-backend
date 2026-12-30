@@ -13,7 +13,7 @@ from PIL import Image
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from startup_updates.covers import (
-    MAX_UPLOAD_BYTES, asset_receipt, build_cover_prompt, generation_status,
+    MAX_PIXELS, MAX_UPLOAD_BYTES, asset_receipt, build_cover_prompt, generation_status,
     inherit_cover, normalize_image, start_generation, store_cover, validate_cover,
 )
 from vibe_raising.cover_views import UpdateCoverGenerateView, UpdateCoverUploadView
@@ -37,6 +37,15 @@ class CoverTests(SimpleTestCase):
             data, width, height = normalize_image(image_bytes(fmt))
             self.assertEqual((width, height), (160, 90))
             self.assertEqual(Image.open(io.BytesIO(data)).format, "WEBP")
+
+    def test_photos_from_a_phone_can_be_a_cover(self):
+        phone = io.BytesIO()
+        Image.new("RGB", (160, 90), "red").save(phone, format="MPO", save_all=True, append_images=[Image.new("RGB", (160, 90), "blue")])
+        data, width, height = normalize_image(phone.getvalue())
+        cover = Image.open(io.BytesIO(data))
+        self.assertEqual((cover.format, width, height), ("WEBP", 160, 90))
+        self.assertGreater(cover.convert("RGB").getpixel((80, 45))[0], 150)
+        self.assertGreaterEqual(MAX_PIXELS, 5712 * 4284)  # What an iPhone calls 24 megapixels.
 
     def test_rejects_disguised_svg_and_bad_bytes(self):
         for raw in (b'<svg onload="bad()"></svg>', b"not an image", image_bytes("GIF")):

@@ -343,31 +343,3 @@ def render_email_html(cards, *, intro: str) -> str:
             + '</td></tr></table>')
     parts.append('<p style="margin:4px 0 0;font-size:14px;color:#5e566d;">We only start writing once you pick a topic.</p>')
     return mark_safe("".join(parts))
-
-
-# ---------------------------------------------------------------- draft ready
-
-def article_screenshot_url(result) -> str:
-    """First https screenshot of the generated article preview, if any."""
-    result = result if isinstance(result, dict) else {}
-    surfaces = (result, result.get("result") if isinstance(result.get("result"), dict) else {},
-                result.get("latest_control_response") if isinstance(result.get("latest_control_response"), dict) else {})
-    for surface in surfaces:
-        for key in ("article_screenshot_url", "preview_screenshot_urls", "uploaded_screenshots"):
-            value = surface.get(key)
-            for item in (value if isinstance(value, list) else [value]):
-                url = _https(item)
-                if url:
-                    return url
-    return ""
-
-
-def screenshot_email_html(url: str, *, title: str, link: str = "") -> str:
-    url = _https(url)
-    if not url:
-        return ""
-    image = (f'<img src="{html.escape(url)}" alt="{html.escape("Screenshot of " + (title or "your article"))}" width="536" '
-             'style="display:block;width:100%;max-width:536px;height:auto;border:1px solid #e6def0;border-radius:10px;">')
-    if link:
-        image = f'<a href="{html.escape(link)}" style="text-decoration:none;">{image}</a>'
-    return mark_safe(f'<div style="margin:4px 0 16px;">{image}</div>')

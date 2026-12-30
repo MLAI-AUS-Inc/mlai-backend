@@ -1,7 +1,10 @@
 # MLAI remote MCP
 
 The unified `https://api.mlai.au/mcp/mlai` resource offers private Pulse and article
-drafts to ChatGPT and Codex. Other clients can request more capabilities. Each platform reviews and publishes its own package/listing. A built
+drafts to ChatGPT and Codex. Current MLAI admins and committee members can also
+opt into the [Socials calendar](#committee-scheduling) on the same connection.
+The dedicated calendar endpoint remains available. Other clients can request
+more capabilities. Each platform reviews and publishes its own listing. A built
 package or merged implementation does not establish store approval or a live
 release. Store packages and reviewer instructions live in `mlai-chat/tools/mlai-plugin`.
 
@@ -11,7 +14,7 @@ release. Store packages and reviewer instructions live in `mlai-chat/tools/mlai-
 existing token prefixes and cache keys remain compatible. Valley's only scopes
 remain `startup:brief:read` and `startup:draft:write`. Its tokens cannot authenticate
 at `/mcp/mlai`, and refresh cannot change audience or permissions. Existing
-connections never gain Article or Community authority through an upgrade.
+connections never gain Article, Community or Socials authority through an upgrade.
 
 For clients outside the OpenAI directory profile, personal Dot permissions
 are an additional explicit opt-in on this same connection. They begin unchecked, require a signed owned installation, and do
@@ -29,9 +32,9 @@ The anonymous MLAI challenge advertises the shared scope set before the client
 is known. Valley only advertises its original Pulse scopes. After registration,
 the server intersects the client's request with the applicable policy. Explicit
 consent can only narrow it further. OAuth resumes at `/connections/mcp`.
-Article and Pulse grants bind one startup. A Community-only grant can omit it.
+Article and Pulse grants bind one startup. Socials and Community can each be granted without a startup.
 
-## OpenAI private drafts
+## OpenAI directory permissions
 
 The registered redirect must match exactly. For the unified resource, callbacks
 on `chatgpt.com`, `chat.openai.com` and `platform.openai.com` select the restricted
@@ -40,9 +43,10 @@ in the registered client name also selects it for native callbacks. Names can
 only narrow the offer. Persist `privateDraftsOnly` from intent to grant and
 honour it across refresh. Never use an HTTP User-Agent to give a client access.
 
-An approved member chooses one eligible startup and opts into individual
-permissions. Article access also requires the owning founder. The only available
-operations at full consent are these eight.
+For private drafts, an approved member chooses one eligible startup and opts
+into individual permissions. Article access also requires the owning founder.
+These four permissions still give a maximum of eight draft tools. The fifth
+permission is optional and works independently of startup access.
 
 | Required permissions | Tools |
 | --- | --- |
@@ -51,10 +55,19 @@ operations at full consent are these eight.
 | `startup:brief:read` and `startup:draft:write` | `save_narrative_draft` |
 | `article:read` | `list_articles`, `get_article_draft` |
 | `article:read` and `article:draft:write` | `revise_article_draft` |
+| `socials:schedule` with selected accounts and a current MLAI appointment | `get_social_calendar`, `schedule_social_post` |
 
-The private profile uses the same checks for discovery, calls and permission
-challenges. It has no Community, Dot, events, publishing, generation or purchase
-operations. Check the current revision before changing private text. New article
+The server sets `directorySocials` on a new directory intent when the request
+includes Socials and on the grant only after explicit account consent. The
+`privateDraftsOnly` marker continues to restrict all startup permissions.
+Refresh cannot add Socials. Losing a qualifying role hides both calendar tools
+and blocks direct calls. A mixed grant retains its independently authorised
+draft tools while the underlying device session remains valid. A guessed tool
+name cannot prompt a non-publisher to escalate their permissions.
+
+Community, Dot, events, startup publication, article publication, generation
+and purchases remain unavailable. Check the current revision before changing
+private text. New article
 edits require a successful worker review read. Refuse uneditable fields and
 stale, deleted, approved or published drafts. A changed article can have a
 pending preview. Read the saved text back before claiming it is visible.
@@ -64,6 +77,18 @@ accepts up to 20 fields and 100,000 replacement characters in one atomic
 batch. The service checks the original text and the worker checks the exact
 revision under lock. A busy worker can still reject the save. Do not split
 or retry a rejected batch without checking the current draft.
+
+The directory connection returns an article text view. Inline Markdown images
+become descriptions. Private storage paths and signed download links are
+withheld from titles, Markdown and editable fields. Edit a field containing
+private media in MLAI Chat. The connector never uses substituted text as the
+original value for a write. This filter runs before both MCP response formats
+are generated. It leaves the founder's canonical export intact.
+
+For completed copy-ready articles, both private draft reads and edits return
+the signed-in MLAI Chat draft page as `reviewUrl`. It waits for startup settings
+on first load and can show saved text while the preview rebuilds. The URL only
+identifies the run and startup. Other article types retain their review page.
 
 A completed, copy-ready article can have a `WrittenArticle` record created at
 packaging time. The private connector requires a single exact source match,
@@ -85,13 +110,15 @@ registrations, including any loopback client, resolve to this restricted
 profile before submitting. An unknown client name on an unrecognised origin
 will otherwise receive the general offer. Inspect the signed-in scope set,
 the issuer, resource and callback, and confirm both writes require their
-matching read. Run the following against a JSON export of full-consent
-`tools/list` containing definitions only. Keep credentials and real draft
-content out of evidence.
+matching read. Export `tools/list` definitions for full drafts (eight tools),
+Socials alone (two) and both together (ten). Keep tokens, drafts and real
+calendar data out of evidence. Use an isolated test publisher for review.
 
 ```sh
 python3 scripts/verify_openai_discovery.py --self-test
 python3 scripts/verify_openai_discovery.py tools-list.json
+python3 scripts/verify_openai_discovery.py --socials socials-tools.json
+python3 scripts/verify_openai_discovery.py --combined combined-tools.json
 ```
 
 In [startup connections](https://chat.mlai.au/my-startup/connections), choose
@@ -99,6 +126,115 @@ the startup, open **Connect your AI** and choose **Disconnect AI** for the
 target grant. Verify both its access and refresh tokens stop working while a
 second grant remains usable. For account-only grants, use
 [account connections](https://chat.mlai.au/connections/mcp).
+
+### Isolated directory review calendar
+
+The repository variable `MLAI_MCP_REVIEW_PROFILE_SHA256` defaults to empty.
+Set it only for the dedicated synthetic reviewer, using the lowercase SHA-256
+digest of the UTF-8 canonical `str(user.community_chat_profile_id)`. Confirm
+the account has approved membership, a verified installation and no staff,
+superuser, admin or committee privileges. Never give it a provider account.
+Clear the variable and redeploy to disable the simulation. Existing review
+grants cannot turn into live grants.
+
+Sign in at [MLAI Chat](https://chat.mlai.au/) in the same browser profile
+and let the home screen load to complete device enrolment before connecting.
+Use a fresh connection to `/mcp/mlai`. Keep the existing OpenAI review
+origins `https://chatgpt.com` and `https://platform.openai.com`. For the pinned
+reviewer only, these additional registered HTTPS callbacks offer the same
+restricted draft and test calendar permissions.
+
+- [Claude](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
+  uses `https://claude.ai/api/mcp/auth_callback`.
+- [Cursor and Grok](https://cursor.com/oauth/mcp-client.json) list
+  `https://www.cursor.com/agents/mcp/oauth/callback`,
+  `https://www.cursor.com/bot/mcp/oauth/callback` and
+  `https://grok.com/connectors-oauth-exchange-code/`.
+
+Callback paths must match exactly for these additional clients. Each choice
+is bound to that callback and its registered client. Native, loopback and
+unlisted callbacks cannot obtain the test calendar. A reviewer signs in
+before the server narrows the offer, and approval repeats this check.
+Existing grants and ordinary users' permissions are unchanged.
+
+Select the synthetic startup and all four draft permissions. Enable the Socials
+test calendar and select only the fictional review Page. If the page does
+not explicitly identify the simulation, stop. The server rechecks the pinned profile, device, unprivileged
+status, explicit account selection and server-issued grant at use time.
+The pinned profile cannot select live destinations on any Socials MCP route.
+Client names and user-supplied account IDs cannot opt into simulation.
+
+Expect ten tools. Check a Melbourne date window and confirm a text-only test
+entry for a future time in that window. Read it back with `get_social_calendar`.
+Check for `simulation: true`, `willPublish: false` and status `simulated`.
+Each grant has its own cache of up to 50 entries, expiring 24 hours after its
+last new entry. This path has no social credentials, media lookups, delivery
+worker or provider calls. A separate connection starts empty. Omitting
+Socials keeps the eight private draft tools alone.
+
+## Muse credential tests
+
+The [Muse portal client](https://platform.muse.ai/oauth/client-metadata.json)
+uses only `https://platform.muse.ai/oauth/credential-test/callback`. This is
+a **test environment** on `/mcp/mlai`. Its callback is separate from
+production client sign-in. Use the exact metadata URL as the public client ID
+or register a public client with this callback alone. MLAI never fetches
+arbitrary metadata URLs. The ordinary authorization endpoint validates the
+request, including OAuth state and PKCE S256. Only a valid test request opens
+the test sign-in form. It cannot be approved by a Chat session.
+
+Use either dedicated test login supplied privately through the portal and
+tick only the requested permissions. To try read-only access, select either
+or both read permissions without any edits or Socials. For all ten tools,
+choose both Pulse permissions, both article permissions and the test calendar.
+Check **Allow selected access**. No identity verification code, real membership
+or acceptance of Chat terms is involved.
+
+- Each authorization starts a separate fictional startup, an existing Pulse
+  draft for the previous Melbourne month, one editable article and an empty
+  test calendar. Use only fictional text. Nothing reaches a live startup,
+  Chat, a social provider, billing or a publication queue.
+- Test a Pulse edit and read its revision back. Read an article field,
+  replace its exact current text and read the article again. Check the test
+  calendar before and after a confirmed text-only simulation. Treat every
+  scheduling request as a sensitive write requiring fresh approval.
+- All results carry `simulation: true` and `willPublish: false`. There is no
+  live review link. Separate authorizations cannot see each other's edits.
+- Access tokens last up to one hour, refresh tokens rotate, and the whole
+  authorization expires after 24 hours. Revoke it through `/mcp/oauth/revoke`.
+  Reusing a spent refresh token revokes its family. Cached fixture records
+  expire within 24 hours of their last write. A fresh authorization starts over.
+- Up to 120 MCP requests per minute per IP. Sign-in limits per ten minutes
+  are five attempts per request, ten per test account and twenty per IP.
+  Respect HTTP 429 and `Retry-After`. A session can hold up to 50 simulated
+  posts and 50 saved draft changes. The test draft workspace is limited to
+  512 KiB.
+
+### Provisioning and rotation
+
+Maintain both test logins for the life of the listing, as required by the
+[Muse review guidelines](https://platform.muse.ai/docs). These are isolated
+identifiers outside the user database. They have no rights on any other route.
+The first and second passwords correspond to `reviewer-a@mlai.example` and
+`reviewer-b@mlai.example`. Keep them in a password manager and the designated
+reviewer credential fields only.
+
+1. Generate two different high-entropy passwords, each 24–128 printable ASCII
+   characters without spaces. On a secure machine with the backend's locked
+   Django dependency, run `python scripts/provision_muse_review.py --output /absolute/private/directory/runtime.env`.
+   Enter passwords at the hidden prompts. The optional `--stdin` mode accepts
+   two lines over a protected pipe. Never put passwords in arguments or logs.
+2. The script writes only the two salted Django password hashes, encoded
+   together for safe Compose loading, under `MLAI_MCP_MUSE_REVIEW_PASSWORDS`.
+   Treat this file as a secret. Install it outside the repository at
+   `/etc/mlai/muse-review/runtime.env` with owner root, mode 0600 and parent
+   directory mode 0700. Only the web and candidate containers load it.
+   Recreate both web slots through the standard release process.
+3. The feature is disabled with missing or invalid configuration. To revoke
+   access, remove the private file and recreate the web slots. To rotate,
+   re-provision with fresh passwords and replace the file. Refresh the
+   credentials in Muse securely and verify both logins. Replaced hashes
+   invalidate prior grants on the updated servers.
 
 ## Other clients
 
@@ -114,6 +250,113 @@ ownership loss and disconnection are rechecked on calls. Owner-scoped connection
 DELETE accepts `grantId` to revoke one grant. An empty body retains the legacy
 bulk disconnect. Malformed grant identifiers fail without a bulk disconnect. Account-only connections use no `companyId`.
 
+## Committee scheduling
+
+All MCP calendar access requires an approved member, a verified Chat
+installation and an active account-linked MLAI admin or committee appointment.
+Django superuser status alone is insufficient. Socials must be enabled.
+
+### Existing MLAI connector
+
+Reconnect **MLAI** in the chosen client and request `socials:schedule`.
+On the verified installation, choose **Socials calendar** and tick each shared
+MLAI account or personal profile you want the AI to use. Only you can see and
+authorise your personal profiles. Another committee member cannot read those
+posts, schedule to your profile or reuse your media. Personal choices carry
+`owner: "personal"` and `isOwn: true` in the directory consent screen. The server
+uses its own verified ownership records at approval and again on every call.
+Leave startup permissions off to connect just the calendar. You can also
+select one eligible startup for drafts. Check the resulting calendar access
+with a read before scheduling. Earlier grants keep their original permissions.
+
+### Dedicated calendar connection
+
+For a separate calendar connection, visit the
+[Socials calendar](https://chat.mlai.au/admin/socials). Only owners can select
+their [personal accounts](socials-calendar.md#connect-personal-accounts).
+Open **Connect your AI to this calendar** and copy the server URL. Add
+**MLAI Socials** as a separate remote MCP server using OAuth at
+`https://api.mlai.au/mcp/socials`. No startup is required.
+
+- In [ChatGPT on the web](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt),
+  open **Plugins → Add custom MCP server**. Choose OAuth with dynamic client
+  registration. Your workspace must support custom MCP and write actions.
+  Workspace admins may need to add and enable the connection for members.
+- In [Codex](https://learn.chatgpt.com/docs/extend/mcp?surface=cli), use the
+  MCP settings or run `codex mcp add mlai-socials --url https://api.mlai.au/mcp/socials`.
+  If sign-in does not open, run `codex mcp login mlai-socials`.
+- Claude, Cursor and other remote MCP clients that send the OAuth resource
+  parameter can use the same address. Existing general clients on
+  `/mcp/mlai` can still request Socials there if their profile permits it.
+
+Each publisher signs in with their own MLAI account. Choose **Socials calendar**,
+tick the accounts the AI may use and select **Connect MLAI Socials**. Verify
+the two tools by asking for the available accounts and next week's calendar
+without creating a post. If prompted for a startup, stop and check the server
+URL and the client's support for OAuth resource indicators. Never paste a
+password or token in the conversation.
+
+The Socials endpoint advertises its own protected-resource metadata at
+`/.well-known/oauth-protected-resource/mcp/socials` and accepts only its own
+audience with `socials:schedule`. No startup, channel, Dot or event operations
+are available. A client must request this resource explicitly at authorisation.
+The shared issuer binds the code and refresh family to that choice. An omitted
+resource at authorisation retains the existing default. Tokens for
+`/mcp/mlai` and `/mcp/socials` cannot be exchanged across endpoints.
+`/mcp/valley` keeps its original grants. Existing connections gain no access.
+Revoke the individual grant on the [Connections page](https://chat.mlai.au/connections/mcp).
+
+The consent response lists only publisher destinations in `socialAccounts`.
+Approval requires `socials:schedule` and a nonempty `socialAccountIds` list
+of those exact opaque choice IDs. They bind the current user, owner, handle,
+platform and provider identity. They differ from the operational account IDs
+returned to the AI. A new destination or a changed identity requires new
+consent. Withdrawing the last qualifying role, disabling Socials or
+revoking device verification prevents further use. Disconnecting stops future
+requests. Cancel any previously scheduled jobs separately in Chat.
+
+A committee member could ask their AI to prepare a post like this.
+
+> Check the MLAI Instagram and LinkedIn Page calendar for Friday morning in
+> Melbourne. Use the clip from Tuesday’s LinkedIn post. Show me the captions
+> and accounts before scheduling for 7 am. Leave my personal profiles alone.
+
+1. Call `get_social_calendar` with ISO dates `start` and `end` covering 1–42
+   Melbourne days. The end date is excluded. Follow `nextOffset` using
+   `offset` until null. Check for duplicates and the intended owner, label and
+   platform. An unavailable account has an unknown schedule.
+2. Show the user the exact post and options. After approval, call
+   `schedule_social_post` once for each destination. Pass `accountId`, a fresh
+   UUID `requestId`, `scheduledFor` with an explicit UTC offset, `content`
+   and `confirmed: true`. Allow 10 minutes to 180 days and use whole seconds.
+   A LinkedIn Page reshare of an already published post can omit the caption.
+3. Check the returned job ID, account, caption, media type and UTC and Melbourne
+   times. A confirmed job has passed provider readback. Delivery and acceptance
+   of collaborator invitations happen later. After uncertainty check the queue
+   before retrying and reuse the original UUID and inputs. Use Chat for changes
+   or cancellation.
+
+Supply at most one of `imageUrl`, `videoUrl`, `mediaRef` or `reshareUrl`.
+Use public HTTPS JPEG or MP4 links without query parameters. For a local file
+use **Upload MP4** in the [composer](https://chat.mlai.au/admin/socials) and
+copy the completed video URL. A YouTube watch link or local path cannot be
+scheduled. A calendar `mediaRef` reuses an unchanged scheduled or published
+attachment from a selected account without exposing provider URLs. LinkedIn
+reshares require a published post link or URN. For Instagram add
+`collaborators`. Put X mentions directly in the caption.
+
+For a selected MLAI YouTube channel, provide `youtubeTitle` (1–100 characters),
+a description in `content`, and an MP4 via `videoUrl` or `mediaRef`.
+Videos are public and marked as general audience. Externally scheduled
+read-only videos have no reusable media reference.
+
+TikTok also requires `audience`, `ownBrand`, `tiktokConsent: true` and video
+`durationSeconds` where applicable. Show the creator the preview, caption,
+audience, disclosure, disabled interactions and music rights confirmation.
+Obtain specific approval for each post. These flags are the client's
+attestation of the user's approval. Chat will not pause an accepted job for
+another review. The [network rules](socials-calendar.md) apply across clients.
+
 ## General catalogue for other clients
 
 | Scope | Tools / authority |
@@ -123,7 +366,8 @@ bulk disconnect. Malformed grant identifiers fail without a bulk disconnect. Acc
 | `article:read` | `get_article_capabilities`, `list_articles`, `get_article_run`, `get_article_draft` |
 | `article:generate` | `research_article_topics`, `generate_article`: current Roo quote, integer `expectedCostPoints`, UUID idempotency key, current website/repository readiness |
 | `article:draft:write` | `revise_article_draft`: bounded edits to the exact current private revision |
-| `article:publish` | `prepare_article_publication`, `publish_article`: only continue the exact existing founder-approved publication handoff; never approve a draft from agent input or merge a PR |
+| `article:publish` | `prepare_article_publication` reads website publication status and returns the private link where the founder publishes in MLAI Chat. Agents cannot publish articles. |
+| `socials:schedule` | `get_social_calendar`, `schedule_social_post` on explicitly selected publisher accounts |
 | `community:read` | `list_community_channels`, `read_community_messages`, `search_community_messages`, `read_community_thread` |
 | `community:write` | `post_community_message`, `reply_community_message`: signed and visibly attributed MCP actor, exact-channel ACL and content-sensitive UUID retry protection |
 
@@ -173,13 +417,14 @@ rotation and reconnect affected Community grants.
 This change creates no models or migrations. Existing shared Redis and account /
 startup revision schemas remain prerequisites.
 
-- Existing `VALLEY_MCP_PUBLIC_BASE_URL` pins the API origin for both resources.
+- Existing `VALLEY_MCP_PUBLIC_BASE_URL` pins the API origin for all three resources.
 - `MLAI_MCP_ENABLED=false` is independent of the legacy Valley gate. Enable only
   after compatible backend and consent UI are released. The existing
   `COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED` gate remains a prerequisite.
 - `MLAI_MCP_CLIENT_INSTALL_URLS` maps `chatgpt`, `claude`, `codex`, `cursor` to
-  approved public HTTPS listings. Empty entries use manual/deep-link setup and do
-  not imply approval. Legacy Valley catalogue and override semantics stay intact
+  approved public HTTPS listings. Without an entry, Claude opens MLAI's directory
+  listing and ChatGPT and Codex open the shared OpenAI listing (defaults in
+  `startup_updates/mcp/config.py`); Cursor uses its deep link. Legacy Valley catalogue and override semantics stay intact
   until the unified rollout is enabled.
 - `MLAI_MCP_COMMUNITY_ENABLED=false` requires the compatible relay release,
   `MLAI_MCP_COMMUNITY_RELAY_URL` (one pinned HTTPS origin), and a random shared
@@ -193,7 +438,7 @@ startup revision schemas remain prerequisites.
 - Preserve the existing OpenAI ownership challenge. A renamed display name does
   not authorize replacing another registration's domain proof.
 
-After an explicitly authorized deployment, verify both audiences' discovery,
+After an explicitly authorized deployment, verify all three audiences' discovery,
 wrong-audience token rejection, fresh opt-in consent, scope-down selection,
 startup isolation, revoked sessions/devices, current channel membership, retry
 reconciliation, exact article quote and founder-review receipt checks. Then run
@@ -210,6 +455,9 @@ python scripts/test_without_database.py \
   community_chat.tests.test_pulse_own_ai \
   community_chat.tests.test_startup_mcp \
   community_chat.tests.test_mlai_mcp \
+  community_chat.tests.test_mlai_mcp_socials \
+  community_chat.tests.test_muse_review \
+  community_chat.tests.test_muse_fixtures \
   startup_updates.tests_mcp_articles_unit \
   content_factory.tests_mcp_operations_unit \
   content_factory.tests_research_dispatch_unit \

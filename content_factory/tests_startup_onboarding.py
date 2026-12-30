@@ -79,9 +79,8 @@ class OnboardingJourneyTests(JourneyFixture, TestCase):
         self.describe("")
         self.assertStep(self.journey(onboarding=True), "website", "your_turn", ask="confirm_profile")
 
-    def test_a_started_article_setup_or_connection_skips_the_ask(self):
-        for label, make in (("article run", lambda: make_run(self.org)), ("setup run", self.setup_run),
-                            ("connection", self.connection)):
+    def test_a_started_article_or_a_connected_website_skips_the_ask(self):
+        for label, make in (("article run", lambda: make_run(self.org)), ("connection", self.connection)):
             with self.subTest(label):
                 made = make()
                 body = self.journey(onboarding=True)
@@ -100,11 +99,12 @@ class OnboardingJourneyTests(JourneyFixture, TestCase):
         self.assertNotEqual((body["action"] or {}).get("id"), "confirm_profile")
         self.assertTrue(body["onboarding"]["profile"]["confirmed"])
 
-    def test_a_legacy_startup_is_unchanged(self):
-        legacy = make_named_legacy_org("pawshare", domain="pawshare-onboarding.example.test")
-        body = journeys.project_founder_journey(legacy.organization, user=legacy.owner, company=legacy.company,
+    def test_a_startup_from_before_that_has_begun_is_not_asked_to_begin_again(self):
+        older = make_named_legacy_org("pawshare", domain="pawshare-onboarding.example.test")
+        body = journeys.project_founder_journey(older.organization, user=older.owner, company=older.company,
                                                 onboarding=True)
-        self.assertNotIn("onboarding", body)
+        self.assertIn("onboarding", body)
+        self.assertNotEqual((body["action"] or {}).get("id"), "confirm_profile")
 
     def test_block_reports_the_read_the_site_builder_and_researched_terms(self):
         self.set_state(runId="read-1")

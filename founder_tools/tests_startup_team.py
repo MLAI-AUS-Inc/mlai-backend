@@ -3,15 +3,16 @@ from django.db import connections
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import json
+from types import SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import patch
 from uuid import uuid4
 
 from django.core.cache import cache
 from django.db import close_old_connections, connection
-from django.test import TransactionTestCase, SimpleTestCase, override_settings
+from django.test import TestCase, TransactionTestCase, SimpleTestCase, override_settings
 from django.utils import timezone
-from rest_framework.test import APIRequestFactory, force_authenticate
+from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 
 from core.models import User
 from content_factory.models import OrganizationContentConfig
@@ -20,6 +21,105 @@ from . import startup_team as teams
 from .models import VibeRaisingCompany
 from .services import get_founder_company_context, organization_owner_user_id
 from .startup_team_domains import registrable_domain, denied_domain
+
+
+@override_settings(MY_STARTUP_TEAM_ENABLED=True, MY_STARTUP_TEAM_DOMAIN_AUTO_JOIN_ENABLED=False,
+                   MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=False)
+class JoinRequestStatusTests(TestCase):
+    base = '/api/v1/my-startup/team/requests/'
+
+    def setUp(self):
+        cache.clear()
+        self.fixture = make_p2_org('startup-example.com')
+        self.org = self.fixture.organization
+        self.user = User.objects.create_user(email='person@accounts.startup-example.com',
+                                             email_verified_at=timezone.now())
+        self.other = User.objects.create_user(email='other@example.net', email_verified_at=timezone.now())
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    def check(self, data, expected=200):
+        response = self.client.post(self.base + 'status/', data, format='json')
+        self.assertEqual(response.status_code, expected, response.data)
+        self.assertEqual(response['Cache-Control'], 'private, no-store')
+        return response.data
+
+    def test_matching_work_email_offers_a_bound_request_without_a_company_or_roster_write(self):
+        available = self.check({'domain': 'WWW.Startup-Example.COM'})
+        self.assertEqual(set(available), {'status', 'joinReference'})
+        self.assertEqual(available['status'], 'available')
+        body = {'joinReference': available['joinReference']}
+        self.assertEqual(self.check(body), available)
+        self.fixture.config.refresh_from_db()
+        self.assertNotIn('startup_team', self.fixture.config.pillar_strategy)
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.check(body), {'status': 'closed'})
+        self.assertEqual(self.client.post(self.base, body, format='json').status_code, 403)
+        self.client.force_authenticate(self.user)
+        self.assertEqual(self.client.post(self.base, {'domain': self.org.domain}, format='json').status_code, 403)
+        self.assertEqual(self.client.post(self.base, body, format='json').data, {'status': 'requested'})
+        for lookup in (body, {'domain': self.org.domain}):
+            self.assertEqual(self.check(lookup), {'status': 'already_requested'})
+        self.assertEqual(self.client.post(self.base, body, format='json').data, {'status': 'already_requested'})
+        self.assertEqual(teams.pending_request_count(self.org), 1)
+        self.assertEqual(VibeRaisingCompany.objects.count(), 1)
+        self.assertIsNone(teams.viewer_role(self.user, self.org))
+
+    def test_previously_bound_request_can_be_checked_after_return_without_domain_discovery(self):
+        self.client.force_authenticate(self.other)
+        with self.assertNumQueries(2):
+            self.assertEqual(teams.join_request_status(user=self.other, domain=self.org.domain), {'status': 'closed'})
+        with self.assertNumQueries(2):
+            self.assertEqual(teams.join_request_status(user=self.other, domain='missing.example.net'), {'status': 'closed'})
+        ref = teams.issue_join_reference(user=self.other, organization=self.org)
+        self.assertEqual(self.check({'joinReference': ref}), {'status': 'available', 'joinReference': ref})
+        teams.request_join(user=self.other, join_reference=ref)
+        cache.clear()
+        self.assertEqual(self.check({'joinReference': ref}), {'status': 'closed'})
+        self.assertEqual(self.check({'domain': self.org.domain}), {'status': 'already_requested'})
+        teams.decide_request(organization=self.org, user=self.fixture.owner,
+                             request_id=teams.pending_request_ids(self.org)[0], decision='approve')
+        self.assertEqual(self.check({'domain': self.org.domain}), {'status': 'joined'})
+        self.assertEqual(teams.viewer_role(self.other, self.org), 'member')
+
+    def test_closed_responses_do_not_disclose_denial_expiry_or_invitation_policy(self):
+        lookup = {'domain': self.org.domain}
+        with override_settings(MY_STARTUP_TEAM_ENABLED=False):
+            self.assertEqual(self.check(lookup), {'status': 'closed'})
+        with override_settings(MY_STARTUP_TEAM_DOMAIN_DENYLIST=self.org.domain):
+            self.assertEqual(self.check(lookup), {'status': 'closed'})
+        ref = self.check(lookup)['joinReference']
+        teams.request_join(user=self.user, join_reference=ref)
+        future = timezone.now() + timedelta(days=8)
+        self.assertEqual(teams.join_request_status(user=self.user, domain=self.org.domain, now=future),
+                         {'status': 'closed'})
+        teams.decide_request(organization=self.org, user=self.fixture.owner,
+                             request_id=teams.pending_request_ids(self.org)[0], decision='decline')
+        self.assertEqual(self.check(lookup), {'status': 'closed'})
+        VibeRaisingCompany.objects.filter(organization=self.org).update(email_invites_enabled=True)
+        self.assertEqual(self.check({'joinReference': ref}), {'status': 'closed'})
+        response = self.client.post(self.base, {'joinReference': ref}, format='json')
+        self.assertEqual((response.status_code, response.data['reason']), (409, 'invite_closed'))
+
+    def test_unsaved_research_workspace_never_offers_a_join_reference(self):
+        config = self.fixture.config
+        config.pillar_strategy['startup_profile_details'] = {'researchDraft': True}
+        config.save(update_fields=['pillar_strategy'])
+        self.assertEqual(self.check({'domain': self.org.domain}), {'status': 'closed'})
+
+    def test_invalid_input_unverified_identity_and_throttling_never_issue_references(self):
+        from community_chat.throttles import StartupScopedThrottle
+        for data in ([], {}, {'domain': None}, {'domain': 'https://example.com'},
+                     {'domain': self.org.domain, 'joinReference': 'mixed'}, {'token': 'wrong-kind'}):
+            self.check(data, 400)
+        self.user.email_verified_at = None
+        self.check({'domain': self.org.domain}, 403)
+        self.user.email_verified_at = timezone.now()
+        cache.clear()
+        with patch.dict(StartupScopedThrottle.THROTTLE_RATES, my_startup_write='1/minute'):
+            self.check({'domain': 'missing.example.net'})
+            self.check({'domain': self.org.domain}, 429)
+        self.assertEqual(teams.pending_request_count(self.org), 0)
 
 
 @override_settings(**{**ALL_FLAGS_ON, 'MY_STARTUP_TEAM_DOMAIN_AUTO_JOIN_ENABLED': False,
@@ -167,7 +267,9 @@ class TeamTests(TransactionTestCase):
             self.assertFalse(own['otherFounderHasPoints'])
             teams.update_member(organization=self.org, user=self.owner, member_id=row['memberId'], rights={'billing': True})
             granted = billing_summary(self.org, self.member)
-            self.assertEqual((granted['balance'], granted['companyBillingEnabled'], granted['billingFounderIsYou']), (20, True, False))
+            self.assertEqual((granted['balance'], granted['companyBillingEnabled'], granted['billingFounderIsYou']), (None, True, False))
+            self.assertTrue(granted['canGenerate'])
+            self.assertFalse(granted['otherFounderHasPoints'])
             self.assertEqual(granted['billingAccount'], 'Company points')
             self.assertNotIn(self.owner.email, json.dumps(granted))
             teams.update_member(organization=self.org, user=self.owner, member_id=row['memberId'], rights={'billing': False})
@@ -205,6 +307,18 @@ class TeamTests(TransactionTestCase):
         with self.assertRaises(teams.TeamError):
             teams.join_invite(user=self.member, token=renewed)
 
+    def test_private_invite_needs_post_and_repeating_a_confirmation_consumes_one_use(self):
+        from .startup_team_views import InviteJoinView
+        token = teams.invite_link(organization=self.org, user=self.owner, action='create')['url'].split('#')[1]
+        self.assertEqual(self.call(InviteJoinView, user=self.member, company=False).status_code, 405)
+        self.assertEqual(self.roster()['invite']['uses'], 0)
+        for _ in range(2):
+            response = self.call(InviteJoinView, user=self.member, company=False, method='post', data={'token': token})
+            self.assertEqual((response.status_code, response.data), (202, {'status': 'joined'}))
+        self.assertEqual(self.roster()['invite']['uses'], 1)
+        self.assertEqual(len(self.roster()['members']), 1)
+        self.notify.assert_called_once()
+
     def test_T8_expired_invite_and_unverified_join_refused(self):
         token = teams.invite_link(organization=self.org, user=self.owner, action='create')['url'].split('#')[1]
         with self.assertRaises(teams.TeamError):
@@ -235,18 +349,9 @@ class TeamTests(TransactionTestCase):
         self.assertEqual(payload['requests'], [])
         self.assertNotIn(other.email, json.dumps(payload))
         self.assertNotIn(self.owner.email, json.dumps(payload))
-        for ask in ['approve_setup', 'authorize_github', 'approve_join_request', 'agree_terms']:
+        for ask in ['authorize_github', 'approve_join_request', 'agree_terms', 'describe_customer']:
             self.assertEqual([u.pk for u in teams.notification_recipients(self.org, item='article:x', ask=ask)], [self.owner.pk])
         self.assertEqual({u.pk for u in teams.notification_recipients(self.org, item='article:x')}, {self.owner.pk, self.member.pk, other.pk})
-
-    def test_T10_proxy_ask_is_owner_only_even_under_article_item_name(self):
-        row = self.approve()
-        teams.update_member(organization=self.org, user=self.owner, member_id=row['memberId'], rights={'publish': True})
-        run = make_run(self.org, workflow='direct_generate', result={'publish_pr_v1': {'kind': 'proxy'}})
-        self.assertEqual({u.pk for u in teams.notification_recipients(self.org, item=f'article:{run.run_id}', ask='approve_on_github')}, {self.owner.pk})
-        run.result = {'publish_pr_v1': {'kind': 'article'}}
-        run.save(update_fields=['result'])
-        self.assertEqual({u.pk for u in teams.notification_recipients(self.org, item=f'article:{run.run_id}', ask='approve_on_github')}, {self.owner.pk, self.member.pk})
 
     def test_T11_owner_departure_freezes_without_promoting_another_company(self):
         row = self.approve()
@@ -258,7 +363,6 @@ class TeamTests(TransactionTestCase):
             name='Historical second company', domain=self.org.domain)
         company_id = self.fixture.company.pk
         with patch('startup_updates.data_deletion.disconnect_gmail_for_user', return_value={}), \
-                patch('content_factory.website_connections.offboard_website_connections'), \
                 patch('founder_tools.services._purge_org_marketing_data') as purge:
             offboard_company(self.fixture.company)
         purge.assert_not_called()
@@ -317,7 +421,6 @@ class TeamTests(TransactionTestCase):
         self.assertEqual(teams.run_team_request_sweep(now=now + timedelta(days=8))['expired'], 1)
 
     def test_T4_cookie_foreign_origin_refused_and_bearer_without_origin_accepted(self):
-        from types import SimpleNamespace
         from community_chat.account_sessions import issue_account_session
         from .startup_team_views import JoinRequestDecisionView
         _, identifier = self.request()
@@ -336,6 +439,7 @@ class TeamTests(TransactionTestCase):
         for response in [refused, result]:
             self.assertEqual(response['Cache-Control'], 'private, no-store')
 
+    @override_settings(MY_STARTUP_ARTICLE_BRIEFS_ENABLED=True, MY_STARTUP_REVIEWED_ORDERS_ENABLED=True)
     def test_T5_every_facade_view_method_uses_the_single_member_allowlist(self):
         from rest_framework.response import Response
         from community_chat import my_startup_views as views, my_startup_urls
@@ -362,25 +466,7 @@ class TeamTests(TransactionTestCase):
                             request_format='multipart' if view is views.AvatarView else 'json', **kwargs)
                         self.assertEqual(response.status_code, 200 if allowed else 404, response.data)
                         self.assertEqual(handler.call_count, int(allowed))
-            for action in ['approve', 'publish-pr', 'resume', 'restart', 'deny']:
-                with patch.object(views.ArticleRunActionView, 'post', side_effect=domain) as handler:
-                    response = self.call(views.ArticleRunActionView, user=self.member, method='post', run_id=run.run_id, action=action)
-                    self.assertEqual(response.status_code, 200 if action in {'approve', 'publish-pr'} else 404)
-                    self.assertEqual(handler.call_count, int(action in {'approve', 'publish-pr'}))
         self.assertEqual(len(covered), len({view for _, view in my_startup_urls.ROUTES}))
-
-    def test_T5_setup_scaffold_proxy_approval_stops_before_domain_view(self):
-        from community_chat.my_startup_views import ArticleRunActionView
-        from rest_framework.response import Response
-        row = self.approve()
-        teams.update_member(organization=self.org, user=self.owner, member_id=row['memberId'], rights={'publish': True})
-        for workflow, kind in [('article_system_setup', 'setup'), ('repo_scan', 'scaffold'), ('direct_generate', 'proxy')]:
-            run = make_run(self.org, workflow=workflow, result={'publish_pr_v1': {'kind': kind}})
-            with patch.object(ArticleRunActionView, 'post', return_value=Response({'unsafe': True})) as domain:
-                response = self.call(ArticleRunActionView, user=self.member, method='post', run_id=run.run_id, action='approve')
-            self.assertEqual(response.status_code, 403, response.data)
-            self.assertEqual(response.data['reason'], 'owner_only')
-            domain.assert_not_called()
 
     def test_T14_context_resets_after_a_domain_exception(self):
         from community_chat.my_startup_views import ArticleView
@@ -526,6 +612,18 @@ class TeamTests(TransactionTestCase):
         nonce = response.data['joinReference']
         self.assertEqual(teams.request_join(user=self.member, join_reference=nonce), {'status': 'requested'})
 
+    def test_T1_settings_refuse_a_claimed_domain_with_the_reference_in_my_startup_only(self):
+        from rest_framework.response import Response
+        from content_factory import vibe_marketing_views as views
+        error = SimpleNamespace(organization=self.org,
+            response=lambda: Response({'code': 'company_domain_claimed'}, status=409))
+        def refused(path):
+            with patch.object(views, 'queue_domain_claim_alert'):
+                return views._domain_claimed_response(SimpleNamespace(user=self.member, path=path), error).data
+        nonce = refused('/api/v1/my-startup/vibe-marketing/settings')['joinReference']
+        self.assertEqual(teams.request_join(user=self.member, join_reference=nonce), {'status': 'requested'})
+        self.assertNotIn('joinReference', refused('/api/v1/vibe-marketing/settings/'))
+
     def test_T14_bound_member_selection_never_changes_active_company(self):
         self.approve()
         context = teams.member_context(self.member, self.fixture.company.pk, need='read')
@@ -547,36 +645,12 @@ class TeamTests(TransactionTestCase):
             self.assertIsNone(organization_owner_user_id(self.org))
             self.assertIsNone(teams.member_context(self.member, row['memberId'], need='read'))
 
-    def test_T9_member_preview_capability_is_revoked_with_membership(self):
-        from urllib.parse import unquote, urlsplit
-        from community_chat.my_startup_views import ArticlePreviewView
-        from content_factory.article_preview_lease import ArticlePreviewLeaseProxyView, SALT
-        from django.core import signing
-        row = self.approve()
-        run = make_run(self.org, workflow='direct_generate', run_request={'delivery_mode': 'content_only',
-            'delivery_mode_confirmed': True, 'resolved_delivery_mode': 'content_only'})
-        response = self.call(ArticlePreviewView, user=self.member, method='post', run_id=run.run_id)
-        self.assertEqual(response.status_code, 200, response.data)
-        path = urlsplit(response.data['url']).path
-        token = unquote(path.split('/article-preview/', 1)[1].split('/', 1)[0])
-        grant = signing.loads(token, salt=SALT)
-        self.assertEqual(grant['member_user_id'], self.member.pk)
-        proxy = ArticlePreviewLeaseProxyView()
-        proxy.kwargs = {'token': token}
-        request = self.factory.get('/')
-        _, _, error = proxy._resolve_run(request, run.run_id)
-        self.assertIsNone(error)
-        teams.update_member(organization=self.org, user=self.owner, member_id=row['memberId'], remove=True)
-        _, _, error = proxy._resolve_run(request, run.run_id)
-        self.assertEqual(error.status_code, 404)
-
     def test_T11_pending_requests_alone_do_not_prevent_normal_content_purge(self):
         self.request()
         run = make_run(self.org, workflow='direct_generate')
         from .services import offboard_company
         with patch('startup_updates.data_deletion.disconnect_gmail_for_user', return_value={}), \
-                patch('startup_updates.data_deletion.delete_startup_data_for_organization', return_value={}), \
-                patch('content_factory.website_connections.offboard_website_connections'):
+                patch('startup_updates.data_deletion.delete_startup_data_for_organization', return_value={}):
             offboard_company(self.fixture.company)
         self.assertFalse(type(run).objects.filter(pk=run.pk).exists())
         self.assertTrue(self.roster()['frozen'])

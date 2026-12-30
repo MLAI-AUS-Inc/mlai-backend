@@ -3,15 +3,12 @@
 A terminal failure whose code is missing, generic (``UNCLASSIFIED``,
 ``INTERNAL_ERROR``, ``TERMINAL_CODE_MISSING``, ``UNREGISTERED_FAILURE_CODE``),
 unregistered, or a needs_user code with no founder action is ours to fix: the
-founder sees "We're fixing this" with the same no-charge and refund lines as a
-stop, and staff are alerted at once. This holds on both founder paths: the P2
-copy ids (``registry_policy.copy_id_for``) and the P1 journey cases, which run
-when ``ARTICLES_FAILURE_POLICY_V2_ENABLED`` is off or the org is outside the
-cohort. Refunds are unchanged: every code that replaces ``UNCLASSIFIED`` is in
-``incident_guards.NO_DELIVERY_REFUND_CODES``.
+run's page says "We're fixing this" (``registry_policy.copy_id_for``), and staff
+are alerted at once. The code never decides about points: an article that was
+not written gives them back whatever stopped it (``founder_articles.unwritten``).
 
 Switch: ``ARTICLES_NO_GENERIC_STOP_ENABLED`` (default on). Off restores the
-``UNCLASSIFIED`` ingestion default and the "We couldn't write this one" copy.
+``UNCLASSIFIED`` ingestion default and the ``stopped`` copy.
 """
 
 from __future__ import annotations

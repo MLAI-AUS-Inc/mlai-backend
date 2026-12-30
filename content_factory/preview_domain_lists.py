@@ -1,10 +1,10 @@
-"""Embedded domain lists for preview domain claims (``preview_domain_claim``).
+"""Embedded domain lists for everything that asks whose a domain is (``founder_tools.mailbox_proof`` and others).
 
 There is no public suffix list or free-mail list in this repository, so these
 are hand-kept. Every list only narrows a claim: a missing entry can let one
-record cover more than one site, while an extra entry costs at most a template
-preview instead of a snapshot. Add to them freely; never remove an entry to
-make a claim pass. ``VANITY_CC_SECOND_LEVEL`` is the one exception: it replaces
+record cover more than one site, while an extra entry costs at most one more
+question to a person. Add to them freely; never remove an entry to make a claim
+pass. ``VANITY_CC_SECOND_LEVEL`` is the one exception: it replaces
 the wide second-level list on a country domain, so only add a country there
 with every second level its registry keeps.
 """

@@ -18,8 +18,13 @@ def shared_workspace(organization):
 
 def active_memberships(company):
     """Query currently eligible people on an open startup."""
+    return active_memberships_of([company])
+
+
+def active_memberships_of(companies):
+    """Query currently eligible people on every open startup of a list."""
     return StartupMembership.objects.filter(
-        company=company, company__closed_at__isnull=True, removed_at__isnull=True, user__is_active=True,
+        company__in=companies, company__closed_at__isnull=True, removed_at__isnull=True, user__is_active=True,
     )
 
 
@@ -111,6 +116,9 @@ def remove(company, membership, *, actor, now):
     revoke_open(company.organization, now, person=membership.user)
     membership.removed_at = now
     membership.save(update_fields=["removed_at"])
+    from website_adapter import owner_left
+
+    owner_left(company.organization, membership.user)
     _clear_personal_access(company, [membership.user_id])
     record_event(company, "removed", actor=actor, subject=membership.user)
 
@@ -127,6 +135,9 @@ def close(company, actor):
             raise TeamError("not_found", "Startup not found.", 404)
         now = timezone.now()
         revoke_open(company.organization, now)
+        from website_adapter import owner_left
+
+        owner_left(company.organization, None)
         memberships = StartupMembership.objects.filter(company=company, removed_at__isnull=True)
         _clear_personal_access(company, list(memberships.values_list("user_id", flat=True)))
         memberships.update(removed_at=now)
@@ -143,6 +154,7 @@ def merge_account_memberships(source, target, *, actor):
     """Reconcile startup access for accounts verified to belong to one person."""
     from organizations.models import Organization
     from .startup_email_invitations import revoke_open
+    from website_adapter import owner_left
     from .startup_team import _locked, _save, mapping
 
     organizations = Organization.objects.filter(
@@ -165,6 +177,8 @@ def merge_account_memberships(source, target, *, actor):
                         removed_at=source_row.removed_at or now,
                     )
             revoke_open(organization, now, person=source)
+            # Membership may move. GitHub consent belongs to the original account.
+            owner_left(organization, source)
             source_row.delete()
             record_event(company, "account_merged", actor=actor, subject=target)
             if roster and config:

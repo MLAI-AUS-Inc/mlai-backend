@@ -12,7 +12,10 @@ delivery and owner emails. These are independent flags, all false by default.
   account. Store the client ID, secret and refresh token in the dedicated
   `POSTMASTER_OAUTH_*` secrets. Verify ownership of the exact news/notify domain
   and mlai.au. Sparse daily data stays unknown. Root-domain spam can alert but
-  never proves compliance for a sending subdomain.
+  never proves compliance for a sending subdomain. A high rate slows or stops a
+  stream only with enough reports behind it (`CRM_GUARD_COMPLAINT_MIN_COUNT` and
+  `CRM_GUARD_COMPLAINT_RED_MIN_COUNT`, that day or over the past week), because one
+  report among a hundred emails is already far over Google's limits.
 - `RESEND_READ_API_KEY` is a separate credential used only by GET requests for
   domain, webhook and suppression inspection. Resend documents full-access and
   sending-only keys; it does not document a read-only key permission. Review its
@@ -26,10 +29,15 @@ delivery and owner emails. These are independent flags, all false by default.
   explicit `CRM_SAFE_BROWSING_NONCOMMERCIAL=true`; its noncommercial restriction
   is not inferred from MLAI's organisation type. URL checks use full URLs, retain
   only hashes and bounded outcomes, and never cache a partial result as clean.
-- Enrol the seven personal seed mailboxes and configure IMAP app credentials
-  before enabling the heartbeat. News and notify each send their own probe:
-  seven enrolled seeds across two streams means up to fourteen test messages
-  per day. Only the fixed seed snapshot is eligible. The daily request is
+- Enrol the seed mailboxes and configure IMAP app credentials before enabling the
+  heartbeat. Save each app password as the GitHub secret `CRM_SEED_GMAIL_PASSWORD`,
+  `CRM_SEED_YAHOO_PASSWORD` or `CRM_SEED_ICLOUD_PASSWORD`, and list the inboxes in
+  the GitHub variable `CRM_SEED_MAILBOXES`, for example
+  `[{"provider":"gmail","address":"…","imap_host":"imap.gmail.com","auth":"app_password","secret_env":"CRM_SEED_GMAIL_PASSWORD","enabled":true}]`
+  (`imap.mail.yahoo.com`, `imap.mail.me.com`). Both arrive with the next deploy.
+  Outlook.com no longer accepts app passwords, so without a Microsoft inbox the
+  check reports `coverage_incomplete`, a warning. Each stream sends its own probe
+  to every enrolled inbox once a day. Only the fixed seed snapshot is eligible. The daily request is
   idempotent; an uncertain submission is not blindly resent. IMAP checks are
   read-only. Notify checks authentication without marketing unsubscribe rules.
 - Set `CRM_DELIVERABILITY_OWNERS` and the Slack channel, verify notify DNS and

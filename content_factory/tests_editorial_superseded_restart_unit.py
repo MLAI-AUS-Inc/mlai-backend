@@ -1,13 +1,9 @@
-"""Owner Restart carries an article to its profile's newer approved version (plan A8).
+"""A plan follows its customer profile to the newer approved version, and nowhere else (plan A8).
 
-Run with scripts/test_without_database.py. The Restart helper is executed from
-the unmodified function AST in vibe_marketing_views.py, so the view module (and
-its database imports) is never loaded. Synthetic catalogs only.
+Run with scripts/test_without_database.py. Synthetic catalogs only.
 """
-import ast
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 import unittest
 
 from django.conf import settings
@@ -55,36 +51,25 @@ def offer_catalog():
     return _approve(draft)
 
 
-def load_restart_helper(enabled=True):
-    tree = ast.parse(Path(__file__).with_name("vibe_marketing_views.py").read_text())
-    nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_restart_editorial_brief"]
-    namespace = {"article_brief_for_catalog": article_brief_for_catalog,
-                 "upgrade_superseded_brief": upgrade_superseded_brief,
-                 "settings": SimpleNamespace(CONTENT_FACTORY_EDITORIAL_SUPERSEDED_OK=enabled)}
-    exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), "vibe_marketing_views.py", "exec"),
-         namespace)
-    return namespace["_restart_editorial_brief"]
-
-
 class UpgradeSupersededBriefTests(unittest.TestCase):
-    def test_restart_after_a_resave_yields_a_valid_brief_at_the_current_version(self):
+    def test_after_a_resave_the_brief_is_valid_at_the_current_version(self):
         strategy = resaved(no_offer_catalog())
         self.assertEqual(catalog_payload(strategy)["audience_options"][0]["version"], 2)
         request = {"editorial_brief": NO_OFFER_BRIEF}
         with self.assertRaises(ValueError):
             article_brief_for_catalog(strategy, request)
-        upgraded = load_restart_helper()(strategy, request)
+        upgraded = upgrade_superseded_brief(strategy, request)
         self.assertEqual(upgraded, {**NO_OFFER_BRIEF, "audience_version": 2})
         # The upgraded brief passes the same check every later boundary applies.
         self.assertEqual(article_brief_for_catalog(strategy, {"editorial_brief": upgraded}), upgraded)
         self.assertEqual(request["editorial_brief"]["audience_version"], 1)
 
-    def test_current_brief_is_returned_unchanged(self):
+    def test_a_current_brief_needs_no_newer_version(self):
         strategy = no_offer_catalog()
-        self.assertEqual(load_restart_helper()(strategy, {"editorialBrief": NO_OFFER_BRIEF}), NO_OFFER_BRIEF)
+        self.assertEqual(article_brief_for_catalog(strategy, {"editorialBrief": NO_OFFER_BRIEF}), NO_OFFER_BRIEF)
         self.assertIsNone(upgrade_superseded_brief(strategy, {"editorial_brief": NO_OFFER_BRIEF}))
 
-    def test_restart_refuses_across_a_retired_draft_or_unreceipted_profile(self):
+    def test_it_never_crosses_a_retired_draft_or_unreceipted_profile(self):
         approved = resaved(no_offer_catalog())
         retired_payload = edit_payload(approved)
         retired_payload["audience_options"][0].update(version=3, status="retired", approved_by=None, approved_at=None)
@@ -98,9 +83,9 @@ class UpgradeSupersededBriefTests(unittest.TestCase):
         withdrawn = resaved(no_offer_catalog(), allow_no_offer=False)
         for name, strategy in (("retired", retired), ("draft", draft), ("receipt", forged), ("no-offer", withdrawn)):
             with self.subTest(name), self.assertRaises(ValueError):
-                load_restart_helper()(strategy, {"editorial_brief": NO_OFFER_BRIEF})
+                upgrade_superseded_brief(strategy, {"editorial_brief": NO_OFFER_BRIEF})
 
-    def test_restart_never_crosses_a_changed_offer(self):
+    def test_it_never_crosses_a_changed_offer(self):
         original = offer_catalog()
         brief = {**NO_OFFER_BRIEF, "conversion_intent": "offer", "offer_id": "trial", "offer_version": 1,
                  "no_offer_reason": None}
@@ -112,12 +97,7 @@ class UpgradeSupersededBriefTests(unittest.TestCase):
         payload["cta_options"][0].update(version=2, status="draft", approved_by=None, approved_at=None)
         both = _approve(update_catalog(original, payload))
         with self.assertRaises(ValueError):
-            load_restart_helper()(both, {"editorial_brief": brief})
-
-    def test_switch_off_keeps_the_original_refusal(self):
-        strategy = resaved(no_offer_catalog())
-        with self.assertRaisesRegex(ValueError, "stale"):
-            load_restart_helper(enabled=False)(strategy, {"editorial_brief": NO_OFFER_BRIEF})
+            upgrade_superseded_brief(both, {"editorial_brief": brief})
 
     def test_the_switch_defaults_on_and_ships_with_every_release_list(self):
         root = Path(__file__).resolve().parent.parent

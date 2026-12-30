@@ -81,3 +81,46 @@ class SystemRewardTests(SimpleTestCase):
         self.assertEqual(result.status_code, 400)
         self.assertEqual(result.data["error"], "target_slack_id and points are required")
         award.assert_not_called()
+
+    def test_meme_reward_rechecks_source_and_uses_existing_slack_key(self):
+        import hashlib
+        from integrations.services.community_bridge.roo_actor import MEME_ROOM
+        ts, source = "1793842044.896789", "ab" * 32
+        key = f"meme:chat:{ts}:UBRIDGE:{source}"
+        data = dict(target_profile_id=PROFILE, points=3, reason="Top-rated meme in #random-and-memes",
+                    idempotency_key=key)
+        with (patch("integrations.services.community_bridge.roo_actor.resolve_roo_actor") as resolve,
+              patch("roo.views.PointsService.award", return_value=(SimpleNamespace(id=7, delta=3), True)) as award,
+              patch("roo.views.PointsService.get_balance", return_value={"balance": 10})):
+            resolve.return_value = dict(images=[{"sha256": "cd" * 32}], source_event_id=source, actor_profile_id=PROFILE)
+            self.assertEqual(self.post(data, "synthetic-internal-key").status_code, 403)
+            for change in ({"points": 5}, {"reason": "bonus"}, {"target_profile_id": "other"},
+                           {"idempotency_key": key[:-1] + "0"}):
+                with self.subTest(change=change):
+                    self.assertEqual(self.post({**data, **change}).status_code, 400)
+            self.consent.return_value = False
+            self.assertEqual(self.post(data).status_code, 400)
+            award.assert_not_called()
+            self.consent.return_value = True
+            self.assertEqual(self.post(data).status_code, 200)
+            team, channel = MEME_ROOM
+            resolve.assert_called_with(workspace_id=team, channel_id=channel, message_id=ts, thread_ts=ts,
+                                       bridge_user_id="UBRIDGE", purpose="community_post")
+            expected = "meme:" + hashlib.sha256(f"slack:{team}:{channel}:{ts}".encode()).hexdigest()
+            self.assertEqual(award.call_args.kwargs["idempotency_key"], expected)
+            self.assertIs(award.call_args.kwargs["user"], self.user)
+
+    def test_photo_engagement_is_two_points_once_across_aliases(self):
+        prefix = f"event-photo:{'ab' * 32}:engagement:"
+        key = prefix + "profile:" + PROFILE
+        values = dict(reason="MLAI event photo engagement", points=2)
+        self.assertIs(native_reward_user(PROFILE, **values, idempotency_key=key), self.user)
+        for recipient in ("USAM", f"profile:{PROFILE}"):
+            self.assertEqual(canonical_link_love_key(self.user, prefix + recipient, recipient=recipient, **values), key)
+        self.ledger.filter.return_value.order_by.return_value.first.return_value = SimpleNamespace(
+            idempotency_key=prefix + "USAM")
+        self.assertEqual(canonical_link_love_key(self.user, key, recipient="profile:" + PROFILE, **values),
+                         prefix + "USAM")
+        for overrides in ({"points": 6}, {"reason": "MLAI event photo"}, {"idempotency_key": KEY}):
+            with self.assertRaises(ValueError):
+                native_reward_user(PROFILE, **{**values, "idempotency_key": key, **overrides})

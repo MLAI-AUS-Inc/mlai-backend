@@ -6,7 +6,7 @@ from django.test import TransactionTestCase, override_settings
 from . import founder_improvements as improvements
 from .editorial_catalog import public_strategy
 from .models import OrganizationContentConfig
-from .self_heal_testing import ALL_FLAGS_ON, make_p2_org, make_named_legacy_org
+from .self_heal_testing import ALL_FLAGS_ON, make_p2_org
 
 
 @override_settings(**{**ALL_FLAGS_ON, "MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED": True})
@@ -42,11 +42,9 @@ class ImprovementTests(TransactionTestCase):
         self.assertEqual(config.updated_at, before)
         self.assertNotIn("self_heal", public_strategy(config.pillar_strategy))
 
-    def test_flagoff_and_legacy_do_not_write_or_add_a_payload(self):
+    def test_flagoff_does_not_read_write_or_add_a_payload(self):
         with override_settings(MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED=False), self.assertNumQueries(0):
             self.assertIsNone(improvements.summary(self.org, user=self.owner))
-        legacy = make_named_legacy_org("la_vie")
-        self.assertIsNone(improvements.summary(legacy.organization, user=legacy.owner))
 
     def test_member_can_read_progress_but_receives_no_edit_permission(self):
         from core.models import User

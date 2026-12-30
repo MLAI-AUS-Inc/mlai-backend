@@ -79,7 +79,7 @@ from .nostr import (
     verify_device_proof,
 )
 from .throttles import CommunityChatScopedThrottle, enforce_bootstrap_limits
-from .turnstile import require_email_code_token
+from .turnstile import legacy_native_signin_only, require_email_code_token
 from core.auth_throttles import (
     client_ip,
     enforce_chat_email_code_request_limits,
@@ -91,6 +91,7 @@ from integrations.services.luma import (
     LumaAPIError,
     LumaAttendeeReportService,
     LumaConfigurationError,
+    community_luma_cache_scope,
     MELBOURNE_TIMEZONE,
 )
 from .email_codes import (
@@ -766,8 +767,14 @@ class EmailCodeRequestView(APIView):
         origin = _password_auth_origin(request, data["client_id"])
         # A missing or rejected proof must not use the recipient's send quota
         # or invalidate a previous code, including on a resend.
+        onboarding_version = data.get("onboarding_version", 0)
         if settings.COMMUNITY_CHAT_TURNSTILE_ENABLED:
-            require_email_code_token(request.data.get("turnstile_token"), client_ip(request))
+            if legacy_native_signin_only(data["client_id"], origin, request.data):
+                # Client metadata is untrusted. Even a spoofed legacy request
+                # cannot create a signup challenge. Never branch on membership.
+                onboarding_version = 0
+            else:
+                require_email_code_token(request.data.get("turnstile_token"), client_ip(request))
         enforce_chat_email_code_request_limits(
             request,
             email,
@@ -787,7 +794,7 @@ class EmailCodeRequestView(APIView):
             device_name=device.get("name", ""),
             public_key=device["public_key"],
             requested_ip_digest=ip_digest,
-            onboarding_version=data.get("onboarding_version", 0),
+            onboarding_version=onboarding_version,
         )
         _uniform_email_code_delay(started_at)
         resend_available_at = challenge.created_at + timedelta(
@@ -1079,7 +1086,8 @@ class UpcomingEventsView(APIView):
         if requested_limit is not None:
             requested_limit = min(requested_limit, 10)
 
-        events = cache.get(UPCOMING_EVENTS_CACHE_KEY)
+        cache_key = f"{UPCOMING_EVENTS_CACHE_KEY}:{community_luma_cache_scope()}"
+        events = cache.get(cache_key)
         if not isinstance(events, list):
             try:
                 events = LumaAttendeeReportService(
@@ -1102,7 +1110,7 @@ class UpcomingEventsView(APIView):
                 )
             events = _allowlisted_items(events, UPCOMING_EVENT_FIELDS)
             cache.set(
-                UPCOMING_EVENTS_CACHE_KEY,
+                cache_key,
                 events,
                 timeout=settings.LUMA_UPCOMING_EVENTS_CACHE_SECONDS,
             )

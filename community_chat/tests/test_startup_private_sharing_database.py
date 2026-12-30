@@ -210,3 +210,57 @@ class PrivateSharingTests(TestCase):
         self.assertEqual(response.status_code, 429)
         bad = self.client.post(BASE + 'viewers/', {'companyId': self.company, 'emails': 'not-an-email'}, format='json')
         self.assertEqual(bad.status_code, 400)
+
+    def test_committee_readers_and_team_are_rechecked_for_existing_posts(self):
+        from founder_tools.models import StartupMembership
+        from roo.models import PointsAdmin
+        from startup_updates.models import MonthlyUpdateDraft
+
+        update = self.client.post(BASE + 'updates/', {'companyId': self.company, 'month': 'April',
+            'year': 2026, 'summary': 'April pilot news.', 'saveMode': 'draft',
+            'audienceVisibility': 'community'}, format='json').data['update']
+        pk = update['id']
+        published = self.client.post(BASE + f'updates/{pk}/publish/', {
+            'companyId': self.company, 'reviewed': True, 'revisionId': update['revisionId'],
+            'revisionHash': update['revisionHash'], 'audienceVisibility': ['community'],
+        }, format='json')
+        self.assertEqual(published.status_code, 200, published.data)
+        organization_id = MonthlyUpdateDraft.objects.get(pk=pk).organization_id
+        detail = BASE + f'community/{pk}/'
+        page = BASE + f'community/startups/{organization_id}/'
+        self.assertEqual(self.feed_ids(self.client), [pk])
+        self.assertEqual(APIClient().get(BASE + f'public/{pk}/').status_code, 404)
+
+        def allowed(expected):
+            self.assertEqual(self.feed_ids(), [pk] if expected else [])
+            response = self.reader_client.get(detail)
+            self.assertEqual(response.status_code, 200 if expected else 404)
+            self.assertEqual(self.reader_client.get(page).status_code, response.status_code)
+            if expected:
+                self.assertFalse(response.data['update']['commentsEnabled'])
+                self.assertNotIn('evidenceSnapshot', response.data['update'])
+
+        self.set_level(self.reader, 12)
+        role = PointsAdmin.objects.create(user=self.reader, slack_user_id='U_COMMITTEE_TEST', role='admin')
+        allowed(False)
+        role.role = 'committee'
+        role.save(update_fields=['role'])
+        allowed(True)
+        role.is_active = False
+        role.save(update_fields=['is_active'])
+        allowed(False)
+        mentor = self.make_mentor(self.reader)
+        allowed(True)
+        mentor.is_active = False
+        mentor.save(update_fields=['is_active'])
+        allowed(False)
+        teammate = StartupMembership.objects.create(company_id=self.company, user=self.reader,
+                                                     source='creation', joined_at=timezone.now())
+        allowed(True)
+        teammate.removed_at = timezone.now()
+        teammate.save(update_fields=['removed_at'])
+        allowed(False)
+        # A separate, deliberately selected Private audience still works.
+        self.client.post(BASE + 'viewers/', {'companyId': self.company, 'group': 'level'}, format='json')
+        self.assertEqual(self.feed_ids(), [self.update_id])
+        self.assertEqual(self.reader_client.get(detail).status_code, 404)

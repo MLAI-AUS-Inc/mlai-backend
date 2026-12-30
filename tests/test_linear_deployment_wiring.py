@@ -231,14 +231,17 @@ class LinearDeploymentWiringTests(unittest.TestCase):
         import re
 
         keys = set(re.findall(r"^\s*install_remote_env_secret ([A-Z_]+)", (REPO_ROOT / "deploy.sh").read_text(), re.MULTILINE))
+        # Secrets with a fixed provider format get a synthetic value of that shape.
+        formatted = {"MEDIA_INTEL_ACCESS_TOKEN": "mi_pat_test-service-credential-at-least-32-characters"}
         for key in sorted(keys):
             with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / "scripts").mkdir()
                 shutil.copy(REPO_ROOT / "scripts/upsert_env_secret_from_stdin.sh", root / "scripts")
                 shutil.copy(REPO_ROOT / "scripts/validate_native_agent_deploy_config.py", root / "scripts")
+                shutil.copy(REPO_ROOT / "scripts/validate_wrapped_deploy_config.py", root / "scripts")
                 (root / ".env").write_text("KEEP_ME=yes\n")
-                secret = "test-service-credential-at-least-32-characters"
+                secret = formatted.get(key, "test-service-credential-at-least-32-characters")
                 result = subprocess.run(
                     ["bash", "scripts/upsert_env_secret_from_stdin.sh", key],
                     cwd=root, input=secret, text=True, capture_output=True,
@@ -256,6 +259,8 @@ class LinearDeploymentWiringTests(unittest.TestCase):
             "MESSAGE_SYNC_RECENT_HISTORY_ENABLED": "false",
             "MESSAGE_SYNC_QUIET_HEAD_BACKOFF_ENABLED": "false",
             "MESSAGE_SYNC_OPEN_PRIORITY_ENABLED": "true",
+            "MESSAGE_SYNC_DM_COMPOSE_ENABLED": "true",
+            "MESSAGE_SYNC_DM_PRIORITY_ENABLED": "true",
             "MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED": "false",
             "MESSAGE_SYNC_UNREAD_PREFETCH_PER_HOUR": "6",
             "MESSAGE_SYNC_DEVICE_FANOUT_BATCH": "0",
@@ -274,14 +279,13 @@ class LinearDeploymentWiringTests(unittest.TestCase):
             "LINEAR_CHANNEL_ISSUE_MAX_COMMENTS": "250",
             "LINEAR_CHANNEL_ISSUE_WRITES_ENABLED": "false",
             "MLAI_MCP_ENABLED": "false",
+            "MLAI_MCP_REVIEW_PROFILE_SHA256": "b" * 64,
             "MLAI_MCP_COMMUNITY_ENABLED": "false",
             "MLAI_MCP_CATCH_UP_ENABLED": "false",
             "VALLEY_MCP_ENABLED": "false",
             "VALLEY_MCP_PUBLIC_BASE_URL": "https://api.mlai.au",
             "VALLEY_MCP_DOMAIN_VERIFICATION_TOKEN": "synthetic-public-proof-123456",
             "COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED": "true",
-            "WEBSITE_CONNECTION_WRITE_MODE": "disabled",
-            "WEBSITE_CONNECTION_CANARY_DOMAINS": "",
             "APPROVED_MIGRATION_PLAN_SHA256": "a" * 64,
             "MLAI_ARCADE_WELCOME_SHADOW": "true",
             "MLAI_ARCADE_WELCOME_PERCENT": "25",

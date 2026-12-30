@@ -13,10 +13,21 @@ from urllib.parse import urlsplit
 BOOL_KEYS = {"VALLEY_MCP_ENABLED", "COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED", "MLAI_MCP_ENABLED", "MLAI_MCP_COMMUNITY_ENABLED", "MLAI_MCP_CATCH_UP_ENABLED"}
 PUBLIC_BASE = "VALLEY_MCP_PUBLIC_BASE_URL"
 CHALLENGE = "VALLEY_MCP_DOMAIN_VERIFICATION_TOKEN"
+REVIEW_PROFILE = "MLAI_MCP_REVIEW_PROFILE_SHA256"
+
+
+def review_profile_sha256(value: str) -> str:
+    """An empty value revokes review access at the next deploy."""
+    if not isinstance(value, str) or (value and not re.fullmatch(r"[0-9a-f]{64}", value)):
+        raise ValueError(f"{REVIEW_PROFILE} must be empty or one lowercase SHA-256 digest")
+    return value
 
 
 def validate_single(key: str, value: str, *, optional: bool = False) -> None:
     """Reject malformed single-line configuration without echoing its value."""
+    if key == REVIEW_PROFILE:
+        review_profile_sha256(value)
+        return
     if optional and not value:
         return
     if not isinstance(value, str) or not value or "\n" in value or "\r" in value:
@@ -64,6 +75,7 @@ def validate(environment: dict[str, str]) -> None:
     enabled = environment.get("VALLEY_MCP_ENABLED", "false")
     startup_gate = environment.get("COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED", "")
     validate_single("VALLEY_MCP_ENABLED", enabled)
+    validate_single(REVIEW_PROFILE, environment.get(REVIEW_PROFILE, ""))
     validate_single("COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED", startup_gate, optional=True)
     validate_single(PUBLIC_BASE, environment.get(PUBLIC_BASE, "https://api.mlai.au"))
     validate_single(CHALLENGE, environment.get(CHALLENGE, ""), optional=True)

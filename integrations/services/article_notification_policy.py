@@ -22,6 +22,6 @@ def should_deliver_automation_event(event_type: str, channel_type: str) -> bool:
             return _email_topics_enabled()
         # B23: the one notice after several empty research nights.
         # B18: the one notice that research paused for points.
-        return event_type in {"review_ready", "content_ready", "research_empty", "automation_paused_points"}
+        return event_type in {"content_ready", "research_empty", "automation_paused_points"}
     # Preserve opted-in WhatsApp/Slack research topic selection.
     return True

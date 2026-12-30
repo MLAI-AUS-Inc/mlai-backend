@@ -187,11 +187,11 @@ requires the digest of a current plan.
    Recurring research remains paused until separately enabled.
 
 Old choices and island selections remain in run history but cannot be used as
-current research. Bulk worker writes for a reset workspace must identify a fresh
-backend-admitted run or a current scheduled refresh. The backend uses existing
-run reservation metadata for new interactive research in the reset company,
-without changing the ownership rollout for other companies. Published articles,
-editorial policy, account permissions and the billing ledger are preserved.
+current research. Bulk worker writes for a reset workspace must name a run that
+this server started after the reset, or a current scheduled refresh. The server
+knows its own runs by the stamp it puts on each request; a worker's report can't
+bring that stamp along. Published articles, editorial policy, account
+permissions and the billing ledger are preserved.
 
 ## Existing manual islands and older clients
 

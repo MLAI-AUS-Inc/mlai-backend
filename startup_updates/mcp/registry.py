@@ -3,17 +3,20 @@ from copy import deepcopy
 
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from . import oauth, private_drafts, tools
-from .config import STARTUP_IDENTITY_SCOPES, mcp_url, mlai_url
+from . import muse_review, oauth, private_drafts, tools
+from .config import STARTUP_IDENTITY_SCOPES, mcp_url, mlai_url, socials_url
 
 
 def modules(resource):
     """Keep new tools off the legacy resource even if a token is malformed."""
+    if resource and resource == socials_url():
+        from . import socials
+        return (socials,)
     if resource == mcp_url():
         return (tools,)
     if resource == mlai_url():
-        from . import articles, community
-        return (tools, articles, community)
+        from . import articles, community, socials
+        return (tools, articles, community, socials)
     raise PermissionDenied("Choose an authorised MCP resource.")
 
 
@@ -50,11 +53,16 @@ def catalogue(principal):
     """Return granted tools with portable OAuth security metadata."""
     result = []
     private = oauth.client_is_directory_app(principal.grant)
+    sandbox = isinstance(principal, muse_review.SandboxPrincipal)
     hidden = hidden_names(principal)
+    from . import socials
     for module in modules(principal.grant["resource"]):
-        mapping = scopes_for(module)
+        if module is socials and not sandbox and not socials.has_access(principal):
+            continue
         for item in module.TOOLS:
-            if private and item["name"] not in private_drafts.TOOLS:
+            if sandbox and item["name"] not in muse_review.TOOLS:
+                continue
+            if private and item["name"] not in private_drafts.DIRECTORY_TOOLS:
                 continue
             scope = effective_scope(module, item["name"], principal)
             required = _required(scope, private)
@@ -82,10 +90,19 @@ def call(principal, name, arguments):
     if not isinstance(name, str):
         raise ValidationError("Use a supported tool name.")
     private = oauth.client_is_directory_app(principal.grant)
-    if private and name not in private_drafts.TOOLS:
-        raise ValidationError("This connection supports private Pulse and article drafts only.")
+    if private and name not in private_drafts.DIRECTORY_TOOLS:
+        raise ValidationError("This tool is unavailable on this MLAI connection.")
     if name in hidden_names(principal):
         raise ValidationError("This MLAI tool is not switched on yet.")
+    if isinstance(principal, muse_review.SandboxPrincipal):
+        # Consult the same scoped catalogue, but never dispatch to live adapters.
+        if name not in {item["name"] for item in catalogue(principal)}:
+            raise PermissionDenied("This test connection does not include that permission.")
+        if name in {"get_social_calendar", "schedule_social_post"}:
+            from . import review_calendar
+            return review_calendar.call(principal.grant["id"], name, arguments)
+        from . import muse_fixtures
+        return muse_fixtures.call(principal.grant["id"], name, arguments)
     if principal.grant["resource"] == mlai_url():
         from . import native_agents
         if name in native_agents.TOOL_SCOPES:
@@ -102,6 +119,8 @@ def call(principal, name, arguments):
 
 def required_scopes(resource, name, *, private=False):
     """Expose a tool's requested scopes for standards-based step-up challenges."""
+    # Never prompt ordinary directory members to request a privileged scope.
+    # Publishers opt in through a fresh, role-checked account selection.
     if not isinstance(name, str) or (private and name not in private_drafts.TOOLS):
         return []
     if resource == mlai_url():

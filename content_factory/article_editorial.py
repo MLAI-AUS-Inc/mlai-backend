@@ -1,5 +1,6 @@
 """Article attribution from persisted writing decisions; never today's catalogue."""
 from copy import deepcopy
+from itertools import chain, count
 from .editorial_contract import ArticleEditorialAdmission, ArticleEditorialBrief
 
 
@@ -72,10 +73,24 @@ def _is_descendant(run, ancestor_id, organization):
     return False
 
 
+def _own_address(rows, run, wanted, analytics_id):
+    """The address that a saved article has in this table, where no two articles of a startup have the same.
+
+    The writer gives two articles the same one now and then. The later one takes the next that is free, as it does on
+    the website.
+    """
+    own = rows.filter(source_run_id=run.run_id).first() or (rows.filter(analytics_id=analytics_id).first() if analytics_id else None)
+    if own is not None:
+        return own.slug
+    taken = set(rows.filter(slug__startswith=wanted[:250]).values_list("slug", flat=True))
+    return next(name for name in chain([wanted], (f"{wanted[:250]}-{number}" for number in count(2))) if name not in taken)
+
+
 def upsert_written_article(*, organization, slug, defaults, source_run_id=None,
                            analytics_id=None, incoming_admission=None):
     """Serialize both completion paths by organization and preserve writing lineage."""
     from django.db import IntegrityError, transaction
+    from founder_articles import MARK
     from organizations.models import Organization
     from workflow_runs.models import ContentFactoryRun
     from .models import WrittenArticle
@@ -89,24 +104,6 @@ def upsert_written_article(*, organization, slug, defaults, source_run_id=None,
             run = ContentFactoryRun.objects.filter(organization=organization, run_id=source_run_id).first()
             if not run or run.workflow not in ARTICLE_WORKFLOWS:
                 raise ArticleEditorialConflict("Source writing run is unavailable; retry after run synchronization")
-            request = run.run_request if isinstance(run.run_request, dict) else {}
-            # Publishing children must retain the source writing decision.
-            result = getattr(run, "result", None)
-            result = result if isinstance(result, dict) else {}
-            mode = request.get("delivery_mode") or request.get("resolved_delivery_mode") or result.get("resolved_delivery_mode") or result.get("delivery_mode")
-            if run.workflow != "article_revision" and parent_run_id(run) and mode in {"publish_code", "publish_webflow"}:
-                parent = ContentFactoryRun.objects.filter(organization=organization, run_id=parent_run_id(run)).first()
-                if parent is None:
-                    raise ArticleEditorialConflict("Source run is unavailable")
-                # Discovery ancestry is research input to a new writing run.
-                # Only another writing run can supply a publish child's identity.
-                if parent.workflow in ARTICLE_WORKFLOWS:
-                    parent_request = parent.run_request if isinstance(parent.run_request, dict) else {}
-                    child_brief = request.get("editorial_brief") or request.get("editorialBrief")
-                    parent_brief = parent_request.get("editorial_brief") or parent_request.get("editorialBrief")
-                    if child_brief and child_brief != parent_brief:
-                        raise ArticleEditorialConflict("A publish child cannot change its parent's writing decision")
-                    run = parent
             saved_request = run.run_request if isinstance(run.run_request, dict) else {}
             expected_id = saved_request.get("analytics_article_id") or saved_request.get("analyticsArticleId")
             if expected_id and analytics_id and str(expected_id) != str(analytics_id):
@@ -115,11 +112,20 @@ def upsert_written_article(*, organization, slug, defaults, source_run_id=None,
         elif incoming_admission is not None:
             raise ArticleEditorialConflict("Editorial evidence requires its writing run")
         snapshot = snapshot_from_run(run, organization, incoming_admission) if run else None
+        if run and saved_request.get(MARK) is True:
+            slug = _own_address(WrittenArticle.objects.filter(organization=organization), run, slug, analytics_id)
         article = WrittenArticle.objects.select_for_update().filter(organization=organization, analytics_id=analytics_id).first() if analytics_id else None
         by_slug = WrittenArticle.objects.select_for_update().filter(organization=organization, slug=slug).first()
         if article and by_slug and article.pk != by_slug.pk:
             raise ArticleEditorialConflict("Slug belongs to another article")
         article = article or by_slug
+        if article:
+            from .article_placements import inactive_placements
+            if str(article.pk) in inactive_placements(organization):
+                # A delayed callback cannot replace the archived copy or restore a placement.
+                if article.source_run_id == source_run_id:
+                    return article, False
+                raise ArticleEditorialConflict("Publishing a removed article requires a new review.")
         if article is None:
             from .models import OrganizationContentConfig
             config = OrganizationContentConfig.objects.filter(organization=organization).first()
@@ -138,7 +144,7 @@ def upsert_written_article(*, organization, slug, defaults, source_run_id=None,
                 if not _is_descendant(run, previous, organization):
                     raise ArticleEditorialConflict("An unrelated writing run cannot replace this article")
             if article.editorial_snapshot and not snapshot:
-                # Sparse legacy/publishing observers cannot rewrite known content.
+                # An observer without the writing decision cannot rewrite known content.
                 allowed = {"pr_url", "pr_number", "article_url", "content_path", "publish_status"}
                 defaults = {k: v for k, v in defaults.items() if k in allowed}
             if snapshot and article.editorial_snapshot and previous == run.run_id and snapshot != article.editorial_snapshot:

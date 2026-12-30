@@ -8,7 +8,7 @@ from .models import (
     CommitteePortfolioMembership, PointsAdmin, Minter, Task, Ledger, PointsAccount, PointsPurchase, BoostPostAdmission,
     TaskSubmission, CoworkingBooking, CoworkingDayCapacity,
     MeetingRoom, MeetingRoomBlock, MeetingRoomBooking,
-    RewardsCatalog, RewardRedemption, TaskTemplate, QuestProgress,
+    RewardsCatalog, RewardRedemption, TaskTemplate,
 )
 
 
@@ -408,12 +408,3 @@ class RewardRedemptionAdmin(admin.ModelAdmin):
     search_fields = ('user__email', 'reward__name', 'notes')
     readonly_fields = ('id', 'requested_at', 'ledger_entry')
     ordering = ('-requested_at',)
-
-
-@admin.register(QuestProgress)
-class QuestProgressAdmin(admin.ModelAdmin):
-    list_display = ('slack_user_id', 'quest_id', 'current_count', 'completed', 'completed_at', 'first_progress_at')
-    list_filter = ('quest_id', 'completed')
-    search_fields = ('slack_user_id', 'quest_id')
-    readonly_fields = ('first_progress_at', 'created_at', 'updated_at')
-    ordering = ('-updated_at',)
