@@ -39,8 +39,8 @@ HTTP layer is `community_chat/mentoring_views.py`.
 - A request charges nothing. When the mentor accepts, an eligible Arcade
   pass covers the session or the founder pays the quoted Roo price.
 - A request expires after 48 hours unanswered, or at the session start time if
-  that is sooner. Expiry and auto-completion are applied lazily whenever
-  sessions or availability are read. There is no worker.
+  that is sooner. Scheduled discovery runs expiry and automatic completion.
+  Session and availability reads also settle due bookings.
 - The directory shows the completed-session count and a three-point average once three distinct founders have rated completed sessions. Individual feedback and comments remain private.
 
 ## Endpoints
@@ -156,6 +156,40 @@ All movements use `PointsService`, ledger source `MANUAL`, reference type
    `award()`, key `mentor_payout:{session id}`. The ledger row carries the fixed label
    `MENTORING` in `created_by_slack_id`, not the mentor's Slack id, so a payout never
    counts against a points-admin weekly allowance (rows paid earlier keep the old value).
+
+The mentor can choose **Mark done** in **My sessions** at or after the booked
+end. Feedback and approval of the mentor profile do not release a payment.
+The automatic path becomes eligible after `MENTOR_AUTO_COMPLETE_HOURS` (default
+24). For a linked calendar event it waits for a successful sync within the
+last five minutes with no active claim. Sessions waiting on sync are skipped
+before applying the batch limit. A manual completion that triggers automatic
+settlement returns the same success as a replay.
+
+For positive-price sessions only the mentor sees `payout_status`. Accepted
+sessions return `pending` and `auto_complete_hours`. Completed sessions return
+`credited` for a matching linked earn entry, otherwise `unverified`. No ledger
+identifiers or balances are returned. The Chat home response uses the same
+user's wallet. Current balance reflects spending and holds. Lifetime earned
+includes the payout. Purchased points are unchanged.
+
+### Investigating a missing payout
+
+With separate authorization, inspect only the reported session and verified
+mentor account in a read-only transaction. Do **not** use the sessions API as
+a dry run because it settles due bookings.
+
+1. Check status, booked end, saved price, charge or redeemed pass, cancellation,
+   refund, calendar sync and the configured delay. Exclude zero-price, refunded,
+   unconfirmed or cancelled sessions. Treat stale calendar checks as pending.
+2. Match the payout link and unique `mentor_payout:{session id}` against the
+   mentor user, EARN kind, MANUAL source, MENTOR_SESSION reference and exact
+   saved amount. Check for any other EARN with the same reference and for
+   account transfers. A missing link alone does not establish missing credit.
+3. For eligible accepted rows the regular settlement path retries under locks
+   using the original key. A failed transaction rolls back both the status and
+   award. Recheck for one linked credit after processing. Never issue a manual
+   duplicate. Escalate completed rows without a matching credit or with an
+   ambiguous account for separate review before any repair.
 
 Known side effect: `PointsService.award` raises the mentor's lifetime earned
 total, which also gates the Conference Room and committee eligibility. Maintainers

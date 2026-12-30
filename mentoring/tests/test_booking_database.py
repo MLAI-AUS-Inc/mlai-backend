@@ -11,10 +11,12 @@ from django.contrib.auth import get_user_model
 from django.db import connection, connections
 from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from mentoring.models import MentorAvailabilityRule, MentorProfile, MentorSession
 from mentoring.service import MentoringError, MentoringService
 from mentoring.conflicts import read as read_calendar_conflicts
+from roo.models import Ledger, PointsAccount
 from roo.services import PointsService
 
 
@@ -248,6 +250,75 @@ class BookingDatabaseTests(TransactionTestCase):
         self.assertNotEqual(payout.created_by_slack_id, self.mentor_user.slack_id)
         self.assertEqual(self.balance(self.founder), 60)
         self.assertEqual(self.balance(self.mentor_user), 40)
+
+    @override_settings(MENTOR_AUTO_COMPLETE_HOURS=24)
+    def test_mark_done_when_due_credits_chat_wallet_once_across_slack_link(self):
+        client = APIClient()
+        base = '/api/v1/community-chat/'
+        self.mentor_user.slack_id = None
+        self.mentor_user.save(update_fields=['slack_id'])
+        session, _ = self.request()
+        MentoringService.accept(session.pk, self.mentor_user)
+        path = f'{base}mentor/sessions/{session.pk}/complete/'
+
+        def home():
+            response = client.get(base + 'home/')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response['Cache-Control'], 'private, no-store')
+            return response.data['points']
+
+        client.force_authenticate(self.mentor_user)
+        self.assertEqual(home()['balance'], 0)
+        self.assertEqual(client.post(path).status_code, 409)
+        with patch('mentoring.service.timezone.now', return_value=session.ends_at + timedelta(hours=24)):
+            client.force_authenticate(self.founder)
+            self.assertEqual(client.post(path).status_code, 403)
+            client.force_authenticate(self.mentor_user)
+            result = client.post(path)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.data['payout_status'], 'credited')
+            self.assertEqual(result['Cache-Control'], 'private, no-store')
+            self.assertEqual(home()['balance'], 40)
+            self.mentor_user.slack_id = 'UMENTORLINKED'
+            self.mentor_user.save(update_fields=['slack_id'])
+            self.assertEqual(client.post(path).status_code, 200)
+            self.assertEqual(PointsService.get_user_by_slack_id('UMENTORLINKED'), self.mentor_user)
+            points = home()
+            self.assertEqual([points[k] for k in ('balance', 'earned_balance', 'lifetime_earned',
+                                                  'purchased_topup_balance')], [40, 40, 40, 0])
+            self.assertEqual(PointsAccount.objects.filter(user=self.mentor_user).count(), 1)
+            self.assertEqual(Ledger.objects.filter(user=self.mentor_user, kind='EARN').count(), 1)
+            client.force_authenticate(self.founder)
+            self.assertEqual(home()['balance'], 60)
+            data = client.get(base + 'mentor/sessions/').data['sessions'][0]
+            self.assertNotIn('payout_status', data)
+            self.assertNotIn('auto_complete_hours', data)
+
+    def test_calendar_hold_does_not_starve_next_due_payout(self):
+        from mentoring.instant_booking import process_due_bookings
+        held, _ = self.request()
+        held = MentoringService.accept(held.pk, self.mentor_user)
+        held.calendar_event_id = 'pending'
+        held.calendar_snapshot = {'revision': 1}
+        held.expires_at -= timedelta(minutes=1)
+        held.save()
+        self.starts_at += timedelta(hours=1)
+        paid, _ = self.request()
+        MentoringService.accept(paid.pk, self.mentor_user)
+        now = paid.ends_at + timedelta(days=2)
+        with patch('mentoring.service.timezone.now', return_value=now):
+            process_due_bookings(limit=1)
+            held.refresh_from_db()
+            paid.refresh_from_db()
+            self.assertEqual(held.status, 'accepted')
+            self.assertEqual(paid.status, 'completed')
+            self.assertEqual(self.balance(self.mentor_user), 40)
+            self.assertEqual(self.balance(self.founder), 20)
+            held.meeting_provisioning = {'calendar_sync': {'status': 'synced', 'checked_at': now.isoformat()}}
+            held.save()
+            process_due_bookings(limit=1)
+            process_due_bookings(limit=1)
+            self.assertEqual(self.balance(self.mentor_user), 80)
 
     def test_low_balance_request_is_rejected_without_creating_a_session(self):
         poor_founder = self.user('poor')

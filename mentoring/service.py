@@ -13,7 +13,7 @@ so no roo migration is needed):
   cancel at or after the start time -> refused (session_started), by either side
   decline / expiry / cancel before accept -> no points move
   complete -> award  key mentor_payout:{id}   mentor receives the price
-Expiry and auto-completion are applied lazily whenever sessions are read.
+Scheduled discovery and session reads both handle expiry and auto-completion.
 """
 
 import hashlib
@@ -479,6 +479,26 @@ def _is_stale_pending(session, now=None):
     return claimed is None or claimed <= stale_before
 
 
+def _payout_details(session):
+    # Only the hosting member gets a receipt. A completed status alone is
+    # insufficient evidence of a posted credit, particularly for legacy rows.
+    if session.price_roo <= 0:
+        return {}
+    if session.status == MentorSession.STATUS_ACCEPTED:
+        return {'payout_status': 'pending', 'auto_complete_hours': _auto_complete_hours()}
+    if session.status != MentorSession.STATUS_COMPLETED:
+        return {}
+    entry = session.payout_ledger_entry
+    credited = (
+        entry is not None and entry.user_id == session.mentor.user_id
+        and entry.idempotency_key == f'mentor_payout:{session.pk}'
+        and entry.kind == 'EARN' and entry.source == LEDGER_SOURCE
+        and entry.reference_type == LEDGER_REFERENCE_TYPE and entry.reference_id == str(session.pk)
+        and entry.delta_microroo == PointsService.roo_to_microroo(session.price_roo)
+    )
+    return {'payout_status': 'credited' if credited else 'unverified'}
+
+
 def serialize_session(session, viewer):
     from .calendar_sync import public_status
     is_mentor = session.mentor.user_id == viewer.pk
@@ -496,6 +516,7 @@ def serialize_session(session, viewer):
         'expires_at': session.expires_at.isoformat(),
         'price_roo': session.price_roo,
         'arcade_pass': not is_mentor and _uses_arcade_pass(session),
+        **(_payout_details(session) if is_mentor else {}),
         'location_type': session.location_type,
         'location_detail': session.location_detail if show_location else '',
         # Only the two participants ever load a session, and the link is shown
@@ -642,11 +663,13 @@ def _pay_mentor(session):
     session.payout_ledger_entry = ledger
 
 
-def _due_filter(now, auto_complete_hours):
-    """Sessions that a lazy read should settle."""
+def _due_filter(now):
+    """Exclude calendar holds before slicing either bounded settlement queue."""
+    from .calendar_sync import settlement_candidates
     return (
         Q(status=MentorSession.STATUS_REQUESTED, expires_at__lte=now)
-        | Q(status=MentorSession.STATUS_ACCEPTED, ends_at__lte=now - timedelta(hours=auto_complete_hours))
+        | (Q(status=MentorSession.STATUS_ACCEPTED, ends_at__lte=now - timedelta(hours=_auto_complete_hours()))
+           & settlement_candidates(now))
     )
 
 
@@ -765,7 +788,9 @@ class MentoringService:
     @classmethod
     def list_sessions(cls, user, role, status=None):
         cls.sweep(user=user)
-        query = MentorSession.objects.select_related('mentor__user', 'founder').prefetch_related('feedback')
+        query = MentorSession.objects.select_related(
+            'mentor__user', 'founder', 'payout_ledger_entry',
+        ).prefetch_related('feedback')
         query = query.exclude(status=MentorSession.STATUS_PROVISIONING)
         if role == 'all':
             query = query.filter(Q(founder=user) | Q(mentor__user=user))
@@ -789,7 +814,7 @@ class MentoringService:
         if user is not None:
             query = query.filter(Q(founder=user) | Q(mentor__user=user))
         due = query.filter(
-            _due_filter(now, _auto_complete_hours())
+            _due_filter(now)
         ).values_list('pk', flat=True)
         for pk in list(due[:50]):
             try:
@@ -1325,6 +1350,10 @@ class MentoringService:
             if session.status == target:
                 return session  # a retried call is a success
             session = cls._apply_settlement(session)
+            # Mark done can itself trigger auto-completion. Re-running the
+            # transition would raise invalid_state and roll back its credit.
+            if session.status == target:
+                return session
             if session.status == MentorSession.STATUS_EXPIRED:
                 # Leave the atomic block normally so the refund commits, then report.
                 expired = True
