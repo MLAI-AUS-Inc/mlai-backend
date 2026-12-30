@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Validate the MLAI Wrapped automatic-show settings before production mutation.
 
-A release carries the Wrapped master, live-capture and automatic-show
-switches, the shared media-intel connection and the approved Australian pins
+A release carries the Wrapped master, live-capture, photo-upload and
+automatic-show switches, the audience, the shared media-intel connection and the approved Australian pins
 (workspace and origins). Finished videos stay in media-intel, so automatic
 shows need no bucket: the Australian bucket setting is carried only so a host
 keeps the pin for copies an earlier release made there. Every setting is
@@ -28,6 +28,9 @@ import sys
 
 MASTER = "COMMUNITY_CHAT_WRAPPED_ENABLED"
 LIVE_CAPTURE = "COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED"
+# Temporary: start from one uploaded selfie, with no camera check.
+PHOTO_UPLOAD = "COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED"
+AUDIENCE = "COMMUNITY_CHAT_WRAPPED_AUDIENCE"
 SWITCH = "COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED"
 BASE_URL = "MEDIA_INTEL_BASE_URL"
 WORKSPACE = "MEDIA_INTEL_WORKSPACE_ID"
@@ -43,9 +46,11 @@ HOST_DEDICATED_WORKSPACE = "WRAPPED_HOST_DEDICATED_WORKSPACE_ID"
 HOST_DEDICATED_TOKEN_SET = "WRAPPED_HOST_DEDICATED_TOKEN_SET"
 
 # Repository variables, installed by scripts/upsert_env_value_from_stdin.sh.
-# The three switches stay independent: none is derived from another.
-SWITCH_KEYS = (MASTER, LIVE_CAPTURE, SWITCH)
-VALUE_KEYS = SWITCH_KEYS + (BASE_URL, WORKSPACE, AU_WORKSPACE, AU_ORIGINS, AU_BUCKET)
+# The switches stay independent: none is derived from another.
+SWITCH_KEYS = (MASTER, LIVE_CAPTURE, PHOTO_UPLOAD, SWITCH)
+VALUE_KEYS = SWITCH_KEYS + (AUDIENCE, BASE_URL, WORKSPACE, AU_WORKSPACE, AU_ORIGINS, AU_BUCKET)
+# The values mlai.settings accepts for the audience.
+AUDIENCES = ("allowlist", "pilot", "members")
 # Repository secret, installed by scripts/upsert_env_secret_from_stdin.sh.
 SECRET_KEYS = (ACCESS_TOKEN,)
 KEYS = VALUE_KEYS + SECRET_KEYS
@@ -69,6 +74,9 @@ def validate_single(key: str, value: str, *, optional: bool = False) -> None:
     if key in SWITCH_KEYS:
         if value not in ("true", "false"):
             raise ValueError(f"{key} must be true or false")
+    elif key == AUDIENCE:
+        if value not in AUDIENCES:
+            raise ValueError(f"{key} must be allowlist, pilot or members")
     elif key == BASE_URL:
         if not _ORIGIN.fullmatch(value):
             raise ValueError(f"{key} must be a lowercase HTTPS origin with no path or trailing slash")

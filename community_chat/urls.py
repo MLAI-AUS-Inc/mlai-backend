@@ -29,7 +29,7 @@ from . import wrapped_capture
 from .wrapped_views import (
     AdminWrappedDetailView, AdminWrappedListView, AdminWrappedSelfieView, AdminWrappedStateView,
     AdminWrappedUploadCompleteView, AdminWrappedUploadView, WrappedConfirmView, WrappedPhotoView,
-    WrappedCaptureView, WrappedShareView, WrappedStartView, WrappedView,
+    WrappedCaptureView, WrappedShareView, WrappedStartView, WrappedUploadView, WrappedView,
 )
 from .admin_views import (
     AdminAccessView,
@@ -241,6 +241,7 @@ urlpatterns = [
     path("wrapped/", WrappedView.as_view(), name="community_chat_wrapped"),
     path("wrapped/start/", WrappedStartView.as_view(), name="community_chat_wrapped_start"),
     path("wrapped/capture/", WrappedCaptureView.as_view(), name="wrapped_capture"),
+    path("wrapped/upload/", WrappedUploadView.as_view(), name="community_chat_wrapped_upload"),
     path("wrapped/camera/", wrapped_capture.camera, name="wrapped_camera"),
     path("wrapped/camera/step/", wrapped_capture.step, name="wrapped_camera_step"),
     path("wrapped/confirm/", WrappedConfirmView.as_view(), name="community_chat_wrapped_confirm"),

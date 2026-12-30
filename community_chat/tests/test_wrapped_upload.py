@@ -1,0 +1,278 @@
+"""The temporary photo upload path. No database, production media, external network or camera required."""
+
+import contextlib
+import io
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import SimpleTestCase, override_settings
+from django.urls import reverse
+from PIL import Image
+from rest_framework.test import APIRequestFactory, force_authenticate
+
+from community_chat import wrapped, wrapped_attendance as access, wrapped_capture as capture
+from community_chat import wrapped_upload as upload, wrapped_views as views
+from community_chat.wrapped_models import MEDIA_INTEL, WrappedRequest
+from .wrapped_fixtures import photo
+
+ELIGIBLE = {("hack night", "2026-05")}
+OPEN = dict(DEFAULT_BACKEND_URL="https://api.example.test", COMMUNITY_CHAT_WRAPPED_YEAR=2026,
+            COMMUNITY_CHAT_WRAPPED_ENABLED=True, COMMUNITY_CHAT_WRAPPED_AUDIENCE="members",
+            COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED=True, COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED=False,
+            COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED=True)
+
+
+def exif_photo():
+    """A JPEG with a GPS-bearing EXIF block and a sideways orientation."""
+    exif = Image.Exif()
+    exif[0x0112] = 6  # Rotated 90 degrees.
+    exif[0x010F] = "SensitiveCamera"
+    return photo(size=(640, 480), exif=exif.tobytes())
+
+
+def rgba_png():
+    out = io.BytesIO()
+    Image.new("RGBA", (300, 200), (0, 0, 0, 0)).save(out, "PNG")
+    return out.getvalue()
+
+
+@override_settings(**OPEN)
+class UploadTests(SimpleTestCase):
+    def setUp(self):
+        self.user = SimpleNamespace(pk=18, is_authenticated=True, first_name="Ada")
+        self.session = SimpleNamespace(pk="s", user_id=18, user=self.user, client_id="web", platform="web")
+        self.row = None
+        self.enterContext(patch.object(wrapped, "current", side_effect=lambda *a, **k: self.row))
+        self.enterContext(patch.object(wrapped, "reachable", side_effect=lambda *a, **k: self.row))
+        self.enterContext(patch.object(wrapped, "display_name", return_value="Ada"))
+        self.enterContext(patch.object(upload.media_intel_shows, "approved_matcher", return_value=True))
+        self.attendance = self.enterContext(patch.object(access, "attendance", return_value=ELIGIBLE))
+        # wrapped.start's database writes.
+        self.enterContext(patch.object(wrapped.transaction, "atomic", side_effect=contextlib.nullcontext))
+        self.enterContext(patch.object(wrapped, "_lock_user"))
+        self.enterContext(patch.object(wrapped, "member_snapshot", return_value=([], [])))
+        self.consents = self.enterContext(patch.object(wrapped, "_record_consent"))
+        self.events = self.enterContext(patch.object(wrapped, "_event"))
+        self.saved = []
+        self.enterContext(patch.object(WrappedRequest, "save", autospec=True,
+                                       side_effect=lambda row, *a, **k: self.saved.append(row)))
+        self.enterContext(patch.object(wrapped.maker.mi, "destination", return_value="au-destination"))
+        self.sent = []
+        self.match = self.enterContext(patch.object(
+            wrapped.maker, "match_once", side_effect=lambda image: self.sent.append(image.read()) or "query-1"))
+        self.begin = self.enterContext(patch.object(wrapped.maker, "begin"))
+        self.enterContext(patch.object(wrapped.maker, "_withdrawing", return_value=False))
+        # The photo never reaches a bucket.
+        for name in ("put", "put_bytes", "sign", "get_storage_bucket"):
+            if hasattr(wrapped.store, name):
+                self.enterContext(patch.object(wrapped.store, name, side_effect=AssertionError("stored")))
+
+    def post(self, files=None, **fields):
+        data = {"consent_version": wrapped.CONSENT_VERSION, "consent_photo_match": "true", **fields}
+        if files is None:
+            files = {"photo": SimpleUploadedFile("me.jpg", photo(), "image/jpeg")}
+        request = APIRequestFactory().post(reverse("community_chat_wrapped_upload"), {**data, **files},
+                                           format="multipart")
+        force_authenticate(request, user=self.user, token=self.session)
+        return views.WrappedUploadView.as_view(throttle_classes=[])(request)
+
+    def assert_refused(self, response, status, code):
+        self.assertEqual((response.status_code, response.data["error"]), (status, code), response.data)
+        self.match.assert_not_called()
+        self.begin.assert_not_called()
+        self.assertEqual(self.saved, [])
+
+    # ------------------------------------------------------------- status
+
+    def test_status_opens_the_upload_without_the_camera_check(self):
+        status = wrapped.status(self.user, load=False)
+        self.assertTrue(status["available"])
+        self.assertTrue(status["seasonal"])
+        self.assertEqual(status["photo"]["upload"], True)
+        self.assertEqual(status["photo"]["live_capture"], False)
+        self.assertEqual(status["photo"]["content_types"], ["image/jpeg", "image/png"])
+        self.assertEqual(status["photo"]["max_bytes"], 8 * 1024 * 1024)
+
+    def test_switch_off_closes_the_upload_and_keeps_the_old_status(self):
+        with self.settings(COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED=False):
+            status = wrapped.status(self.user, load=False)
+            self.assertEqual((status["available"], status["seasonal"]), (False, False))
+            self.assertEqual((status["photo"]["upload"], status["photo"]["content_types"]), (False, []))
+            self.assert_refused(self.post(), 503, "upload_unavailable")
+        self.attendance.assert_not_called()
+
+    def test_upload_needs_the_shows_switch_and_the_approved_matcher(self):
+        with self.settings(COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED=False):
+            self.assertFalse(wrapped.status(self.user, load=False)["photo"]["upload"])
+        with patch.object(upload.media_intel_shows, "approved_matcher", return_value=False):
+            self.assertFalse(wrapped.status(self.user, load=False)["photo"]["upload"])
+            self.assert_refused(self.post(), 503, "upload_unavailable")
+
+    def test_needs_photo_asks_for_another_photo_not_a_camera_check(self):
+        self.row = WrappedRequest(user_id=18, year=2026, state="needs_photo", maker=MEDIA_INTEL, attempts=1,
+                                  consent_version=wrapped.CONSENT_VERSION, failure_code="photo_unusable")
+        status = wrapped.status(self.user, self.row)
+        self.assertTrue(status["photo"]["upload"])
+        self.assertNotIn("camera", status["progress_label"])
+        self.assertNotIn("camera", status["failure"]["message"])
+
+    # ------------------------------------------------------------- start
+
+    def test_a_photo_starts_the_same_match_and_show_as_the_camera_check(self):
+        response = self.post()
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.sent[0].startswith(b"\xff\xd8\xff"))
+        row = self.saved[-1]
+        self.assertEqual((row.state, row.maker, row.consent_version, row.attempts, row.selfie),
+                         ("matching", MEDIA_INTEL, wrapped.CONSENT_VERSION, 1, None))
+        self.assertEqual(row.show["destination"], "au-destination")
+        self.begin.assert_called_once_with(row.pk, "query-1")
+        kinds = [(c.args[1], c.kwargs) for c in self.events.call_args_list]
+        self.assertEqual(kinds[0][0], "started")
+        self.assertEqual(kinds[0][1]["via"], "photo_upload")
+        self.assertEqual(kinds[1][0], "disposal_acknowledged")
+        self.assertEqual([c.args[1:3] for c in self.consents.call_args_list],
+                         [(wrapped.PHOTO_MATCH, True), (wrapped.PIXEL_CHARACTER, False)])
+
+    def test_png_and_exif_are_re_encoded_to_a_clean_jpeg(self):
+        for name, data, kind in (("me.png", rgba_png(), "image/png"), ("me.jpg", exif_photo(), "image/jpeg"),
+                                 ("big.jpg", photo(size=(4000, 3000)), "image/jpeg")):
+            self.sent.clear()
+            with self.subTest(name=name):
+                self.row = None
+                response = self.post({"photo": SimpleUploadedFile(name, data, kind)})
+                self.assertEqual(response.status_code, 201, response.data)
+                with Image.open(io.BytesIO(self.sent[0])) as sent:
+                    self.assertEqual(sent.format, "JPEG")
+                    self.assertFalse(sent.getexif())
+                    self.assertLessEqual(max(sent.size), wrapped.CLIENT_PHOTO_SIDE)
+                    if name == "me.jpg":
+                        self.assertEqual(sent.size, (480, 640), "turned upright")
+                self.assertNotIn(b"SensitiveCamera", self.sent[0])
+
+    @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=1)
+    def test_the_photo_is_never_spooled_to_a_temporary_file(self):
+        with patch("django.core.files.uploadhandler.TemporaryUploadedFile",
+                   side_effect=AssertionError("spooled to disk")):
+            response = self.post()
+        self.assertEqual(response.status_code, 201, response.data)
+
+    def test_lost_check_in_refuses_before_any_photo_is_read(self):
+        self.attendance.return_value = set()
+        response = self.post()
+        self.assert_refused(response, 409, "upload_unavailable")
+        self.assertIn("check-in for you in 2026", response.data["detail"])
+        self.assertFalse(wrapped.status(self.user, load=False)["photo"]["upload"])
+
+    def test_outside_the_rollout_is_unavailable(self):
+        with self.settings(COMMUNITY_CHAT_WRAPPED_AUDIENCE="allowlist", COMMUNITY_CHAT_WRAPPED_ACCOUNT_IDS=""):
+            self.assert_refused(self.post(), 404, "wrapped_unavailable")
+
+    def test_consent_must_be_given_for_the_current_wording(self):
+        self.assert_refused(self.post(consent_photo_match="false"), 400, "invalid_request")
+        self.assert_refused(self.post(consent_photo_match=""), 400, "invalid_request")
+        self.assert_refused(self.post(consent_version="wrapped-au-1"), 409, "consent_version_changed")
+
+    def test_extra_fields_and_files_are_refused(self):
+        self.assert_refused(self.post(consent_pixel_character="true"), 400, "invalid_request")
+        two = {"photo": SimpleUploadedFile("me.jpg", photo(), "image/jpeg"),
+               "other": SimpleUploadedFile("you.jpg", photo(), "image/jpeg")}
+        self.assert_refused(self.post(two), 400, "invalid_request")
+        self.assert_refused(self.post({}), 400, "invalid_request")
+
+    def test_unreadable_wrong_type_and_tiny_photos_are_refused(self):
+        gif = io.BytesIO()
+        Image.new("RGB", (200, 200)).save(gif, "GIF")
+        for data in (b"not an image", gif.getvalue(), photo(size=(40, 40)), photo(size=(5000, 200))):
+            with self.subTest(size=len(data)):
+                self.assert_refused(self.post({"photo": SimpleUploadedFile("me.jpg", data, "image/jpeg")}),
+                                    400, "photo_invalid")
+
+    def test_oversized_bodies_and_photos_are_refused(self):
+        def big(size):
+            return {"photo": SimpleUploadedFile("me.jpg", b"\xff\xd8\xff" + b"0" * size, "image/jpeg")}
+
+        with patch.object(upload, "clean", side_effect=AssertionError("parsed")):
+            self.assert_refused(self.post(big(upload.MAX_BODY)), 413, "photo_too_large")
+        # A photo over the limit inside a body that fits.
+        self.assert_refused(self.post(big(wrapped.MAX_PHOTO_BYTES)), 413, "photo_too_large")
+
+    def test_a_request_changed_during_the_match_never_starts(self):
+        def withdrawn_meanwhile(image):
+            self.row = WrappedRequest(user_id=18, year=2026, state="withdrawn")
+            return "query-1"
+
+        self.match.side_effect = withdrawn_meanwhile
+        response = self.post()
+        self.assertEqual((response.status_code, response.data["error"]), (409, "request_changed"))
+        self.begin.assert_not_called()
+        self.assertEqual(self.saved, [])
+
+    def test_check_in_lost_during_the_match_never_starts(self):
+        def lose_check_in(image):
+            self.attendance.return_value = set()
+            return "query-1"
+
+        self.match.side_effect = lose_check_in
+        response = self.post()
+        self.assertEqual((response.status_code, response.data["error"]), (409, "request_changed"))
+        self.begin.assert_not_called()
+
+    def test_retries_keep_the_attempt_limit(self):
+        self.row = WrappedRequest(user_id=18, year=2026, state="needs_photo", maker=MEDIA_INTEL,
+                                  attempts=wrapped.MAX_ATTEMPTS, consent_version=wrapped.CONSENT_VERSION)
+        self.assert_refused(self.post(), 409, "photo_attempts_exhausted")
+        self.row.attempts = 1
+        response = self.post()
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(self.saved[-1].attempts, 2)
+        self.assertEqual(self.events.call_args_list[0].args[1], "photo_sent")
+
+    def test_a_working_request_cannot_be_restarted(self):
+        self.row = WrappedRequest(user_id=18, year=2026, state="queued", maker=MEDIA_INTEL, attempts=1,
+                                  consent_version=wrapped.CONSENT_VERSION)
+        self.assert_refused(self.post(), 409, "wrong_state")
+
+    def test_matcher_outage_is_reported_and_nothing_is_saved(self):
+        self.match.side_effect = wrapped.WrappedError("private_match_unavailable", "Try later.", 503)
+        response = self.post()
+        self.assertEqual((response.status_code, response.data["error"]), (503, "private_match_unavailable"))
+        self.begin.assert_not_called()
+        self.assertEqual(self.saved, [])
+
+    def test_uploads_share_the_write_throttle(self):
+        view = views.WrappedUploadView()
+        view.request = SimpleNamespace(method="POST")
+        self.assertEqual(view.community_chat_throttle_scope, "community_chat_wrapped_write")
+
+    def test_the_camera_check_is_unchanged(self):
+        # The default gate is still the live camera check, which stays off here.
+        self.assertFalse(capture.eligible(self.user))
+        with self.assertRaises(wrapped.WrappedError) as caught:
+            wrapped.start(self.user, capture=None, photo=MagicMock(), consent_version=wrapped.CONSENT_VERSION,
+                          photo_match=True)
+        self.assertEqual(caught.exception.code, "wrapped_unavailable")
+        self.match.assert_not_called()
+
+    def test_the_old_upload_route_stays_retired(self):
+        request = APIRequestFactory().post(reverse("community_chat_wrapped_start"), {"photo": "x"},
+                                           format="multipart")
+        force_authenticate(request, user=self.user, token=self.session)
+        response = views.WrappedStartView.as_view(throttle_classes=[])(request)
+        self.assertEqual(response.status_code, 410)
+
+
+class HandlerTests(SimpleTestCase):
+    def test_empty_bodies_ask_for_a_photo(self):
+        for length in ("", "0", "nonsense"):
+            with self.subTest(length=length), self.assertRaises(wrapped.WrappedError) as caught:
+                upload.check_body(SimpleNamespace(META={"CONTENT_LENGTH": length}))
+            self.assertEqual(caught.exception.code, "photo_required")
+
+    def test_the_handler_keeps_any_size_in_memory(self):
+        handler = upload.InMemoryUploadHandler()
+        handler.handle_raw_input(None, {}, 50 * 1024 * 1024, b"x")
+        self.assertTrue(handler.activated)

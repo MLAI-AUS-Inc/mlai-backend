@@ -3,12 +3,12 @@
 Shapes are documented in ``docs/community-chat-wrapped.md``.
 """
 
-from rest_framework.parsers import JSONParser
+from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import wrapped, wrapped_capture
+from . import wrapped, wrapped_capture, wrapped_upload
 from .admin_access import AdminError
 from .admin_views import MlaiAdminView
 from .authentication import CommunityChatAccountAuthentication
@@ -93,6 +93,22 @@ class WrappedCaptureView(WrappedMemberView):
     def delete(self, request):
         wrapped_capture.revoke(request.user.pk)
         return Response(status=204)
+
+
+class WrappedUploadView(WrappedMemberView):
+    """``wrapped/upload/``: temporary. Start from one uploaded selfie, with no camera check.
+
+    Shares the write throttle. The photo stays in memory and is never written anywhere.
+    """
+
+    parser_classes = (MultiPartParser,)
+
+    def post(self, request):
+        wrapped_upload.check_body(request)
+        # Never spool the photo to a temporary file, whatever its size.
+        request.upload_handlers = [wrapped_upload.InMemoryUploadHandler(request)]
+        row = wrapped_upload.submit(request.user, request.POST, request.FILES, **self.client())
+        return Response(wrapped.status(request.user, row), status=201)
 
 
 class WrappedConfirmView(WrappedMemberView):
