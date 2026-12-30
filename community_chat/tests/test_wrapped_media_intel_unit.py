@@ -131,7 +131,10 @@ class ShowClientTests(FakeServiceMixin, SimpleTestCase):
                 send.assert_not_called()
 
     def test_matching_requires_a_disposal_receipt_for_the_exact_query(self):
-        for reply in ({}, {"query_id": "other", "camera_data_discarded": True}):
+        grant = self.mi.tool_find_person_by_photo()
+        self.enterContext(patch.object(self.mi, "tool_find_person_by_photo", return_value=grant))
+        for reply in ({}, {"query_id": grant["query_id"], "state": "received"},
+                      {"query_id": "other", "camera_data_discarded": True}):
             with patch.object(mi.requests, "put", return_value=FakeResponse(200, reply)):
                 with self.assertRaises(mi.ShowError) as error:
                     mi.send_photo(photo(), "image/jpeg")

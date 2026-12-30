@@ -95,6 +95,29 @@ class GrantTests(SimpleTestCase):
             self.assertEqual(self.post(data).status_code, 400)
         self.start.assert_not_called()
 
+    @override_settings(COMMUNITY_CHAT_WRAPPED_ENABLED=False)
+    def test_closed_rollout_does_not_check_attendance(self):
+        response = self.call(views.WrappedCaptureView, CHOICES)
+        self.assertEqual((response.status_code, response.data["error"]), (404, "wrapped_unavailable"))
+        self.eligible.assert_not_called()
+
+    def test_camera_outage_does_not_suggest_a_missing_checkin(self):
+        with patch.object(capture, "enabled", return_value=False):
+            response = self.call(views.WrappedCaptureView, CHOICES)
+        self.assertEqual((response.status_code, response.data["error"]), (503, "capture_unavailable"))
+        self.assertIn("try again later", response.data["detail"])
+        self.assertNotIn("url", response.data)
+        self.eligible.assert_not_called()
+
+    def test_camera_disabled_after_opening_never_verifies_a_burst(self):
+        data = self.complete()
+        with patch.object(capture, "enabled", return_value=False), patch.object(capture, "_verify") as verify:
+            self.assertEqual(self.post(data, origin="https://other.example.test").status_code, 400)
+            response = self.post(data)
+        self.assertEqual((response.status_code, json.loads(response.content)["error"]), (503, "check_unavailable"))
+        verify.assert_not_called()
+        self.start.assert_not_called()
+
     def test_home_offer_needs_a_real_checkin_and_no_bucket(self):
         self.assertTrue(wrapped.status(self.user, load=False)["seasonal"])
         self.assertTrue(wrapped.status(self.user, load=False)["available"])
@@ -104,7 +127,9 @@ class GrantTests(SimpleTestCase):
             self.issue()
         self.eligible.return_value = set()
         self.assertFalse(wrapped.status(self.user, load=False)["seasonal"])
-        self.assertEqual(self.call(views.WrappedCaptureView, CHOICES).status_code, 409)
+        response = self.call(views.WrappedCaptureView, CHOICES)
+        self.assertEqual((response.status_code, response.data["error"]), (409, "capture_unavailable"))
+        self.assertIn("check-in for you in 2026", response.data["detail"])
         self.start.assert_not_called()
 
     def test_only_the_verified_image_can_start_once(self):
