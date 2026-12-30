@@ -350,7 +350,7 @@ def status(user, row=None, *, load=True):
     can_capture = takes_photo and wrapped_capture.eligible(user)
     # The temporary upload path (no camera check) is gated on its own switch.
     can_upload = takes_photo and wrapped_upload.eligible(user)
-    upload_only = wrapped_upload.enabled() and not wrapped_capture.enabled()
+    upload_only = wrapped_upload.enabled()
     shown, label = maker.member_view(row if live else None)
     # Old clients understand needs_attention and keep the delete action. Leave
     # the operator queue and alert untouched so recovery stays possible.

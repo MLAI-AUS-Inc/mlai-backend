@@ -36,11 +36,17 @@ FIELDS = {"consent_version", "consent_photo_match"}
 EVENT_DETAIL = {"via": "photo_upload"}
 CONSENT_VERSION = wrapped.UPLOAD_CONSENT_VERSION
 UNAVAILABLE = "Photo upload is temporarily unavailable. Please try again later."
+CAMERA_INSTEAD = "Photo upload is closed while the camera check is open. Use the camera check instead."
+
+
+def switched_on():
+    return bool(getattr(settings, "COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED", False)
+                and wrapped.enabled() and wrapped.maker.enabled() and media_intel_shows.approved_matcher())
 
 
 def enabled():
-    return bool(getattr(settings, "COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED", False)
-                and wrapped.enabled() and wrapped.maker.enabled() and media_intel_shows.approved_matcher())
+    """Open only while the camera check is not: the camera check wins when both are switched on."""
+    return switched_on() and not wrapped_capture.enabled()
 
 
 def _has_check_in(user):
@@ -138,8 +144,10 @@ def submit(user, data, files, *, client_id="", platform=""):
     row = wrapped.current(user)
     if not wrapped.available(user, row):
         raise wrapped._unavailable()
-    if not enabled():
+    if not switched_on():
         raise wrapped.WrappedError("upload_unavailable", UNAVAILABLE, 503)
+    if wrapped_capture.enabled():
+        raise wrapped.WrappedError("upload_unavailable", CAMERA_INSTEAD, 409)
     if not _has_check_in(user):
         raise wrapped.WrappedError(
             "upload_unavailable", f"We couldn’t find an MLAI event check-in for you in {wrapped.year()}.", 409,

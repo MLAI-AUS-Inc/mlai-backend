@@ -13,7 +13,7 @@ not grant permission for Wrapped. The signup camera check stays on device.
 
 The retired standalone upload (`wrapped/start/`) stays refused, including
 retries from old clients. **Temporarily**, while
-`COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED` is on, a member can instead
+`COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED` is on and the camera check is off, a member can instead
 start a Wrapped from one selfie uploaded on the Wrapped screen, with no
 camera check (see [Photo upload (temporary)](#photo-upload-temporary)).
 With that switch off there is no new video without the camera check.
@@ -247,10 +247,15 @@ back to MLAI Chat. The client refreshes authenticated status on return.
 
 A stopgap while the camera check is off. It is served only while
 `COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED` is `true` (with the master
-switch, automatic shows and the approved Australian matcher), whatever
-`COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED` says. Offer it only when
-`photo.upload` is `true`. The camera check comes back by setting the upload
-switch to `false` and live capture to `true`; nothing else changes.
+switch, automatic shows and the approved Australian matcher) and the camera
+check is not open. The two paths never run together: while the camera check
+is open (`COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED` on, with its
+verifier), the camera check wins. `photo.upload` is then `false`, the status
+serves the camera notice and camera wording, and `POST wrapped/upload/`
+answers `409 upload_unavailable` telling the member to use the camera check.
+Offer the upload only when `photo.upload` is `true`. The camera check comes
+back by setting live capture to `true`; set the upload switch to `false` as
+well to retire the upload.
 
 `POST wrapped/upload/` as `multipart/form-data` with exactly these fields:
 
@@ -392,7 +397,7 @@ bodies.
 | 410 | `live_capture_required` | Standalone upload retired. Use the updated client |
 | 409 | `capture_unavailable` | No qualifying event check-in for the configured year |
 | 503 | `upload_unavailable` | The temporary photo upload is off or the matcher is not approved |
-| 409 | `upload_unavailable` | Photo upload: no qualifying event check-in for the configured year |
+| 409 | `upload_unavailable` | Photo upload: no qualifying event check-in for the configured year, or the camera check is open (use it instead) |
 | 400 | `photo_required` | Photo upload: no photo, or an empty one |
 | 400 | `photo_invalid` | Photo upload: not a readable JPEG or PNG, or a side under 64 or over 4096 pixels |
 | 413 | `photo_too_large` | Photo upload: the photo is over 8 MiB |
@@ -612,7 +617,7 @@ To remove a reported shared video an operator can mark it failed.
 | `COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED` | `false` | Send X's player card tags instead of the large image card |
 | `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | `false` | Enable automatic shows with the configured media-intel connection. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 | `COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED` | `false` | Enable guided capture and automatic matching. Requires both switches above, eligible attendance, a working verifier and the Australian processing configuration. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
-| `COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED` | `false` | Temporary. Let members start from one uploaded selfie with no camera check (see [Photo upload (temporary)](#photo-upload-temporary), including the accepted impersonation risk). Independent of live capture. Requires the master switch, automatic shows, eligible attendance and the Australian processing configuration, but not the verifier. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
+| `COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED` | `false` | Temporary. Let members start from one uploaded selfie with no camera check (see [Photo upload (temporary)](#photo-upload-temporary), including the accepted impersonation risk). Has no effect while the camera check is open: live capture wins and the upload is refused. Requires the master switch, automatic shows, eligible attendance and the Australian processing configuration, but not the verifier. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 | `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` | empty | Comma-separated HTTPS origins in order. Camera API, media-intel, optional file origin (where media-intel's links to a finished video and poster point). Uploads must use the media-intel origin. The backend follows no redirects; members' players and the share page are sent to the media-intel and file origins. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 | `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` | empty | Approved Australian workspace. Must match the selected connection. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 | `COMMUNITY_CHAT_WRAPPED_AU_BUCKET` | empty | Not needed: videos media-intel makes stay in media-intel, and nothing gates on this. Only a host that holds copies an earlier release made in a dedicated Australian bucket keeps the name here, so those copies stay readable and deletable. Production may carry it through the deploy (see [Production deploy](#production-deploy)) |
@@ -717,7 +722,7 @@ service and the Wrapped worker both read:
 | --- | --- | --- |
 | `COMMUNITY_CHAT_WRAPPED_ENABLED` | Repository variable | `true` or `false`. The master switch. The deploy also starts the Wrapped worker when it is `true` |
 | `COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED` | Repository variable | `true` or `false`. Set on its own: no other switch turns it on |
-| `COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED` | Repository variable | `true` or `false`. Set on its own: no other switch turns it on, and it turns no other on |
+| `COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED` | Repository variable | `true` or `false`. Set on its own: no other switch turns it on, and it turns no other on. Live capture overrides it while the camera check is open |
 | `COMMUNITY_CHAT_WRAPPED_AUDIENCE` | Repository variable | `allowlist`, `pilot` or `members` |
 | `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | Repository variable | `true` or `false`. `true` must come in the same release as the connection and pins it uses (see below) |
 | `MEDIA_INTEL_BASE_URL` | Repository variable | Lowercase HTTPS origin, with no path or trailing slash. With the shared connection, must be set together with `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` |

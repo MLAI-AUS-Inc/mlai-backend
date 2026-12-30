@@ -112,6 +112,21 @@ class UploadTests(SimpleTestCase):
             self.assert_refused(self.post(), 503, "upload_unavailable")
         self.attendance.assert_not_called()
 
+    def test_the_camera_check_wins_when_both_paths_are_switched_on(self):
+        row = self.media_intel_answer({"state": "needs_photo", "reason": "no_face"})
+        with self.settings(COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED=True), \
+                patch.object(capture, "enabled", return_value=True):
+            status = wrapped.status(self.user, row)
+            self.assertEqual((status["photo"]["upload"], status["photo"]["live_capture"]), (False, True))
+            self.assertEqual(status["photo"]["content_types"], [])
+            self.assertEqual(status["consent"]["version"], "wrapped-au-2")
+            self.assertEqual(status["failure"]["message"], row.failure_message)
+            self.assertEqual(status["progress_label"], wrapped.LABELS["needs_photo"])
+            self.saved.clear()
+            response = self.post()
+            self.assert_refused(response, 409, "upload_unavailable")
+            self.assertIn("camera check", response.data["detail"])
+
     def test_upload_needs_the_shows_switch_and_the_approved_matcher(self):
         with self.settings(COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED=False):
             self.assertFalse(wrapped.status(self.user, load=False)["photo"]["upload"])
