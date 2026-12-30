@@ -1,27 +1,38 @@
 // MediaPipe coordinates are unmirrored. A positive nose offset points to
 // the person's own left and is shown on the left of the mirrored preview.
-export function measure(result) {
-  if (result.faceLandmarks.length !== 1) return null;
+export function measure(result, heightOverWidth = 1) {
+  if (result.faceLandmarks.length !== 1 || result.faceBlendshapes?.length !== 1)
+    return null;
   const points = result.faceLandmarks[0];
   const a = points[33],
     b = points[263],
     nose = points[1];
+  const visible = (v) => Number.isFinite(v) && v > 0 && v < 1;
+  if (![a, b, nose].every((p) => p && visible(p.x) && visible(p.y))) return null;
+  // Landmarks use fractions of different dimensions. Project in units
+  // of frame width so rolling the head doesn't look like yaw.
   const dx = b.x - a.x,
-    dy = b.y - a.y;
-  const scores = result.faceBlendshapes?.[0]?.categories;
-  if (!scores || dx <= 0) return null;
+    dy = (b.y - a.y) * heightOverWidth;
+  const scores = result.faceBlendshapes[0]?.categories;
+  if (!Array.isArray(scores) || dx <= 0) return null;
   const blink = (side) =>
-    scores.find((c) => c.categoryName === `eyeBlink${side}`)?.score ?? 0;
+    scores.find((c) => c.categoryName === `eyeBlink${side}`)?.score;
   const left = blink("Left"),
     right = blink("Right");
+  if (![left, right].every((v) => Number.isFinite(v) && v >= 0 && v <= 1))
+    return null;
+  const yaw =
+    ((nose.x - a.x) * dx + (nose.y - a.y) * heightOverWidth * dy) /
+      (dx * dx + dy * dy) -
+    0.5;
+  if (!Number.isFinite(yaw)) return null;
   return {
-    yaw:
-      ((nose.x - a.x) * dx + (nose.y - a.y) * dy) / (dx * dx + dy * dy) - 0.5,
+    yaw,
     closed: Math.min(left, right) > 0.41,
     open: Math.max(left, right) < 0.26,
     x: (a.x + b.x) / 2,
     y: (a.y + b.y) / 2,
-    width: Math.hypot(dx, dy),
+    width: Math.hypot(dx, b.y - a.y),
   };
 }
 
@@ -94,7 +105,7 @@ export class MotionCheck {
     }
   }
 
-  update(face, now, multiple = false) {
+  update(face, now, multiple = false, holdHint = null) {
     if (this.stage === 4) return this.instruction;
     if (
       (this.lastSeen !== null && now - this.lastSeen > 650) ||
@@ -115,6 +126,12 @@ export class MotionCheck {
       return face.width < 0.085 ? "Come a little closer" : "Centre your face";
     }
     this.lastSeen = now;
+    // A tracked face can be outside the capture range. Interrupt the hold,
+    // not tracking. Discard a stale hint if the challenge just reset.
+    if (holdHint && this.stage !== 0) {
+      this.since = null;
+      return holdHint;
+    }
     const offset = face.yaw - this.baseline;
     if (this.stage === 0) {
       this.hold(Math.abs(face.yaw) < 0.11 && face.open, now, 520);

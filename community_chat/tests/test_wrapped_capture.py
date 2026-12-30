@@ -220,6 +220,23 @@ class VerificationTests(SimpleTestCase):
             with self.assertRaises(vision.Rejected):
                 vision.verify_motion(bad, target, count)
 
+    def test_roll_cannot_stand_in_for_either_turn_on_a_rectangular_frame(self):
+        eyes = [SimpleNamespace(category_name="eyeBlink" + side, score=.05) for side in ("Left", "Right")]
+        # Same tilted landscape and portrait fixtures as test_face_motion.mjs.
+        for size, dx, dy, x, y in [((640, 360), .18, .08, .4775, .62), ((360, 640), .16, .045, .46, .505)]:
+            points = {33: SimpleNamespace(x=.5-dx/2, y=.46-dy/2), 263: SimpleNamespace(x=.5+dx/2, y=.46+dy/2)}
+            result = SimpleNamespace(face_landmarks=[points], face_blendshapes=[eyes])
+            for yaw in (0, -.19, .19):
+                points[1] = SimpleNamespace(x=x+yaw*dx, y=y+yaw*dy)
+                self.assertAlmostEqual(vision.measure(result, size)[0], yaw)
+            points[1].y = -.01
+            with self.assertRaises(vision.Rejected):
+                vision.measure(result, size)
+            points[1].y = y
+            result.face_blendshapes = [eyes[:1]]
+            with self.assertRaises(vision.Rejected):
+                vision.measure(result, size)
+
     def test_continuity_rejects_unrelated_faces_and_invalid_scores_in_any_frame(self):
         for index in range(7):
             for mismatch in (.1, float("nan")):
@@ -232,7 +249,7 @@ class VerificationTests(SimpleTestCase):
     def test_rejects_zero_or_multiple_faces_and_oversized_data(self):
         for points in ([], [[], []]):
             with self.assertRaises(vision.Rejected):
-                vision.measure(SimpleNamespace(face_landmarks=points))
+                vision.measure(SimpleNamespace(face_landmarks=points), (640, 480))
         with self.assertRaises(vision.Rejected):
             vision.decode("x" * (vision.MAX_JPEG * 2))
 

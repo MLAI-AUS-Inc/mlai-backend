@@ -287,6 +287,21 @@ function failure(err) {
   }
 }
 
+function sizeCapture(id) {
+  const { videoWidth, videoHeight } = video;
+  if (videoWidth === id.width && videoHeight === id.height) return;
+  // A phone can rotate while the camera is running. Don't stretch frames
+  // into the old aspect ratio or mix dimensions in a verification burst.
+  if (!videoWidth || !videoHeight) throw new Error("camera");
+  const scale = Math.min(1, 640 / Math.max(videoWidth, videoHeight));
+  raw.width = Math.round(videoWidth * scale);
+  raw.height = Math.round(videoHeight * scale);
+  if (Math.min(raw.width, raw.height) < 160) throw new Error("camera");
+  id.width = videoWidth;
+  id.height = videoHeight;
+  capture?.clear();
+}
+
 function tick(id) {
   if (session !== id) return;
   if (document.hidden) return cancel();
@@ -295,6 +310,7 @@ function tick(id) {
     if (!stream.active) throw new Error("camera");
     if (video.readyState >= 2 && video.currentTime !== id.time) {
       id.time = video.currentTime;
+      sizeCapture(id);
       const now = performance.now();
       pixels.drawImage(video, 0, 0, raw.width, raw.height);
       const result = tracker.detectForVideo(raw, now);
@@ -302,6 +318,9 @@ function tick(id) {
       if (capture.motion.stage === 4) return void send(id);
       if ($("#cue").textContent !== hint) {
         $("#title").textContent = $("#cue").textContent = hint;
+        steps[0].textContent = capture.motion.step
+          ? "Face centred"
+          : "Look straight ahead";
         steps.forEach((li, i) => {
           li.classList.toggle("done", i < capture.motion.step);
           if (i === capture.motion.step)
@@ -347,25 +366,18 @@ async function start() {
     await video.play();
     if (session !== id) return;
     clearTimeout(timer);
-    if (!video.videoWidth || !video.videoHeight) throw new Error("camera");
-    const scale = Math.min(
-      1,
-      640 / Math.max(video.videoWidth, video.videoHeight),
-    );
-    raw.width = Math.round(video.videoWidth * scale);
-    raw.height = Math.round(video.videoHeight * scale);
-    if (Math.min(raw.width, raw.height) < 160) throw new Error("camera");
+    sizeCapture(id);
     capture = new WrappedCapture(challenge);
     $("#cue").textContent = "";
     steps[1].textContent = capture.motion.left
-      ? "Turn left, then back"
-      : "Turn right, then back";
+      ? "Turn left and hold until prompted"
+      : "Turn right and hold until prompted";
     steps[2].textContent =
       challenge.blinks === 2 ? "Blink twice" : "Blink once";
     show(
       "live",
       "Look straight ahead",
-      "Stay in the frame and follow the prompts. Only one face at a time.",
+      "Keep just your face in view. Hold each position until the prompt changes.",
     );
     view.scrollIntoView({ block: "nearest" });
     timer = setTimeout(() => {
