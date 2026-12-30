@@ -22,20 +22,26 @@ class Rejected(ValueError):
     """Camera evidence did not pass verification."""
 
 
-def measure(result):
+def measure(result, size):
     """Same coordinates as chat-face/v1/motion.mjs, independently measured."""
     if len(result.face_landmarks) != 1 or len(result.face_blendshapes) != 1:
         raise Rejected()
     points = result.face_landmarks[0]
     a, b, nose = points[33], points[263], points[1]
+    if not all(0 < p.x < 1 and 0 < p.y < 1 for p in (a, b, nose)):
+        raise Rejected()
     dx, dy = b.x - a.x, b.y - a.y
     span = math.hypot(dx, dy)
     if not (dx > 0 and span >= .08 and abs((a.x+b.x)/2 - .5) < .21 and abs((a.y+b.y)/2 - .46) < .26):
         raise Rejected()
-    yaw = ((nose.x - a.x) * dx + (nose.y - a.y) * dy) / span**2 - .5
+    # Preserve the normalised framing gate above. For yaw, project in
+    # actual pixels so head roll cannot count as a turn on a wide or tall frame.
+    width, height = size
+    dx, dy = dx * width, dy * height
+    yaw = ((nose.x - a.x) * width * dx + (nose.y - a.y) * height * dy) / (dx**2 + dy**2) - .5
     scores = {s.category_name: s.score for s in result.face_blendshapes[0]}
     eyes = [scores.get("eyeBlink" + side, float("nan")) for side in ("Left", "Right")]
-    if not all(math.isfinite(v) for v in [yaw, *eyes]):
+    if not math.isfinite(yaw) or not all(0 <= v <= 1 for v in eyes):
         raise Rejected()
     return yaw, max(eyes) < .30, min(eyes) > .36
 
@@ -121,7 +127,7 @@ def verify(data, assets=ASSETS):
             seen.add(pixels)
             rgb = np.asarray(image)
             result = detector.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb))
-            poses.append(measure(result))
+            poses.append(measure(result, image.size))
             vectors.append(descriptor(model, rgb, result.face_landmarks[0]))
             if index == 2:
                 selected = image

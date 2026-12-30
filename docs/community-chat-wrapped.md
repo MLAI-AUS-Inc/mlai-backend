@@ -212,6 +212,14 @@ exactly one face, requested movement and face consistency against the centred
 third frame. This deters single-photo reuse. It cannot prove identity or
 eliminate forged video.
 
+Turn directions are the member’s own. Only the preview is mirrored. Both
+the page and verifier measure the turn along the eye line in the actual
+frame proportions. Hold each pose until the prompt changes. A visible face
+that turns too far or takes time to come back stays tracked without being
+captured. A tracking gap over 650 ms, a second face, a frame size change or
+the 25-second motion deadline restarts the sequence. Cancelling or reaching
+the 60-second camera timeout clears unsent shots and requires another start.
+
 Only a fresh JPEG of the centred frame goes to the approved matcher, in
 memory during the request. No camera image or face measurement goes into
 the database, a storage bucket or a worker queue. The matcher must confirm

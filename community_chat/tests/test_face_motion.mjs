@@ -21,6 +21,36 @@ function sample(yaw = 0, left = 0, right = left) {
   });
 }
 
+test("roll alone is not a turn in landscape or portrait camera pixels", () => {
+  // The neutral nose displacement is perpendicular to the eyes in pixels.
+  // Projecting normalised x and y directly gives +0.226 and -0.158 instead.
+  for (const [ratio, dx, dy, x, y] of [
+    [360 / 640, 0.18, 0.08, 0.4775, 0.62],
+    [640 / 360, 0.16, 0.045, 0.46, 0.505],
+  ]) {
+    const points = [];
+    points[33] = { x: 0.5 - dx / 2, y: 0.46 - dy / 2 };
+    points[263] = { x: 0.5 + dx / 2, y: 0.46 + dy / 2 };
+    const categories = ["Left", "Right"].map((side) => ({
+      categoryName: "eyeBlink" + side,
+      score: 0.05,
+    }));
+    const result = {
+      faceLandmarks: [points],
+      faceBlendshapes: [{ categories }],
+    };
+    for (const yaw of [0, -0.19, 0.19]) {
+      points[1] = { x: x + yaw * dx, y: y + yaw * dy };
+      assert.ok(Math.abs(measure(result, ratio).yaw - yaw) < 1e-6);
+    }
+    points[1].y = -0.01;
+    assert.equal(measure(result, ratio), null);
+    points[1].y = y;
+    categories.pop();
+    assert.equal(measure(result, ratio), null);
+  }
+});
+
 for (const seed of [0, 1, 2, 3]) {
   test(
     "correct direction, return to centre and separate blinks for sequence " +
