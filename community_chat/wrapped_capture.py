@@ -30,6 +30,7 @@ LIFETIME = 300
 MAX_BODY = 950_000
 VERIFIER = "/opt/wrapped/bin/python"
 INVALID = "This camera check has ended. Start a new one from your MLAI Chat profile."
+UNAVAILABLE = "Wrapped is temporarily unavailable. Please try again later."
 
 
 def enabled():
@@ -38,8 +39,12 @@ def enabled():
             and os.access(VERIFIER, os.X_OK))
 
 
+def _has_check_in(user):
+    return bool(wrapped_attendance.attendance(user, wrapped.year()))
+
+
 def eligible(user):
-    return enabled() and bool(wrapped_attendance.attendance(user, wrapped.year()))
+    return enabled() and _has_check_in(user)
 
 
 def _key(ticket):
@@ -63,8 +68,14 @@ def revoke(user_id):
 def issue(user, session, body):
     """Issue a camera link. Opening it grants no permission to use a face."""
     row = wrapped.current(user)
-    if not wrapped.available(user, row) or not eligible(user):
-        raise wrapped.WrappedError("capture_unavailable", "Wrapped needs a check-in at an MLAI event this year.", 409)
+    if not wrapped.available(user, row):
+        raise wrapped._unavailable()
+    if not enabled():
+        raise wrapped.WrappedError("capture_unavailable", UNAVAILABLE, 503)
+    if not _has_check_in(user):
+        raise wrapped.WrappedError(
+            "capture_unavailable", f"We couldn’t find an MLAI event check-in for you in {wrapped.year()}.", 409,
+        )
     wrapped._check_startable(row)
     if row and row.state != wrapped.State.WITHDRAWN and (
             row.consent_version != wrapped.CONSENT_VERSION or row.maker != wrapped.MEDIA_INTEL
@@ -111,6 +122,10 @@ def _invalid():
     return JsonResponse({"error": "invalid_or_expired_check", "detail": INVALID}, status=400)
 
 
+def _check_unavailable():
+    return JsonResponse({"error": "check_unavailable", "detail": UNAVAILABLE}, status=503)
+
+
 def _session(grant, key):
     if (not grant or grant["year"] != wrapped.year() or grant["version"] != wrapped.CONSENT_VERSION
             or grant["expires"] <= time.time() or cache.get(_active(grant["uid"])) != key):
@@ -155,10 +170,12 @@ def _verify(grant, frames):
 @csrf_exempt  # Single-use fragment capability, no ambient credentials.
 @sensitive_variables()
 def step(request):
-    if (not enabled() or request.content_type != "application/json"
+    if (request.content_type != "application/json"
             or request.headers.get("Origin") != settings.DEFAULT_BACKEND_URL.rstrip("/")
             or request.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"):
         return _invalid()
+    if not enabled():
+        return _check_unavailable()
     try:
         if not 0 < int(request.META.get("CONTENT_LENGTH") or 0) <= MAX_BODY:
             return _invalid()
@@ -205,7 +222,7 @@ def step(request):
     except wrapped.WrappedError as error:
         return JsonResponse({"error": error.code, "detail": error.detail}, status=error.status)
     except (OSError, subprocess.SubprocessError):
-        return JsonResponse({"error": "check_unavailable", "detail": "Please try again from MLAI Chat."}, status=503)
+        return _check_unavailable()
     # Web Chat opens a disposable camera tab. Native clients use a separate browser.
     return JsonResponse({"complete": True, "close_tab": session.platform == "web"})
 

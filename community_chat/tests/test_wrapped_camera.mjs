@@ -22,7 +22,7 @@ async function browser(
     stalled,
     pending,
     invalid,
-    rejected,
+    stepError,
     large,
     missing,
     drop,
@@ -230,7 +230,13 @@ async function browser(
       assert.ok(tracks.at(-1)?.stopped, "camera must stop before upload");
     if (payload.frames && upload) await upload;
     if (payload.frames && drop) throw new TypeError("connection lost");
-    if (invalid || (payload.frames && rejected))
+    if (stepError && (payload.frames || stepError.onLoad))
+      return {
+        ok: false,
+        status: stepError.status,
+        json: async () => ({ error: stepError.code, detail: "internal" }),
+      };
+    if (invalid)
       return {
         ok: false,
         status: 400,
@@ -505,7 +511,46 @@ for (const mode of [
   });
 }
 
-for (const mode of ["missing", "rejected", "drop"]) {
+test("an unavailable check never asks for camera permission", async (t) => {
+  const { click, el, opened, requests } = await browser(t, {
+    stepError: { status: 503, code: "check_unavailable", onLoad: true },
+  });
+  await click();
+  assert.equal(opened(), 0);
+  assert.equal(requests.length, 1);
+  assert.equal(el("#action").hidden, true);
+  assert.match(el("#body").textContent, /Try again later/);
+});
+
+for (const [status, code, guidance] of [
+  [503, "private_match_unavailable", /Your camera is off. Try again later/],
+  [503, "check_unavailable", /Your camera is off. Try again later/],
+  [404, "wrapped_unavailable", /Your camera is off. Try again later/],
+  [400, "invalid_or_expired_check", /camera check has ended/],
+  [400, "check_failed", /even lighting/],
+]) {
+  test(`${code} gives specific guidance and never resubmits`, async (t) => {
+    const { click, complete, requests, el, tracks, closed } = await browser(t, {
+      stepError: { status, code },
+      closeTab: true,
+    });
+    await click();
+    await complete();
+    await click();
+    assert.equal(requests.length, 2);
+    assert.equal(closed(), 0);
+    assert.ok(tracks[0].stopped);
+    assert.equal(el("canvas").width, 0);
+    assert.equal(el("#member").textContent, "");
+    assert.equal(el("#action").hidden, true);
+    const message = el("#body").textContent;
+    assert.match(message, guidance);
+    assert.doesNotMatch(message, /internal|deleted|discarded|no shots/i);
+    if (code !== "check_failed") assert.doesNotMatch(message, /lighting/i);
+  });
+}
+
+for (const mode of ["missing", "drop"]) {
   test(
     mode + " response never claims success or replays a burst",
     async (t) => {
@@ -517,6 +562,7 @@ for (const mode of ["missing", "rejected", "drop"]) {
       await click();
       assert.equal(requests.length, 2);
       assert.notEqual(el("#title").textContent, "Camera check complete.");
+      assert.match(el("#body").textContent, /Check your progress/);
       assert.equal(el("#action").hidden, true);
       assert.equal(el("canvas").width, 0);
     },

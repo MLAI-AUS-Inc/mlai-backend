@@ -215,7 +215,11 @@ eliminate forged video.
 Only a fresh JPEG of the centred frame goes to the approved matcher, in
 memory during the request. No camera image or face measurement goes into
 the database, a storage bucket or a worker queue. The matcher must confirm
-disposal before the show can start. A failed check needs a fresh link.
+disposal before the show can start. A response of `state: received` alone
+does not confirm disposal. If verification or matching is unavailable,
+the camera page asks the member to try later. Only a failed motion check
+suggests adjusting the lighting. If the response is lost, the page directs
+the member to check progress in Chat. It never resends the frames.
 The backend rechecks the active session, request state and check-in before
 saving the request. It records consent, a disposal event, a snapshot of
 member stats and badges and the event labels needed to recheck eligibility.
@@ -316,10 +320,11 @@ bodies.
 | 410 | `automatic_wrapped` | Retired manual confirmation route |
 | 409 | `consent_version_changed` | `consent_version` is not the current wording. Refresh status and show the new wording |
 | 410 | `live_capture_required` | Standalone upload retired. Use the updated client |
-| 409 | `capture_unavailable` | Check-in or camera capability missing |
-| 503 | `capture_unavailable` | Australian storage could not be verified |
+| 409 | `capture_unavailable` | No qualifying event check-in for the configured year |
+| 503 | `capture_unavailable` | Camera checks are temporarily unavailable |
 | 409 | `restart_required` | An earlier request needs deletion or cleanup |
-| 503 | `private_match_unavailable` | The matcher could not complete a verified disposable match. Try later with a new check |
+| 503 | `check_unavailable` | Camera checks were paused or the verifier could not finish. Try later |
+| 503 | `private_match_unavailable` | Matching failed or disposal could not be confirmed. Try later |
 | 400 | `check_failed` | Capture could not be verified. Request a fresh link |
 | 409 | `photo_attempts_exhausted` | Three photos were already sent for this request and none could be used. Offer "ask the team" |
 | 409 | `wrong_state` | The call is not allowed in the current state. The body also carries `state` |
