@@ -116,7 +116,7 @@ class WrappedMediaIntelTests(TestCase):
         self.assertEqual(member.post(base + "confirm/", {"make": True}, format="json").status_code, 410)
         self.assertEqual(sum(bool(args.get("start")) for _, args in self.mi.calls), 1)
         self.assertTrue(CommunityMemberConsent.objects.filter(
-            user=self.ada, purpose=wrapped.PHOTO_MATCH, policy_version="wrapped-au-2", granted=True).exists())
+            user=self.ada, purpose=wrapped.PHOTO_MATCH, policy_version="wrapped-au-3", granted=True).exists())
         self.mi.advance(str(self.row().show_id), "ready")
         self.due()
         wrapped.tick()

@@ -1,16 +1,19 @@
 """Resolve the maker's event labels against the year's MLAI events, failing closed.
 
 Any photo media-intel matches to the member from one of the year's MLAI events
-is used. The member does not need a check-in at that event.
+is used. The member does not need a check-in at that event, unless their
+request was made under earlier wording that only covered checked-in events
+(``attendance``).
 """
 
 from collections import Counter
 from datetime import date
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from django.db.models import Q
 from django.utils import timezone
 
-from crm.models import CrmEvent
+from crm.models import CrmEvent, EventRegistration
 
 from .admin_member_progress_data import midnight
 from .wrapped_stats_data import year_bounds
@@ -25,10 +28,10 @@ def _key(title, when):
     return key, when
 
 
-def event_labels(calendar):
+def event_labels(calendar, checked=None):
     """Some shows use YYYY-MM. Only accept unambiguous title and date pairs."""
-    counts = Counter()
-    for _pk, name, start, zone in calendar:
+    counts, eligible = Counter(), set()
+    for pk, name, start, zone in calendar:
         try:
             local = start.astimezone(ZoneInfo(zone or "Australia/Melbourne")).date().isoformat()
         except (ValueError, ZoneInfoNotFoundError):
@@ -37,16 +40,37 @@ def event_labels(calendar):
             key = _key(name, stamp)
             if key:
                 counts[key] += 1
-    return {key for key, count in counts.items() if count == 1}
+                if checked is None or pk in checked:
+                    eligible.add(key)
+    return {key for key in eligible if counts[key] == 1}
+
+
+def _calendar(year):
+    begin, _ = year_bounds(year, timezone.now())
+    return CrmEvent.objects.filter(
+        start_at__gte=midnight(begin), start_at__lt=midnight(date(year + 1, 1, 1)),
+    ).values_list("pk", "name", "start_at", "timezone")
 
 
 def year_events(year):
     """The labels of the CRM's MLAI events in the Wrapped year."""
-    begin, _ = year_bounds(year, timezone.now())
-    events = CrmEvent.objects.filter(
-        start_at__gte=midnight(begin), start_at__lt=midnight(date(year + 1, 1, 1)),
-    ).values_list("pk", "name", "start_at", "timezone")
-    return event_labels(events)
+    return event_labels(_calendar(year))
+
+
+def attendance(user, year):
+    """Only the year's events the member checked into, via a linked contact or an unclaimed one with their email."""
+    begin, end = year_bounds(year, timezone.now())
+    owner = Q(contact__user_id=user.pk)
+    if user.email:
+        owner |= Q(contact__user__isnull=True, contact__email=user.email.strip().lower())
+    ids = set(EventRegistration.objects.filter(
+        owner, checked_in_at__gte=midnight(begin), checked_in_at__lte=end, removed_at__isnull=True,
+    ).values_list("event_id", flat=True))
+    return event_labels(_calendar(year), ids) if ids else set()
+
+
+def allowed(photo, eligible):
+    return _key(photo.get("event"), photo.get("date")) in eligible
 
 
 def plan(view, eligible, valid_id):

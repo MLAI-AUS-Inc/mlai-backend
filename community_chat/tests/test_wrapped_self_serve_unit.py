@@ -159,7 +159,7 @@ class WrappedContractTests(SimpleTestCase):
         for phrase in ("real person", "matching service", "discarded", "face profile",
                        "private by default", "delete", "audit records", "shared copies"):
             self.assertIn(phrase, wrapped.CONSENT["notice"])
-        self.assertEqual(wrapped.CONSENT["version"], "wrapped-au-2")
+        self.assertEqual(wrapped.CONSENT["version"], "wrapped-au-3")
 
     def test_member_routes_are_the_documented_ones(self):
         base = "/api/v1/community-chat/"

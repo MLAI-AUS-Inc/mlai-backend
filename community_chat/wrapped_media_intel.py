@@ -3,7 +3,8 @@
 The matcher must confirm disposal of its input before returning a match
 reference. Only that reference reaches the show. Never persist a capture for
 a retry. If a start is lost, retire it by request id. Only a single strong
-match and photos from the year's MLAI events can reach the private video. A finished
+match and photos from the year's MLAI events (only checked-in events under
+earlier wording) can reach the private video. A finished
 show's video and poster stay in media-intel, in Australia, until the show is
 withdrawn: the backend checks them once and keeps no copy. Members follow a
 fresh media-intel link to them each time (``media_link``), never a stored one.
@@ -218,7 +219,13 @@ def _eligible_plan(row, view, person):
     _check_show(row, view)
     if view.get("state") != "review" or not person or _selection(row, view.get("people")) != person:
         raise ValueError("Unexpected match")
-    return access.plan(view, access.year_events(row.year), _id)
+    return access.plan(view, _eligible_events(row), _id)
+
+
+def _eligible_events(row):
+    if row.consent_version in core.CHECK_IN_VERSIONS:
+        return access.attendance(row.user, row.year)
+    return access.year_events(row.year)
 
 
 def _checked_events(row, view, person):
@@ -291,7 +298,12 @@ def _protected(row, view, now):
 
 
 def _still_allowed(row, events):
-    return bool(events) and row.consent_version in core.CAMERA_VERSIONS
+    if not events or row.consent_version not in core.CAMERA_VERSIONS:
+        return False
+    if row.consent_version not in core.CHECK_IN_VERSIONS:
+        return True
+    eligible = access.attendance(row.user, row.year)
+    return all(access.allowed(event, eligible) for event in events)
 
 
 def _end_show(row, reason):
@@ -518,7 +530,8 @@ def deliver(request_id):
     with transaction.atomic():
         row = WrappedRequest.objects.select_for_update().filter(pk=request_id).first()
         current = row is not None and row.state == State.MAKING and row.show_id == show_id
-        # A withdrawal while the files were read has already ended the show.
+        # A withdrawal while the files were read has already ended the show. Check-in
+        # wording requests also recheck that registration was not removed meanwhile.
         if current and not _still_allowed(row, (row.show or {}).get("approved")):
             purges.append(_fail_delivery(row, "no_photos"))
         elif current:

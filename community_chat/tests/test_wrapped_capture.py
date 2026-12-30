@@ -63,7 +63,7 @@ class GrantTests(SimpleTestCase):
     def complete(self):
         ticket = self.issue()
         challenge = json.loads(self.post({"ticket": ticket}).content)
-        self.assertEqual((challenge["member"], challenge["consent_version"]), ("Ada", "wrapped-au-2"))
+        self.assertEqual((challenge["member"], challenge["consent_version"]), ("Ada", "wrapped-au-3"))
         self.assertNotIn("character", challenge)
         cache.set(capture._key(ticket) + ":prompt", time.time() - 2, 30)
         return {"ticket": ticket, "proof": challenge["proof"], "consent": True,
@@ -76,6 +76,11 @@ class GrantTests(SimpleTestCase):
                        {"consent_version": "wrapped-2026-pilot-1"}):
             self.assertGreaterEqual(self.call(views.WrappedCaptureView, {**CHOICES, **change}).status_code, 400)
         self.start.assert_not_called()
+
+    def test_the_earlier_check_in_only_wording_asks_for_a_refresh(self):
+        response = self.call(views.WrappedCaptureView, {"consent_version": "wrapped-au-2"})
+        self.assertEqual((response.status_code, response.data["error"]), (409, "consent_version_changed"))
+        self.assertNotIn("url", response.data)
 
     def test_explicit_cancellation_revokes_the_outstanding_check(self):
         data = self.complete()
@@ -302,6 +307,31 @@ class ScopeTests(SimpleTestCase):
         # The approved labels are not rechecked against attendance or the event list before delivery.
         self.access.return_value = set()
         self.assertEqual(maker._protected(self.row, {"show_id": PERSON_B, "state": "ready"}, NOW), "ready")
+
+    def test_earlier_wording_only_uses_photos_from_checked_in_events(self):
+        for version in ("wrapped-au-2", "wrapped-au-upload-1"):
+            self.row.consent_version, self.row.state, self.row.show = version, "matching", None
+            with patch.object(access, "attendance", return_value=set()) as attendance, \
+                    patch.object(maker.mi, "confirm_show", return_value=self.review) as send:
+                self.assertEqual(maker._protected(self.row, self.candidates, NOW), "failed")
+            send.assert_called_once_with(PERSON_B, person_ids=[PERSON_A])
+            attendance.assert_called_with(self.row.user, 2026)
+        self.access.assert_not_called()
+
+    def test_earlier_wording_rechecks_check_ins_before_delivery(self):
+        self.row.consent_version = "wrapped-au-2"
+        allowed = {**self.review, "events": self.review["events"][:1]}
+        queued = {"show_id": PERSON_B, "state": "queued"}
+        with patch.object(access, "attendance", return_value=ELIGIBLE), \
+                patch.object(maker.mi, "confirm_show", side_effect=[self.review, allowed, queued]), \
+                patch.object(maker.mi, "get_show", return_value=allowed):
+            self.assertEqual(maker._protected(self.row, self.candidates, NOW), "queued")
+        self.assertEqual(self.row.show["approved"], [{"event": "hack night", "date": "2026-05"}])
+        self.assertTrue(maker._still_allowed(self.row, self.row.show["approved"]))
+        with patch.object(access, "attendance", return_value=set()):
+            self.assertFalse(maker._still_allowed(self.row, self.row.show["approved"]))
+            self.assertEqual(maker._protected(self.row, {"show_id": PERSON_B, "state": "ready"}, NOW), "failed")
+        self.access.assert_not_called()
 
     def test_missing_show_id_cannot_authorise_a_selection(self):
         del self.candidates["show_id"]
