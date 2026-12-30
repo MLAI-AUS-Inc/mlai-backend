@@ -18,9 +18,12 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core import signing
 from django.db import IntegrityError, transaction
 from django.db.models import Count, F, Q
+from django.urls import reverse
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare, salted_hmac
 
 from . import wrapped_media_intel as maker
 from . import wrapped_storage as store
@@ -69,6 +72,8 @@ UPLOAD_LINK = timedelta(minutes=15)
 ORPHAN_DELAY = timedelta(hours=2)
 REPLACED_DELAY = timedelta(minutes=30)
 REPORT_ALERT_GAP = timedelta(hours=1)
+# Signs a member's links to a video or poster media-intel keeps (``media_url``).
+MEDIA_SALT = "community_chat.wrapped.media"
 
 # Seconds a client waits before asking again, per working state.
 POLL = {State.MATCHING: 5, State.MAKING: 5, State.QUEUED: 30, State.NEEDS_ATTENTION: 30}
@@ -232,6 +237,11 @@ def _folder(ref):
     return ref["key"].rsplit("/", 1)[0] + "/"
 
 
+def _stored_folder(ref):
+    """The cleanup prefix of a file this backend stored, or None for none or one media-intel keeps."""
+    return _folder(ref) if isinstance(ref, dict) and ref.get("key") else None
+
+
 def share_base():
     base = getattr(settings, "COMMUNITY_CHAT_WRAPPED_SHARE_BASE_URL", "") or getattr(
         settings, "COMMUNITY_CHAT_FRONTEND_URL", "") or "https://chat.mlai.au"
@@ -273,10 +283,20 @@ def _video(row):
         return None
     expiry = timezone.now() + MEDIA_LINK
     filename = f"mlai-wrapped-{row.year}.mp4"
+    if maker.in_media_intel(row.video):
+        if not row.show_id:
+            return None
+        # media-intel keeps the files; each link leads to a fresh one of its own when followed.
+        video = media_url(row, "video")
+        links = {"url": video, "download_url": video, "poster_url": media_url(row, "poster")}
+    else:
+        links = {
+            "url": store.sign(row.video, expiry),
+            "download_url": store.sign(row.video, expiry, download_as=filename),
+            "poster_url": store.sign(row.poster, expiry),
+        }
     return {
-        "url": store.sign(row.video, expiry),
-        "download_url": store.sign(row.video, expiry, download_as=filename),
-        "poster_url": store.sign(row.poster, expiry),
+        **links,
         "content_type": row.video.get("content_type", VIDEO_TYPE),
         "size_bytes": row.video.get("size_bytes"),
         "filename": filename,
@@ -372,7 +392,7 @@ def start(user, *, capture, photo, consent_version, photo_match, client_id="", p
     from . import wrapped_capture
     if consent_version != CONSENT_VERSION or photo_match is not True:
         raise _invalid()
-    if not maker.enabled() or not wrapped_capture.eligible(user) or not store.approved_bucket():
+    if not maker.enabled() or not wrapped_capture.eligible(user):
         raise _unavailable()
     previous = current(user)
     _check_startable(previous)
@@ -464,8 +484,10 @@ def withdraw(user, *, client_id="", platform=""):
         wrapped_capture.revoke(user.pk)
         if row is None or row.state == State.WITHDRAWN:
             return row
-        path = store.request_prefix(row)
-        _schedule(path)
+        # A request media-intel made may hold nothing stored here: its show's withdrawal removes everything.
+        path = store.stored_prefix(row)
+        if path:
+            _schedule(path)
         ended = maker._end_show(row, "withdrawn")
         row.show, row.show_id, row.sync_after = None, None, None
         row.state = State.WITHDRAWN
@@ -481,7 +503,8 @@ def withdraw(user, *, client_id="", platform=""):
         _record_consent(user, PIXEL_CHARACTER, False, source)
         _event(row, "withdrawn", actor=user, platform=platform, client_id=client_id)
     logger.info("Wrapped %s: account %s withdrew", row.pk, user.pk)
-    purge(path)
+    if path:
+        purge(path)
     if ended:
         purge(ended)
     return row
@@ -714,7 +737,7 @@ def complete_upload(actor, request_id, token):
 
 def _not_media_intel(row):
     """Operators leave a live media-intel show alone; ``failed`` (which withdraws it) is the exception."""
-    if row.maker and not row.show_id:
+    if row.maker and (not row.show_id or row.state == State.READY):
         raise WrappedError("automated_request", "This request can only be made automatically.", 409)
     if row.maker == MEDIA_INTEL and row.show_id is not None:
         raise WrappedError(
@@ -750,7 +773,9 @@ def set_state(actor, request_id, *, state, code="", message=""):
             row.selfie = row.selfie_expires_at = None
             _event(row, "photo_deleted", actor=actor, reason=state)
         if state == State.FAILED and (row.video or row.poster):
-            purge_now.append(_folder(row.video or row.poster))
+            stored = _stored_folder(row.video) or _stored_folder(row.poster)
+            if stored:
+                purge_now.append(stored)
             row.video = row.poster = row.share_code = row.shared_at = row.ready_at = None
         for folder in purge_now:
             if not folder.startswith(SHOW_CLEANUP):
@@ -781,11 +806,45 @@ def count(row, field):
 
 
 def video_link(row):
+    """A link to the video, for now. Raises ``media_intel_shows.ShowError`` when media-intel can't give one."""
+    if maker.in_media_intel(row.video):
+        return maker.media_link(row, "video")
     return store.sign(row.video, timezone.now() + MEDIA_LINK)
 
 
 def poster_bytes(row):
     return store.read(row.poster, MAX_POSTER_BYTES)
+
+
+def _show_mark(show_id):
+    """Binds a member's link to one show without showing media-intel's ID for it."""
+    return salted_hmac(MEDIA_SALT, str(show_id), algorithm="sha256").hexdigest()[:32]
+
+
+def media_url(row, kind):
+    """A member's link to the ``video`` or ``poster`` media-intel keeps, valid for ``MEDIA_LINK``.
+
+    It names the request and its show, never a media-intel link: following it asks media-intel for a fresh one.
+    """
+    token = signing.dumps([str(row.pk), _show_mark(row.show_id), kind], salt=MEDIA_SALT)
+    name = "video.mp4" if kind == "video" else "poster.jpg"
+    path = reverse("wrapped_member_media", kwargs={"token": token, "name": name})
+    return settings.DEFAULT_BACKEND_URL.rstrip("/") + path
+
+
+def linked(token, kind):
+    """The ready request a member's ``media_url`` names, or None once it expired or the request moved on."""
+    try:
+        request_id, show, signed = signing.loads(token, salt=MEDIA_SALT, max_age=MEDIA_LINK)
+        request_id = uuid.UUID(request_id)
+    except (signing.BadSignature, TypeError, ValueError, AttributeError):
+        return None
+    if signed != kind:
+        return None
+    row = WrappedRequest.objects.filter(pk=request_id, show_id__isnull=False, state=State.READY).first()
+    if row is None or not isinstance(show, str) or not constant_time_compare(show, _show_mark(row.show_id)):
+        return None
+    return row if maker.in_media_intel(getattr(row, kind)) else None
 
 
 def report(row):

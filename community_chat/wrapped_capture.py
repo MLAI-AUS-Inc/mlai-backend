@@ -22,7 +22,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.http import require_GET, require_POST
 
-from . import account_sessions, media_intel_shows, wrapped, wrapped_attendance, wrapped_storage
+from . import account_sessions, media_intel_shows, wrapped, wrapped_attendance
 from .models import CommunityChatAccountSession
 from .onboarding import has_community_access
 
@@ -34,7 +34,7 @@ INVALID = "This camera check has ended. Start a new one from your MLAI Chat prof
 
 def enabled():
     return (settings.COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED and wrapped.enabled()
-            and wrapped.maker.enabled() and media_intel_shows.approved_deployment()
+            and wrapped.maker.enabled() and media_intel_shows.approved_matcher()
             and os.access(VERIFIER, os.X_OK))
 
 
@@ -74,8 +74,6 @@ def issue(user, session, body):
         raise wrapped._invalid()
     if body["consent_version"] != wrapped.CONSENT_VERSION:
         raise wrapped.WrappedError("consent_version_changed", "Please read the updated camera notice.", 409)
-    if not wrapped_storage.approved_bucket():
-        raise wrapped.WrappedError("capture_unavailable", "Wrapped is temporarily unavailable.", 503)
     now = timezone.now()
     ticket = secrets.token_urlsafe(32)
     key = _key(ticket)

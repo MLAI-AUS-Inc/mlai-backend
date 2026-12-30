@@ -39,7 +39,6 @@ class GrantTests(SimpleTestCase):
         self.valid = self.enterContext(patch.object(capture.account_sessions, "_valid_session", return_value=True))
         self.enterContext(patch.object(capture.account_sessions, "_validate_device_owner"))
         self.enterContext(patch.object(capture, "has_community_access", return_value=True))
-        self.enterContext(patch.object(capture.wrapped_storage, "approved_bucket", return_value=True))
         self.start = self.enterContext(patch.object(wrapped, "start"))
         self.addCleanup(capture.revoke, self.user.pk)
 
@@ -96,11 +95,13 @@ class GrantTests(SimpleTestCase):
             self.assertEqual(self.post(data).status_code, 400)
         self.start.assert_not_called()
 
-    def test_home_offer_needs_a_real_checkin_and_approved_storage_for_capture(self):
+    def test_home_offer_needs_a_real_checkin_and_no_bucket(self):
         self.assertTrue(wrapped.status(self.user, load=False)["seasonal"])
         self.assertTrue(wrapped.status(self.user, load=False)["available"])
-        with patch.object(capture.wrapped_storage, "approved_bucket", return_value=False):
-            self.assertEqual(self.call(views.WrappedCaptureView, CHOICES).status_code, 503)
+        # Finished videos stay in media-intel, so no Google bucket is set up or asked about.
+        with self.settings(COMMUNITY_CHAT_WRAPPED_AU_BUCKET=""), \
+                patch.object(capture.wrapped.store, "get_storage_bucket", side_effect=AssertionError("no bucket")):
+            self.issue()
         self.eligible.return_value = set()
         self.assertFalse(wrapped.status(self.user, load=False)["seasonal"])
         self.assertEqual(self.call(views.WrappedCaptureView, CHOICES).status_code, 409)

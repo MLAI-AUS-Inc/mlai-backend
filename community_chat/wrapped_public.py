@@ -1,9 +1,11 @@
 """The public MLAI Wrapped share page. No sign-in or scripts. Ask crawlers not to index.
 
-Every route answers 404 unless the member's request is ready and they have the
-public link switched on. Addresses in the preview tags use the configured
-public origin (``wrapped.share_base``), never the request's host, because the
-chat deployment proxies ``/wrapped/*`` to this backend.
+Every share route answers 404 unless the member's request is ready and they have
+the public link switched on. ``media`` is the member's own link to a video or
+poster media-intel keeps (``wrapped.media_url``); it needs no share link.
+Addresses in the preview tags use the configured public origin
+(``wrapped.share_base``), never the request's host, because the chat
+deployment proxies ``/wrapped/*`` to this backend.
 """
 
 import hashlib
@@ -18,17 +20,17 @@ from django.views.decorators.http import require_GET, require_http_methods
 
 from core.client_ip import trusted_client_ip
 
-from . import wrapped, wrapped_card
+from . import media_intel_shows, wrapped, wrapped_card
 
 MEDIA_HOST = "https://storage.googleapis.com"
 PAGE_POLICY = (
     "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; "
-    f"style-src 'self'; img-src 'self'; media-src 'self' {MEDIA_HOST}"
+    "style-src 'self'; img-src 'self'; media-src {media}"
 )
 # X shows the player inside its own frame, so this one page may be framed.
 EMBED_POLICY = (
     "default-src 'none'; base-uri 'none'; form-action 'none'; "
-    f"style-src 'self'; img-src 'self'; media-src 'self' {MEDIA_HOST}"
+    "style-src 'self'; img-src 'self'; media-src {media}"
 )
 REPORT_WINDOW = 3600
 PLAYER_SIZE = (1280, 720)
@@ -42,7 +44,9 @@ def _row(code):
 
 
 def _harden(response, policy=PAGE_POLICY):
-    response["Content-Security-Policy"] = policy
+    # The video redirects to Google storage for an operator's upload, or to media-intel for an automatic one.
+    response["Content-Security-Policy"] = policy.format(
+        media=" ".join(["'self'", MEDIA_HOST, *media_intel_shows.file_origins()]))
     response["X-Robots-Tag"] = "noindex, nofollow"
     response["Referrer-Policy"] = "no-referrer"
     response["Cache-Control"] = "no-store"
@@ -108,7 +112,32 @@ def poster(request, code):
 @require_GET
 def video(request, code):
     row = _row(code)
-    return _harden(HttpResponseRedirect(wrapped.video_link(row)))
+    try:
+        return _harden(HttpResponseRedirect(wrapped.video_link(row)))
+    except media_intel_shows.ShowError as error:
+        return _unavailable(error)
+
+
+@require_GET
+def media(request, token, name):
+    """A member's own link: on to a fresh media-intel link to their video or poster, while it is ready."""
+    kind = "video" if name == "video.mp4" else "poster"
+    row = wrapped.linked(token, kind)
+    if row is None:
+        raise Http404
+    try:
+        return _harden(HttpResponseRedirect(wrapped.maker.media_link(row, kind)))
+    except media_intel_shows.ShowError as error:
+        return _unavailable(error)
+
+
+def _unavailable(error):
+    """media-intel couldn't give a link: gone for good is "not found", anything else "try again"."""
+    if not error.transient:
+        raise Http404
+    response = HttpResponse("Try again in a moment.", status=503, content_type="text/plain; charset=utf-8")
+    response["Retry-After"] = "30"
+    return _harden(response)
 
 
 @require_GET

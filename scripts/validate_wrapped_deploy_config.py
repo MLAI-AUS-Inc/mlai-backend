@@ -3,9 +3,12 @@
 
 A release carries the Wrapped master, live-capture and automatic-show
 switches, the shared media-intel connection and the approved Australian pins
-(workspace, origins and bucket). Every setting is optional: an empty value
-keeps whatever the host's ``.env`` already holds, so a release never switches
-Wrapped on or off, or clears a working connection, by omission. Errors never
+(workspace and origins). Finished videos stay in media-intel, so automatic
+shows need no bucket: the Australian bucket setting is carried only so a host
+keeps the pin for copies an earlier release made there. Every setting is
+optional: an empty value keeps whatever the host's ``.env`` already holds, so
+a release never switches Wrapped on or off, or clears a working connection, by
+omission. Errors never
 echo a value, because the access token travels through the same checks.
 
 The backend uses a dedicated ``COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_*``
@@ -127,7 +130,7 @@ def validate(environment: dict[str, str]) -> None:
         raise ValueError(f"{AU_ORIGINS} must be set together with {BASE_URL}, and its second origin must equal it")
     # The release that turns automatic shows on carries the connection and pins they use.
     if values[SWITCH] == "true":
-        missing = [key for key in (BASE_URL, WORKSPACE, ACCESS_TOKEN, AU_ORIGINS, AU_BUCKET) if not values[key]]
+        missing = [key for key in (BASE_URL, WORKSPACE, ACCESS_TOKEN, AU_ORIGINS) if not values[key]]
         if missing:
             raise ValueError(f"{SWITCH}=true needs {', '.join(missing)} in the same release")
 
@@ -152,7 +155,7 @@ def _validate_against_dedicated(values, origins, base, workspace, token):
         raise ValueError(f"{AU_WORKSPACE} must equal the workspace of {dedicated}, "
                          f"which Wrapped uses instead of {WORKSPACE}")
     if values[SWITCH] == "true":
-        missing = [key for key in (AU_WORKSPACE, AU_ORIGINS, AU_BUCKET) if not values[key]]
+        missing = [key for key in (AU_WORKSPACE, AU_ORIGINS) if not values[key]]
         if missing:
             raise ValueError(f"{SWITCH}=true needs {', '.join(missing)} in the same release")
 

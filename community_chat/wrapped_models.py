@@ -162,9 +162,10 @@ class WrappedCleanup(models.Model):
 @receiver(pre_delete, sender=WrappedRequest, dispatch_uid="community_chat.wrapped_request_cleanup")
 def _schedule_media_removal(sender, instance, **kwargs):
     # Runs inside the caller's transaction, before the cascade loses the id.
-    from .wrapped_storage import request_prefix
+    from .wrapped_storage import stored_prefix
 
-    prefixes = [request_prefix(instance)]
+    # Nothing stored here for a request whose files media-intel keeps: withdrawing its show removes them.
+    prefixes = [prefix for prefix in (stored_prefix(instance),) if prefix]
     if show_withdrawal(instance):
         prefixes.append(show_withdrawal(instance))
     for prefix in prefixes:

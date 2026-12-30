@@ -1,8 +1,10 @@
-"""Private storage for MLAI Wrapped photos, videos and posters.
+"""Private storage for MLAI Wrapped photos, videos and posters an operator made.
 
-Live captures use a separate Australian bucket. Keys and cleanup jobs pin the
-bucket name so a config change can't make a purge succeed against an empty
-replacement. Historical requests retain the original Firebase bucket.
+Videos media-intel makes stay in media-intel, so new requests store nothing
+here. A copy an earlier release made in the separate Australian bucket keeps
+that bucket: keys and cleanup jobs pin its name so a config change can't make a
+purge succeed against an empty replacement. Historical requests retain the
+original Firebase bucket.
 """
 
 import re
@@ -31,11 +33,6 @@ def _bucket(path):
     return get_storage_bucket()
 
 
-def live_prefix(request_id):
-    """Each cleanup job identifies the exact bucket used at delivery."""
-    return f"{AU_ROOT}{settings.COMMUNITY_CHAT_WRAPPED_AU_BUCKET}/{request_id}/"
-
-
 def request_prefix(row):
     """Find the original destination even if live capture has been disabled."""
     key = (row.video or {}).get("key", "")
@@ -45,26 +42,18 @@ def request_prefix(row):
     return prefix(row.pk)
 
 
-def approved_bucket():
-    """Check the actual destination, including recoverable copies after a delete."""
-    expected = settings.COMMUNITY_CHAT_WRAPPED_AU_BUCKET
-    if not expected:
-        return False
-    try:
-        bucket = _private_bucket(expected)
-        if bucket.name != expected:
-            return False
-        bucket.reload(timeout=5)
-        iam = bucket.iam_configuration
-        return (iam.public_access_prevention == "enforced"
-                and iam.uniform_bucket_level_access_enabled is True
-                and not bucket.default_event_based_hold
-                and bucket.location in {"AUSTRALIA-SOUTHEAST1", "AUSTRALIA-SOUTHEAST2"}
-                and not bucket.versioning_enabled and not bucket.retention_period
-                and not bucket.soft_delete_policy.retention_duration_seconds)
-    except Exception:
-        # Includes missing metadata permissions. Never downgrade to unverified storage.
-        return False
+def stored_prefix(row):
+    """The request's folder to empty when it goes, or None when it holds nothing stored here.
+
+    An operator's request always has one. A request media-intel made keeps its video and poster in
+    media-intel (``source: media_intel``, no key), so it has one only while it still holds a photo or a file
+    an earlier release stored. A stored file a request let go of was scheduled for cleanup on its own then.
+    """
+    if not row.maker:
+        return request_prefix(row)
+    upload = row.upload if isinstance(row.upload, dict) else {}
+    held = (row.selfie, row.video, row.poster, upload.get("video"), upload.get("poster"))
+    return request_prefix(row) if any(isinstance(ref, dict) and ref.get("key") for ref in held) else None
 
 
 def prefix(request_id):

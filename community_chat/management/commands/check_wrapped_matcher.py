@@ -7,7 +7,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from community_chat import media_intel_shows as matcher
-from community_chat import wrapped, wrapped_capture, wrapped_storage
+from community_chat import wrapped, wrapped_capture
 
 
 def _probe():
@@ -24,11 +24,12 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument(
             "--probe", action="store_true",
-            help="Check bucket metadata and send a generated blank JPEG to the pinned matcher.",
+            help="Send a generated blank JPEG to the pinned matcher.",
         )
 
     def handle(self, *, probe=False, **options):
-        # Neither mode changes feature flags, looks up members or runs the worker.
+        # Neither mode changes feature flags, looks up members or runs the worker. No bucket is checked:
+        # finished videos stay in media-intel.
         connection = "dedicated" if matcher.uses_dedicated_connection() else "shared"
         configured = matcher.configured()
         pinned = matcher.approved_matcher()
@@ -42,16 +43,12 @@ class Command(BaseCommand):
                 "automatic": wrapped.maker.enabled(),
                 "capture": settings.COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED,
             },
-            "bucket": "unchecked" if settings.COMMUNITY_CHAT_WRAPPED_AU_BUCKET else "unset",
             "matcher": "unchecked",
         }
-        ok = matcher.approved_deployment() and verifier
+        ok = pinned and verifier
         if probe and pinned:
-            storage_ok = wrapped_storage.approved_bucket()
-            if settings.COMMUNITY_CHAT_WRAPPED_AU_BUCKET:
-                report["bucket"] = "approved" if storage_ok else "unverified"
             report["matcher"] = _probe()
-            ok = ok and storage_ok and report["matcher"] == "disposal_acknowledged"
+            ok = ok and report["matcher"] == "disposal_acknowledged"
         self.stdout.write(json.dumps(report, sort_keys=True))
         if not ok:
             raise CommandError("Wrapped connection checks incomplete. See the status fields above.")
