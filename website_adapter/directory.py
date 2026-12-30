@@ -14,7 +14,7 @@ from django.utils import timezone
 
 from founder_tools.startup_team import current_publisher
 
-from . import connecting, directory_jobs as jobs, directory_previews as previews, publishing, queue
+from . import connecting, directory_jobs as jobs, directory_previews as previews, legacy_host, publishing, queue, words
 from .directory_contract import CAPABILITY, PRIVATE, corroborated, digest, exact, public, same_site, usable
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .state import READY
@@ -128,7 +128,7 @@ def _status(website, job, review, release, comparison):
         elif timezone.now() - pending.updated_at > timedelta(minutes=20):
             phase = "delayed"
     elif live and release["state"] == "none":
-        phase, actor = "needs_us", "mlai"
+        phase, actor = ("awaiting_host", "publisher") if legacy_host.waiting(live) else ("needs_us", "mlai")
     elif release["state"] not in ("none", "verified"):
         phase = release["state"]
         if current and current.state == WebsiteJob.NEEDS_US:
@@ -149,6 +149,8 @@ def _status(website, job, review, release, comparison):
               "updatedAt": (current.updated_at if current else website.record.updated_at).isoformat()}
     if current:
         result["step"] = current.step
+        if phase == "awaiting_host" and live and legacy_host.waiting(live):
+            result["step"] = words.said(live.problem, host=website.host, link=live.link)["words"]
         if current.not_before:
             result["retryAt"] = current.not_before.isoformat()
         elif current == pending and current.state == WebsiteJob.QUEUED and queue.money_is_spent():

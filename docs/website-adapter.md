@@ -553,6 +553,18 @@ Enable compatible Content Factory workers first with
 `CONTENT_FACTORY_DIRECTORY_V1_ENABLED=1`. Confirm they advertise `directory_v1`
 and can still process pre-existing work. Drain legacy publications first. Check
 unfinished jobs, outstanding changes, open GitHub proposals and host status.
+A setup-only publication already merged on its original branch may still be
+waiting for the founder to publish at their host. For this case, deploy workers
+with the read-only `there_again` observer before enabling both flags. The queue
+requires one matching active setup, a matching sender receipt and public URL,
+and saved text to look for. It never replays the original sender or grants a
+write token. Leave the original host instructions in place. Once the founder
+publishes there, the next hourly check or founder visit can complete the job.
+A timeout or incomplete observation keeps the same receipt and instructions.
+A changed target or incomplete proof requires staff to check the original
+release. Do not requeue delivery. Only a confirmed public sighting updates
+the historical timestamp. It grants no design approval or v1 verification.
+Further publication requires a fresh private review.
 Reconcile any external effects before enrolling that site. For a pilot, leave
 global enrolment off and set `ARTICLES_DIRECTORY_ORGANIZATIONS` to the
 comma-separated numeric organization IDs. Use `disabled` to stop new pilot

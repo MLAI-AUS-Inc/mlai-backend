@@ -26,7 +26,7 @@ from django.utils.dateparse import parse_datetime
 
 from content_factory.website_models import WebsiteConnection
 
-from . import authority, changes as list_of_changes, destination, directory_jobs, ending, older, presentation, registry, withdrawal
+from . import authority, changes as list_of_changes, destination, directory_jobs, ending, legacy_host, older, presentation, registry, withdrawal
 from .changes import NotAllowed
 from .directory_contract import CAPABILITY, PRIVATE
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
@@ -166,6 +166,9 @@ def again(job: WebsiteJob, *, request: Optional[Mapping[str, Any]] = None, user=
     job = _as_it_is(job)
     if job.state in ENDED or job.state == WebsiteJob.WORKING and not job.problem:
         return
+    if legacy_host.MARK in job.request:
+        look_now(WebsiteJob.objects.filter(pk=job.pk))
+        return
     if job.kind == WebsiteJob.PUBLISH and directory_jobs.is_design(job.request):
         if request or user and user.pk != job.asked_by_id:
             return
@@ -275,7 +278,9 @@ def claim(worker: str, kinds: Sequence[str], *, capabilities: Sequence[str] = ()
                     skipped.append(job.pk)
                     continue
                 rows = list(WebsiteChange.objects.filter(connection=connection).order_by("number"))
-                if directory_jobs.blocked(setup, job.kind) or directory_jobs.is_design(job.request):
+                observer = (legacy_host.MARK in job.request or
+                            (protected or directory_jobs.protected(setup)) and legacy_host.waiting(job))
+                if observer or directory_jobs.blocked(setup, job.kind) or directory_jobs.is_design(job.request):
                     # A concurrent founder holds the website before its jobs.
                     # Never wait for that parent lock while holding a job.
                     connection = WebsiteConnection.objects.select_related("organization").select_for_update(
@@ -284,6 +289,14 @@ def claim(worker: str, kinds: Sequence[str], *, capabilities: Sequence[str] = ()
                         skipped.append(job.pk)
                         continue
                     if CAPABILITY not in capabilities:
+                        skipped.append(job.pk)
+                        continue
+                    if observer:
+                        # Re-read the setup and ledger after acquiring the website lock.
+                        setup = WebsiteSetup.objects.filter(pk=connection.pk).defer("look").first()
+                        if claim := legacy_host.claim(job, worker, connection, setup, list(
+                                WebsiteChange.objects.filter(connection=connection).defer("contents"))):
+                            return claim
                         skipped.append(job.pk)
                         continue
                     # A publisher may be paused just after sending the request. A
@@ -504,6 +517,9 @@ def _to_be_done(may: Q):
 
 def _is_over(job: WebsiteJob) -> bool:
     """Its worker went quiet, and nobody has to carry on with it now."""
+    if legacy_host.MARK in job.request:
+        legacy_host.finish(job, {})
+        return True
     if job.stop == _CANCEL:
         _end(job, WebsiteJob.CANCELLED)
     elif job.stop:
@@ -539,7 +555,8 @@ def held(job_id, worker: str, *, write: bool = False) -> WebsiteJob:
 def may_write(job: WebsiteJob, *, target_revision="", directory_revision="", withdrawal_revision="") -> bool:
     """A private job never gets a write key. Withdrawal is independent of forward publication."""
     if (job.stop or not job.lease_until or job.lease_until <= timezone.now()
-            or job.kind in (WebsiteJob.CONNECT, WebsiteJob.CHECK) or THERE_AGAIN in job.about):
+            or job.kind in (WebsiteJob.CONNECT, WebsiteJob.CHECK) or THERE_AGAIN in job.about
+            or legacy_host.MARK in job.request):
         return False
     if job.kind in (WebsiteJob.REMOVE, WebsiteJob.DISCONNECT):
         if withdrawal.CAPABILITY in job.request:
@@ -579,6 +596,15 @@ def beat(job_id, worker: str, *, step: str = "", saved: Optional[Mapping[str, An
     job = _held(job_id, worker)
     if not job.lease_until or job.lease_until <= timezone.now():
         raise Lost
+    if legacy_host.MARK in job.request:
+        # A visit cannot update setup, replace the sender checkpoint or
+        # record changes. Only the terminal observation may add a timestamp.
+        if not legacy_host.heartbeat(job, setup, changes):
+            legacy_host.finish(job, {})
+            return False
+        job.lease_until = timezone.now() + LEASE
+        job.save(update_fields=["lease_until", "updated_at"])
+        return True
     if changes and job.request.get(CAPABILITY, {}).get("verifyOnly"):
         raise NotAllowed("Visitor checks cannot change the branch ledger.")
     if not _valid_callback(job, setup):
@@ -626,6 +652,11 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
         raise Lost
     if job.state != WebsiteJob.WORKING:
         return
+    if legacy_host.MARK in job.request:
+        if not job.lease_until or job.lease_until <= timezone.now():
+            raise Lost
+        legacy_host.finish(job, answer)
+        return
     if kind in (WebsiteJob.CONNECT, WebsiteJob.CHECK) and (not job.lease_until or job.lease_until <= timezone.now()):
         raise Lost
     if kind == WebsiteJob.DISCONNECT and answer.get("state") == WebsiteJob.DONE:
@@ -639,6 +670,10 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
             and (not isinstance(directory_result, dict) or directory_result.get("attempt") != job.attempts
                  or not directory_jobs.matches_job(job, directory_result))):
         raise NotAllowed("This result is for a different website or worker attempt.")
+    if stale and legacy_host.waiting(job):
+        # The flag may have changed while a previous worker held the lease.
+        legacy_host.finish(job, {})
+        return
     if stale:
         # An already merged external effect must survive a concurrent access loss.
         if kind == WebsiteJob.PUBLISH:
