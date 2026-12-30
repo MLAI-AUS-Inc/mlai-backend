@@ -629,6 +629,13 @@
       "reason": "Keep camera matching unavailable until the Australian processing, private storage and camera disposal checks pass. Review after the 2026 season."
     },
     {
+      "name": "COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31",
+      "reason": "Temporary selfie-upload start path while the camera check is off. Review after the 2026 season."
+    },
+    {
       "name": "COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED",
       "default": "false",
       "owner": "platform",
