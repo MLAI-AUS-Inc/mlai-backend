@@ -22,7 +22,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.http import require_GET, require_POST
 
-from . import account_sessions, media_intel_shows, wrapped, wrapped_attendance
+from . import account_sessions, media_intel_shows, wrapped
 from .models import CommunityChatAccountSession
 from .onboarding import has_community_access
 
@@ -39,12 +39,8 @@ def enabled():
             and os.access(VERIFIER, os.X_OK))
 
 
-def _has_check_in(user):
-    return bool(wrapped_attendance.attendance(user, wrapped.year()))
-
-
 def eligible(user):
-    return enabled() and _has_check_in(user)
+    return enabled()
 
 
 def _key(ticket):
@@ -72,10 +68,6 @@ def issue(user, session, body):
         raise wrapped._unavailable()
     if not enabled():
         raise wrapped.WrappedError("capture_unavailable", UNAVAILABLE, 503)
-    if not _has_check_in(user):
-        raise wrapped.WrappedError(
-            "capture_unavailable", f"We couldn’t find an MLAI event check-in for you in {wrapped.year()}.", 409,
-        )
     wrapped._check_startable(row)
     if row and row.state != wrapped.State.WITHDRAWN and (
             row.consent_version not in wrapped.AUTOMATIC_VERSIONS or row.maker != wrapped.MEDIA_INTEL

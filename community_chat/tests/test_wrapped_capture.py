@@ -33,7 +33,7 @@ class GrantTests(SimpleTestCase):
         self.enterContext(patch.object(wrapped, "current", return_value=None))
         self.enterContext(patch.object(wrapped, "display_name", return_value="Ada"))
         self.enterContext(patch.object(capture, "enabled", return_value=True))
-        self.eligible = self.enterContext(patch.object(access, "attendance", return_value=ELIGIBLE))
+        self.events = self.enterContext(patch.object(access, "year_events", return_value=ELIGIBLE))
         sessions = self.enterContext(patch.object(capture.CommunityChatAccountSession.objects, "select_related"))
         sessions.return_value.filter.return_value.first.return_value = self.session
         self.valid = self.enterContext(patch.object(capture.account_sessions, "_valid_session", return_value=True))
@@ -63,7 +63,7 @@ class GrantTests(SimpleTestCase):
     def complete(self):
         ticket = self.issue()
         challenge = json.loads(self.post({"ticket": ticket}).content)
-        self.assertEqual((challenge["member"], challenge["consent_version"]), ("Ada", "wrapped-au-2"))
+        self.assertEqual((challenge["member"], challenge["consent_version"]), ("Ada", "wrapped-au-3"))
         self.assertNotIn("character", challenge)
         cache.set(capture._key(ticket) + ":prompt", time.time() - 2, 30)
         return {"ticket": ticket, "proof": challenge["proof"], "consent": True,
@@ -76,6 +76,11 @@ class GrantTests(SimpleTestCase):
                        {"consent_version": "wrapped-2026-pilot-1"}):
             self.assertGreaterEqual(self.call(views.WrappedCaptureView, {**CHOICES, **change}).status_code, 400)
         self.start.assert_not_called()
+
+    def test_the_earlier_check_in_only_wording_asks_for_a_refresh(self):
+        response = self.call(views.WrappedCaptureView, {"consent_version": "wrapped-au-2"})
+        self.assertEqual((response.status_code, response.data["error"]), (409, "consent_version_changed"))
+        self.assertNotIn("url", response.data)
 
     def test_explicit_cancellation_revokes_the_outstanding_check(self):
         data = self.complete()
@@ -96,10 +101,9 @@ class GrantTests(SimpleTestCase):
         self.start.assert_not_called()
 
     @override_settings(COMMUNITY_CHAT_WRAPPED_ENABLED=False)
-    def test_closed_rollout_does_not_check_attendance(self):
+    def test_closed_rollout_is_unavailable(self):
         response = self.call(views.WrappedCaptureView, CHOICES)
         self.assertEqual((response.status_code, response.data["error"]), (404, "wrapped_unavailable"))
-        self.eligible.assert_not_called()
 
     def test_camera_outage_does_not_suggest_a_missing_checkin(self):
         with patch.object(capture, "enabled", return_value=False):
@@ -107,7 +111,6 @@ class GrantTests(SimpleTestCase):
         self.assertEqual((response.status_code, response.data["error"]), (503, "capture_unavailable"))
         self.assertIn("try again later", response.data["detail"])
         self.assertNotIn("url", response.data)
-        self.eligible.assert_not_called()
 
     def test_camera_disabled_after_opening_never_verifies_a_burst(self):
         data = self.complete()
@@ -118,19 +121,19 @@ class GrantTests(SimpleTestCase):
         verify.assert_not_called()
         self.start.assert_not_called()
 
-    def test_home_offer_needs_a_real_checkin_and_no_bucket(self):
+    def test_home_offer_needs_no_checkin_and_no_bucket(self):
         self.assertTrue(wrapped.status(self.user, load=False)["seasonal"])
         self.assertTrue(wrapped.status(self.user, load=False)["available"])
         # Finished videos stay in media-intel, so no Google bucket is set up or asked about.
         with self.settings(COMMUNITY_CHAT_WRAPPED_AU_BUCKET=""), \
                 patch.object(capture.wrapped.store, "get_storage_bucket", side_effect=AssertionError("no bucket")):
             self.issue()
-        self.eligible.return_value = set()
-        self.assertFalse(wrapped.status(self.user, load=False)["seasonal"])
-        response = self.call(views.WrappedCaptureView, CHOICES)
-        self.assertEqual((response.status_code, response.data["error"]), (409, "capture_unavailable"))
-        self.assertIn("check-in for you in 2026", response.data["detail"])
-        self.start.assert_not_called()
+        # Start eligibility never looks for an event check-in.
+        self.events.return_value = set()
+        status = wrapped.status(self.user, load=False)
+        self.assertTrue(status["seasonal"] and status["photo"]["live_capture"])
+        self.issue()
+        self.events.assert_not_called()
 
     def test_only_the_verified_image_can_start_once(self):
         data = self.complete()
@@ -259,7 +262,7 @@ class ScopeTests(SimpleTestCase):
         self.row = WrappedRequest(maker=MEDIA_INTEL, user_id=1, year=2026, state="matching",
                                   consent_version=wrapped.CONSENT_VERSION, show_id=PERSON_B)
         self.row._state.fields_cache["user"] = SimpleNamespace(pk=1)
-        self.access = self.enterContext(patch.object(access, "attendance", return_value=ELIGIBLE))
+        self.access = self.enterContext(patch.object(access, "year_events", return_value=ELIGIBLE))
         self.enterContext(patch.object(wrapped, "_event"))
         self.candidates = {"show_id": PERSON_B, "state": "confirm", "candidates": [
             {"person_id": PERSON_A, "band": "strong"}, {"person_id": PERSON_B, "band": "possible"}]}
@@ -286,8 +289,8 @@ class ScopeTests(SimpleTestCase):
 
     def test_month_collision_is_never_guessed(self):
         events = [(1, "Hack Night", NOW, ""), (2, " hack  night ", NOW.replace(day=10), "")]
-        self.assertEqual(access.event_labels(events, {1}), {("hack night", "2026-05-08")})
-        self.assertFalse(access.event_labels(events, set()))
+        self.assertEqual(access.event_labels(events), {("hack night", "2026-05-08"), ("hack night", "2026-05-10")})
+        self.assertFalse(access.event_labels([]))
 
     def test_removals_are_verified_before_render_and_only_event_labels_remain(self):
         allowed = {**self.review, "events": self.review["events"][:1]}
@@ -301,8 +304,35 @@ class ScopeTests(SimpleTestCase):
         ])
         for secret in (ASSETS[0], ASSETS[1], PERSON_A, "private", "Unrelated"):
             self.assertNotIn(secret, json.dumps(self.row.show))
+        # The approved labels are not rechecked against attendance or the event list before delivery.
         self.access.return_value = set()
-        self.assertEqual(maker._protected(self.row, {"show_id": PERSON_B, "state": "ready"}, NOW), "failed")
+        self.assertEqual(maker._protected(self.row, {"show_id": PERSON_B, "state": "ready"}, NOW), "ready")
+
+    def test_earlier_wording_only_uses_photos_from_checked_in_events(self):
+        for version in ("wrapped-au-2", "wrapped-au-upload-1"):
+            self.row.consent_version, self.row.state, self.row.show = version, "matching", None
+            with patch.object(access, "attendance", return_value=set()) as attendance, \
+                    patch.object(maker.mi, "confirm_show", return_value=self.review) as send:
+                self.assertEqual(maker._protected(self.row, self.candidates, NOW), "failed")
+            send.assert_called_once_with(PERSON_B, person_ids=[PERSON_A])
+            attendance.assert_called_with(self.row.user, 2026)
+        self.access.assert_not_called()
+
+    def test_earlier_wording_rechecks_check_ins_before_delivery(self):
+        self.row.consent_version = "wrapped-au-2"
+        allowed = {**self.review, "events": self.review["events"][:1]}
+        queued = {"show_id": PERSON_B, "state": "queued"}
+        with patch.object(access, "attendance", return_value=ELIGIBLE), \
+                patch.object(maker.mi, "confirm_show", side_effect=[self.review, allowed, queued]), \
+                patch.object(maker.mi, "get_show", return_value=allowed):
+            self.assertEqual(maker._protected(self.row, self.candidates, NOW), "queued")
+        self.assertEqual(self.row.show["approved"], [{"event": "hack night", "date": "2026-05"}])
+        with patch.object(access, "attendance", return_value=ELIGIBLE):
+            self.assertTrue(maker._still_allowed(self.row, self.row.show["approved"]))
+        with patch.object(access, "attendance", return_value=set()):
+            self.assertFalse(maker._still_allowed(self.row, self.row.show["approved"]))
+            self.assertEqual(maker._protected(self.row, {"show_id": PERSON_B, "state": "ready"}, NOW), "failed")
+        self.access.assert_not_called()
 
     def test_missing_show_id_cannot_authorise_a_selection(self):
         del self.candidates["show_id"]
@@ -321,7 +351,7 @@ class ScopeTests(SimpleTestCase):
                 self.assertEqual(maker._protected(self.row, self.candidates, NOW), "failed")
                 self.assertFalse(any(c.kwargs.get("start") for c in send.call_args_list))
 
-    def test_no_eligible_photos_and_lost_checkins_never_start(self):
+    def test_no_photos_at_the_years_mlai_events_never_start(self):
         self.access.return_value = set()
         with patch.object(maker.mi, "confirm_show", return_value=self.review) as send:
             self.assertEqual(maker._protected(self.row, self.candidates, NOW), "failed")

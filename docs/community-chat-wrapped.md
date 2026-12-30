@@ -24,7 +24,7 @@ as described under Rollout.
 - Live camera and consent use `wrapped_capture.py`, `wrapped_vision.py`,
   `static/chat-face/v1/wrapped-*.mjs` and `templates/community_chat/wrapped_camera.html`.
 - The temporary photo upload uses `wrapped_upload.py`.
-- Event eligibility uses `wrapped_attendance.py`.
+- Which event photos qualify (the year's MLAI events, or only checked-in events for requests under earlier wording) uses `wrapped_attendance.py`.
 - Code: `community_chat/wrapped.py` (rules), `wrapped_media_intel.py` (the
   media-intel maker), `media_intel_shows.py` (media-intel's show tools),
   `wrapped_views.py` (member and admin endpoints), `wrapped_public.py` (share
@@ -43,7 +43,7 @@ as described under Rollout.
 | `matching` | Finding the member in eligible event photos. | Not used | Waiting for an automatic match or checking a pending start |
 | `needs_photo` | The photo could not be used. The member can repeat the camera check. | Set by an operator, or when a photo passes its deletion deadline before the video is made | No usable match or no eligible photos |
 | `confirm` | Legacy requests only. The member can delete and restart. | Not used | No automatic conversion of past consent |
-| `queued` | Accepted and waiting to be made. | The state after a successful start | After the automatic attendance and plan checks; `queue` says where it is |
+| `queued` | Accepted and waiting to be made. | The state after a successful start | After the automatic plan checks; `queue` says where it is |
 | `making` | The video is being made. | Set by an operator | Being rendered or stored by media-intel, then checked by the backend |
 | `ready` | The video can be watched and shared. | Used | Used |
 | `needs_attention` | An admin has to look before it can continue. | Set by an operator | A weak match, a claimed person, or media-intel refusing to start |
@@ -108,13 +108,13 @@ last year's back into reach.
   "character": false,
   "seasonal": true,
   "consent": {
-    "version": "wrapped-au-2",
+    "version": "wrapped-au-3",
     "title": "Make my Wrapped",
     "items": [
       {
         "key": "photo_match",
         "required": true,
-        "text": "Use my camera shots to find me in photos from events where I checked in and automatically make my private video."
+        "text": "Use my camera shots to find me in photos from MLAI events and automatically make my private video."
       }
     ],
     "notice": "The camera check helps us see you’re a real person. We send one shot to our photo matching service. It must confirm it discarded the shot and face measurements. We don’t save camera shots or a face profile in the MLAI database. Your video is private by default. You can delete your Wrapped. Original photos, audit records and shared copies remain."
@@ -172,7 +172,7 @@ last year's back into reach.
 | `progress_label` | Plain text for the current step. May include an estimated wait. |
 | `name` | The name that appears on the video. It is the member's MLAI Chat profile name, or their account name when the profile has none, at opt-in and cannot be edited here. Empty before opt-in and after withdrawal. |
 | `character` | Always false on new requests. Historical requests may have used a personalised character. |
-| `consent` | Current notice and version. Require a supported version before launching. The member agrees on the camera page. While the temporary photo upload is on and the camera check is off, this is the upload notice instead (version `wrapped-au-upload-1`, item `photo_match`: "Use the selfie I upload to find me in photos from events where I checked in and automatically make my private video."), which the member agrees to on the Wrapped screen before uploading. |
+| `consent` | Current notice and version. Require a supported version before launching. The member agrees on the camera page. While the temporary photo upload is on and the camera check is off, this is the upload notice instead (version `wrapped-au-upload-2`, item `photo_match`: "Use the selfie I upload to find me in photos from MLAI events and automatically make my private video."), which the member agrees to on the Wrapped screen before uploading. |
 | `photo` | Require `live_capture` to open a new camera check. Require `upload` to offer the temporary photo upload (`POST wrapped/upload/`): it is true only when the upload switch is on and the member may send a photo now (no request, or one waiting for another photo, with attempts left). Missing means unavailable. While `upload` is true, `content_types` lists the accepted types (`image/jpeg`, `image/png`) and `max_bytes` (8 MiB) the largest photo; otherwise `content_types` is empty. `max_dimension` is the side the backend scales the photo down to; the client may downscale to it first. While the upload is on and the camera check is off, `progress_label` and `failure.message` ask for another photo rather than a camera check, including media-intel's reasons a photo could not be used. |
 | `stats` | The member's numbers as they were at opt-in, in display order. Zero and unknown values are left out. Empty before opt-in and after withdrawal. |
 | `badges` | Badges earned in the year that other members can see, newest first. `id` matches the badge art file name in the apps. Empty unless the member's profile is published. |
@@ -192,7 +192,7 @@ Always `200` with the status object. Poll it while `working` is `true`.
 
 ### Live camera
 
-Send only `{"consent_version":"wrapped-au-2"}` to `POST wrapped/capture/`.
+Send only `{"consent_version":"wrapped-au-3"}` to `POST wrapped/capture/`.
 Do not submit a consent flag on the member’s behalf. The server returns
 201 with `url` and `expires_at`. This does not start capture or matching.
 Open only the configured API origin and exact `wrapped/camera/` path in the
@@ -235,9 +235,9 @@ does not confirm disposal. If verification or matching is unavailable,
 the camera page asks the member to try later. Only a failed motion check
 suggests adjusting the lighting. If the response is lost, the page directs
 the member to check progress in Chat. It never resends the frames.
-The backend rechecks the active session, request state and check-in before
-saving the request. It records consent, a disposal event, a snapshot of
-member stats and badges and the event labels needed to recheck eligibility.
+The backend rechecks the active session and request state before saving the
+request. It records consent, a disposal event, a snapshot of member stats
+and badges and, once the video starts, the event labels of its photos.
 No reusable person identifier is stored. On a successful submission from the
 web app, the camera page tries to close its temporary tab. If the browser
 keeps the tab open, or the member started in a native app, it directs them
@@ -262,7 +262,7 @@ well to retire the upload.
 | Field | Value |
 | --- | --- |
 | `photo` | One file: a JPEG or PNG selfie of the member, at most 8 MiB, 64 to 4096 pixels a side |
-| `consent_version` | `consent.version` from the status object: the upload notice's `wrapped-au-upload-1`. The camera notice's `wrapped-au-2` is refused with `409 consent_version_changed` |
+| `consent_version` | `consent.version` from the status object: the upload notice's `wrapped-au-upload-2`. The camera notice's `wrapped-au-3`, and the earlier `wrapped-au-upload-1`, are refused with `409 consent_version_changed` |
 | `consent_photo_match` | `true`, sent only after the member agrees to the `photo_match` consent item |
 
 Any other field or file is refused with `400 invalid_request`. The answer is
@@ -272,7 +272,7 @@ for the camera check. A member in `needs_photo`, `failed` or a weak-match
 `max_attempts` like a camera check.
 
 The photo takes the camera check's path from the verified frame onwards
-(`wrapped.start`): the same rollout, audience and check-in eligibility, the
+(`wrapped.start`): the same rollout and audience eligibility, the
 same Australian destination checks, the single disposable query to
 media-intel's `find_person_by_photo` (which must declare `au-ephemeral-v1`
 and confirm it discarded the photo), the same automatic match and show start,
@@ -281,8 +281,8 @@ memory only (never a temporary file), checks the type and size from the
 header, turns the photo upright and re-encodes it as a JPEG of at most
 `max_dimension` pixels with no metadata, and sends only that. The photo is
 not written to the database, a bucket, a worker queue or a log. Under the
-member lock the backend rechecks that the request, the rollout and the
-check-in did not change while the photo was matched (`409 request_changed`
+member lock the backend rechecks that the request and the rollout did not
+change while the photo was matched (`409 request_changed`
 otherwise). The request's `started` or `photo_sent` event records
 `"via": "photo_upload"`, so the audit trail shows that no camera check ran.
 
@@ -293,11 +293,13 @@ person's event photos. This was stated and accepted for the temporary
 upload. Media-intel's own match rules (one strong candidate, no claimed
 person) still apply. Switch the upload off to close the risk.
 
-The upload has its own consent notice and version (`wrapped-au-upload-1`),
+The upload has its own consent notice and version (`wrapped-au-upload-2`),
 which describes the uploaded selfie rather than a camera check. The request
 row, its `started` or `photo_sent` event and the member's
 `wrapped_photo_match` consent record carry that version. The camera check
-keeps `wrapped-au-2`. Both versions authorise the automatic match and render;
+keeps `wrapped-au-3`. Both versions authorise the automatic match and render,
+as do requests already recorded under the earlier `wrapped-au-2` and
+`wrapped-au-upload-1` (see [Automatic event matching](#automatic-event-matching));
 `wrapped-au-1` still does not. A request started under one version can be
 retried through either path, but each retry carries the consent version of
 the path it uses, so switching paths always takes fresh consent to that
@@ -306,21 +308,37 @@ path's notice.
 ### Automatic event matching
 
 Media-intel searches its approved event library internally. Only one strong
-match may proceed. An ambiguous match cannot start a video. For an event
-to qualify, a non-removed Luma registration must have a check-in in the
-Wrapped year for the linked account or an unclaimed contact with the same
-email. Its normalised title and local date (`YYYY-MM-DD`, or `YYYY-MM` when
-unique) must identify a single calendar event.
+match may proceed. An ambiguous match cannot start a video. Every photo
+media-intel matches to the member from an MLAI event in the Wrapped year (an
+event in the CRM's event list for that year) is used. The member does not
+need a registration or check-in at the event. A photo's normalised title and
+local date (`YYYY-MM-DD`, or `YYYY-MM` when unique) must identify a single
+calendar event; photos from any other event are removed.
+
+The earlier wording (`wrapped-au-2` for the camera, `wrapped-au-upload-1` for
+the upload, and `wrapped-au-1`) said photos came only from events where the
+member checked in. Requests recorded under those versions keep that filter:
+only events where the member has a CRM registration with `checked_in_at` set
+in the year (through their linked contact, or an unclaimed contact with their
+email) count, the match fails if they have none, and a render is delivered only while every approved event is still
+a check-in. Clients still sending those versions for a new request get
+`409 consent_version_changed` and must show the current notice; a retry
+records the current version and uses every matched photo.
+
+**Accepted risk.** Without an event check-in nothing confirms the member was
+at the events in a matched photo, so a wrong match, or a photo of someone
+else sent through the temporary upload, brings that person's event photos
+into the video. This was stated and accepted when the check-in requirement
+was removed. Media-intel's own match rules still apply.
 
 The backend removes every ineligible asset, reads the plan back and verifies
-the same person, exact remaining assets, event labels and current attendance.
+the same person, exact remaining assets and event labels.
 Only a non-empty, unchanged plan can start a stock-artwork render. The provider
 must also reject any change at start. No candidate faces, thumbnails or
 individual asset IDs go to the member. On a lost response the worker reads
 the show before acting. It never submits a second render after an uncertain
-start. Attendance is rechecked while queued and before delivery. Previous
-`wrapped-au-1` opt-ins can finish an already approved render but cannot
-authorise a new one. Sharing remains off until separately enabled.
+start. Previous `wrapped-au-1` opt-ins can finish an already approved render
+but cannot authorise a new one. Sharing remains off until separately enabled.
 
 ### Sharing a file or a link
 
@@ -395,13 +413,12 @@ bodies.
 | 410 | `automatic_wrapped` | Retired manual confirmation route |
 | 409 | `consent_version_changed` | `consent_version` is not the current wording. Refresh status and show the new wording |
 | 410 | `live_capture_required` | Standalone upload retired. Use the updated client |
-| 409 | `capture_unavailable` | No qualifying event check-in for the configured year |
 | 503 | `upload_unavailable` | The temporary photo upload is off or the matcher is not approved |
-| 409 | `upload_unavailable` | Photo upload: no qualifying event check-in for the configured year, or the camera check is open (use it instead) |
+| 409 | `upload_unavailable` | Photo upload: the camera check is open (use it instead) |
 | 400 | `photo_required` | Photo upload: no photo, or an empty one |
 | 400 | `photo_invalid` | Photo upload: not a readable JPEG or PNG, or a side under 64 or over 4096 pixels |
 | 413 | `photo_too_large` | Photo upload: the photo is over 8 MiB |
-| 409 | `request_changed` | Photo upload: the request, rollout or check-in changed while the photo was matched. Refresh and try again |
+| 409 | `request_changed` | Photo upload: the request or rollout changed while the photo was matched. Refresh and try again |
 | 503 | `capture_unavailable` | Camera checks are temporarily unavailable |
 | 409 | `restart_required` | An earlier request needs deletion or cleanup |
 | 503 | `check_unavailable` | Camera checks were paused or the verifier could not finish. Try later |
@@ -616,8 +633,8 @@ To remove a reported shared video an operator can mark it failed.
 | `COMMUNITY_CHAT_WRAPPED_INVITE_URL` | `https://mlai.au/community` | Where "Make your own" goes |
 | `COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED` | `false` | Send X's player card tags instead of the large image card |
 | `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | `false` | Enable automatic shows with the configured media-intel connection. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
-| `COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED` | `false` | Enable guided capture and automatic matching. Requires both switches above, eligible attendance, a working verifier and the Australian processing configuration. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
-| `COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED` | `false` | Temporary. Let members start from one uploaded selfie with no camera check (see [Photo upload (temporary)](#photo-upload-temporary), including the accepted impersonation risk). Has no effect while the camera check is open: live capture wins and the upload is refused. Requires the master switch, automatic shows, eligible attendance and the Australian processing configuration, but not the verifier. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
+| `COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED` | `false` | Enable guided capture and automatic matching. Requires both switches above, a working verifier and the Australian processing configuration. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
+| `COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED` | `false` | Temporary. Let members start from one uploaded selfie with no camera check (see [Photo upload (temporary)](#photo-upload-temporary), including the accepted impersonation risk). Has no effect while the camera check is open: live capture wins and the upload is refused. Requires the master switch, automatic shows and the Australian processing configuration, but not the verifier. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 | `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` | empty | Comma-separated HTTPS origins in order. Camera API, media-intel, optional file origin (where media-intel's links to a finished video and poster point). Uploads must use the media-intel origin. The backend follows no redirects; members' players and the share page are sent to the media-intel and file origins. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 | `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` | empty | Approved Australian workspace. Must match the selected connection. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 | `COMMUNITY_CHAT_WRAPPED_AU_BUCKET` | empty | Not needed: videos media-intel makes stay in media-intel, and nothing gates on this. Only a host that holds copies an earlier release made in a dedicated Australian bucket keeps the name here, so those copies stay readable and deletable. Production may carry it through the deploy (see [Production deploy](#production-deploy)) |
@@ -690,7 +707,6 @@ workspace. `start_wrapped_show` takes a disposable query reference.
 `confirm_wrapped_show` selects one strong candidate, removes ineligible
 photos, then starts the verified plan with stock artwork. `get_wrapped_show`
 must return the same show ID for every read, including fresh poster links.
-The backend checks attendance again before making a video available.
 
 **Where the finished video lives.** The backend keeps no copy. Once a show is
 `ready`, the worker reads its first video bytes and the poster through the
@@ -759,8 +775,7 @@ configuration, and the deploy cannot make them pass.
 | `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` and `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS`, matching that connection | Repository variables |
 
 No bucket is a gate: finished videos stay in media-intel. The verifier at
-`/opt/wrapped/bin/python` must exist in the deployed image. Each member must
-also have eligible attendance. Run `python manage.py check_wrapped_matcher
+`/opt/wrapped/bin/python` must exist in the deployed image. Run `python manage.py check_wrapped_matcher
 --probe` in the deployed web and worker containers before announcing the
 flow.
 
@@ -855,7 +870,7 @@ setting the pins, verify the actual infrastructure and provider behaviour.
    without the verifier cannot start captures. No schema change is needed.
 5. Test with consenting pilot accounts across supported devices, lighting,
    glasses and varied skin tones. Check mismatched faces, photo replay,
-   expiry, cancellation, failed matches, revoked attendance, deletion and
+   expiry, cancellation, failed matches, deletion and
    link revocation. Review access and the privacy wording with each change.
    Disabling capture never restores the retired upload route.
 

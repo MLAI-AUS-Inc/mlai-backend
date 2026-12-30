@@ -37,11 +37,13 @@ logger = logging.getLogger(__name__)
 State = WrappedRequest.State
 
 # The live burst requires fresh consent. Review the changed wording before rollout.
-CONSENT_VERSION = "wrapped-au-2"
+CONSENT_VERSION = "wrapped-au-3"
 # The temporary photo upload (``wrapped_upload``) has its own notice and version.
-UPLOAD_CONSENT_VERSION = "wrapped-au-upload-1"
+UPLOAD_CONSENT_VERSION = "wrapped-au-upload-2"
+# Earlier wording only covered photos from events the member checked into. Those requests keep that filter.
+CHECK_IN_VERSIONS = ("wrapped-au-1", "wrapped-au-2", "wrapped-au-upload-1")
 # The versions that authorise automatic selection and a new render.
-AUTOMATIC_VERSIONS = (CONSENT_VERSION, UPLOAD_CONSENT_VERSION)
+AUTOMATIC_VERSIONS = (CONSENT_VERSION, UPLOAD_CONSENT_VERSION, "wrapped-au-2", "wrapped-au-upload-1")
 # Older opt-ins never authorise automatic selection. Already queued videos may finish.
 CAMERA_VERSIONS = (*AUTOMATIC_VERSIONS, "wrapped-au-1")
 PHOTO_MATCH = "wrapped_photo_match"
@@ -51,7 +53,7 @@ CONSENT = {
     "title": "Make my Wrapped",
     "items": [{
         "key": "photo_match", "required": True,
-        "text": "Use my camera shots to find me in photos from events where I checked in "
+        "text": "Use my camera shots to find me in photos from MLAI events "
                 "and automatically make my private video.",
     }],
     "notice": "The camera check helps us see you’re a real person. We send one shot to our photo "
@@ -64,7 +66,7 @@ UPLOAD_CONSENT = {
     "title": "Make my Wrapped",
     "items": [{
         "key": "photo_match", "required": True,
-        "text": "Use the selfie I upload to find me in photos from events where I checked in "
+        "text": "Use the selfie I upload to find me in photos from MLAI events "
                 "and automatically make my private video.",
     }],
     "notice": "We send your selfie to our photo matching service, which must confirm it discarded the photo "
@@ -452,7 +454,7 @@ def start(user, *, capture, photo, consent_version, photo_match, client_id="", p
         photo.close()
 
     # The matcher has acknowledged disposal before we get here.
-    # A cancellation, new grant or lost check-in during matching wins.
+    # A cancellation or new grant during matching wins.
     with transaction.atomic():
         _lock_user(user)
         row = current(user, lock=True)
@@ -544,7 +546,8 @@ def withdraw(user, *, client_id="", platform=""):
         row.character = False
         row.save()
         source = client_id or platform or "mlai_chat"
-        version = UPLOAD_CONSENT_VERSION if row.consent_version == UPLOAD_CONSENT_VERSION else CONSENT_VERSION
+        version = (UPLOAD_CONSENT_VERSION if row.consent_version in (UPLOAD_CONSENT_VERSION, "wrapped-au-upload-1")
+                   else CONSENT_VERSION)
         _record_consent(user, PHOTO_MATCH, False, source, version)
         _record_consent(user, PIXEL_CHARACTER, False, source, version)
         _event(row, "withdrawn", actor=user, platform=platform, client_id=client_id)

@@ -153,12 +153,13 @@ class WrappedContractTests(SimpleTestCase):
     def test_consent_explains_only_the_camera_check(self):
         item, = wrapped.CONSENT["items"]
         self.assertEqual((item["key"], item["required"]), ("photo_match", True))
-        self.assertIn("where I checked in", item["text"])
+        self.assertIn("photos from MLAI events", item["text"])
+        self.assertNotIn("checked in", item["text"])
         self.assertIn("automatically make my private video", item["text"])
         for phrase in ("real person", "matching service", "discarded", "face profile",
                        "private by default", "delete", "audit records", "shared copies"):
             self.assertIn(phrase, wrapped.CONSENT["notice"])
-        self.assertEqual(wrapped.CONSENT["version"], "wrapped-au-2")
+        self.assertEqual(wrapped.CONSENT["version"], "wrapped-au-3")
 
     def test_member_routes_are_the_documented_ones(self):
         base = "/api/v1/community-chat/"

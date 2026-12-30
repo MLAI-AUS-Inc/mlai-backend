@@ -1,4 +1,10 @@
-"""Resolve the maker's event labels against checked-in MLAI events, failing closed."""
+"""Resolve the maker's event labels against the year's MLAI events, failing closed.
+
+Any photo media-intel matches to the member from one of the year's MLAI events
+is used. The member does not need a check-in at that event, unless their
+request was made under earlier wording that only covered checked-in events
+(``attendance``).
+"""
 
 from collections import Counter
 from datetime import date
@@ -22,7 +28,7 @@ def _key(title, when):
     return key, when
 
 
-def event_labels(calendar, checked):
+def event_labels(calendar, checked=None):
     """Some shows use YYYY-MM. Only accept unambiguous title and date pairs."""
     counts, eligible = Counter(), set()
     for pk, name, start, zone in calendar:
@@ -34,13 +40,25 @@ def event_labels(calendar, checked):
             key = _key(name, stamp)
             if key:
                 counts[key] += 1
-                if pk in checked:
+                if checked is None or pk in checked:
                     eligible.add(key)
     return {key for key in eligible if counts[key] == 1}
 
 
+def _calendar(year):
+    begin, _ = year_bounds(year, timezone.now())
+    return CrmEvent.objects.filter(
+        start_at__gte=midnight(begin), start_at__lt=midnight(date(year + 1, 1, 1)),
+    ).values_list("pk", "name", "start_at", "timezone")
+
+
+def year_events(year):
+    """The labels of the CRM's MLAI events in the Wrapped year."""
+    return event_labels(_calendar(year))
+
+
 def attendance(user, year):
-    """Match a linked contact, or an unclaimed contact with the signed-in email."""
+    """Only the year's events the member checked into, via a linked contact or an unclaimed one with their email."""
     begin, end = year_bounds(year, timezone.now())
     owner = Q(contact__user_id=user.pk)
     if user.email:
@@ -48,12 +66,7 @@ def attendance(user, year):
     ids = set(EventRegistration.objects.filter(
         owner, checked_in_at__gte=midnight(begin), checked_in_at__lte=end, removed_at__isnull=True,
     ).values_list("event_id", flat=True))
-    if not ids:
-        return set()
-    events = CrmEvent.objects.filter(
-        start_at__gte=midnight(begin), start_at__lt=midnight(date(year + 1, 1, 1)),
-    ).values_list("pk", "name", "start_at", "timezone")
-    return event_labels(events, ids)
+    return event_labels(_calendar(year), ids) if ids else set()
 
 
 def allowed(photo, eligible):
@@ -76,5 +89,5 @@ def plan(view, eligible, valid_id):
             if len(selected) + len(denied) > 500:
                 raise ValueError("Oversized media plan")
     if not selected:
-        raise ValueError("No photos at checked-in events")
+        raise ValueError("No photos at MLAI events this year")
     return selected, sorted(denied)

@@ -187,7 +187,7 @@ async function load() {
     if (!ticket) return;
     // Every change to the processing terms needs fresh consent. Do not open
     // the camera if the backend and this page have different notices.
-    if (data?.consent_version !== "wrapped-au-2") {
+    if (data?.consent_version !== "wrapped-au-3") {
       finish(
         "Review the privacy notice.",
         "Return to Wrapped in MLAI Chat, review the current terms and start a new check.",

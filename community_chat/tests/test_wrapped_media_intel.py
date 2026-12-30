@@ -23,7 +23,7 @@ from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 from community_chat import media_intel_shows as mi
 from community_chat import wrapped_attendance, wrapped_capture
 from community_chat.account_sessions import issue_account_session
-from crm.models import Contact, CrmEvent, EventRegistration
+from crm.models import CrmEvent, EventRegistration
 from community_chat import wrapped, wrapped_media_intel as maker, wrapped_storage, wrapped_views as views
 from community_chat.onboarding_models import CommunityMemberConsent, CommunityMemberProfile
 from community_chat.wrapped_models import MEDIA_INTEL, WrappedCleanup, WrappedRequest, show_cleanup
@@ -51,9 +51,9 @@ class WrappedMediaIntelTests(TestCase):
     def setUp(self):
         cache.clear()
         self.enterContext(patch("community_chat.wrapped_capture.enabled", return_value=True))
-        self.real_attendance = wrapped_attendance.attendance
-        self.attendance = self.enterContext(patch.object(
-            wrapped_attendance, "attendance", return_value={("hack night", "2026-03")}))
+        self.real_events = wrapped_attendance.year_events
+        self.events = self.enterContext(patch.object(
+            wrapped_attendance, "year_events", return_value={("hack night", "2026-03")}))
         self.ada = User.objects.create(email="ada@example.test", first_name="Augusta", last_name="King")
         CommunityMemberProfile.objects.create(user=self.ada, first_name="Ada", last_name="Lovelace", status="approved")
         self.operator = User.objects.create(email="op@example.test", first_name="Olive", slack_id="UOP")
@@ -73,8 +73,8 @@ class WrappedMediaIntelTests(TestCase):
             self.enterContext(patcher)
 
     @override_settings(DEFAULT_BACKEND_URL="https://api.example.test")
-    def test_account_bound_capture_through_review_with_real_registration(self):
-        self.attendance.side_effect = self.real_attendance
+    def test_account_bound_capture_through_review_with_real_event_and_no_check_in(self):
+        self.events.side_effect = self.real_events
         device = SimpleNamespace(client_id="mlai-chat-ios", installation_id=uuid.uuid4(),
                                  origin="mlaichat://callback", platform="ios", device_name="Test phone",
                                  public_key="a" * 64)
@@ -84,12 +84,9 @@ class WrappedMediaIntelTests(TestCase):
         base = "/api/v1/community-chat/wrapped/"
         choices = {"consent_version": wrapped.CONSENT_VERSION}
         moment = datetime(2026, 3, 9, tzinfo=tz.utc)
-        event = CrmEvent.objects.create(name="Hack Night", luma_event_id="evt-test", start_at=moment)
-        contact = Contact.objects.create(email=self.ada.email, user=self.ada, source="luma")
-        registration = EventRegistration.objects.create(event=event, contact=contact)
-        self.assertEqual(member.post(base + "capture/", choices, format="json").status_code, 409)
-        registration.checked_in_at = moment
-        registration.save()
+        CrmEvent.objects.create(name="Hack Night", luma_event_id="evt-test", start_at=moment)
+        # No registration or check-in: every matched photo from a year's MLAI event is used.
+        self.assertFalse(EventRegistration.objects.exists())
         grant = member.post(base + "capture/", choices, format="json")
         self.assertEqual(grant.status_code, 201, grant.data)
         ticket = grant.data["url"].split("#")[1]
@@ -119,13 +116,11 @@ class WrappedMediaIntelTests(TestCase):
         self.assertEqual(member.post(base + "confirm/", {"make": True}, format="json").status_code, 410)
         self.assertEqual(sum(bool(args.get("start")) for _, args in self.mi.calls), 1)
         self.assertTrue(CommunityMemberConsent.objects.filter(
-            user=self.ada, purpose=wrapped.PHOTO_MATCH, policy_version="wrapped-au-2", granted=True).exists())
-        registration.removed_at = timezone.now()
-        registration.save()
+            user=self.ada, purpose=wrapped.PHOTO_MATCH, policy_version="wrapped-au-3", granted=True).exists())
+        self.mi.advance(str(self.row().show_id), "ready")
         self.due()
         wrapped.tick()
-        self.assertEqual(member.get(base).data["state"], "failed")
-        self.assertFalse(self.mi.shows)
+        self.assertEqual(member.get(base).data["state"], "ready")
 
     def test_lost_match_answer_recovers_without_a_second_camera_or_person_selection(self):
         self.mi.lose_answer = {"confirm_wrapped_show"}
@@ -652,20 +647,18 @@ class WrappedMediaIntelTests(TestCase):
         self.assertFalse(self.mi.shows or self.bucket.names())
         self.assertFalse(self.row().events.filter(kind="video_ready").exists())
 
-    def test_attendance_lost_while_the_files_are_checked_withdraws_the_show(self):
+    def test_event_list_change_while_the_files_are_checked_does_not_stop_delivery(self):
         check = maker._checked_files
 
-        def revoke_after_check(view):
+        def change_after_check(view):
             files = check(view)
-            self.attendance.return_value = set()
+            self.events.return_value = set()
             return files
 
-        with patch.object(maker, "_checked_files", side_effect=revoke_after_check):
+        with patch.object(maker, "_checked_files", side_effect=change_after_check):
             self.made()
-        row = self.row()
-        self.assertEqual((row.state, row.video, row.poster), ("failed", None, None))
-        self.assertFalse(row.events.filter(kind="video_ready").exists())
-        self.assertFalse(self.mi.shows or self.bucket.counter)
+        self.assertEqual(self.row().state, "ready")
+        self.assertEqual(self.row().events.filter(kind="video_ready").count(), 1)
 
     def test_media_intel_unavailable_while_the_files_are_checked_is_retried(self):
         with patch.object(mi, "download", side_effect=mi.ShowError("unavailable", transient=True)):

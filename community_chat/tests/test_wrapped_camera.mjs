@@ -16,7 +16,7 @@ async function browser(
     blinks = 1,
     secondsLeft = 300,
     closeTab = false,
-    consentVersion = "wrapped-au-2",
+    consentVersion = "wrapped-au-3",
     upload,
     denied,
     stalled,
@@ -745,7 +745,7 @@ test("the single start action follows a complete privacy and automatic submissio
     "help check you’re a real person",
     "We send one to our matching service",
     "automatically make your video",
-    "events you checked into",
+    "photos of you at MLAI events",
     "private by default",
   ]) {
     assert.ok(beforeDetails.includes(phrase), phrase);
@@ -786,7 +786,7 @@ test("the single start action follows a complete privacy and automatic submissio
 });
 
 test("a missing or outdated notice prevents camera access", async (t) => {
-  for (const consentVersion of [null, "wrapped-au-1"]) {
+  for (const consentVersion of [null, "wrapped-au-1", "wrapped-au-2"]) {
     await t.test(String(consentVersion), async (st) => {
       const { click, el, opened, requests } = await browser(st, {
         consentVersion,
