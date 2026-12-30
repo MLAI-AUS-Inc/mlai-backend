@@ -10,9 +10,9 @@ import unittest
 import yaml
 
 from scripts.validate_wrapped_deploy_config import (
-    ACCESS_TOKEN, AU_BUCKET, AU_ORIGINS, AU_WORKSPACE, BACKEND_URL, BASE_URL, HOST_DEDICATED_BASE_URL,
-    HOST_DEDICATED_TOKEN_SET, HOST_DEDICATED_WORKSPACE, KEYS, LIVE_CAPTURE, MASTER, SECRET_KEYS, SWITCH, VALUE_KEYS,
-    WORKSPACE, validate as validate_deploy, validate_single,
+    ACCESS_TOKEN, AU_BUCKET, AU_ORIGINS, AU_WORKSPACE, AUDIENCE, BACKEND_URL, BASE_URL, HOST_DEDICATED_BASE_URL,
+    HOST_DEDICATED_TOKEN_SET, HOST_DEDICATED_WORKSPACE, KEYS, LIVE_CAPTURE, MASTER, PHOTO_UPLOAD, SECRET_KEYS, SWITCH,
+    VALUE_KEYS, WORKSPACE, validate as validate_deploy, validate_single,
 )
 
 
@@ -147,7 +147,7 @@ class WrappedDeployValidationTests(unittest.TestCase):
                 validate_single(key, value)
             self.assertNotIn("sensitive", str(caught.exception))
             self.assertNotIn("mi_pat_A1", str(caught.exception))
-        for key in (MASTER, LIVE_CAPTURE):
+        for key in (MASTER, LIVE_CAPTURE, PHOTO_UPLOAD):
             for value in ("1", "on", "True", "true\nsensitive"):
                 with self.subTest(key=key, value=value), self.assertRaises(ValueError) as caught:
                     validate_single(key, value)
@@ -156,12 +156,21 @@ class WrappedDeployValidationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_single("COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED", "true")
 
-    def test_the_three_switches_are_set_independently(self):
-        # Turning shows on implies neither the master switch nor live capture.
+    def test_the_switches_are_set_independently(self):
+        # Turning shows on implies neither the master switch nor live capture nor the photo upload.
         for release in ({MASTER: "true"}, {LIVE_CAPTURE: "true"}, {MASTER: "false", LIVE_CAPTURE: "true"},
+                        {PHOTO_UPLOAD: "true"}, {LIVE_CAPTURE: "false", PHOTO_UPLOAD: "true"},
                         {MASTER: "true", LIVE_CAPTURE: "false", SWITCH: "true", **CONNECTION}):
             with self.subTest(release=sorted(release)):
                 validate(release)
+
+    def test_the_audience_is_one_the_backend_accepts(self):
+        for value in ("allowlist", "pilot", "members"):
+            validate({AUDIENCE: value})
+        for value in ("everyone", "Members", "members ", "pilot\nsensitive", "true"):
+            with self.subTest(value=value), self.assertRaises(ValueError) as caught:
+                validate_single(AUDIENCE, value)
+            self.assertNotIn("sensitive", str(caught.exception))
 
 
 class DedicatedConnectionValidationTests(unittest.TestCase):
@@ -326,6 +335,23 @@ class WrappedReleaseTests(unittest.TestCase):
         self.assertIn(f"{LIVE_CAPTURE}=false\n", text)
         self.assertIn(f"{MASTER}=true\n", text, "an unset master switch keeps the host value")
         for variables in ({MASTER: "on"}, {LIVE_CAPTURE: "1"}):
+            result, unchanged = self.release(text, variables)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(unchanged, text)
+
+    def test_the_photo_upload_switch_and_audience_install_only_when_set(self):
+        result, text = self.release(HOST, {PHOTO_UPLOAD: "true", AUDIENCE: "members"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"{PHOTO_UPLOAD}=true\n", text)
+        self.assertIn(f"{AUDIENCE}=members\n", text)
+        self.assertNotIn(f"{LIVE_CAPTURE}=", text, "the upload never turns the camera check on")
+        self.assertIn(f"{SWITCH}=false\n", text, "the upload never turns shows on")
+        result, text = self.release(text, {PHOTO_UPLOAD: "false"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((text.count(f"{PHOTO_UPLOAD}="), text.count(f"{AUDIENCE}=")), (1, 1))
+        self.assertIn(f"{PHOTO_UPLOAD}=false\n", text)
+        self.assertIn(f"{AUDIENCE}=members\n", text, "an unset audience keeps the host value")
+        for variables in ({PHOTO_UPLOAD: "1"}, {AUDIENCE: "everyone"}):
             result, unchanged = self.release(text, variables)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(unchanged, text)

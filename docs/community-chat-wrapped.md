@@ -11,14 +11,19 @@ make a private video. Browser camera permission may also be needed. No image
 picker, confirmation form or manual event selection follows. Signup does
 not grant permission for Wrapped. The signup camera check stays on device.
 
-The server refuses standalone uploads, including retries from old clients.
-There is no new video without the camera check. Historical operator
-requests retain their own cleanup and admin controls. **Keep the pilot off
+The retired standalone upload (`wrapped/start/`) stays refused, including
+retries from old clients. **Temporarily**, while
+`COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED` is on and the camera check is off, a member can instead
+start a Wrapped from one selfie uploaded on the Wrapped screen, with no
+camera check (see [Photo upload (temporary)](#photo-upload-temporary)).
+With that switch off there is no new video without the camera check.
+Historical operator requests retain their own cleanup and admin controls. **Keep the pilot off
 until the Australian deployment and immediate disposal have been verified**
 as described under Rollout.
 
 - Live camera and consent use `wrapped_capture.py`, `wrapped_vision.py`,
   `static/chat-face/v1/wrapped-*.mjs` and `templates/community_chat/wrapped_camera.html`.
+- The temporary photo upload uses `wrapped_upload.py`.
 - Event eligibility uses `wrapped_attendance.py`.
 - Code: `community_chat/wrapped.py` (rules), `wrapped_media_intel.py` (the
   media-intel maker), `media_intel_shows.py` (media-intel's show tools),
@@ -68,13 +73,14 @@ Only approved members are accepted. Every response carries
 | `GET wrapped/` | The status object |
 | `POST wrapped/capture/` | Issue a five-minute camera link. This records no consent |
 | `DELETE wrapped/capture/` | Revoke the pending link for this account, returning 204 |
+| `POST wrapped/upload/` | Temporary. Start or retry from one uploaded selfie, with no camera check. Returns 201 with the status object |
 | `POST wrapped/start/` | Retired. Always returns 410 for authenticated clients |
 | `POST wrapped/confirm/` | Retired. Authenticated requests return 410 |
 | `POST wrapped/share/` | Turn the public link on or off |
 | `DELETE wrapped/` | Withdraw and delete |
 | `GET wrapped/photos/<n>/` | Retired. Authenticated requests return 404 |
 
-Status, share and withdrawal return the status object.
+Status, upload, share and withdrawal return the status object.
 
 A member can always see their status, turn sharing off and withdraw, whatever
 the master switch, the audience or `COMMUNITY_CHAT_WRAPPED_YEAR` says. The
@@ -83,8 +89,8 @@ rollout gates opting in and turning sharing on.
 When the member has no live request for the current Wrapped year, `GET`,
 `share/` with `{"public": false}` and `DELETE` act on their newest live request
 from an earlier year, so last year's public link can still be switched off or
-deleted after the year moves on. `capture/` and `share/` with `{"public": true}`
-only ever act on the current year. A member who opts in for the new year while
+deleted after the year moves on. `capture/`, `upload/` and `share/` with
+`{"public": true}` only ever act on the current year. A member who opts in for the new year while
 last year's request is still live sees the new request; withdrawing it brings
 last year's back into reach.
 
@@ -115,7 +121,8 @@ last year's back into reach.
   },
   "photo": {
     "live_capture": false,
-    "content_types": [],
+    "upload": true,
+    "content_types": ["image/jpeg", "image/png"],
     "max_bytes": 8388608,
     "max_dimension": 2048,
     "attempts": 1,
@@ -156,7 +163,7 @@ last year's back into reach.
 
 | Field | Notes |
 | --- | --- |
-| `available` | With no active request, true only if the member can start a camera check. With an active request, whether sharing may be enabled. Check `photo.live_capture` separately. Keep controls to stop sharing or delete an existing request even outside the rollout. |
+| `available` | With no active request, true only if the member can start a camera check or a photo upload. With an active request, whether sharing may be enabled. Check `photo.live_capture` and `photo.upload` separately. Keep controls to stop sharing or delete an existing request even outside the rollout. |
 | `seasonal` | Show the Wrapped hero in place of the welcome card on Community home for eligible members, including those continuing this season’s video. Missing or false keeps the usual welcome. |
 | `year` | The year of the request this status describes. With no live request, the Wrapped year the backend is serving. |
 | `state` | One of the states above. |
@@ -165,8 +172,8 @@ last year's back into reach.
 | `progress_label` | Plain text for the current step. May include an estimated wait. |
 | `name` | The name that appears on the video. It is the member's MLAI Chat profile name, or their account name when the profile has none, at opt-in and cannot be edited here. Empty before opt-in and after withdrawal. |
 | `character` | Always false on new requests. Historical requests may have used a personalised character. |
-| `consent` | Current notice and version. Require a supported version before launching. The member agrees on the camera page. |
-| `photo` | Require `live_capture` to open a new camera check. Missing means unavailable. Upload limits are historical fields. |
+| `consent` | Current notice and version. Require a supported version before launching. The member agrees on the camera page. While the temporary photo upload is on and the camera check is off, this is the upload notice instead (version `wrapped-au-upload-1`, item `photo_match`: "Use the selfie I upload to find me in photos from events where I checked in and automatically make my private video."), which the member agrees to on the Wrapped screen before uploading. |
+| `photo` | Require `live_capture` to open a new camera check. Require `upload` to offer the temporary photo upload (`POST wrapped/upload/`): it is true only when the upload switch is on and the member may send a photo now (no request, or one waiting for another photo, with attempts left). Missing means unavailable. While `upload` is true, `content_types` lists the accepted types (`image/jpeg`, `image/png`) and `max_bytes` (8 MiB) the largest photo; otherwise `content_types` is empty. `max_dimension` is the side the backend scales the photo down to; the client may downscale to it first. While the upload is on and the camera check is off, `progress_label` and `failure.message` ask for another photo rather than a camera check, including media-intel's reasons a photo could not be used. |
 | `stats` | The member's numbers as they were at opt-in, in display order. Zero and unknown values are left out. Empty before opt-in and after withdrawal. |
 | `badges` | Badges earned in the year that other members can see, newest first. `id` matches the badge art file name in the apps. Empty unless the member's profile is published. |
 | `confirm_step` | Always null |
@@ -235,6 +242,66 @@ No reusable person identifier is stored. On a successful submission from the
 web app, the camera page tries to close its temporary tab. If the browser
 keeps the tab open, or the member started in a native app, it directs them
 back to MLAI Chat. The client refreshes authenticated status on return.
+
+### Photo upload (temporary)
+
+A stopgap while the camera check is off. It is served only while
+`COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED` is `true` (with the master
+switch, automatic shows and the approved Australian matcher) and the camera
+check is not open. The two paths never run together: while the camera check
+is open (`COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED` on, with its
+verifier), the camera check wins. `photo.upload` is then `false`, the status
+serves the camera notice and camera wording, and `POST wrapped/upload/`
+answers `409 upload_unavailable` telling the member to use the camera check.
+Offer the upload only when `photo.upload` is `true`. The camera check comes
+back by setting live capture to `true`; set the upload switch to `false` as
+well to retire the upload.
+
+`POST wrapped/upload/` as `multipart/form-data` with exactly these fields:
+
+| Field | Value |
+| --- | --- |
+| `photo` | One file: a JPEG or PNG selfie of the member, at most 8 MiB, 64 to 4096 pixels a side |
+| `consent_version` | `consent.version` from the status object: the upload notice's `wrapped-au-upload-1`. The camera notice's `wrapped-au-2` is refused with `409 consent_version_changed` |
+| `consent_photo_match` | `true`, sent only after the member agrees to the `photo_match` consent item |
+
+Any other field or file is refused with `400 invalid_request`. The answer is
+`201` with the status object, normally in `matching`; poll `GET wrapped/` as
+for the camera check. A member in `needs_photo`, `failed` or a weak-match
+`needs_attention` sends another photo the same way; each counts against
+`max_attempts` like a camera check.
+
+The photo takes the camera check's path from the verified frame onwards
+(`wrapped.start`): the same rollout, audience and check-in eligibility, the
+same Australian destination checks, the single disposable query to
+media-intel's `find_person_by_photo` (which must declare `au-ephemeral-v1`
+and confirm it discarded the photo), the same automatic match and show start,
+and the same write throttle and attempt limit. The backend reads the body in
+memory only (never a temporary file), checks the type and size from the
+header, turns the photo upright and re-encodes it as a JPEG of at most
+`max_dimension` pixels with no metadata, and sends only that. The photo is
+not written to the database, a bucket, a worker queue or a log. Under the
+member lock the backend rechecks that the request, the rollout and the
+check-in did not change while the photo was matched (`409 request_changed`
+otherwise). The request's `started` or `photo_sent` event records
+`"via": "photo_upload"`, so the audit trail shows that no camera check ran.
+
+**Accepted risk.** Without the camera check nothing shows that the photo is
+of the member who sends it. Anyone signed in can upload another person's
+photo, and if media-intel matches it they get a private Wrapped of that
+person's event photos. This was stated and accepted for the temporary
+upload. Media-intel's own match rules (one strong candidate, no claimed
+person) still apply. Switch the upload off to close the risk.
+
+The upload has its own consent notice and version (`wrapped-au-upload-1`),
+which describes the uploaded selfie rather than a camera check. The request
+row, its `started` or `photo_sent` event and the member's
+`wrapped_photo_match` consent record carry that version. The camera check
+keeps `wrapped-au-2`. Both versions authorise the automatic match and render;
+`wrapped-au-1` still does not. A request started under one version can be
+retried through either path, but each retry carries the consent version of
+the path it uses, so switching paths always takes fresh consent to that
+path's notice.
 
 ### Automatic event matching
 
@@ -329,6 +396,12 @@ bodies.
 | 409 | `consent_version_changed` | `consent_version` is not the current wording. Refresh status and show the new wording |
 | 410 | `live_capture_required` | Standalone upload retired. Use the updated client |
 | 409 | `capture_unavailable` | No qualifying event check-in for the configured year |
+| 503 | `upload_unavailable` | The temporary photo upload is off or the matcher is not approved |
+| 409 | `upload_unavailable` | Photo upload: no qualifying event check-in for the configured year, or the camera check is open (use it instead) |
+| 400 | `photo_required` | Photo upload: no photo, or an empty one |
+| 400 | `photo_invalid` | Photo upload: not a readable JPEG or PNG, or a side under 64 or over 4096 pixels |
+| 413 | `photo_too_large` | Photo upload: the photo is over 8 MiB |
+| 409 | `request_changed` | Photo upload: the request, rollout or check-in changed while the photo was matched. Refresh and try again |
 | 503 | `capture_unavailable` | Camera checks are temporarily unavailable |
 | 409 | `restart_required` | An earlier request needs deletion or cleanup |
 | 503 | `check_unavailable` | Camera checks were paused or the verifier could not finish. Try later |
@@ -343,8 +416,8 @@ bodies.
 ### Limits
 
 Reads share the `community_chat_wrapped` throttle (`COMMUNITY_CHAT_WRAPPED_RATE`,
-default 120 a minute per account). `capture/`, `confirm/`, `share/` and `DELETE`
-share `community_chat_wrapped_write` (`COMMUNITY_CHAT_WRAPPED_WRITE_RATE`,
+default 120 a minute per account). `capture/`, `upload/`, `confirm/`, `share/`
+and `DELETE` share `community_chat_wrapped_write` (`COMMUNITY_CHAT_WRAPPED_WRITE_RATE`,
 default 20 an hour per account).
 
 ## Public share page
@@ -535,7 +608,7 @@ To remove a reported shared video an operator can mark it failed.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `COMMUNITY_CHAT_WRAPPED_ENABLED` | `false` | Master switch. Off refuses opt-in and turning sharing on (`available: false`). Status, turning sharing off, withdrawal, the share page and cleanup keep working, so switching off never strands a member's data or a public link. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
-| `COMMUNITY_CHAT_WRAPPED_AUDIENCE` | `pilot` | `allowlist`: only `COMMUNITY_CHAT_WRAPPED_ACCOUNT_IDS`. `pilot`: the allowlist, MLAI admins and committee, and volunteers. `members`: every approved member |
+| `COMMUNITY_CHAT_WRAPPED_AUDIENCE` | `pilot` | `allowlist`: only `COMMUNITY_CHAT_WRAPPED_ACCOUNT_IDS`. `pilot`: the allowlist, MLAI admins and committee, and volunteers. `members`: every approved member. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 | `COMMUNITY_CHAT_WRAPPED_ACCOUNT_IDS` | empty | Comma-separated account IDs that are always in the rollout |
 | `COMMUNITY_CHAT_WRAPPED_YEAR` | `2026` | The year members opt in for. Do not move it from `2026` until year rollover has been designed (see below) |
 | `COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL` | empty | Optional Slack channel for historical requests only. Review the admin queue for current requests |
@@ -544,6 +617,7 @@ To remove a reported shared video an operator can mark it failed.
 | `COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED` | `false` | Send X's player card tags instead of the large image card |
 | `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | `false` | Enable automatic shows with the configured media-intel connection. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 | `COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED` | `false` | Enable guided capture and automatic matching. Requires both switches above, eligible attendance, a working verifier and the Australian processing configuration. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
+| `COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED` | `false` | Temporary. Let members start from one uploaded selfie with no camera check (see [Photo upload (temporary)](#photo-upload-temporary), including the accepted impersonation risk). Has no effect while the camera check is open: live capture wins and the upload is refused. Requires the master switch, automatic shows, eligible attendance and the Australian processing configuration, but not the verifier. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 | `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` | empty | Comma-separated HTTPS origins in order. Camera API, media-intel, optional file origin (where media-intel's links to a finished video and poster point). Uploads must use the media-intel origin. The backend follows no redirects; members' players and the share page are sent to the media-intel and file origins. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 | `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` | empty | Approved Australian workspace. Must match the selected connection. Production sets it through the deploy (see [Production deploy](#production-deploy)) |
 | `COMMUNITY_CHAT_WRAPPED_AU_BUCKET` | empty | Not needed: videos media-intel makes stay in media-intel, and nothing gates on this. Only a host that holds copies an earlier release made in a dedicated Australian bucket keeps the name here, so those copies stay readable and deletable. Production may carry it through the deploy (see [Production deploy](#production-deploy)) |
@@ -648,6 +722,8 @@ service and the Wrapped worker both read:
 | --- | --- | --- |
 | `COMMUNITY_CHAT_WRAPPED_ENABLED` | Repository variable | `true` or `false`. The master switch. The deploy also starts the Wrapped worker when it is `true` |
 | `COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED` | Repository variable | `true` or `false`. Set on its own: no other switch turns it on |
+| `COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED` | Repository variable | `true` or `false`. Set on its own: no other switch turns it on, and it turns no other on. Live capture overrides it while the camera check is open |
+| `COMMUNITY_CHAT_WRAPPED_AUDIENCE` | Repository variable | `allowlist`, `pilot` or `members` |
 | `COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED` | Repository variable | `true` or `false`. `true` must come in the same release as the connection and pins it uses (see below) |
 | `MEDIA_INTEL_BASE_URL` | Repository variable | Lowercase HTTPS origin, with no path or trailing slash. With the shared connection, must be set together with `COMMUNITY_CHAT_WRAPPED_AU_ORIGINS` |
 | `MEDIA_INTEL_WORKSPACE_ID` | Repository variable | With the shared connection, must be set together with `COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE` |
@@ -668,7 +744,10 @@ variable keeps whatever value the host already has.
 #### Turning the member flow on
 
 Members can start a camera check only when every gate below is open. The
-deploy carries the first five. The checks after the table are not
+deploy carries the first five. The temporary photo upload needs the same
+gates with `COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED=true` in place of
+live capture, and no verifier. To open either path to every approved member,
+also set `COMMUNITY_CHAT_WRAPPED_AUDIENCE=members`. The checks after the table are not
 configuration, and the deploy cannot make them pass.
 
 | Gate | Set by |

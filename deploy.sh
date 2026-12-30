@@ -91,11 +91,12 @@ for articles_setting in $ARTICLES_DEPLOY_SETTINGS; do
     export "$articles_setting"
 done
 python3 scripts/validate_articles_deploy_config.py
-# MLAI Wrapped: the master, live-capture and automatic-show switches (each set
-# on its own), and the media-intel connection and Australian pins shows use.
+# MLAI Wrapped: the master, live-capture, photo-upload and automatic-show
+# switches (each set on its own), the audience, and the media-intel connection
+# and Australian pins shows use.
 # Empty values keep the host's own, so a release never switches Wrapped on or
 # off, or clears a working connection, by omission.
-WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS="COMMUNITY_CHAT_WRAPPED_ENABLED COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED MEDIA_INTEL_BASE_URL MEDIA_INTEL_WORKSPACE_ID COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE COMMUNITY_CHAT_WRAPPED_AU_ORIGINS COMMUNITY_CHAT_WRAPPED_AU_BUCKET"
+WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS="COMMUNITY_CHAT_WRAPPED_ENABLED COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED COMMUNITY_CHAT_WRAPPED_AUDIENCE COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED MEDIA_INTEL_BASE_URL MEDIA_INTEL_WORKSPACE_ID COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE COMMUNITY_CHAT_WRAPPED_AU_ORIGINS COMMUNITY_CHAT_WRAPPED_AU_BUCKET"
 # The host's backend origin, which the first Wrapped Australian origin must name.
 DEFAULT_BACKEND_URL="https://api.mlai.au"
 export DEFAULT_BACKEND_URL

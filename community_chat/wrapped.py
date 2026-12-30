@@ -38,8 +38,12 @@ State = WrappedRequest.State
 
 # The live burst requires fresh consent. Review the changed wording before rollout.
 CONSENT_VERSION = "wrapped-au-2"
+# The temporary photo upload (``wrapped_upload``) has its own notice and version.
+UPLOAD_CONSENT_VERSION = "wrapped-au-upload-1"
+# The versions that authorise automatic selection and a new render.
+AUTOMATIC_VERSIONS = (CONSENT_VERSION, UPLOAD_CONSENT_VERSION)
 # Older opt-ins never authorise automatic selection. Already queued videos may finish.
-CAMERA_VERSIONS = (CONSENT_VERSION, "wrapped-au-1")
+CAMERA_VERSIONS = (*AUTOMATIC_VERSIONS, "wrapped-au-1")
 PHOTO_MATCH = "wrapped_photo_match"
 PIXEL_CHARACTER = "wrapped_pixel_character"
 CONSENT = {
@@ -54,6 +58,19 @@ CONSENT = {
               "matching service. It must confirm it discarded the shot and face measurements. "
               "We don’t save camera shots or a face profile in the MLAI database. Your video is private "
               "by default. You can delete your Wrapped. Original photos, audit records and shared copies remain.",
+}
+UPLOAD_CONSENT = {
+    "version": UPLOAD_CONSENT_VERSION,
+    "title": "Make my Wrapped",
+    "items": [{
+        "key": "photo_match", "required": True,
+        "text": "Use the selfie I upload to find me in photos from events where I checked in "
+                "and automatically make my private video.",
+    }],
+    "notice": "We send your selfie to our photo matching service, which must confirm it discarded the photo "
+              "and face measurements. We don’t save your selfie or a face profile in the MLAI database. "
+              "Your video is private by default. You can delete your Wrapped. Original photos, audit records "
+              "and shared copies remain.",
 }
 
 MIB = 1024 * 1024
@@ -96,6 +113,12 @@ FAILURE_MESSAGES = {
     "photo_expired": "Your upload expired before we could make your video. You can delete this request below.",
     "not_found_in_photos": "We couldn't find you in this year's event photos.",
     "could_not_make": "We couldn't make your Wrapped. You can try again.",
+}
+# What to ask for instead while only the temporary photo upload is open (``wrapped_upload``).
+UPLOAD_LABELS = {State.NEEDS_PHOTO: "Please send another photo of you."}
+UPLOAD_FAILURE_MESSAGES = {
+    "weak_match": "We couldn’t get a clear match. Try a clearer photo of just your face.",
+    "photo_unusable": "We couldn't use that photo. Send a clear photo with only your face in view.",
 }
 # States the member may send a photo from, besides having no live request. A media-intel show waiting
 # on an owner for a weak match also takes a clearer photo (``_takes_a_photo``).
@@ -257,25 +280,32 @@ def caption(for_year):
     return f"The people who made my year at MLAI 💛 Here’s my {for_year} in photos. #MLAIWrapped"
 
 
-def _record_consent(user, purpose, granted, source):
+def _record_consent(user, purpose, granted, source, version=CONSENT_VERSION):
     """Append evidence when the choice or the wording changed since the last record."""
     previous = CommunityMemberConsent.objects.filter(user_id=user.pk, purpose=purpose).order_by("-pk").first()
-    if previous and previous.granted == granted and previous.policy_version == CONSENT_VERSION:
+    if previous and previous.granted == granted and previous.policy_version == version:
         return
     if previous is None and not granted:
         # Nothing was ever given, so there is nothing to refuse or withdraw.
         return
     CommunityMemberConsent.objects.create(
-        user_id=user.pk, purpose=purpose, granted=granted, policy_version=CONSENT_VERSION, source=source[:64],
+        user_id=user.pk, purpose=purpose, granted=granted, policy_version=version, source=source[:64],
     )
 
 
 # ------------------------------------------------------------ member status
 
-def _failure(row):
+def _failure(row, upload_only=False):
     if row is None or row.state not in (State.NEEDS_PHOTO, State.NEEDS_ATTENTION, State.FAILED) or not row.failure_code:
         return None
-    return {"code": row.failure_code, "message": row.failure_message or FAILURE_MESSAGES.get(row.failure_code, "")}
+    message = row.failure_message or FAILURE_MESSAGES.get(row.failure_code, "")
+    if upload_only:
+        camera_wording = {
+            **{maker.PHOTO_PROBLEMS[reason]: text for reason, text in maker.UPLOAD_PHOTO_PROBLEMS.items()},
+            **{FAILURE_MESSAGES[code]: text for code, text in UPLOAD_FAILURE_MESSAGES.items()},
+        }
+        message = camera_wording.get(message, message)
+    return {"code": row.failure_code, "message": message}
 
 
 def _video(row):
@@ -310,13 +340,17 @@ def status(user, row=None, *, load=True):
         row = reachable(user)
     state = row.state if row is not None else "none"
     live = row is not None and state != State.WITHDRAWN
-    from . import wrapped_capture
+    from . import wrapped_capture, wrapped_upload
     can_start = available(user, row)
-    can_capture = can_start and (
+    takes_photo = can_start and (
         not live or (row.year == year() and _takes_a_photo(row) and row.maker == MEDIA_INTEL
-                     and row.consent_version == CONSENT_VERSION and not row.selfie
+                     and row.consent_version in AUTOMATIC_VERSIONS and not row.selfie
                      and (row.state == State.FAILED or row.attempts < MAX_ATTEMPTS))
-    ) and wrapped_capture.eligible(user)
+    )
+    can_capture = takes_photo and wrapped_capture.eligible(user)
+    # The temporary upload path (no camera check) is gated on its own switch.
+    can_upload = takes_photo and wrapped_upload.eligible(user)
+    upload_only = wrapped_upload.enabled()
     shown, label = maker.member_view(row if live else None)
     # Old clients understand needs_attention and keep the delete action. Leave
     # the operator queue and alert untouched so recovery stays possible.
@@ -324,15 +358,18 @@ def status(user, row=None, *, load=True):
             and not str(getattr(settings, "COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL", "") or "").strip()):
         state = State.NEEDS_ATTENTION
         label = "Your earlier upload is waiting for manual review. Your video hasn’t started. You can delete it below."
-    if state == State.NEEDS_PHOTO and row.failure_code == "photo_expired" and not can_capture:
+    if state == State.NEEDS_PHOTO and row.failure_code == "photo_expired" and not (can_capture or can_upload):
         state = State.NEEDS_ATTENTION
         label = FAILURE_MESSAGES["photo_expired"]
+    if upload_only and not label:
+        label = UPLOAD_LABELS.get(state, "")
     return {
         # Clients with an upload picker use available as their only launch gate.
-        "available": can_start and (live or can_capture),
+        "available": can_start and (live or can_capture or can_upload),
         "seasonal": bool(can_start and (
-            can_capture or (live and row.year == year() and row.consent_version == CONSENT_VERSION
-                            and state in (*POLL, State.READY) and wrapped_capture.enabled())
+            can_capture or can_upload
+            or (live and row.year == year() and row.consent_version in AUTOMATIC_VERSIONS
+                and state in (*POLL, State.READY) and (wrapped_capture.enabled() or wrapped_upload.enabled()))
         )),
         "year": row.year if live else year(),
         "state": state,
@@ -341,10 +378,11 @@ def status(user, row=None, *, load=True):
         "progress_label": label or LABELS.get(state, ""),
         "name": row.display_name if live else "",
         "character": bool(live and row.character),
-        "consent": CONSENT,
+        "consent": UPLOAD_CONSENT if upload_only else CONSENT,
         "photo": {
             "live_capture": can_capture,
-            "content_types": [],
+            "upload": can_upload,
+            "content_types": list(wrapped_upload.CONTENT_TYPES.values()) if can_upload else [],
             "max_bytes": MAX_PHOTO_BYTES,
             "max_dimension": CLIENT_PHOTO_SIDE,
             "attempts": row.attempts if live else 0,
@@ -359,7 +397,7 @@ def status(user, row=None, *, load=True):
             "url": share_url(row.share_code) if live and row.share_code else None,
             "caption": caption(row.year if live else year()),
         },
-        "failure": _failure(row),
+        "failure": _failure(row, upload_only),
         "requested_at": row.created_at if row is not None else None,
         "updated_at": row.updated_at if row is not None else None,
     }
@@ -387,16 +425,23 @@ def _check_startable(row):
         )
 
 
-def start(user, *, capture, photo, consent_version, photo_match, client_id="", platform=""):
-    """Match once in memory, then automatically start the private video."""
+def start(user, *, capture, photo, consent_version, photo_match, client_id="", platform="", gate=None):
+    """Match once in memory, then automatically start the private video.
+
+    ``gate`` is the path the photo came through: the live camera check
+    (``wrapped_capture``, the default) or the temporary upload
+    (``wrapped_upload``). It decides who is eligible and rechecks ``capture``
+    under the member lock; everything else is the same for both.
+    """
     from . import wrapped_capture
-    if consent_version != CONSENT_VERSION or photo_match is not True:
+    gate = gate or wrapped_capture
+    if consent_version != getattr(gate, "CONSENT_VERSION", CONSENT_VERSION) or photo_match is not True:
         raise _invalid()
-    if not maker.enabled() or not wrapped_capture.eligible(user):
+    if not maker.enabled() or not gate.eligible(user):
         raise _unavailable()
     previous = current(user)
     _check_startable(previous)
-    wrapped_capture.authorise_commit(user, previous, capture)
+    gate.authorise_commit(user, previous, capture)
     if previous and not maker.same_destination(previous):
         raise _unavailable()
     if previous and previous.state != State.WITHDRAWN and maker._withdrawing(previous):
@@ -412,10 +457,10 @@ def start(user, *, capture, photo, consent_version, photo_match, client_id="", p
         _lock_user(user)
         row = current(user, lock=True)
         _check_startable(row)
-        wrapped_capture.authorise_commit(user, row, capture)
+        gate.authorise_commit(user, row, capture)
         if row is None or row.state == State.WITHDRAWN:
             row = WrappedRequest(user_id=user.pk, year=year())
-        elif (row.consent_version != CONSENT_VERSION or row.maker != MEDIA_INTEL
+        elif (row.consent_version not in AUTOMATIC_VERSIONS or row.maker != MEDIA_INTEL
               or row.selfie or maker._withdrawing(row)):
             raise WrappedError("restart_required", "Delete the earlier request or wait for cleanup, then start again.", 409)
         now = timezone.now()
@@ -423,7 +468,7 @@ def start(user, *, capture, photo, consent_version, photo_match, client_id="", p
             row.stats, row.badges = member_snapshot(user, year(), now)
             row.snapshot_at = now
         row.attempts = 1 if row.state == State.FAILED else row.attempts + 1
-        row.display_name, row.consent_version = display_name(user), CONSENT_VERSION
+        row.display_name, row.consent_version = display_name(user), consent_version
         row.state, row.maker, row.character = State.MATCHING, MEDIA_INTEL, False
         row.failure_code = row.failure_message = row.alert_due = ""
         # If the process stops after starting the show but before recording its
@@ -436,10 +481,10 @@ def start(user, *, capture, photo, consent_version, photo_match, client_id="", p
         row.sync_after = now + maker.RETRY
         row.save()
         source = client_id or platform or "mlai_chat"
-        _record_consent(user, PHOTO_MATCH, True, source)
-        _record_consent(user, PIXEL_CHARACTER, False, source)
+        _record_consent(user, PHOTO_MATCH, True, source, consent_version)
+        _record_consent(user, PIXEL_CHARACTER, False, source, consent_version)
         _event(row, "started" if row.attempts == 1 else "photo_sent", actor=user, platform=platform,
-               attempt=row.attempts, consent_version=CONSENT_VERSION)
+               attempt=row.attempts, consent_version=consent_version, **getattr(gate, "EVENT_DETAIL", {}))
         _event(row, "disposal_acknowledged", attempt=row.attempts)
     maker.begin(row.pk, query)
     return row
@@ -499,8 +544,9 @@ def withdraw(user, *, client_id="", platform=""):
         row.character = False
         row.save()
         source = client_id or platform or "mlai_chat"
-        _record_consent(user, PHOTO_MATCH, False, source)
-        _record_consent(user, PIXEL_CHARACTER, False, source)
+        version = UPLOAD_CONSENT_VERSION if row.consent_version == UPLOAD_CONSENT_VERSION else CONSENT_VERSION
+        _record_consent(user, PHOTO_MATCH, False, source, version)
+        _record_consent(user, PIXEL_CHARACTER, False, source, version)
         _event(row, "withdrawn", actor=user, platform=platform, client_id=client_id)
     logger.info("Wrapped %s: account %s withdrew", row.pk, user.pk)
     if path:
