@@ -10,9 +10,9 @@ the database, a bucket, a worker queue or a temporary file.
 Without the camera check nothing shows the photo is of the member, so anyone
 signed in could upload another person's photo and get that person's Wrapped.
 That risk was accepted for this temporary path. It is gated on
-``COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED``, independent of
-``COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED``, so the camera check comes
-back by flipping those two settings. See ``docs/community-chat-wrapped.md``.
+``COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED`` and closed while
+``COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED`` opens the camera check, which
+always wins. See ``docs/community-chat-wrapped.md``.
 """
 
 import io
