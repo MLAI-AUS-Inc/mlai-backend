@@ -69,7 +69,7 @@ class UploadTests(SimpleTestCase):
                 self.enterContext(patch.object(wrapped.store, name, side_effect=AssertionError("stored")))
 
     def post(self, files=None, **fields):
-        data = {"consent_version": wrapped.CONSENT_VERSION, "consent_photo_match": "true", **fields}
+        data = {"consent_version": wrapped.UPLOAD_CONSENT_VERSION, "consent_photo_match": "true", **fields}
         if files is None:
             files = {"photo": SimpleUploadedFile("me.jpg", photo(), "image/jpeg")}
         request = APIRequestFactory().post(reverse("community_chat_wrapped_upload"), {**data, **files},
@@ -94,6 +94,16 @@ class UploadTests(SimpleTestCase):
         self.assertEqual(status["photo"]["content_types"], ["image/jpeg", "image/png"])
         self.assertEqual(status["photo"]["max_bytes"], 8 * 1024 * 1024)
 
+    def test_status_serves_the_upload_notice_not_the_camera_notice(self):
+        consent = wrapped.status(self.user, load=False)["consent"]
+        self.assertEqual(consent["version"], "wrapped-au-upload-1")
+        self.assertEqual([item["key"] for item in consent["items"]], ["photo_match"])
+        self.assertIn("selfie I upload", consent["items"][0]["text"])
+        self.assertNotIn("camera", consent["notice"])
+        self.assertNotIn("camera", consent["items"][0]["text"])
+        with self.settings(COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED=False):
+            self.assertEqual(wrapped.status(self.user, load=False)["consent"]["version"], "wrapped-au-2")
+
     def test_switch_off_closes_the_upload_and_keeps_the_old_status(self):
         with self.settings(COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED=False):
             status = wrapped.status(self.user, load=False)
@@ -109,13 +119,46 @@ class UploadTests(SimpleTestCase):
             self.assertFalse(wrapped.status(self.user, load=False)["photo"]["upload"])
             self.assert_refused(self.post(), 503, "upload_unavailable")
 
+    def media_intel_answer(self, answer, attempts=1):
+        """A request after media-intel's answer is applied, as the worker stores it."""
+        self.row = WrappedRequest(user_id=18, year=2026, state="matching", maker=MEDIA_INTEL, attempts=attempts,
+                                  consent_version=wrapped.UPLOAD_CONSENT_VERSION, show={})
+        wrapped.maker._apply(self.row, {"show_id": "8d2b1c3e-0000-4000-8000-000000000001", **answer},
+                             wrapped.timezone.now())
+        return self.row
+
     def test_needs_photo_asks_for_another_photo_not_a_camera_check(self):
-        self.row = WrappedRequest(user_id=18, year=2026, state="needs_photo", maker=MEDIA_INTEL, attempts=1,
-                                  consent_version=wrapped.CONSENT_VERSION, failure_code="photo_unusable")
-        status = wrapped.status(self.user, self.row)
-        self.assertTrue(status["photo"]["upload"])
-        self.assertNotIn("camera", status["progress_label"])
-        self.assertNotIn("camera", status["failure"]["message"])
+        for reason in ("no_face", "several_faces", "face_too_small", "face_blurred", "face_turned_away", "no_match"):
+            with self.subTest(reason=reason):
+                row = self.media_intel_answer({"state": "needs_photo", "reason": reason})
+                self.assertTrue(row.failure_message, "media-intel's camera wording is stored")
+                status = wrapped.status(self.user, row)
+                self.assertTrue(status["photo"]["upload"])
+                self.assertEqual(status["failure"]["code"], row.failure_code)
+                self.assertEqual(status["progress_label"], "Please send another photo of you.")
+                self.assertNotEqual(status["failure"]["message"], row.failure_message)
+                self.assertIn("photo", status["failure"]["message"])
+                for camera_step in ("camera check", "closer to the camera", "Hold still", "return to the centre"):
+                    self.assertNotIn(camera_step, status["failure"]["message"])
+
+    def test_weak_match_asks_for_a_clearer_photo(self):
+        row = self.media_intel_answer({"state": "needs_admin", "reason": "weak_match"})
+        failure = wrapped.status(self.user, row)["failure"]
+        self.assertEqual(failure["code"], "weak_match")
+        self.assertEqual(failure["message"], wrapped.UPLOAD_FAILURE_MESSAGES["weak_match"])
+
+    def test_exhausted_attempts_still_avoid_camera_wording(self):
+        row = self.media_intel_answer({"state": "needs_photo", "reason": "no_face"}, attempts=wrapped.MAX_ATTEMPTS)
+        status = wrapped.status(self.user, row)
+        self.assertFalse(status["photo"]["upload"])
+        self.assertNotIn("camera check", status["failure"]["message"])
+
+    def test_camera_wording_returns_with_the_camera_check(self):
+        row = self.media_intel_answer({"state": "needs_photo", "reason": "no_face"})
+        with self.settings(COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED=False):
+            status = wrapped.status(self.user, row)
+        self.assertEqual(status["failure"]["message"], row.failure_message)
+        self.assertEqual(status["progress_label"], wrapped.LABELS["needs_photo"])
 
     # ------------------------------------------------------------- start
 
@@ -127,15 +170,17 @@ class UploadTests(SimpleTestCase):
         self.assertTrue(self.sent[0].startswith(b"\xff\xd8\xff"))
         row = self.saved[-1]
         self.assertEqual((row.state, row.maker, row.consent_version, row.attempts, row.selfie),
-                         ("matching", MEDIA_INTEL, wrapped.CONSENT_VERSION, 1, None))
+                         ("matching", MEDIA_INTEL, "wrapped-au-upload-1", 1, None))
         self.assertEqual(row.show["destination"], "au-destination")
         self.begin.assert_called_once_with(row.pk, "query-1")
         kinds = [(c.args[1], c.kwargs) for c in self.events.call_args_list]
         self.assertEqual(kinds[0][0], "started")
         self.assertEqual(kinds[0][1]["via"], "photo_upload")
+        self.assertEqual(kinds[0][1]["consent_version"], "wrapped-au-upload-1")
         self.assertEqual(kinds[1][0], "disposal_acknowledged")
-        self.assertEqual([c.args[1:3] for c in self.consents.call_args_list],
-                         [(wrapped.PHOTO_MATCH, True), (wrapped.PIXEL_CHARACTER, False)])
+        self.assertEqual([c.args[1:3] + c.args[4:] for c in self.consents.call_args_list],
+                         [(wrapped.PHOTO_MATCH, True, "wrapped-au-upload-1"),
+                          (wrapped.PIXEL_CHARACTER, False, "wrapped-au-upload-1")])
 
     def test_png_and_exif_are_re_encoded_to_a_clean_jpeg(self):
         for name, data, kind in (("me.png", rgba_png(), "image/png"), ("me.jpg", exif_photo(), "image/jpeg"),
@@ -175,6 +220,31 @@ class UploadTests(SimpleTestCase):
         self.assert_refused(self.post(consent_photo_match="false"), 400, "invalid_request")
         self.assert_refused(self.post(consent_photo_match=""), 400, "invalid_request")
         self.assert_refused(self.post(consent_version="wrapped-au-1"), 409, "consent_version_changed")
+        # The camera notice does not describe an upload.
+        self.assert_refused(self.post(consent_version=wrapped.CONSENT_VERSION), 409, "consent_version_changed")
+
+    def test_a_camera_request_retries_by_upload_under_fresh_upload_consent(self):
+        self.row = WrappedRequest(user_id=18, year=2026, state="needs_photo", maker=MEDIA_INTEL, attempts=1,
+                                  consent_version=wrapped.CONSENT_VERSION)
+        self.assertTrue(wrapped.status(self.user, self.row)["photo"]["upload"])
+        response = self.post()
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(self.saved[-1].consent_version, "wrapped-au-upload-1")
+        self.assertEqual(self.consents.call_args_list[0].args[4], "wrapped-au-upload-1")
+
+    def test_an_older_opt_in_must_be_deleted_first(self):
+        self.row = WrappedRequest(user_id=18, year=2026, state="needs_photo", maker=MEDIA_INTEL, attempts=1,
+                                  consent_version="wrapped-au-1")
+        self.assertFalse(wrapped.status(self.user, self.row)["photo"]["upload"])
+        self.assert_refused(self.post(), 409, "restart_required")
+
+    def test_an_upload_opt_in_cannot_start_through_the_camera_version(self):
+        with patch.object(capture, "eligible", return_value=True), \
+                patch.object(capture, "authorise_commit"), self.assertRaises(wrapped.WrappedError) as caught:
+            wrapped.start(self.user, capture=None, photo=MagicMock(), consent_version=wrapped.UPLOAD_CONSENT_VERSION,
+                          photo_match=True)
+        self.assertEqual(caught.exception.code, "invalid_request")
+        self.match.assert_not_called()
 
     def test_extra_fields_and_files_are_refused(self):
         self.assert_refused(self.post(consent_pixel_character="true"), 400, "invalid_request")
@@ -223,7 +293,7 @@ class UploadTests(SimpleTestCase):
 
     def test_retries_keep_the_attempt_limit(self):
         self.row = WrappedRequest(user_id=18, year=2026, state="needs_photo", maker=MEDIA_INTEL,
-                                  attempts=wrapped.MAX_ATTEMPTS, consent_version=wrapped.CONSENT_VERSION)
+                                  attempts=wrapped.MAX_ATTEMPTS, consent_version=wrapped.UPLOAD_CONSENT_VERSION)
         self.assert_refused(self.post(), 409, "photo_attempts_exhausted")
         self.row.attempts = 1
         response = self.post()
@@ -233,7 +303,7 @@ class UploadTests(SimpleTestCase):
 
     def test_a_working_request_cannot_be_restarted(self):
         self.row = WrappedRequest(user_id=18, year=2026, state="queued", maker=MEDIA_INTEL, attempts=1,
-                                  consent_version=wrapped.CONSENT_VERSION)
+                                  consent_version=wrapped.UPLOAD_CONSENT_VERSION)
         self.assert_refused(self.post(), 409, "wrong_state")
 
     def test_matcher_outage_is_reported_and_nothing_is_saved(self):

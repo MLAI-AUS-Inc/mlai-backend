@@ -172,8 +172,8 @@ last year's back into reach.
 | `progress_label` | Plain text for the current step. May include an estimated wait. |
 | `name` | The name that appears on the video. It is the member's MLAI Chat profile name, or their account name when the profile has none, at opt-in and cannot be edited here. Empty before opt-in and after withdrawal. |
 | `character` | Always false on new requests. Historical requests may have used a personalised character. |
-| `consent` | Current notice and version. Require a supported version before launching. The member agrees on the camera page. |
-| `photo` | Require `live_capture` to open a new camera check. Require `upload` to offer the temporary photo upload (`POST wrapped/upload/`): it is true only when the upload switch is on and the member may send a photo now (no request, or one waiting for another photo, with attempts left). Missing means unavailable. While `upload` is true, `content_types` lists the accepted types (`image/jpeg`, `image/png`) and `max_bytes` (8 MiB) the largest photo; otherwise `content_types` is empty. `max_dimension` is the side the backend scales the photo down to; the client may downscale to it first. When only the upload is open, `progress_label` and `failure.message` ask for another photo rather than a camera check. |
+| `consent` | Current notice and version. Require a supported version before launching. The member agrees on the camera page. While the temporary photo upload is on and the camera check is off, this is the upload notice instead (version `wrapped-au-upload-1`, item `photo_match`: "Use the selfie I upload to find me in photos from events where I checked in and automatically make my private video."), which the member agrees to on the Wrapped screen before uploading. |
+| `photo` | Require `live_capture` to open a new camera check. Require `upload` to offer the temporary photo upload (`POST wrapped/upload/`): it is true only when the upload switch is on and the member may send a photo now (no request, or one waiting for another photo, with attempts left). Missing means unavailable. While `upload` is true, `content_types` lists the accepted types (`image/jpeg`, `image/png`) and `max_bytes` (8 MiB) the largest photo; otherwise `content_types` is empty. `max_dimension` is the side the backend scales the photo down to; the client may downscale to it first. While the upload is on and the camera check is off, `progress_label` and `failure.message` ask for another photo rather than a camera check, including media-intel's reasons a photo could not be used. |
 | `stats` | The member's numbers as they were at opt-in, in display order. Zero and unknown values are left out. Empty before opt-in and after withdrawal. |
 | `badges` | Badges earned in the year that other members can see, newest first. `id` matches the badge art file name in the apps. Empty unless the member's profile is published. |
 | `confirm_step` | Always null |
@@ -257,7 +257,7 @@ switch to `false` and live capture to `true`; nothing else changes.
 | Field | Value |
 | --- | --- |
 | `photo` | One file: a JPEG or PNG selfie of the member, at most 8 MiB, 64 to 4096 pixels a side |
-| `consent_version` | `consent.version` from the status object (`wrapped-au-2`) |
+| `consent_version` | `consent.version` from the status object: the upload notice's `wrapped-au-upload-1`. The camera notice's `wrapped-au-2` is refused with `409 consent_version_changed` |
 | `consent_photo_match` | `true`, sent only after the member agrees to the `photo_match` consent item |
 
 Any other field or file is refused with `400 invalid_request`. The answer is
@@ -288,9 +288,15 @@ person's event photos. This was stated and accepted for the temporary
 upload. Media-intel's own match rules (one strong candidate, no claimed
 person) still apply. Switch the upload off to close the risk.
 
-The consent notice still describes the camera check. Review the wording
-before relying on the upload for long; changing it means a new consent
-version for both paths.
+The upload has its own consent notice and version (`wrapped-au-upload-1`),
+which describes the uploaded selfie rather than a camera check. The request
+row, its `started` or `photo_sent` event and the member's
+`wrapped_photo_match` consent record carry that version. The camera check
+keeps `wrapped-au-2`. Both versions authorise the automatic match and render;
+`wrapped-au-1` still does not. A request started under one version can be
+retried through either path, but each retry carries the consent version of
+the path it uses, so switching paths always takes fresh consent to that
+path's notice.
 
 ### Automatic event matching
 

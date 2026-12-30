@@ -75,6 +75,15 @@ PHOTO_PROBLEMS = {
     "face_turned_away": "Face the camera directly when you return to the centre.",
     "no_match": "We couldn't find you in this year's event photos. Try the camera check again.",
 }
+# The same problems while only the temporary photo upload is open (``wrapped.status``).
+UPLOAD_PHOTO_PROBLEMS = {
+    "no_face": "We couldn't see a face in that photo. Send a clear photo of your face in even light.",
+    "several_faces": "That photo has more than one person in it. Send a photo with just you in it.",
+    "face_too_small": "Your face is too small in that photo. Send a closer photo of your face.",
+    "face_blurred": "That photo is a little blurry. Send a sharper photo of your face.",
+    "face_turned_away": "Send a photo where you're facing the camera directly.",
+    "no_match": "We couldn't find you in this year's event photos. Try another photo of you.",
+}
 # Why a show waits for an admin; the member's words are ``wrapped.FAILURE_MESSAGES``.
 ATTENTION = ("weak_match", "claimed", "could_not_start")
 REASON_CODES = frozenset((*PHOTO_PROBLEMS, *ATTENTION, "no_photos", "render_failed"))
@@ -239,7 +248,7 @@ def _protected(row, view, now):
         if state in ("confirm", "review"):
             # No previous consent, administrator decision or stale provider reply can
             # authorise another render. Older versions required manual selection.
-            if (row.consent_version != core.CONSENT_VERSION or approved or row.selfie
+            if (row.consent_version not in core.AUTOMATIC_VERSIONS or approved or row.selfie
                     or row.state not in (State.MATCHING, State.NEEDS_ATTENTION)):
                 raise ValueError("No automatic start")
             if state == "confirm":
@@ -378,7 +387,7 @@ def begin(request_id, query):
     purges = []
     with transaction.atomic():
         row = WrappedRequest.objects.select_for_update().filter(
-            pk=request_id, maker=MEDIA_INTEL, consent_version=core.CONSENT_VERSION,
+            pk=request_id, maker=MEDIA_INTEL, consent_version__in=core.AUTOMATIC_VERSIONS,
             state=State.MATCHING, selfie__isnull=True,
         ).first()
         if row is None:

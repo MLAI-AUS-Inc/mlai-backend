@@ -34,6 +34,7 @@ MAX_BODY = wrapped.MAX_PHOTO_BYTES + 64 * 1024
 FIELDS = {"consent_version", "consent_photo_match"}
 # Recorded on the request's start event, so the audit trail shows no camera check ran.
 EVENT_DETAIL = {"via": "photo_upload"}
+CONSENT_VERSION = wrapped.UPLOAD_CONSENT_VERSION
 UNAVAILABLE = "Photo upload is temporarily unavailable. Please try again later."
 
 
@@ -145,19 +146,19 @@ def submit(user, data, files, *, client_id="", platform=""):
         )
     if set(data) - FIELDS or set(files) != {"photo"} or len(files.getlist("photo")) != 1:
         raise wrapped._invalid()
-    if data.get("consent_version") != wrapped.CONSENT_VERSION:
+    if data.get("consent_version") != CONSENT_VERSION:
         raise wrapped.WrappedError("consent_version_changed", "Please read the updated notice.", 409)
     consent = _flag(data.get("consent_photo_match"))
     if consent is not True:
         raise wrapped._invalid()
     wrapped._check_startable(row)
     if row and row.state != wrapped.State.WITHDRAWN and (
-            row.consent_version != wrapped.CONSENT_VERSION or row.maker != wrapped.MEDIA_INTEL
+            row.consent_version not in wrapped.AUTOMATIC_VERSIONS or row.maker != wrapped.MEDIA_INTEL
             or row.selfie or wrapped.maker._withdrawing(row)):
         raise wrapped.WrappedError("restart_required", "Delete your earlier request or wait for cleanup.", 409)
     photo = clean(files["photo"])
     with photo:
         return wrapped.start(
-            user, photo=photo, consent_version=wrapped.CONSENT_VERSION, photo_match=consent,
+            user, photo=photo, consent_version=CONSENT_VERSION, photo_match=consent,
             client_id=client_id, platform=platform, capture=wrapped_capture._version(row), gate=sys.modules[__name__],
         )
