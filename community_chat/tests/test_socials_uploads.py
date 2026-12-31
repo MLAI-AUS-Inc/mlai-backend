@@ -104,3 +104,49 @@ class UploadTests(SimpleTestCase):
             self.upload(dict(self.start, size_bytes=size), status=400)
         self.upload(dict(self.start, request_id="unknown"), status=400)
         self.assertFalse(self.calls)
+
+    def test_admin_image_route_requires_real_png_owner_and_completed_receipt(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .test_socials_media_bytes import picture
+
+        path = ROOT + "uploads/image/"
+        png = picture()
+        account = User(pk=UUID(SAM).int, is_active=True, community_chat_profile_id=UUID(SAM))
+        cdn = URL.replace(".mp4", ".png")
+        put = PUT.replace(".mp4", ".png")
+        puts = []
+
+        def run(data=png, actor=account):
+            req = APIRequestFactory().post(path, {
+                "account_id": "private", "request_id": str(uuid4()),
+                "file": SimpleUploadedFile("secret.png", data, "image/png"),
+            }, format="multipart")
+            force_authenticate(req, user=actor)
+            reply = resolve(path).func(req)
+            self.assertEqual(reply["Cache-Control"], "no-store")
+            self.assertNotIn("signature", str(reply.data))
+            return reply
+
+        def send(request, **kwargs):
+            if request.method == "PUT":
+                self.assertEqual(request.url, put)
+                self.assertEqual(request.headers["Content-Type"], "image/png")
+                puts.append(request.body.read())
+                return response(b"", 204)
+            return self.send(request, **kwargs)
+
+        with patch.object(requests.adapters.HTTPAdapter, "send", side_effect=send):
+            self.assertEqual(run(actor=User(pk=2, is_active=True, community_chat_profile_id=UUID(EDITOR))).status_code, 403)
+            self.assertEqual(run(picture("JPEG")).status_code, 400)
+            self.assertFalse(self.calls)
+            self.presign.update(url=cdn, uploadUrl=put.replace("late-media", "wrong"))
+            self.assertEqual(run().status_code, 503)
+            self.assertFalse(puts)
+            self.presign.update(uploadUrl=put)
+            self.assertEqual(run().status_code, 503)
+            self.receipt.update(url=cdn)
+            result = run()
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertEqual(result.data["image_url"], cdn)
+            self.assertEqual(puts, [png, png])
+            self.assertNotIn("secret.png", str(self.calls[0].body))

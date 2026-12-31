@@ -91,7 +91,7 @@ class PersonalSocialsTests(TestCase):
         if path.startswith("accounts/") and path.split("/")[1] in self.details:
             self.assertEqual(request.headers["Authorization"], "Bearer fake-dedicated")
             if path.endswith("/publishing-limits"):
-                return response({"platform": "tiktok", "canPostMore": True,
+                return response({"platform": "tiktok", "canPostMore": True, "creator": {"nickname": "Test Creator"},
                                  "privacyLevels": [{"value": "SELF_ONLY"}],
                                  "postingLimits": {"maxVideoDurationSec": 45}})
             if path.endswith("/health"):
@@ -231,11 +231,19 @@ class PersonalSocialsTests(TestCase):
 
         def principal(user):
             session = SimpleNamespace(pk=uuid4(), user_id=user.pk, installation_id=uuid4(), public_key="test")
-            grant = {"resource": config.mlai_url(), "scopes": [config.SOCIALS_SCOPE],
+            grant = {"id": str(uuid4()), "resource": config.mlai_url(), "scopes": [config.SOCIALS_SCOPE],
                      "privateDraftsOnly": True, "directorySocials": True, "session_id": str(session.pk)}
             return SimpleNamespace(user=user, session=session, grant=grant)
 
         member, admin, other = map(principal, (self.member, self.sam, self.new))
+        # The OAuth sessions here are synthetic. Recheck real roster and ownership
+        # rows against the exact actor returned by the second grant lookup.
+        principals = {actor.grant["id"]: actor for actor in (member, admin)}
+        def lookup(grant_id, *, scope):
+            self.assertEqual(scope, config.SOCIALS_SCOPE)
+            return principals[grant_id]
+
+        self.enterContext(patch.object(mcp.oauth, "valid_grant", side_effect=lookup))
         for actor in (member, admin):
             choices = mcp.consent_accounts(actor.user, actor.session, directory=True)
             self.assertEqual([c["owner"] for c in choices], ["mlai", "mlai", "personal"])

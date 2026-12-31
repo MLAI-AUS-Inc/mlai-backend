@@ -46,7 +46,10 @@ def _required(scope, private):
 def hidden_names(principal):
     """Apply the same product limits to discovery and direct calls."""
     from . import catch_up
-    return frozenset() if catch_up.enabled() else catch_up.NAMES
+    hidden = frozenset() if catch_up.enabled() else catch_up.NAMES
+    if principal.grant.get("socialCampaigns") is not True or principal.grant.get("reviewCalendar"):
+        hidden = hidden | private_drafts.CAMPAIGN_TOOLS
+    return hidden
 
 
 def catalogue(principal):
@@ -62,7 +65,7 @@ def catalogue(principal):
         for item in module.TOOLS:
             if sandbox and item["name"] not in muse_review.TOOLS:
                 continue
-            if private and item["name"] not in private_drafts.DIRECTORY_TOOLS:
+            if private and item["name"] not in (private_drafts.DIRECTORY_TOOLS | private_drafts.CAMPAIGN_TOOLS):
                 continue
             scope = effective_scope(module, item["name"], principal)
             required = _required(scope, private)
@@ -90,7 +93,7 @@ def call(principal, name, arguments):
     if not isinstance(name, str):
         raise ValidationError("Use a supported tool name.")
     private = oauth.client_is_directory_app(principal.grant)
-    if private and name not in private_drafts.DIRECTORY_TOOLS:
+    if private and name not in (private_drafts.DIRECTORY_TOOLS | private_drafts.CAMPAIGN_TOOLS):
         raise ValidationError("This tool is unavailable on this MLAI connection.")
     if name in hidden_names(principal):
         raise ValidationError("This MLAI tool is not switched on yet.")

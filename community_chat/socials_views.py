@@ -1,5 +1,6 @@
 """Verified MLAI Admin routes for the Socials calendar."""
 
+from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 
 from startup_updates.mcp.config import availability, socials_url
@@ -28,6 +29,20 @@ class SocialsUploadView(_SocialsView):
 
     def post(self, request):
         return Response(socials_uploads.begin(request.user, request.data))
+
+
+class SocialsImageUploadView(_SocialsView):
+    """Inspect and upload one approved photo on the verified admin account."""
+
+    parser_classes = (MultiPartParser,)
+
+    def post(self, request):
+        from . import socials_ingest
+        from .admin_access import is_mlai_admin_request
+        length = request.META.get("CONTENT_LENGTH") or ""
+        if not length.isdecimal() or len(length) > 10 or not 0 < int(length) <= 21 * 1024 * 1024:
+            raise socials.CalendarError()
+        return Response(socials_ingest.image(request.user, request.data, verified=lambda: is_mlai_admin_request(request)))
 
 
 class SocialsUploadCompleteView(_SocialsView):

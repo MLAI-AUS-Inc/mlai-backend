@@ -55,12 +55,12 @@ permission is optional and works independently of startup access.
 | `startup:brief:read` and `startup:draft:write` | `save_narrative_draft` |
 | `article:read` | `list_articles`, `get_article_draft` |
 | `article:read` and `article:draft:write` | `revise_article_draft` |
-| `socials:schedule` with selected accounts and a current MLAI appointment | `get_social_calendar`, `schedule_social_post` |
+| `socials:schedule` with selected accounts and a current MLAI appointment | `get_social_calendar`, `schedule_social_post` plus the [campaign tools](#campaign-approval) on fresh live grants |
 
 The server sets `directorySocials` on a new directory intent when the request
 includes Socials and on the grant only after explicit account consent. The
 `privateDraftsOnly` marker continues to restrict all startup permissions.
-Refresh cannot add Socials. Losing a qualifying role hides both calendar tools
+Refresh cannot add Socials. Losing a qualifying role hides all calendar tools
 and blocks direct calls. A mixed grant retains its independently authorised
 draft tools while the underlying device session remains valid. A guessed tool
 name cannot prompt a non-publisher to escalate their permissions.
@@ -111,7 +111,7 @@ profile before submitting. An unknown client name on an unrecognised origin
 will otherwise receive the general offer. Inspect the signed-in scope set,
 the issuer, resource and callback, and confirm both writes require their
 matching read. Export `tools/list` definitions for full drafts (eight tools),
-Socials alone (two) and both together (ten). Keep tokens, drafts and real
+Socials alone (five) and both together (thirteen). Older grants and fictional review accounts retain two and ten respectively. Keep tokens, drafts and real
 calendar data out of evidence. Use an isolated test publisher for review.
 
 ```sh
@@ -119,6 +119,8 @@ python3 scripts/verify_openai_discovery.py --self-test
 python3 scripts/verify_openai_discovery.py tools-list.json
 python3 scripts/verify_openai_discovery.py --socials socials-tools.json
 python3 scripts/verify_openai_discovery.py --combined combined-tools.json
+python3 scripts/verify_openai_discovery.py --live-socials fresh-socials-tools.json
+python3 scripts/verify_openai_discovery.py --live-combined fresh-combined-tools.json
 ```
 
 In [startup connections](https://chat.mlai.au/my-startup/connections), choose
@@ -291,7 +293,7 @@ Open **Connect your AI to this calendar** and copy the server URL. Add
 
 Each publisher signs in with their own MLAI account. Choose **Socials calendar**,
 tick the accounts the AI may use and select **Connect MLAI Socials**. Verify
-the two tools by asking for the available accounts and next week's calendar
+discovery with `tools/list`. Test the read by asking for the available accounts and next week's calendar
 without creating a post. If prompted for a startup, stop and check the server
 URL and the client's support for OAuth resource indicators. Never paste a
 password or token in the conversation.
@@ -336,26 +338,86 @@ A committee member could ask their AI to prepare a post like this.
    before retrying and reuse the original UUID and inputs. Use Chat for changes
    or cancellation.
 
-Supply at most one of `imageUrl`, `videoUrl`, `mediaRef` or `reshareUrl`.
-Use public HTTPS JPEG or MP4 links without query parameters. For a local file
-use **Upload MP4** in the [composer](https://chat.mlai.au/admin/socials) and
-copy the completed video URL. A YouTube watch link or local path cannot be
-scheduled. A calendar `mediaRef` reuses an unchanged scheduled or published
-attachment from a selected account without exposing provider URLs. LinkedIn
-reshares require a published post link or URN. For Instagram add
-`collaborators`. Put X mentions directly in the caption.
+### Campaign approval
+
+For a campaign, keep the calendar check above and replace the individual
+writes with a single preview and approval. Use the same connection throughout.
+Only offer the accounts selected by the publisher. “All platforms” does not
+authorise adding the owner's personal accounts to an MLAI campaign.
+
+1. Pass a fresh UUID `campaignId`, top-level `files` if needed and 1–12
+   `posts` to `preview_social_campaign`. Each row needs one distinct
+   `accountId`, an offset-aware `scheduledFor`, caption and applicable options.
+   Choose at most one of `fileIndex`, `mediaRef`, `imageUrl`, `videoUrl` and
+   `reshareUrl`. The same zero-based index can serve multiple accounts. The
+   client supplies the actual attachments. Never paste a file path, download
+   URL, credential or base64 string into a caption or a tool argument.
+2. Show each account, owner, handle, caption, UTC and Melbourne time, attachment,
+   conversion and options. Show the numbered image previews and play the original
+   video in the client. For a remote asset show the exact source already supplied
+   by the publisher. If the user cannot review the media, stop. The preview
+   performs provider reads but no upload or scheduling. Edit through a new preview.
+3. Obtain explicit approval of the whole list, including public transfer.
+   For TikTok, the creator must actively choose privacy and disclosure and
+   separately agree to the exact preview and music terms for each account.
+   A blanket “yes” is insufficient for TikTok. Without the required choices
+   or review UI, use the Chat composer or remove that row and review again.
+4. Within 15 minutes call `schedule_social_campaign` with `previewId`,
+   `confirmed: true`, the same files in order and, if applicable, the exact
+   list of `tiktokConsents` account IDs. No post fields can be changed here.
+   The server checks original and normalised digests, consent, live identities
+   and current limits. Each destination has its own signed scheduler marker.
+5. Inspect every `outcomes` entry and read the calendar back. Confirmed jobs
+   remain scheduled if another row fails. Never claim delivery or automatically
+   replace an uncertain job. Reconcile with Zernio before retrying the identical
+   approval. A retry checks existing jobs and refuses to recreate a missing
+   attempted job. A different approved payload needs a new campaign UUID.
+   An expired preview, revoked connection or transport timeout can interrupt a
+   batch. Check the calendar for partial completion before preparing anything else.
+
+The following example uses a single approved graphic that the host supplies as
+the first element of `files`. The rows below are the `posts` value only.
+Use real selected IDs and future times returned by the user.
+
+```json
+[
+  {"accountId":"li_demo","scheduledFor":"2027-01-08T09:00:00+11:00","content":"Join our open day","firstComment":"Registration details at https://example.org/open-day","fileIndex":0},
+  {"accountId":"ig_demo","scheduledFor":"2027-01-08T10:15:00+11:00","content":"See you at open day","fileIndex":0}
+]
+```
+
+For a separate approved upload call `upload_social_media` with one native
+`file`, `accountId`, UUID `requestId` and `confirmed: true`. The asset becomes
+public immediately. The returned opaque `up_` reference lasts at most an hour
+and works only for that account and connection. Pass it as `mediaRef` to a
+single post or preview. An existing calendar reference can reuse an unchanged
+scheduled or published job only while the source and target remain authorised.
+Imported jobs have no reusable reference. A client without native file inputs
+can use a completed upload from Chat or a stable direct public media link.
+Keep remote assets unchanged through publication. Only native files receive
+byte inspection and digest checks. Public media links are never fetched by
+the backend. The provider checks them at delivery.
+
+For LinkedIn, use `firstComment` for a comment immediately after publication.
+Use only supplied `@[https://www.linkedin.com/in/vanity]` or company URLs in
+campaign captions and first comments. Check the resolved name and URN before
+approval. No independent comment timer, inferred identity or guaranteed tag.
+On Instagram, use `userTags` with `username` and normalised `x` and `y` for
+photos, username alone for Reels. Use `collaborators` separately for invitations.
+For X use supplied @handles in the caption. See the [network rules](socials-calendar.md).
 
 For a selected MLAI YouTube channel, provide `youtubeTitle` (1–100 characters),
-a description in `content`, and an MP4 via `videoUrl` or `mediaRef`.
+a description in `content`, and one video via a file, `videoUrl` or `mediaRef`.
 Videos are public and marked as general audience. Externally scheduled
 read-only videos have no reusable media reference.
 
-TikTok also requires `audience`, `ownBrand`, `tiktokConsent: true` and video
+Single-post TikTok scheduling requires `audience`, `ownBrand`, `tiktokConsent: true` and video
 `durationSeconds` where applicable. Show the creator the preview, caption,
 audience, disclosure, disabled interactions and music rights confirmation.
 Obtain specific approval for each post. These flags are the client's
 attestation of the user's approval. Chat will not pause an accepted job for
-another review. The [network rules](socials-calendar.md) apply across clients.
+another review. For photos use `content` for the short title and optional
+`photoDescription` for up to 4,000 characters. The [network rules](socials-calendar.md) apply across clients.
 
 ## General catalogue for other clients
 
@@ -367,7 +429,7 @@ another review. The [network rules](socials-calendar.md) apply across clients.
 | `article:generate` | `research_article_topics`, `generate_article`: current Roo quote, integer `expectedCostPoints`, UUID idempotency key, current website/repository readiness |
 | `article:draft:write` | `revise_article_draft`: bounded edits to the exact current private revision |
 | `article:publish` | `prepare_article_publication` reads website publication status and returns the private link where the founder publishes in MLAI Chat. Agents cannot publish articles. |
-| `socials:schedule` | `get_social_calendar`, `schedule_social_post` on explicitly selected publisher accounts |
+| `socials:schedule` | `get_social_calendar`, `schedule_social_post` and the [campaign tools](#campaign-approval) on explicitly selected publisher accounts |
 | `community:read` | `list_community_channels`, `read_community_messages`, `search_community_messages`, `read_community_thread` |
 | `community:write` | `post_community_message`, `reply_community_message`: signed and visibly attributed MCP actor, exact-channel ACL and content-sensitive UUID retry protection |
 
@@ -456,6 +518,7 @@ python scripts/test_without_database.py \
   community_chat.tests.test_startup_mcp \
   community_chat.tests.test_mlai_mcp \
   community_chat.tests.test_mlai_mcp_socials \
+  community_chat.tests.test_socials_media_bytes \
   community_chat.tests.test_muse_review \
   community_chat.tests.test_muse_fixtures \
   startup_updates.tests_mcp_articles_unit \

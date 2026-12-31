@@ -292,6 +292,12 @@ class McpView(APIView):
                         "media and time with the user, and keep the same requestId on retries. For "
                         "TikTok, ask the creator for explicit approval of the preview, settings and music rights. "
                         "A scheduling receipt does not confirm delivery.")
+                    if principal.grant.get("socialCampaigns") is True:
+                        result["instructions"] += (
+                            " For campaigns use preview_social_campaign with attached files. Show all rows, "
+                            "including public uploads and conversions. After explicit approval call "
+                            "schedule_social_campaign with that previewId and the same files. Do not infer "
+                            "TikTok consent. Check every outcome, never replace an unconfirmed job.")
         elif method == "ping":
             result = {}
         elif method == "tools/list":
@@ -302,7 +308,8 @@ class McpView(APIView):
         elif method == "tools/call":
             try:
                 value = registry.call(principal, params.get("name"), params.get("arguments", {}))
-                result = {"content": [{"type": "text", "text": json.dumps(value)}], "structuredContent": value, "isError": False}
+                images = value.pop("_images", []) if params.get("name") == "preview_social_campaign" else []
+                result = {"content": [{"type": "text", "text": json.dumps(value)}, *images], "structuredContent": value, "isError": False}
             except AuthenticationFailed as exc:
                 return bearer_failure(exc, resource=self.transport_resource())
             except oauth.AccessProblem as exc:

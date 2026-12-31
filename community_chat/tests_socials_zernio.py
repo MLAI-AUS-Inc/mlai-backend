@@ -167,7 +167,7 @@ class ZernioTransportTests(unittest.TestCase):
 
     def test_tiktok_video_does_not_reuse_photo_limits(self):
         limits = {
-            "platform": "tiktok", "canPostMore": True,
+            "platform": "tiktok", "canPostMore": True, "creator": {"nickname": "Creative Team"},
             "privacyLevels": [{"value": "PUBLIC_TO_EVERYONE"}, {"value": "UNKNOWN"}],
             "postingLimits": {"maxVideoDurationSec": 3600, "interactionSettings": {}},
         }

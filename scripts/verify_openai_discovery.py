@@ -16,7 +16,12 @@ SCOPES = {
     "revise_article_draft": "article:draft:write",
 }
 SOCIALS = {"get_social_calendar": "socials:schedule", "schedule_social_post": "socials:schedule"}
-PROFILES = {"drafts": SCOPES, "socials": SOCIALS, "combined": SCOPES | SOCIALS}
+LIVE = SOCIALS | {name: "socials:schedule" for name in (
+    "upload_social_media", "preview_social_campaign", "schedule_social_campaign")}
+PROFILES = {"drafts": SCOPES, "socials": SOCIALS, "combined": SCOPES | SOCIALS,
+            "live-socials": LIVE, "live-combined": SCOPES | LIVE}
+FILES = {"upload_social_media": "file", "preview_social_campaign": "files", "schedule_social_campaign": "files"}
+WRITES = {"upload_social_media", "schedule_social_campaign", "schedule_social_post"}
 PAIRED_READ = {
     "startup:draft:write": "startup:brief:read",
     "article:draft:write": "article:read",
@@ -28,7 +33,7 @@ def expected_scopes(scope):
     return [PAIRED_READ[scope], scope] if scope in PAIRED_READ else [scope]
 
 
-USAGE = "Usage: python3 verify_openai_discovery.py [--socials | --combined] FILE | --self-test"
+USAGE = "Usage: python3 verify_openai_discovery.py [--socials | --combined | --live-socials | --live-combined] FILE | --self-test"
 
 
 class Invalid(Exception):
@@ -96,12 +101,25 @@ def verify(raw: bytes, profile="drafts") -> None:
             if not isinstance(obj, dict) or obj.get("securitySchemes") != expected:
                 raise Invalid(f"{at}.{prefix}securitySchemes: expected OAuth2 {expected_scopes(scope)}")
 
+        if name in FILES:
+            field = FILES[name]
+            if tool["_meta"].get("openai/fileParams") != [field]:
+                raise Invalid(f"{at}: missing native file metadata")
+            item = schema.get("properties", {}).get(field, {})
+            if field == "files":
+                if item.get("type") != "array":
+                    raise Invalid(f"{at}: expected array of files")
+                item = item.get("items", {})
+            if (item.get("type") != "object" or set(item.get("required", [])) != {"download_url", "file_id"}
+                    or any(item.get("properties", {}).get(k, {}).get("type") != "string"
+                           for k in ("download_url", "file_id", "mime_type", "file_name"))):
+                raise Invalid(f"{at}: malformed native file schema")
         annotations = tool.get("annotations")
         if not isinstance(annotations, dict):
             raise Invalid(f"{at}.annotations: expected an object")
-        write = scope.endswith(":write") or name == "schedule_social_post"
-        hints = {"readOnlyHint": not write, "destructiveHint": write, "openWorldHint": name in SOCIALS}
-        if name in SOCIALS:
+        write = scope.endswith(":write") or name in WRITES
+        hints = {"readOnlyHint": not write, "destructiveHint": write, "openWorldHint": name in LIVE}
+        if name in LIVE:
             hints["idempotentHint"] = True
         for key, flag in hints.items():
             if annotations.get(key) is not flag:
@@ -115,16 +133,23 @@ def self_test(profile):
     scopes = PROFILES[profile]
     tools = []
     for name, scope in scopes.items():
-        write = name in ("save_narrative_draft", "revise_article_draft", "schedule_social_post")
+        write = name in WRITES or scope.endswith(":write")
         schemes = [{"type": "oauth2", "scopes": expected_scopes(scope)}]
         tools.append({
             "name": name, "title": "Example", "description": "Synthetic fixture",
             "inputSchema": {"type": "object"},
             "securitySchemes": schemes, "_meta": {"securitySchemes": schemes},
             "annotations": {"readOnlyHint": not write, "destructiveHint": write,
-                            "openWorldHint": name in SOCIALS,
-                            **({"idempotentHint": True} if name in SOCIALS else {})},
+                            "openWorldHint": name in LIVE,
+                            **({"idempotentHint": True} if name in LIVE else {})},
         })
+
+        if name in FILES:
+            item = {"type": "object", "required": ["file_id", "download_url"],
+                    "properties": {k: {"type": "string"} for k in ("file_id", "download_url", "mime_type", "file_name")}}
+            field = FILES[name]
+            tools[-1]["_meta"]["openai/fileParams"] = [field]
+            tools[-1]["inputSchema"]["properties"] = {field: item if field == "file" else {"type": "array", "items": item}}
 
     def encode(obj):
         return json.dumps(obj).encode()
@@ -178,7 +203,7 @@ def main(args):
         print("PASS: synthetic self-tests for all profiles")
         return 0
     profile = "drafts"
-    if args and args[0] in ("--socials", "--combined"):
+    if args and args[0] in ("--socials", "--combined", "--live-socials", "--live-combined"):
         profile, args = args[0][2:], args[1:]
     if len(args) != 1 or args[0].startswith("-"):
         print(USAGE, file=sys.stderr)

@@ -63,7 +63,7 @@ class MockProvider:
             if path.endswith("/publishing-limits"):
                 media_type, = parse_qs(url.query)["mediaType"]
                 assert media_type in ("video", "photo")
-                return response({"platform": "tiktok", "canPostMore": True,
+                return response({"platform": "tiktok", "canPostMore": True, "creator": {"nickname": "Creative Team"},
                                  "postingLimits": {"maxVideoDurationSec": self.video_seconds},
                                  "privacyLevels": [{"value": self.video_audience if media_type == "video" else "SELF_ONLY"}]})
             if path.endswith("/destinations"):
@@ -374,7 +374,7 @@ class SocialCalendarTests(SimpleTestCase):
         for fields in (
             {"video_url": ""}, {"video_url": None}, {"video_url": "https://youtube.com/shorts/example"},
             {"video_url": "http://example.org/a.mp4"}, {"video_url": "https://127.0.0.1/video.mp4"},
-            {"video_url": "https://example.org/a.mov"}, {"image_url": VIDEO}, {"video_url": JPEG},
+            {"video_url": "https://example.org/a.mov.exe"}, {"image_url": VIDEO}, {"video_url": JPEG},
             {"video_url": VIDEO, "image_url": JPEG}, {"videoUrl": VIDEO},
             {"reshare_url": RESHARE, "video_url": VIDEO}, {"reshare_url": RESHARE, "image_url": JPEG},
             {"reshare_url": "urn:li:organization:33"}, {"reshare_url": "https://linkedin.com/in/author"},

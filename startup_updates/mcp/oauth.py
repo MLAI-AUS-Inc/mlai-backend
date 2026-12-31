@@ -295,6 +295,8 @@ def create_intent(query):
     # a refresh or a change in how a registered client is classified.
     if private and SOCIALS_SCOPE in scopes:
         value["directorySocials"] = True
+    if not testing and SOCIALS_SCOPE in scopes:
+        value["socialCampaigns"] = True
     # Portal test requests cannot be looked up or approved by a Chat session.
     cache.set(key("muse-intent" if testing else "intent", request_id), value, timeout=INTENT_TTL)
     return value
@@ -477,6 +479,7 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
             "createdAt": timezone.now().isoformat(), "expiresAt": int(time.time()) + (GRANT_TTL if native else grant_idle_ttl()), "revoked": False,
             **({"social_accounts": accounts} if accounts else {}),
             **({"directorySocials": True} if directory and accounts else {}),
+            **({"socialCampaigns": True} if accounts and not review and intent.get("socialCampaigns") is True else {}),
             **({"reviewCalendar": True} if review else {}),
             **({"reviewCallback": intent["reviewCallback"]} if review and "reviewCallback" in intent else {}),
             **({} if session_bound(selected) else account_binding(session)),
