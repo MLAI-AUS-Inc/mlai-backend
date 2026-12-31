@@ -423,3 +423,73 @@ def seed_operator(user, data):
         if failure is None:
             raise
         return failure
+
+
+# ------------------------------------------------- the retired show-route start
+
+# New requests are made from the member's tagged person (``wrapped_people``) since #1746. Shows started before
+# then are still followed, delivered and withdrawn by ``wrapped_media_intel``, so ``WrappedMediaIntelTests`` starts
+# its requests the way ``wrapped.start`` did until then (community_chat/wrapped.py at 83126499) and patches it in.
+
+def show_route_start(user, *, capture, photo, consent_version, photo_match, client_id="", platform="", gate=None):
+    """``wrapped.start`` before #1746: match once in memory, then start a media-intel show."""
+    from community_chat import wrapped, wrapped_capture
+    from community_chat.wrapped_models import UNCONFIRMED_START
+
+    gate = gate or wrapped_capture
+    if consent_version != getattr(gate, "CONSENT_VERSION", wrapped.CONSENT_VERSION) or photo_match is not True:
+        raise wrapped._invalid()
+    if not wrapped.maker.enabled() or not gate.eligible(user):
+        raise wrapped._unavailable()
+    previous = wrapped.current(user)
+    wrapped._check_startable(previous)
+    gate.authorise_commit(user, previous, capture)
+    if previous and not wrapped.maker.same_destination(previous):
+        raise wrapped._unavailable()
+    if previous and previous.state != wrapped.State.WITHDRAWN and wrapped.maker._withdrawing(previous):
+        raise wrapped.WrappedError("restart_required", "Your earlier request is still being deleted.", 409)
+    try:
+        query = wrapped.maker.match_once(photo)
+    finally:
+        photo.close()
+
+    # The matcher has acknowledged disposal before we get here.
+    # A cancellation or new grant during matching wins.
+    with wrapped.transaction.atomic():
+        wrapped._lock_user(user)
+        row = wrapped.current(user, lock=True)
+        wrapped._check_startable(row)
+        gate.authorise_commit(user, row, capture)
+        if row is None or row.state == wrapped.State.WITHDRAWN:
+            row = wrapped.WrappedRequest(user_id=user.pk, year=wrapped.year())
+        elif (row.consent_version not in wrapped.AUTOMATIC_VERSIONS or row.maker != wrapped.MEDIA_INTEL
+              or row.selfie or wrapped.maker._withdrawing(row)):
+            raise wrapped.WrappedError(
+                "restart_required", "Delete the earlier request or wait for cleanup, then start again.", 409)
+        now = wrapped.timezone.now()
+        if not row.snapshot_at or row.state == wrapped.State.FAILED:
+            row.stats, row.badges = wrapped.member_snapshot(user, wrapped.year(), now)
+            row.snapshot_at = now
+        row.attempts = 1 if row.state == wrapped.State.FAILED else row.attempts + 1
+        row.display_name, row.consent_version = wrapped.display_name(user), consent_version
+        row.state, row.maker, row.character = wrapped.State.MATCHING, wrapped.MEDIA_INTEL, False
+        row.failure_code = row.failure_message = row.alert_due = ""
+        # If the process stops after starting the show but before recording its
+        # ID, the worker can still retire it using this request's reference.
+        if not wrapped.maker.same_destination(row):
+            raise wrapped._unavailable()
+        row.show = {"destination": wrapped.maker.mi.destination()}
+        if not row.show_id:
+            row.show[UNCONFIRMED_START] = True
+        row.sync_after = now + wrapped.maker.RETRY
+        row.save()
+        source = client_id or platform or "mlai_chat"
+        wrapped._record_consent(user, wrapped.PHOTO_MATCH, True, source, consent_version)
+        wrapped._record_consent(user, wrapped.PIXEL_CHARACTER, False, source, consent_version)
+        wrapped._event(row, "started" if row.attempts == 1 else "photo_sent", actor=user, platform=platform,
+                       attempt=row.attempts, consent_version=consent_version, **getattr(gate, "EVENT_DETAIL", {}))
+        wrapped._event(row, "disposal_acknowledged", attempt=row.attempts)
+    wrapped.maker.begin(row.pk, query)
+    return row
+
+
