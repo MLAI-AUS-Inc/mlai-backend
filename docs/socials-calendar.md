@@ -189,13 +189,13 @@ Use the live roster for shared accounts and the signed-in owner for personal
 accounts. Members choose a subset when connecting their AI. New destinations
 do not extend an existing consent. The MCP shares the verified admin gate, account throttle,
 provider identity checks, write audit and readback. It exposes calendar reads
-and new scheduled posts only. See the [setup and example](mlai-mcp.md#committee-scheduling).
+and new scheduled posts, including [approved campaigns](mlai-mcp.md#campaign-approval) and public uploads. See the [setup and example](mlai-mcp.md#committee-scheduling).
 
 ## Admin API
 
 All routes below are relative to `/api/v1/community-chat/admin/socials/` and
 use the [MLAI admin gate](../community_chat/admin_access.py), throttling and
-`Cache-Control: no-store`. Send JSON bodies for writes. Only offer the new options when the selected
+`Cache-Control: no-store`. Send JSON bodies for writes except for multipart photos. Only offer the new options when the selected
 account returns `supports_video: true`. Send posts using them to `posts/` so
 an older deployment cannot silently drop fields and create a text-only job.
 
@@ -206,6 +206,7 @@ an older deployment cannot silently drop fields and create a text-only job.
 | `POST personal/complete/` | `platform` | `status` of `pending`, `expired` or `connected` |
 | `POST` at the base path | `account_id`, `request_id` (UUID), `content`, `scheduled_for`, optional `image_url` for X, LinkedIn and Facebook, required for Instagram and TikTok | `confirmed: true` and `post` |
 | `POST posts/` | Same identity, time and request fields. Add one of `video_url`, `image_url` or `reshare_url` and the applicable network fields below | `confirmed: true` and `post` |
+| `POST uploads/image/` | Multipart `account_id`, UUID `request_id`, and one `file` | Completed public `image_url` and `conversion` |
 | `POST uploads/` | `account_id`, `request_id` (UUID) and `size_bytes` from 1 through 524288000 | `upload_url` and `upload_token` |
 | `POST uploads/complete/` | Same `account_id` and signed `upload_token` | `video_url` for reuse across jobs |
 | `POST {post_id}/move/` | `account_id`, `revision`, `scheduled_for` | `confirmed: true` and `post` |
@@ -218,7 +219,7 @@ A different destination time makes the job read-only.
 
 Send an ISO 8601 time with an explicit offset or
 `Z`, whole seconds, 10 minutes to 180 days ahead. Responses use UTC. LinkedIn
-supports 1–3,000 characters with at most one JPEG or MP4. A LinkedIn
+supports 1–3,000 characters with one optional photo or video. A LinkedIn `first_comment` (up to 1,000 characters) goes out immediately after publication. A LinkedIn
 organisation can instead share an existing published post with `reshare_url`
 and optional commentary. Supply a LinkedIn post link or a share, ugcPost or
 groupPost URN. A personal member and the organisation use separate grants,
@@ -226,8 +227,8 @@ profiles and keys. Do not change the team's default to the member.
 
 YouTube is opt-in for clients that send `include_youtube=1`. Connect the
 MLAI channel with posting access on the shared profile. Pin its channel ID
-in `platform_user_id` and its exact provider username. Use self-service for personal channels. Send `video_url` with an MP4, a single-line
-`youtube_title` (1–100 characters) and a description in `content`.
+in `platform_user_id` and its exact provider username. Use self-service for personal channels. Send `video_url` with one compatible video, a single-line
+`youtube_title` (1–100 characters) and a description of up to 5,000 characters in `content`.
 Videos are public and marked as general audience. YouTube classifies
 square or vertical videos up to three minutes long as Shorts.
 
@@ -237,24 +238,66 @@ Verify the channel, profile and video before adding each ID. These jobs
 remain managed in Zernio. Chat checks the destination and profile on every
 read and excludes unsigned jobs from moves, cancellations and media reuse.
 
-Instagram requires 1–2,200 characters and a JPEG or a video for a Reel. Use
+Instagram requires 1–2,200 characters and a JPEG, PNG or video for a Reel. `user_tags` can specify up to 20 distinct Instagram usernames, each with both `x` and `y` between 0 and 1 for a photo, neither for a video. Use
 `collaborators` for up to three different public Business or Creator handles
 other than the posting account. A caption mention is separate. Confirm acceptance
 in Instagram. The provider may publish without the collaborator. Check the post
 for `invitation_failed` and `dropped_collaborators` after publication.
 Returned posts can include `media_type`, `collaborators` and `reshare_url`.
 
-When a new post uses a Zernio MP4 upload, Zernio can move the same file from
+When a new post uses a Zernio upload, Zernio can move the same file from
 `/temp/` to `/media/` on `https://media.zernio.com`. Chat accepts this change
-only when confirming a create with the identical MP4 filename. If confirmation
+only when confirming a create with the identical filename and media type. If confirmation
 fails, refresh and inspect the saved post before retrying.
 
-For photos, use a stable, public HTTPS URL ending in
-`.jpg` or `.jpeg`. Keep it available through delivery. Avoid signed or private URLs.
+### Attachments and native photos
+
+Use stable public HTTPS links without credentials, queries or fragments.
+All five photo destinations take JPEG and PNG. X, Facebook and TikTok take
+WebP links. X, Facebook and LinkedIn take GIF links. Facebook also takes BMP
+and TIFF. All six networks take MP4 and MOV links. TikTok and YouTube also
+take WebM, LinkedIn and YouTube take AVI, and YouTube takes WMV, FLV and 3GP.
+Keep files available through delivery. Watch pages and private links are invalid.
+
+Chat accepts a single JPEG, PNG, WebP, BMP or still GIF through **Upload photo**.
+MCP file inputs use the same inspection path and also accept self-contained
+MP4/MOV video. Source images must be at most 20 MiB, 16 megapixels and
+8,192 pixels on each side. Check MIME and bytes, apply orientation, strip
+image metadata, preserve PNG when possible and use fixed JPEG settings for
+oversized outputs. JPEG conversion flattens transparency on white. TikTok
+photos fit inside 1080 × 1920. Inspect the result before scheduling.
+Animated uploads, unknown codecs and external video references fail closed.
+Video inspection checks container headers, a sample, codec, duration and
+dimensions without decoding the entire stream. Video bytes and metadata
+remain unchanged. Remove private metadata before giving the file to the client.
+
+MCP allows 500 MiB total per call, 300 MiB per Instagram video and the
+destination limits in [the inspector](../community_chat/socials_media_bytes.py).
+The backend downloads only native [file parameters](https://developers.openai.com/plugins/reference#define-file-inputs)
+from exact `SOCIALS_FILE_HOSTS` over validated TLS with public DNS addresses
+pinned per request. No redirects, ambient credentials or user URL fetching.
+The client must resupply files after approval. Configure the same exact
+origins and shared OAuth cache on both web slots. Allow sufficient temporary
+disk and test ingress, proxy and worker timeouts with representative files.
+The 45 second download budget and client limits can reduce the effective size.
+Check the 21 MiB multipart request ceiling on the admin image path. Avoid
+logging bodies, download URLs, signed PUT addresses or previews.
+A completed upload is public even after cancellation. Zernio retains the queue.
+The shared cache stores previews for 15 minutes, upload references for an hour
+and campaign fingerprints and attempt markers for 181 days. Cache loss removes
+local replay protection. Reconcile provider markers before any retry.
+
+Provider references include the [v2 contract](https://zernio.com/openapi-v2.json),
+[LinkedIn mentions](https://docs.zernio.com/platforms/linkedin),
+[Instagram](https://docs.zernio.com/platforms/instagram),
+[Facebook](https://docs.zernio.com/platforms/facebook/media),
+[X](https://docs.zernio.com/platforms/twitter/media),
+[YouTube](https://docs.zernio.com/platforms/youtube/media) and
+[TikTok](https://docs.zernio.com/platforms/tiktok/posts).
 
 ### Native video
 
-Use a direct public HTTPS link ending in `.mp4`. A YouTube page cannot serve as
+Use a direct public HTTPS MP4 or MOV link in the composer. A YouTube page cannot serve as
 the file. For an upload, request a ticket for one approved MP4. The browser sends
 the file directly to the exact signed storage address with PUT and
 `Content-Type: video/mp4`, no credentials, no redirects and no referral URL.
@@ -278,7 +321,7 @@ Use a separate posting-only connection for each handle. Pin its exact username,
 profile and platform user ID. Use a dedicated restricted key and profile for a
 legacy personal handle and verify who administers the Zernio workspace. Leave paid
 analytics and inbox polling off. Check prepaid balance before real delivery.
-Chat accepts one post up to 280 characters and an optional JPEG or MP4.
+Chat accepts one post up to 280 characters and an optional photo or video.
 Use @username in the caption for a mention. Scheduled X posts do not trigger
 a top-up when the prepaid balance is zero. X also applies
 its own weighted character limit. Threads and articles are outside this pilot.
@@ -289,16 +332,18 @@ uses the hosted connection above.
 For Facebook store the full `platformUserId`, including any member prefix.
 The numeric suffix after `:page:` must match the default Page destination. The publisher pins `pageId` on every new job.
 Personal Facebook profiles cannot auto-publish. Facebook accepts the same
-text and optional image or video as LinkedIn. Keep Facebook JPEGs below 4 MB.
+text and optional image or video as LinkedIn. Keep Facebook images within 10 MiB.
 
-TikTok accepts one JPEG with a 1–90 character title without hashtags or links,
-or one MP4 with a 1–2,200 character caption. Choose `audience` from the live
+TikTok accepts one photo with a 1–90 character title without hashtags or links,
+optional `photo_description` up to 4,000 characters, or one video with a 1–2,200 character caption. Choose `audience` from the live
 `audiences` list for photos or `video_audiences` for video. Send the preview's
 `duration_seconds` for video and enforce `max_video_seconds` on the client and
 again against the current posting limit at creation. Set `own_brand` explicitly.
 Only submit `consent: true` after the creator has reviewed the preview, caption,
 audience, disclosures and music confirmation. Comments, duets, stitches and
-automatic music are off. Paid partnerships and AI-generated clips are outside
+automatic music are off. Zernio may still retry a rejected photo with
+commercial music. The creator must accept that possibility. Show the current
+creator nickname and follow [TikTok’s sharing guidelines](https://developers.tiktok.com/docs/en/content-sharing-guidelines). Paid partnerships and AI-generated clips are outside
 this workflow.
 Missing audiences disable creation while retaining access to existing jobs.
 Check the provider readback for both privacy and disclosure before enabling use.
@@ -318,7 +363,7 @@ unchanged retry. Never create a replacement to resolve an uncertain result.
 
 ## Verify both directions without publishing
 
-Run the offline checks first with `python scripts/test_without_database.py community_chat.tests.test_socials_unit community_chat.tests_socials_zernio community_chat.tests.test_socials_uploads community_chat.tests.test_socials_reshare`.
+Run the offline checks first with `python scripts/test_without_database.py community_chat.tests.test_socials_unit community_chat.tests_socials_zernio community_chat.tests.test_socials_uploads community_chat.tests.test_socials_media_bytes community_chat.tests.test_socials_reshare community_chat.tests.test_mlai_mcp_socials`.
 These tests use simulated responses. They cannot verify live scheduling.
 
 Only an authorised operator should run the following live check. It creates a

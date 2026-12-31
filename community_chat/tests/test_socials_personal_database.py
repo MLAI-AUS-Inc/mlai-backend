@@ -91,7 +91,7 @@ class PersonalSocialsTests(TestCase):
         if path.startswith("accounts/") and path.split("/")[1] in self.details:
             self.assertEqual(request.headers["Authorization"], "Bearer fake-dedicated")
             if path.endswith("/publishing-limits"):
-                return response({"platform": "tiktok", "canPostMore": True,
+                return response({"platform": "tiktok", "canPostMore": True, "creator": {"nickname": "Test Creator"},
                                  "privacyLevels": [{"value": "SELF_ONLY"}],
                                  "postingLimits": {"maxVideoDurationSec": 45}})
             if path.endswith("/health"):

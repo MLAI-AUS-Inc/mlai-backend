@@ -16,8 +16,9 @@ WRITE_REQUIRES = {
 }
 SCOPES = frozenset(WRITE_REQUIRES) | frozenset(WRITE_REQUIRES.values())
 # Keep the founder profile intact. A fresh, separately selected Socials
-# permission can add only these two operations to the directory connector.
+# permission adds campaigns only for fresh live grants. Simulations retain two tools.
 DIRECTORY_SCOPES = SCOPES | {SOCIALS_SCOPE}
+CAMPAIGN_TOOLS = frozenset({"upload_social_media", "preview_social_campaign", "schedule_social_campaign"})
 DIRECTORY_TOOLS = TOOLS | {"get_social_calendar", "schedule_social_post"}
 CAPABILITIES = (
     ("pulse", "Read Pulse", "Check this startup’s setup, reporting periods and private draft status.", "startup:brief:read"),

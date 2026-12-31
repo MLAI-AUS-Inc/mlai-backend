@@ -21,7 +21,7 @@ from .desktop_installs import DesktopHeartbeatView
 from .socials_views import (
     PersonalSocialCompleteView, PersonalSocialConnectView,
     SocialsCalendarView, SocialsCancelView, SocialsMoveView, SocialsPostView,
-    SocialsUploadView, SocialsUploadCompleteView,
+    SocialsImageUploadView, SocialsUploadView, SocialsUploadCompleteView,
 )
 from .admin_member_progress_views import AdminMemberProgressView
 from .admin_wrapped_stats_views import AdminWrappedStatsSendView, AdminWrappedStatsView
@@ -272,6 +272,7 @@ urlpatterns = [
     # Old servers ignored unknown fields. Advanced posts must never fall back to text.
     path("admin/socials/posts/", SocialsPostView.as_view(), name="community_chat_socials_post"),
     path("admin/socials/uploads/", SocialsUploadView.as_view(), name="community_chat_socials_upload"),
+    path("admin/socials/uploads/image/", SocialsImageUploadView.as_view(), name="community_chat_socials_image"),
     path("admin/socials/uploads/complete/", SocialsUploadCompleteView.as_view(),
          name="community_chat_socials_upload_complete"),
     path("admin/socials/<slug:post_id>/move/", SocialsMoveView.as_view(), name="community_chat_socials_move"),

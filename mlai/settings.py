@@ -700,6 +700,10 @@ COMMUNITY_CHAT_MEMBER_PROGRESS_LOCATION_ACCOUNT_IDS = {
     if value.strip().isdecimal()
 }
 # Current MLAI appointments govern shared publishing. Private enrolment uses a separate provider key.
+# Exact host names only. Review any new connector's file origin before enabling it.
+SOCIALS_FILE_HOSTS = frozenset(os.getenv(
+    "SOCIALS_FILE_HOSTS", "files.oaiusercontent.com,files.openai.com"
+).lower().split(","))
 SOCIALS_ENABLED = _env_is_true("SOCIALS_ENABLED", False)
 SOCIALS_ACCOUNTS = os.getenv("SOCIALS_ACCOUNTS", "[]")
 SOCIALS_ZERNIO_KEYS = os.getenv("SOCIALS_ZERNIO_KEYS", "{}")

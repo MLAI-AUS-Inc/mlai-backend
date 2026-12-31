@@ -34,6 +34,8 @@ ROWS = ACCOUNTS + [
 ]
 SCOPE = "socials:schedule"
 READ, WRITE = "get_social_calendar", "schedule_social_post"
+UPLOAD, PREVIEW, CAMPAIGN = "upload_social_media", "preview_social_campaign", "schedule_social_campaign"
+LIVE = [READ, WRITE, UPLOAD, PREVIEW, CAMPAIGN]
 
 
 @override_settings(**UNIFIED, SOCIALS_ENABLED=True, SOCIALS_ACCOUNTS=json.dumps(ROWS),
@@ -408,7 +410,7 @@ class SocialsMcpTests(SimpleTestCase):
                     oauth.approve_intent(self.request_id, user=self.user, session=self.session, approve=True,
                                          company_id=str(uuid4()), scopes=[SCOPE], social_account_ids=[choice])
                 tokens = self.connect(0)
-                verify(json.dumps(self.rpc()).encode(), "socials")
+                verify(json.dumps(self.rpc()).encode(), "live-socials")
                 self.rpc(status=401, path="/mcp/socials")
                 for args in ({"confirmed": False}, {"accountId": "ig"}, {"accountId": "private"}):
                     self.assertTrue(self.rpc(WRITE, {**self.body, **args})["isError"])
@@ -429,7 +431,7 @@ class SocialsMcpTests(SimpleTestCase):
                     refresh_token=tokens["refresh_token"], scope=SCOPE + " article:publish"))
                 self.assertEqual(refreshed["scope"], SCOPE)
                 self.access = refreshed["access_token"]
-                self.assertEqual([t["name"] for t in self.rpc()["tools"]], [READ, WRITE])
+                self.assertEqual([t["name"] for t in self.rpc()["tools"]], LIVE)
                 self.http.reset_mock()
 
     def test_directory_personal_only_owner_can_read_schedule_or_reuse_media(self):
@@ -509,7 +511,7 @@ class SocialsMcpTests(SimpleTestCase):
             # The general test helper disallows even the word "revision", which
             # is required in the private draft tool definitions.
             principal = oauth.authenticate_token(self.access)
-            verify(json.dumps({"tools": registry.catalogue(principal)}).encode(), "combined")
+            verify(json.dumps({"tools": registry.catalogue(principal)}).encode(), "live-combined")
             self.assertTrue(self.rpc("prepare_article_publication", {})["isError"])
             self.admin.return_value = False
             verify(json.dumps({"tools": registry.catalogue(principal)}).encode())
@@ -541,7 +543,7 @@ class SocialsMcpTests(SimpleTestCase):
                         self.assertNotIn("social_accounts", principal.grant)
                         names = {t["name"] for t in registry.catalogue(principal)}
                         self.assertIn("get_startup_account", names)
-                        self.assertFalse(names & {READ, WRITE})
+                        self.assertFalse(names & set(LIVE))
                         for name, args in ((READ, self.window), (WRITE, self.body)):
                             denied = self.rpc(name, args)
                             self.assertTrue(denied["isError"])
@@ -599,7 +601,7 @@ class SocialsMcpTests(SimpleTestCase):
                     self.assertEqual(self.consent(ids).status_code, 400)
                     roster.return_value = True
                     self.connect(0, personal)
-                    self.assertEqual(len(self.rpc()["tools"]), 2)
+                    self.assertEqual(len(self.rpc()["tools"]), len(LIVE))
                     roster.return_value = False
                     self.assertEqual(self.rpc()["tools"], [])
                     self.assertTrue(self.rpc(READ, self.window)["isError"])
@@ -669,7 +671,7 @@ class SocialsMcpTests(SimpleTestCase):
             with self.assertRaises(oauth.OAuthError):
                 oauth.create_intent(dict(self.query, resource=config.socials_url()))
 
-    def test_openai_socials_uses_separate_consent_and_only_two_tools(self):
+    def test_openai_socials_uses_separate_consent_and_only_social_tools(self):
         self.user.community_chat_profile_id = EDITOR
         for name, callback, scope in (
             ("ChatGPT", "https://chatgpt.com/connector/oauth/test", SCOPE + " offline_access article:publish"),
@@ -692,10 +694,10 @@ class SocialsMcpTests(SimpleTestCase):
                     self.assertEqual(set(original["scopes"]), private_drafts.DIRECTORY_SCOPES)
                 self.connect(0)
                 tools = self.rpc()["tools"]
-                self.assertEqual([t["name"] for t in tools], [READ, WRITE])
+                self.assertEqual([t["name"] for t in tools], LIVE)
                 for item in tools:
                     self.assertEqual(item["_meta"]["securitySchemes"], [{"type": "oauth2", "scopes": [SCOPE]}])
-                    self.assertEqual(item["annotations"]["destructiveHint"], item["name"] == WRITE)
+                    self.assertEqual(item["annotations"]["destructiveHint"], item["name"] in (WRITE, UPLOAD, CAMPAIGN))
                 params = {"protocolVersion": "2025-11-25", "clientInfo": {"name": name}, "capabilities": {}}
                 request = self.factory.post("/mcp/socials", {"jsonrpc": "2.0", "id": 1, "method": "initialize",
                     "params": params}, format="json", HTTP_ACCEPT=ACCEPT, HTTP_AUTHORIZATION=f"Bearer {self.access}")
@@ -727,7 +729,7 @@ class SocialsMcpTests(SimpleTestCase):
                 oauth.token_exchange(dict(exchange, resource=target))
             self.assertEqual(err.exception.error, "invalid_grant")
         self.access = oauth.token_exchange(exchange)["access_token"]
-        self.assertEqual([tool["name"] for tool in self.rpc()["tools"]], [READ, WRITE])
+        self.assertEqual([tool["name"] for tool in self.rpc()["tools"]], LIVE)
         self.http.assert_not_called()
 
     def test_calendar_requires_new_grant_and_rejects_cross_audience_tokens(self):
@@ -752,7 +754,7 @@ class SocialsMcpTests(SimpleTestCase):
         rotated = oauth.token_exchange(dict(refresh, resource=config.socials_url()))
         self.assertEqual(rotated["scope"], SCOPE)
         self.access = rotated["access_token"]
-        self.assertEqual(len(self.rpc()["tools"]), 2)
+        self.assertEqual(len(self.rpc()["tools"]), len(LIVE))
         self.admin.return_value = False
         self.assertEqual(self.rpc()["tools"], [])
         self.assertTrue(self.rpc(WRITE, self.body)["isError"])
@@ -828,7 +830,7 @@ class SocialsMcpTests(SimpleTestCase):
         rows = ROWS + [dict(ACCOUNTS[1], id="yt", platform="youtube")]
         with self.settings(SOCIALS_ACCOUNTS=json.dumps(rows)):
             self.connect(*range(len(rows)))
-            self.assertEqual({tool["name"] for tool in self.rpc()["tools"]}, {READ, WRITE})
+            self.assertEqual({tool["name"] for tool in self.rpc()["tools"]}, set(LIVE))
 
     def test_calendar_pages_and_source_account_restriction(self):
         self.connect(0)
@@ -872,10 +874,10 @@ class SocialsMcpTests(SimpleTestCase):
     def test_live_session_and_selected_identity_rechecked_on_discovery_and_calls(self):
         self.connect(0)
         definitions = self.rpc()["tools"]
-        self.assertEqual({d["name"] for d in definitions}, {READ, WRITE})
+        self.assertEqual({d["name"] for d in definitions}, set(LIVE))
         for item in definitions:
             self.assertEqual(item["securitySchemes"], [{"type": "oauth2", "scopes": [SCOPE]}])
-            self.assertEqual(item["annotations"]["readOnlyHint"], item["name"] == READ)
+            self.assertEqual(item["annotations"]["readOnlyHint"], item["name"] in (READ, PREVIEW))
             self.assertTrue(item["annotations"]["openWorldHint"])
         self.assertTrue(self.rpc(WRITE, dict(self.body, accountId="ig"))["isError"])
         for gate in (self.verified, self.admin):
@@ -897,7 +899,7 @@ class SocialsMcpTests(SimpleTestCase):
         for extras in ({"resource": config.mcp_url()}, {"privateDraftsOnly": True}, {"scopes": ["article:read"]}):
             data = grant(**{"resource": config.mlai_url(), "scopes": [SCOPE], "social_accounts": ["forged"], **extras})
             principal = oauth.Principal(self.user, data, self.session)
-            self.assertFalse({t["name"] for t in registry.catalogue(principal)} & {READ, WRITE})
+            self.assertFalse({t["name"] for t in registry.catalogue(principal)} & set(LIVE))
             with self.assertRaises((PermissionDenied, ValidationError)):
                 registry.call(principal, WRITE, self.body)
         tokens = self.connect(0)
@@ -974,3 +976,266 @@ class SocialsMcpTests(SimpleTestCase):
         self.assertEqual([a["owner"] for a in result["accounts"]], ["mlai", "mlai", "mlai", "personal"])
         self.assertEqual(len(result["posts"]), 4)
         self.assertEqual(self.provider.writes[1][2]["platforms"][0]["platformOptions"], {"pageId": "13"})
+
+    def file_provider(self):
+        from io import BytesIO
+        from contextlib import contextmanager
+        from community_chat.socials_uploads import _STORAGE
+        from community_chat.tests_socials_zernio import response
+        from .test_socials_media_bytes import picture, movie
+
+        self.uploads, self.tickets = [], {}
+        self.blobs = {"/photo": (picture(), "image/png"), "/video": (movie(), "video/mp4")}
+        self.file = {"file_id": "file-photo", "download_url": "https://files.oaiusercontent.com/photo?sig=secret-file"}
+        self.clip = {"file_id": "file-video", "download_url": "https://files.oaiusercontent.com/video?sig=secret-file",
+                     "mime_type": "video/mp4", "file_name": "original.mp4"}
+
+        @contextmanager
+        def get(value):
+            raw, mime = self.blobs[urlsplit(value).path]
+            with BytesIO(raw) as stream:
+                stream.status = 200
+                stream.getheader = {"Content-Type": mime, "Content-Length": str(len(raw))}.get
+                yield stream
+
+        self.enterContext(patch("startup_updates.mcp.social_files._get", get))
+
+        def send(request, **kwargs):
+            path = urlsplit(request.url).path
+            if path.endswith("/profile-lookups"):
+                self.assertEqual(parse_qs(urlsplit(request.url).query)["url"], ["https://www.linkedin.com/in/guest"])
+                return response({"platform": "linkedin", "urn": "urn:li:person:42", "displayName": "Guest",
+                                 "type": "person", "mentionFormat": "@[Guest](urn:li:person:42)"})
+            if path == "/v2/media/uploads":
+                self.assertIn("Idempotency-Key", request.headers)
+                n = str(len(self.tickets))
+                asset = f"/temp/{n}_" + json.loads(request.body)["filename"]
+                self.tickets[n] = {"id": n, "url": "https://media.zernio.com" + asset,
+                                   "uploadUrl": _STORAGE + asset + "?signature=secret-put"}
+                return response(self.tickets[n])
+            if request.method == "PUT":
+                self.assertTrue(request.url.startswith(_STORAGE + "/temp/"))
+                self.assertNotIn("Authorization", request.headers)
+                self.uploads.append((request.headers["Content-Type"], request.body.read()))
+                return response(b"")
+            if path.endswith("/complete"):
+                n = path.split("/")[-2]
+                return response({"id": n, "url": self.tickets[n]["url"], "status": "completed"})
+            return self.provider.send(request, **kwargs)
+
+        self.http.side_effect = send
+
+    def test_campaign_chatgpt_file_preview_approval_and_queue_readback(self):
+        self.open_socials()
+        self.connect(0, 1, 2)
+        self.file_provider()
+        verify(json.dumps(self.rpc()).encode(), "live-socials")
+        tags = [{"username": "guest", "x": 0.4, "y": 0.2}]
+        plan = {"campaignId": str(uuid4()), "files": [self.file], "posts": [
+            {"accountId": "li", "content": "Meet @[https://www.linkedin.com/in/guest]", "fileIndex": 0,
+             "firstComment": "Read more https://example.org", "scheduledFor": instant()},
+            {"accountId": "ig", "content": "Join us", "userTags": tags, "collaborators": ["@team"],
+             "fileIndex": 0, "scheduledFor": instant(3)},
+            {"accountId": "private", "content": "My update", "fileIndex": 0, "scheduledFor": instant(2)}]}
+        result = self.rpc(PREVIEW, plan)
+        self.assertFalse(result["isError"], result["content"][0])
+        self.assertEqual([block["type"] for block in result["content"]], ["text", "image"])
+        preview = result["structuredContent"]
+        self.assertNotIn("secret-file", str(result))
+        self.assertEqual(preview["posts"][0]["content"], "Meet @[Guest](urn:li:person:42)")
+        self.assertEqual(preview["posts"][2]["owner"], "personal")
+        self.assertFalse(self.provider.writes or self.tickets)
+        confirm = {"previewId": preview["previewId"], "files": [self.file], "confirmed": True}
+        for invalid in (dict(confirm, confirmed=1), dict(confirm, posts=[]), dict(confirm, files=[self.clip])):
+            self.assertTrue(self.rpc(CAMPAIGN, invalid)["isError"])
+        self.assertFalse(self.tickets)
+        self.provider.lose_reply = True
+        receipt = self.call(CAMPAIGN, confirm)
+        self.assertTrue(receipt["confirmed"], receipt)
+        self.assertFalse(receipt["deliveryConfirmed"])
+        for secret in ("secret-file", "secret-put", "media.zernio.com"):
+            self.assertNotIn(secret, str(receipt))
+        self.assertEqual(receipt, self.call(CAMPAIGN, confirm))
+        self.assertEqual([mime for mime, _ in self.uploads], ["image/png"] * 3)
+        self.assertEqual(len(self.provider.writes), 3)
+        posts = {p["account_id"]: p for p in self.call(READ, self.window)["posts"]}
+        self.assertEqual(posts["li"]["first_comment"], "Read more https://example.org")
+        self.assertEqual(posts["ig"]["user_tags"], tags)
+        self.assertEqual(posts["ig"]["collaborators"], ["team"])
+        self.assertEqual(posts["private"]["scheduled_for"], instant(2))
+        self.provider.posts["job-1"]["platforms"][0]["platformOptions"].pop("firstComment")
+        del self.provider.posts["job-2"]
+        retry = self.call(CAMPAIGN, confirm)
+        self.assertEqual([x["confirmed"] for x in retry["outcomes"]], [False, False, True])
+        self.assertEqual(len(self.provider.writes), 3)
+
+    def test_directory_upload_scoped_to_grant_account_and_bytes(self):
+        self.open_socials(directory=True)
+        self.connect(0, 1)
+        self.file_provider()
+        request = {"file": self.file, "accountId": "li", "requestId": str(uuid4()), "confirmed": True}
+        for bad in (dict(request, confirmed=False), dict(request, accountId="private"),
+                    dict(request, file=dict(self.file, mime_type="image/jpeg"))):
+            self.assertTrue(self.rpc(UPLOAD, bad)["isError"])
+        self.assertFalse(self.tickets)
+        receipt = self.call(UPLOAD, request)
+        self.assertEqual(receipt, self.call(UPLOAD, request))
+        self.assertTrue(self.rpc(UPLOAD, dict(request, file=self.clip))["isError"])
+        self.assertEqual(len(self.uploads), 1)
+        self.assertNotIn("https://", str(receipt))
+        post = dict(self.body, mediaRef=receipt["mediaRef"])
+        self.assertTrue(self.rpc(WRITE, dict(post, accountId="ig"))["isError"])
+        self.assertTrue(self.call(WRITE, post)["confirmed"])
+        self.open_socials(directory=True)
+        self.connect(0)
+        self.assertTrue(self.rpc(WRITE, post)["isError"])
+
+    def test_campaign_tiktok_explicit_creator_and_youtube_required_video(self):
+        rows = ROWS + [dict(ACCOUNTS[1], id="yt", platform="youtube")]
+        with override_settings(SOCIALS_ACCOUNTS=json.dumps(rows)), patch("community_chat.tests.test_socials_unit.ACCOUNTS", rows):
+            self.open_socials()
+            self.connect(4, len(ROWS))
+            self.file_provider()
+            tt = {"accountId": "tt", "scheduledFor": instant(), "audience": "PUBLIC_TO_EVERYONE",
+                  "ownBrand": False, "fileIndex": 0, "content": "Watch now"}
+            yt = {"accountId": "yt", "scheduledFor": instant(), "youtubeTitle": "First film",
+                  "fileIndex": 0, "content": "a" * 4000}
+            plan = {"campaignId": str(uuid4()), "files": [self.clip], "posts": [tt, yt]}
+            for wrong in (dict(plan, files=[self.file]), dict(plan, posts=[dict(tt, durationSeconds=1)]),
+                          dict(plan, posts=[dict(yt, youtubeTitle="")]), dict(plan, posts=[dict(tt, ownBrand=None)])):
+                self.assertTrue(self.rpc(PREVIEW, wrong)["isError"])
+            preview = self.call(PREVIEW, plan)
+            self.assertEqual(preview["posts"][0]["tiktok"]["durationSeconds"], 4)
+            self.assertIn("Music Usage", preview["posts"][0]["tiktok"]["consentRequired"])
+            approve = {"confirmed": True, "previewId": preview["previewId"], "files": [self.clip]}
+            for ids in ([], ["yt"], ["tt", "tt"]):
+                self.assertTrue(self.rpc(CAMPAIGN, dict(approve, tiktokConsents=ids))["isError"])
+            self.assertFalse(self.tickets)
+            self.provider.video_seconds = 3
+            approve["tiktokConsents"] = ["tt"]
+            first = self.call(CAMPAIGN, approve)
+            self.assertFalse(first["confirmed"])
+            self.assertEqual(first["outcomes"][1]["post"]["youtube_title"], "First film")
+            self.assertEqual(len(self.uploads), 1)
+            self.provider.video_seconds = 60
+            self.assertTrue(self.call(CAMPAIGN, approve)["confirmed"])
+            self.assertEqual(len(self.provider.writes), 2)
+            self.assertEqual(self.provider.writes[1][2]["platforms"][0]["platformOptions"]["privacyLevel"],
+                             "PUBLIC_TO_EVERYONE")
+
+    def test_campaign_binding_and_revocation(self):
+        self.open_socials()
+        tokens = self.connect(0, 1)
+        post = {"accountId": "li", "scheduledFor": instant(), "content": "One"}
+        plan = {"campaignId": str(uuid4()), "posts": [post]}
+        for bad in ([post, post], [dict(post, accountId="private")], [dict(post, fileIndex=False)],
+                    [dict(post, firstComment="https://example.org/?sig=private")],
+                    [dict(post, content="Hello @[not-a-profile]")], [dict(post, imageUrl=JPEG+"?key=private")],
+                    [dict(post, userTags=[{"username": "bob"}])]):
+            self.assertTrue(self.rpc(PREVIEW, dict(plan, posts=bad))["isError"])
+        first = self.call(PREVIEW, plan)
+        second = self.call(PREVIEW, dict(plan, posts=[dict(post, content="Two")]))
+        approval = {"confirmed": True, "previewId": first["previewId"]}
+        self.assertTrue(self.call(CAMPAIGN, approval)["confirmed"])
+        self.assertTrue(self.rpc(CAMPAIGN, dict(approval, previewId=second["previewId"]))["isError"])
+        self.open_socials()
+        self.connect(0, 1)
+        self.assertTrue(self.rpc(CAMPAIGN, approval)["isError"])
+        self.access = tokens["access_token"]
+        self.admin.return_value = False
+        self.assertTrue(self.rpc(CAMPAIGN, approval)["isError"])
+        self.assertEqual(len(self.provider.writes), 1)
+
+    def test_old_connection_refresh_cannot_add_upload_access(self):
+        self.open_socials()
+        intent = cache.get(oauth.key("intent", self.request_id))
+        del intent["socialCampaigns"]
+        cache.set(oauth.key("intent", self.request_id), intent)
+        tokens = self.connect(0)
+        self.access = oauth.token_exchange(dict(self.query, grant_type="refresh_token",
+                                                refresh_token=tokens["refresh_token"]))["access_token"]
+        self.assertEqual([item["name"] for item in self.rpc()["tools"]], [READ, WRITE])
+        self.assertTrue(self.rpc(UPLOAD, {})["isError"])
+        self.http.assert_not_called()
+
+    def test_tiktok_photo_preview_conversion_description_consent_and_readback(self):
+        self.open_socials()
+        self.connect(4)
+        self.file_provider()
+        row = {"accountId": "tt", "scheduledFor": instant(), "content": "Community day",
+               "photoDescription": "Meet the makers #community", "fileIndex": 0,
+               "ownBrand": True, "audience": "SELF_ONLY"}
+        plan = {"campaignId": str(uuid4()), "posts": [row], "files": [self.file]}
+        preview = self.call(PREVIEW, plan)
+        review, = preview["posts"]
+        self.assertEqual(review["media"]["mimeType"], "image/jpeg")
+        self.assertEqual(review["tiktok"]["creatorNickname"], "Creative Team")
+        self.assertEqual(review["tiktok"]["description"], row["photoDescription"])
+        self.assertIn("fallbackMusic", review["tiktok"])
+        self.assertEqual(review["tiktok"]["disclosure"], "Promotional content")
+        self.assertFalse(self.uploads)
+        approval = {"previewId": preview["previewId"], "confirmed": True, "files": [self.file]}
+        self.assertTrue(self.rpc(CAMPAIGN, approval)["isError"])
+        outcome, = self.call(CAMPAIGN, dict(approval, tiktokConsents=["tt"]))["outcomes"]
+        self.assertTrue(outcome["confirmed"])
+        self.assertEqual(outcome["post"]["photo_description"], row["photoDescription"])
+        self.assertEqual(hashlib.sha256(self.uploads[0][1]).hexdigest(), review["media"]["sha256"])
+        opts = self.provider.posts["job-1"]["platforms"][0]["platformOptions"]
+        self.assertIs(opts["autoAddMusic"], False)
+        self.assertEqual(opts["commercialContentType"], "brand_organic")
+        opts["commercialContentType"] = "none"
+        retry = self.call(CAMPAIGN, dict(approval, tiktokConsents=["tt"]))
+        self.assertEqual(retry["outcomes"][0]["error"], "unverified")
+        self.assertEqual(len(self.provider.writes), 1)
+
+    def test_mid_upload_revocation_stops_transfer_and_scheduling(self):
+        self.open_socials()
+        self.connect(0)
+        self.file_provider()
+        plan = {"campaignId": str(uuid4()), "posts": [
+            {"accountId": "li", "scheduledFor": instant(), "content": "One", "fileIndex": 0}], "files": [self.file]}
+        preview = self.call(PREVIEW, plan)
+        grant_id = oauth.authenticate_token(self.access).grant["id"]
+        send = self.http.side_effect
+
+        def revoke_after_ticket(request, **kwargs):
+            reply = send(request, **kwargs)
+            if request.url.endswith("/media/uploads"):
+                oauth.revoke_grant(grant_id)
+            return reply
+
+        self.http.side_effect = revoke_after_ticket
+        self.rpc(CAMPAIGN, {"confirmed": True, "previewId": preview["previewId"], "files": [self.file]}, status=401)
+        self.assertTrue(self.tickets)
+        self.assertFalse(self.uploads or self.provider.writes)
+
+    def test_campaign_full_network_mix_direct_media_and_no_implicit_destinations(self):
+        self.open_socials()
+        self.connect(0, 1, 3, 5, 6)
+        rows = [{"accountId": name, "scheduledFor": instant(), "content": "Hello " + name}
+                for name in ("li", "ig", "fb", "x")]
+        rows[0].update(videoUrl="https://public.example.org/launch.mov", firstComment="Thanks")
+        rows[1].update(videoUrl=VIDEO, userTags=[{"username": "@friend"}])
+        rows[2].update(imageUrl="https://public.example.org/launch.png")
+        rows[3].update(imageUrl="https://public.example.org/launch.webp", content="Hello @friend")
+        body = {"campaignId": str(uuid4()), "posts": rows}
+        for invalid in (dict(rows[1], userTags=[{"username": "guest", "x": 0.5, "y": 0.5}]),
+                        dict(rows[1], userTags=[{"username": "mlai"}]),
+                        dict(rows[1], userTags=[{"username": "guest"}, {"username": "@Guest"}]),
+                        dict(rows[3], firstComment="No"),
+                        dict(rows[2], imageUrl="https://files.oaiusercontent.com/sensitive.png")):
+            self.assertTrue(self.rpc(PREVIEW, dict(body, posts=[invalid]))["isError"])
+        preview = self.call(PREVIEW, body)
+        self.assertFalse(self.provider.writes)
+        self.assertNotIn("public.example.org/", str(preview))
+        approval = {"confirmed": True, "previewId": preview["previewId"]}
+        self.provider.outage = "fb"
+        first = self.call(CAMPAIGN, approval)
+        self.assertEqual([x["confirmed"] for x in first["outcomes"]], [True, True, False, True])
+        self.provider.outage = ""
+        result = self.call(CAMPAIGN, approval)
+        self.assertTrue(result["confirmed"])
+        self.assertEqual(len(self.provider.writes), 4)
+        self.assertEqual({p["account_id"] for p in self.call(READ, self.window)["posts"]}, {"li", "ig", "fb", "x"})
+        cache.delete("social-preview:" + preview["previewId"])
+        self.assertTrue(self.rpc(CAMPAIGN, approval)["isError"])

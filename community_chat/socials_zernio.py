@@ -56,7 +56,7 @@ def youtube_options(title: str) -> dict:
     return {"title": title.strip(), "visibility": "public", "madeForKids": False}
 
 
-def tiktok_options(content: str, audience: str, own_brand: bool, *, video: bool) -> dict:
+def tiktok_options(content: str, audience: str, own_brand: bool, *, video: bool, photo_description: str | None = None) -> dict:
     """Use the same privacy, disclosure and interaction settings for writes and verification."""
     options = {
         "privacyLevel": audience, "allowComment": False,
@@ -66,7 +66,7 @@ def tiktok_options(content: str, audience: str, own_brand: bool, *, video: bool)
     if video:
         options.update(allowDuet=False, allowStitch=False)
     else:
-        options.update(autoAddMusic=False, description=content)
+        options.update(autoAddMusic=False, description=photo_description or content)
     return options
 
 
@@ -162,6 +162,13 @@ class ZernioClient:
             params={"include": "metadata"}, expected_id=account_id,
         )
 
+    def linkedin_mention(self, account_id: str, url: str) -> dict:
+        """Resolve only a supplied public LinkedIn profile through this account."""
+        if not re.fullmatch(r"https://www\.linkedin\.com/(?:in|company)/[A-Za-z0-9_-]+/?", url):
+            raise ZernioError("invalid")
+        return self._request("GET", f"/accounts/{_resource_id(account_id)}/profile-lookups",
+                             params={"url": url})
+
     def get_post(self, post_id: str) -> dict:
         """Read the provider's current job and destination-specific settings."""
         return self._request(
@@ -195,18 +202,27 @@ class ZernioClient:
             raise ZernioError("unavailable")
         known = ("PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR", "SELF_ONLY")
         audiences = [name for name in known if any(isinstance(x, dict) and x.get("value") == name for x in levels)]
-        return (audiences if data.get("canPostMore") is True else []), data.get("postingLimits")
+        creator = data.get("creator")
+        name = creator.get("nickname") if isinstance(creator, dict) else None
+        if not isinstance(name, str) or not name.strip() or len(name) > 255 or "://" in name:
+            raise ZernioError("unavailable")
+        return (audiences if data.get("canPostMore") is True else []), data.get("postingLimits"), name
+
+    def creator_limits(self, account_id: str, *, video: bool):
+        """Return the current TikTok creator, allowed audiences and maximum clip duration."""
+        audiences, limits, nickname = self._tiktok_limits(account_id, "video" if video else "photo")
+        maximum = limits.get("maxVideoDurationSec") if isinstance(limits, dict) else None
+        if video and (type(maximum) not in (int, float) or not 0 < maximum < float("inf")):
+            raise ZernioError("unavailable")
+        return nickname, audiences, maximum if video else None
 
     def photo_audiences(self, account_id: str) -> list[str]:
         """Read the TikTok creator's current photo audience choices."""
-        return self._tiktok_limits(account_id, "photo")[0]
+        return self.creator_limits(account_id, video=False)[1]
 
     def video_limits(self, account_id: str) -> tuple[list[str], float]:
         """Require current TikTok video privacy choices and a finite duration limit."""
-        audiences, limits = self._tiktok_limits(account_id, "video")
-        maximum = limits.get("maxVideoDurationSec") if isinstance(limits, dict) else None
-        if type(maximum) not in (int, float) or not 0 < maximum < float("inf"):
-            raise ZernioError("unavailable")
+        _, audiences, maximum = self.creator_limits(account_id, video=True)
         return audiences, maximum
 
     def _post_pages(self, account_id, **filters):
@@ -246,16 +262,19 @@ class ZernioClient:
         organization_urn: str | None = None, page_id: str | None = None,
         audience: str | None = None, consent: bool = False, own_brand: bool | None = None,
         video_url: str | None = None, duration_seconds: float | None = None,
-        youtube_title: str | None = None,
+        youtube_title: str | None = None, photo_description: str | None = None,
+        first_comment: str | None = None, user_tags: list[dict] | None = None,
         collaborators: list[str] | None = None, reshare_url: str | None = None,
     ) -> dict:
         """Create one scheduled single-destination post."""
         if (platform not in ("linkedin", "instagram", "facebook", "tiktok", "twitter", "youtube")
                 or (platform == "youtube" and not video_url)
+                or (photo_description is not None and (platform != "tiktok" or not image_url))
                 or (youtube_title is not None and platform != "youtube")
                 or (platform in ("instagram", "tiktok") and not (image_url or video_url))
                 or (image_url and video_url)
-                or (collaborators and platform != "instagram")
+                or ((collaborators or user_tags) and platform != "instagram")
+                or (first_comment and platform not in ("linkedin", "instagram", "facebook", "youtube"))
                 or (reshare_url and (not organization_urn or video_url or image_url))
                 or (duration_seconds is not None and (platform != "tiktok" or not video_url))
                 or not isinstance(external_id, str) or not 1 <= len(external_id) <= 255
@@ -279,7 +298,8 @@ class ZernioClient:
                 audiences = self.photo_audiences(account_id)
             if audience not in audiences:
                 raise ZernioError("invalid")
-            target["platformOptions"] = tiktok_options(content, audience, own_brand, video=bool(video_url))
+            target["platformOptions"] = tiktok_options(content, audience, own_brand, video=bool(video_url),
+                                                       photo_description=photo_description)
         if collaborators:
             target["platformOptions"] = {"collaborators": collaborators}
         if organization_urn is not None:
@@ -288,6 +308,10 @@ class ZernioClient:
             target["platformOptions"] = {"organizationUrn": organization_urn}
             if reshare_url:
                 target["platformOptions"]["reshareUrl"] = reshare_url
+        if user_tags:
+            target.setdefault("platformOptions", {})["userTags"] = user_tags
+        if first_comment:
+            target.setdefault("platformOptions", {})["firstComment"] = first_comment
         body = {
             "platforms": [target], "externalId": external_id,
             "scheduledFor": _future(scheduled_for), "timezone": "Australia/Melbourne",
