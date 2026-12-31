@@ -296,11 +296,11 @@ def withdraw_show(show_id):
 def withdraw_shows_for(external_ref):
     """Withdraw every show started with ``external_ref``, also one whose start answer never reached us.
 
-    None left counts as withdrawn.
+    None left counts as withdrawn. media-intel answers ``withdrawn`` (whether any went) and ``withdrawn_count``.
     """
     try:
         receipt = call("withdraw_wrapped_show", {"external_ref": str(external_ref)})
-        count = receipt.get("withdrawn")
+        count = receipt.get("withdrawn_count", receipt.get("withdrawn"))
         if receipt.get("external_ref") != str(external_ref) or type(count) is not int or count < 0:
             raise ShowError("unconfirmed_withdrawal", transient=True)
     except ShowError as error:

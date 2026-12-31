@@ -65,6 +65,12 @@ LINK_REUSE = 20
 # media-intel's database struggled under load: at most one create_wrapped or start_render this often, across workers.
 HEAVY_GAP = 30
 HEAVY_KEY = "wrapped:people:heavy-call"
+# A member's status read matches them against People kept this long, so polling never reads People each time.
+DIRECTORY_FOR = 60
+DIRECTORY_KEY = "wrapped:people:directory"
+# While nothing is kept, one status read at a time reads People; the others wait for it.
+DIRECTORY_READ_KEY = "wrapped:people:directory-read"
+DIRECTORY_READ_GAP = 15
 CARD_SIZE = (1200, 630)
 # Why a request waits for an admin on this route; the member's words are ``wrapped.FAILURE_MESSAGES``.
 NOT_TAGGED, AMBIGUOUS = "not_tagged", "name_ambiguous"
@@ -114,13 +120,59 @@ def member_names(user):
     return sorted(name for name in names if name)
 
 
-def directory():
+def directory(*, cached=False):
     """Who is tagged in media-intel, and their Wrapped cuts.
 
     ``{"names": {normalised name: [person ids]}, "labels": {person id: name}, "cuts": {person id: [cut, ...]}}``,
     each person's cuts newest first. A person counts once named in People; a cut's own name ("<name> - MLAI
     Wrapped <year>") is another name for its person. Raises ``ShowError``.
+
+    ``cached`` takes the copy read in the last ``DIRECTORY_FOR`` seconds when there is one. Every read here
+    keeps its answer for that long.
     """
+    if cached:
+        try:
+            kept = cache.get(DIRECTORY_KEY)
+        except Exception:
+            kept = None
+        if isinstance(kept, dict):
+            return kept
+    found = _read_directory()
+    try:
+        cache.set(DIRECTORY_KEY, found, DIRECTORY_FOR)
+    except Exception:
+        logger.warning("Wrapped: the People directory could not be kept for reuse")
+    return found
+
+
+def directory_for_a_read():
+    """For a member's status read: the kept directory, else one read of People, else None.
+
+    Only one read at a time asks media-intel while nothing is kept (``DIRECTORY_READ_GAP``): the others get
+    None and look again on their next read. Raises ``ShowError``.
+    """
+    try:
+        kept = cache.get(DIRECTORY_KEY)
+    except Exception:
+        kept = None
+    if isinstance(kept, dict):
+        return kept
+    try:
+        turn = bool(cache.add(DIRECTORY_READ_KEY, 1, DIRECTORY_READ_GAP))
+    except Exception:
+        turn = True
+    return directory() if turn else None
+
+
+def forget_directory():
+    """After a cut is made here: the next lookup reads People again."""
+    try:
+        cache.delete(DIRECTORY_KEY)
+    except Exception:
+        pass
+
+
+def _read_directory():
     people = mi.call("list_people", {}).get("people")
     made = mi.call("list_wrapped", {}).get("wrapped")
     if not isinstance(people, list) or not isinstance(made, list):
@@ -176,13 +228,14 @@ def match(names, people):
 
 # ------------------------------------------------------------------ start
 
-def link_for(user, previous):
+def link_for(user, previous, people=None):
     """The person this member's Wrapped is made from, for ``wrapped.start``. Raises ``ShowError``.
 
-    An operator's link on the member's earlier request for the year wins over a name match.
+    An operator's link on the member's earlier request for the year wins over a name match. ``people`` is a
+    directory already read (``directory``); without it People is read now.
     """
     shown = (previous.show or {}) if is_people(previous) and previous.state != State.WITHDRAWN else {}
-    people = directory()
+    people = people if people is not None else directory()
     if shown.get("linked_by") == "operator" and shown.get("person_id") in people["labels"]:
         person = shown["person_id"]
         return {"match": "matched", "person_id": person, "linked_by": "operator"}
@@ -303,8 +356,12 @@ def _make_arguments(row, person, people):
 def _find_cut(row, show, now):
     """Reuse the person's newest cut, else make one. Sets ``wrapped_id``, ``cut_id`` and ``made_here``."""
     person = show["person_id"]
-    people = directory()
+    # The copy a status read just used will do to find a cut; a new cut is never made from a kept copy.
+    people = directory(cached=True)
     cuts = people["cuts"].get(person) or []
+    if not cuts:
+        people = directory()
+        cuts = people["cuts"].get(person) or []
     started = _when(show.get("started_at"))
     if cuts:
         cut = cuts[0]
@@ -329,6 +386,7 @@ def _find_cut(row, show, now):
         if not (wrapped_id and cut_id):
             raise mi.ShowError("unreadable", transient=True)
         show.update(wrapped_id=wrapped_id, cut_id=cut_id, made_here=True)
+        forget_directory()
     show.pop("making", None)
     row.show_id = show["cut_id"]
     core()._event(row, "cut_chosen", made_here=show["made_here"])

@@ -193,6 +193,23 @@ class ShowClientTests(FakeServiceMixin, SimpleTestCase):
             with self.assertRaises(mi.ShowError):
                 mi.withdraw_show("a")
 
+    def test_media_intels_receipt_for_a_withdrawal_by_reference_is_accepted(self):
+        """media-intel answers ``withdrawn`` as whether any went and ``withdrawn_count`` as how many.
+
+        Taking only an integer ``withdrawn`` refused every one of these, so the same withdrawal ran every
+        five minutes for good.
+        """
+        for answer in ({"withdrawn": False, "withdrawn_count": 0, "show_ids": [], "external_ref": "a"},
+                       {"withdrawn": True, "withdrawn_count": 2, "show_ids": ["s1", "s2"], "external_ref": "a"}):
+            with patch.object(mi, "call", return_value=answer):
+                mi.withdraw_shows_for("a")
+        for answer in ({"withdrawn": True, "external_ref": "a"},
+                       {"withdrawn": True, "withdrawn_count": -1, "external_ref": "a"},
+                       {"withdrawn": True, "withdrawn_count": True, "external_ref": "a"},
+                       {"withdrawn": True, "withdrawn_count": 1, "external_ref": "other"}):
+            with patch.object(mi, "call", return_value=answer), self.assertRaises(mi.ShowError):
+                mi.withdraw_shows_for("a")
+
     def test_a_peek_reads_only_the_first_bytes_from_an_approved_origin(self):
         url = self.mi._link("show.mp4", b"0123456789" * 100, "video/mp4")
         self.assertEqual(mi.peek(url, 8), (b"01234567", 1000))

@@ -164,6 +164,8 @@ class FakeMediaIntel:
         # How the file server answers a ranged read: by default like an object store (206 with the total);
         # ``ignore_range`` sends the whole file instead, and ``served_sizes`` overrides the size it reports.
         self.ignore_range, self.served_sizes = False, {}
+        # The people route's tools: nobody is tagged and no Wrapped cut exists until a test adds them.
+        self.people, self.wrapped, self.renders = [], [], {}
 
     # --- what the client sees
     def post(self, url, json=None, headers=None, timeout=None, allow_redirects=True):
@@ -298,11 +300,45 @@ class FakeMediaIntel:
             gone = [key for key, show in self.shows.items() if show["fields"].get("external_ref") == external_ref]
             for key in gone:
                 del self.shows[key]
-            return {"withdrawn": len(gone), "external_ref": external_ref}
+            # media-intel's answer (crates/api/src/mcp/show.rs): whether any went, and how many.
+            return {"withdrawn": bool(gone), "withdrawn_count": len(gone), "show_ids": gone,
+                    "external_ref": external_ref}
         if show_id not in self.shows:
             raise Refused("No such show in this workspace.")
         del self.shows[show_id]
         return {"withdrawn": True, "show_id": show_id}
+
+    def tool_list_people(self):
+        return {"people": self.people}
+
+    def tool_list_wrapped(self):
+        return {"wrapped": self.wrapped}
+
+    def tool_start_render(self, cut_id, preset):
+        """A render already done for the cut's version is handed back, as media-intel does."""
+        render = self.renders.setdefault(cut_id, {"id": self._id(), "state": "done"})
+        return {"id": render["id"], "cut_id": cut_id, "preset": preset, "state": render["state"], "is_current": True}
+
+    def tool_get_render(self, cut_id, render_id):
+        render = self.renders.get(cut_id)
+        if render is None or render["id"] != render_id:
+            raise Refused("No such render.")
+        answer = {"id": render_id, "cut_id": cut_id, "preset": "full", "state": render["state"], "is_current": True}
+        if render["state"] == "done":
+            answer.update(size_bytes=len(MP4), width=1080, height=1920,
+                          download={"url": self._link(f"render-{render_id}.mp4", MP4, "video/mp4")})
+        return answer
+
+    def tag(self, person_id, name, cut_id=None):
+        """Name a person in People, with a Wrapped cut made for them when ``cut_id`` is given."""
+        self.people.append({"person_id": person_id, "name": name, "named": True})
+        if cut_id:
+            self.wrapped.append({"wrapped_id": self._id(), "cut_id": cut_id, "person_id": person_id,
+                                 "person_name": name, "cut_name": f"{name} - MLAI Wrapped 2026",
+                                 "created_at": "2026-12-21T10:46:06Z"})
+
+    def tools(self):
+        return [tool for tool, _ in self.calls]
 
     def shows_for(self, external_ref):
         return [key for key, show in self.shows.items() if show["fields"].get("external_ref") == external_ref]
