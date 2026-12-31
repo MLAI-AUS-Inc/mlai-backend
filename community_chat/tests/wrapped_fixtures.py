@@ -329,6 +329,27 @@ class FakeMediaIntel:
                           download={"url": self._link(f"render-{render_id}.mp4", MP4, "video/mp4")})
         return answer
 
+    def tool_delete_wrapped(self, wrapped_id, clear_name=None):
+        """media-intel's ``delete_wrapped`` as the shared contract describes it: the Wrapped's cut and render go,
+        a name is cleared only while it is unchanged, and an unknown Wrapped is ``already_gone``."""
+        found = [entry for entry in self.wrapped if entry["wrapped_id"] == wrapped_id]
+        self.wrapped[:] = [entry for entry in self.wrapped if entry["wrapped_id"] != wrapped_id]
+        for entry in found:
+            self.renders.pop(entry["cut_id"], None)
+        cleared, kept = False, None
+        if clear_name:
+            person = next((p for p in self.people if p["person_id"] == clear_name["person_id"]), None)
+            if person is None:
+                kept = "not_found"
+            elif person["name"] == clear_name["name"]:
+                person.update(name="Unknown person 99", named=False)
+                cleared = True
+            else:
+                kept = "renamed"
+        return {"deleted": True, "wrapped_id": wrapped_id, "already_gone": not found, "cut_deleted": bool(found),
+                "renders_queued_for_removal": len(found), "assets_removed": 2 * len(found),
+                "name_cleared": cleared, "name_kept_reason": kept}
+
     def tag(self, person_id, name, cut_id=None):
         """Name a person in People, with a Wrapped cut made for them when ``cut_id`` is given."""
         self.people.append({"person_id": person_id, "name": name, "named": True})

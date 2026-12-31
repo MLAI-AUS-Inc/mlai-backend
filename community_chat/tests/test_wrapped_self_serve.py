@@ -829,7 +829,7 @@ class WrappedSelfServeTests(TestCase):
             "alerts_owed": 0, "snapshots_missing": 0, "holding_media": 0,
             "photos_past_deadline": 0, "cleanup_due": 0, "cleanup_pending": 0,
             "shows_live": 0, "shows_due": 0, "photos_to_send": 0, "shows_to_withdraw": 0,
-            "people_waiting_for_a_person": 0, "people_in_progress": 0, "people_due": 0,
+            "people_waiting_for_a_person": 0, "people_in_progress": 0, "people_due": 0, "wrapped_to_delete": 0,
         })
 
     def test_worker_status_counts_requests_that_still_hold_media(self):

@@ -38,6 +38,8 @@ from .media_intel import _config as _shared_config
 logger = logging.getLogger(__name__)
 
 MAX_MESSAGE = 300
+# Calls that remove what media-intel made: they keep retrying while the pinned deployment is unapproved.
+CLEANUP_TOOLS = {"withdraw_wrapped_show", "delete_wrapped"}
 CHUNK = 1024 * 1024
 # media-intel's answer when a show was withdrawn there or never existed.
 GONE = {"no such show", "no such show in this workspace"}
@@ -123,7 +125,7 @@ def call(tool, arguments):
     # Switching off new requests must leave cleanup working. Once pinned,
     # never mistake a "not found" in a different workspace for deletion.
     if not approved_matcher():
-        if tool == "withdraw_wrapped_show":
+        if tool in CLEANUP_TOOLS:
             raise ShowError("cleanup_destination_changed", transient=True)
         raise ShowError("unapproved_deployment", transient=False)
     payload = {

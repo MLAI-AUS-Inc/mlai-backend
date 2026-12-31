@@ -30,7 +30,7 @@ from . import wrapped_people as people
 from . import wrapped_storage as store
 from .onboarding_models import CommunityMemberConsent
 from .wrapped_models import (
-    AUTOMATIC_MAKERS, MEDIA_INTEL, PEOPLE, SHOW_CLEANUP, WrappedCleanup, WrappedEvent, WrappedRequest,
+    AUTOMATIC_MAKERS, MEDIA_INTEL, PEOPLE, SHOW_CLEANUP, WRAPPED_DELETE, WrappedCleanup, WrappedEvent, WrappedRequest,
 )
 from .wrapped_snapshot import display_name, member_snapshot, stat_cards
 
@@ -551,8 +551,8 @@ def operator_link(user, person_id):
         if row is None:
             row = WrappedRequest(user_id=user.pk, year=year(), consent_version=OPERATOR_LINK_VERSION)
         else:
+            # Relinking (``people.opened``) deletes a Wrapped the earlier link made here.
             ended = maker._end_show(row, "replaced")
-            people.forget(row, "relinked")
             if row.consent_version not in AUTOMATIC_VERSIONS:
                 row.consent_version = OPERATOR_LINK_VERSION
             # A video of someone else, and any public link to it, goes.
@@ -1166,24 +1166,37 @@ def refresh_snapshot(request_id):
     ).update(stats=stats, badges=badges, snapshot_at=now))
 
 
+def _in_media_intel(prefix):
+    return prefix.startswith((SHOW_CLEANUP, WRAPPED_DELETE))
+
+
 def purge(prefix):
-    """Empty a scheduled prefix, or withdraw a scheduled media-intel show, now. Returns False when it must be retried."""
+    """Empty a scheduled prefix, withdraw a scheduled media-intel show, or delete a scheduled people-route Wrapped
+    in media-intel, now. Returns False when it must be retried."""
     try:
         if prefix.startswith(SHOW_CLEANUP):
             maker.withdraw_show(prefix[len(SHOW_CLEANUP):])
+        elif prefix.startswith(WRAPPED_DELETE):
+            people.delete_wrapped(prefix[len(WRAPPED_DELETE):])
         else:
             store.delete_prefix(prefix)
             if store.has_objects(prefix):
                 raise OSError("Object removal pending")
+    except people.StillInUse:
+        # Another live request shows this Wrapped: it goes once that one does.
+        WrappedCleanup.objects.filter(prefix=prefix).update(due=timezone.now() + people.IN_USE_RECHECK)
+        return False
     except Exception:
-        logger.warning("Wrapped storage cleanup of %s will be retried", prefix, exc_info=True)
+        # A people-route deletion's record carries a name: only its Wrapped id is logged.
+        shown = prefix[:len(WRAPPED_DELETE) + 36] if prefix.startswith(WRAPPED_DELETE) else prefix
+        logger.warning("Wrapped cleanup of %s will be retried", shown, exc_info=True)
         WrappedCleanup.objects.filter(prefix=prefix).update(due=timezone.now() + timedelta(minutes=5))
         return False
     done = WrappedCleanup.objects.filter(prefix=prefix)
-    if not prefix.startswith(SHOW_CLEANUP):
+    if not _in_media_intel(prefix):
         # A storage prefix rescheduled for later meanwhile may get a new object first.
         done = done.filter(due__lte=timezone.now())
-    # A show media-intel confirmed withdrawn is gone for good: its record never runs again.
+    # What media-intel confirmed withdrawn or deleted is gone for good: its record never runs again.
     done.delete()
     return True
 

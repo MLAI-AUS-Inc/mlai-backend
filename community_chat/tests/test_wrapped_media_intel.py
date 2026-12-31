@@ -727,6 +727,127 @@ class WrappedMediaIntelTests(TestCase):
         self.mi.calls.clear()
         cache.clear()
 
+    # ------------------------------------------- deleting a Wrapped made from the tagged person
+
+    def people_ready(self, **show):
+        """The member's Wrapped, ready from their tagged person's cut; ``show`` overrides how it was linked."""
+        self.failed_show()
+        self.mi.tag(PERSON_A, "Ada Lovelace", cut_id=CUT)
+        self.assertEqual(self.status()["state"], "ready")
+        row = self.row()
+        if show:
+            row.show = {**row.show, **show}
+            row.save(update_fields=["show"])
+        self.mi.calls.clear()
+        return row
+
+    def withdraw(self):
+        """The member deletes their Wrapped; what is due once it commits runs."""
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.call(views.WrappedView, "delete", self.ada)
+
+    def deleted(self):
+        return [arguments for tool, arguments in self.mi.calls if tool == "delete_wrapped"]
+
+    def test_deleting_a_wrapped_found_already_made_deletes_it_in_media_intel_and_keeps_the_name(self):
+        row = self.people_ready()
+        wrapped_id = row.show["wrapped_id"]
+        self.assertEqual(self.withdraw().data["state"], "withdrawn")
+        # The cut, its render and what it made go; the operator's name for the person stays.
+        self.assertEqual(self.deleted(), [{"wrapped_id": wrapped_id}])
+        self.assertEqual((self.mi.wrapped, self.mi.renders), ([], {}))
+        self.assertEqual(self.mi.people, [{"person_id": PERSON_A, "name": "Ada Lovelace", "named": True}])
+        self.assertFalse(WrappedCleanup.objects.exists())
+        event = WrappedEvent.objects.get(request=row, kind="wrapped_to_delete")
+        self.assertEqual(event.detail, {"wrapped_id": wrapped_id, "cut_id": CUT, "made_here": False,
+                                        "clears_name": False, "reason": "withdrawn"})
+
+    def test_deleting_a_wrapped_its_photo_match_named_clears_that_name(self):
+        written = {"person_id": PERSON_A, "name": "Ada Lovelace"}
+        self.people_ready(linked_by="photo", made_here=True, tagged=written)
+        self.withdraw()
+        self.assertEqual(self.deleted()[0]["clear_name"], written)
+        self.assertEqual(self.mi.people[0]["named"], False)
+        self.assertFalse(WrappedCleanup.objects.exists())
+
+    def test_a_name_renamed_since_the_photo_match_is_left(self):
+        self.people_ready(linked_by="photo", made_here=True, tagged={"person_id": PERSON_A, "name": "Ada Lovelace"})
+        self.mi.people[0]["name"] = "Ada King"
+        self.withdraw()
+        self.assertEqual(self.mi.people[0], {"person_id": PERSON_A, "name": "Ada King", "named": True})
+        self.assertEqual(self.mi.wrapped, [])
+        self.assertFalse(WrappedCleanup.objects.exists())
+
+    def test_a_deletion_media_intel_misses_is_retried_and_reported_until_it_confirms(self):
+        row = self.people_ready()
+        self.mi.down = True
+        self.withdraw()
+        self.assertEqual(len(self.mi.wrapped), 1)
+        [pending] = wrapped.people.deletions()
+        self.assertEqual((pending["wrapped_id"], pending["state"]), (row.show["wrapped_id"], "failed"))
+        self.assertEqual(wrapped.worker_status()["wrapped_to_delete"], 1)
+        self.mi.down = False
+        report = io.StringIO()
+        call_command("wrapped_people_report", stdout=report)
+        self.assertEqual([entry["state"] for entry in json.loads(report.getvalue())["wrapped_to_delete"]], ["failed"])
+        WrappedCleanup.objects.update(due=timezone.now())
+        self.assertEqual(wrapped.people.deletions()[0]["state"], "pending")
+        wrapped.tick()
+        self.assertEqual((self.mi.wrapped, wrapped.people.deletions()), ([], []))
+
+    def test_account_deletion_deletes_the_wrapped_in_media_intel_even_after_the_cascade(self):
+        written = {"person_id": PERSON_A, "name": "Ada Lovelace"}
+        self.people_ready(linked_by="photo", made_here=True, tagged=written)
+        self.mi.down = True
+        # What account deletion's profile cleanup does (``deletion_profile``).
+        with self.captureOnCommitCallbacks(execute=True):
+            WrappedRequest.objects.filter(user=self.ada).delete()
+        self.assertFalse(WrappedRequest.objects.exists())
+        self.assertEqual(wrapped.people.deletions()[0]["clears_name"], True, "the record outlives the request")
+        self.mi.down = False
+        with self.captureOnCommitCallbacks(execute=True):
+            self.ada.delete()
+        WrappedCleanup.objects.update(due=timezone.now())
+        wrapped.tick()
+        self.assertEqual(self.deleted()[-1]["clear_name"], written)
+        self.assertEqual((self.mi.wrapped, self.mi.people[0]["named"]), ([], False))
+        self.assertFalse(WrappedCleanup.objects.exists())
+
+    def test_deleting_the_account_deletes_the_wrapped_at_once_when_media_intel_answers(self):
+        row = self.people_ready()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.ada.delete()
+        self.assertEqual(self.deleted(), [{"wrapped_id": row.show["wrapped_id"]}])
+        self.assertFalse(WrappedCleanup.objects.exists())
+
+    def test_a_wrapped_another_live_request_shows_waits_for_that_one(self):
+        row = self.people_ready()
+        other = User.objects.create(email="grace@example.test", first_name="Grace")
+        WrappedRequest.objects.create(user=other, year=2026, state=State.READY, maker=PEOPLE, show_id=row.show_id,
+                                      show=dict(row.show))
+        self.withdraw()
+        self.assertEqual(self.deleted(), [])
+        self.assertEqual(wrapped.people.deletions()[0]["state"], "in_use")
+        self.assertEqual(len(self.mi.wrapped), 1)
+
+    def test_a_cut_listed_for_deletion_before_it_was_automatic_is_handed_to_the_worker(self):
+        row = self.people_ready()
+        wrapped_id = row.show["wrapped_id"]
+        # As the release before this one withdrew a cut made here: an event for the report, nothing else.
+        WrappedEvent.objects.create(request=row, kind="cut_to_delete",
+                                    detail={"cut_id": CUT, "wrapped_id": wrapped_id, "reason": "withdrawn"})
+        WrappedRequest.objects.filter(pk=row.pk).update(state=State.WITHDRAWN, show=None, show_id=None)
+        report = io.StringIO()
+        call_command("wrapped_people_report", stdout=report)
+        self.assertEqual(json.loads(report.getvalue())["legacy_cuts_to_delete"],
+                         [{"cut_id": CUT, "wrapped_id": wrapped_id}])
+        call_command("wrapped_people_report", "--delete-legacy", stdout=io.StringIO())
+        wrapped.tick()
+        self.assertEqual(self.deleted(), [{"wrapped_id": wrapped_id}])
+        report = io.StringIO()
+        call_command("wrapped_people_report", stdout=report)
+        self.assertEqual(json.loads(report.getvalue())["legacy_cuts_to_delete"], [])
+
     def test_a_failed_people_video_is_made_again_on_opening_once_its_host_is_allowed(self):
         self.people_failed()
         self.assertEqual(self.status()["state"], "ready")

@@ -8,8 +8,14 @@ Without arguments it prints, as JSON:
   without a request, and whether their name matches a tagged person.
 - ``people_without_member``: named people no request (or, with
   ``--audience``, no audience member) matches.
-- ``cuts_to_delete``: Wrapped cuts made here for a request that was withdrawn
-  since. media-intel's tools can't delete a cut: delete these in its editor.
+- ``wrapped_to_delete``: members' Wrapped still to be deleted in media-intel
+  after a withdrawal or an account deletion, with each one's state:
+  ``pending`` (the worker tries it next), ``failed`` (media-intel didn't
+  confirm the last try; the worker retries it at ``due``) or ``in_use``
+  (another live request still shows that Wrapped). The worker deletes them
+  with media-intel's ``delete_wrapped``; nothing here is done by hand.
+- ``legacy_cuts_to_delete``: cuts made here for a request withdrawn before
+  deletion was automatic. ``--delete-legacy`` hands them to the worker.
 
 ``--link REQUEST_ID PERSON_ID`` links a request to a tagged person and starts
 it. To link a member who has not asked yet, name the person in media-intel's
@@ -35,15 +41,21 @@ def _candidates(found, directory):
 
 
 class Command(BaseCommand):
-    help = "List Wrapped members with no or an ambiguous tagged person in media-intel, or link one (--link)."
+    help = ("List Wrapped members with no or an ambiguous tagged person in media-intel, or link one (--link), and "
+            "the Wrapped still to be deleted there.")
 
     def add_arguments(self, parser):
         parser.add_argument("--link", nargs=2, metavar=("REQUEST_ID", "PERSON_ID"),
                             help="Link a Wrapped request to a tagged person in media-intel and start it.")
         parser.add_argument("--audience", action="store_true",
                             help="Also check every member in the Wrapped audience who has not asked yet.")
+        parser.add_argument("--delete-legacy", action="store_true",
+                            help="Have the worker delete in media-intel the cuts in legacy_cuts_to_delete.")
 
-    def handle(self, *, link=None, audience=False, **options):
+    def handle(self, *, link=None, audience=False, delete_legacy=False, **options):
+        if delete_legacy:
+            self.stdout.write(json.dumps({"scheduled": people.schedule_legacy()}, indent=2))
+            return
         try:
             if link:
                 row = people.set_link(None, link[0], link[1])
@@ -95,9 +107,10 @@ class Command(BaseCommand):
             for person, name in sorted(directory["labels"].items(), key=lambda item: item[1].casefold())
             if person not in matched
         ]
+        report["wrapped_to_delete"] = people.deletions()
         existing = {cut["cut_id"] for cuts in directory["cuts"].values() for cut in cuts}
-        report["cuts_to_delete"] = [
-            {"cut_id": detail["cut_id"], "wrapped_id": detail.get("wrapped_id")}
-            for detail in people.cuts_to_delete() if detail["cut_id"] in existing
+        report["legacy_cuts_to_delete"] = [
+            {"cut_id": detail["cut_id"], "wrapped_id": detail["wrapped_id"]}
+            for detail in people.legacy_cuts_to_delete() if detail["cut_id"] in existing
         ]
         return report

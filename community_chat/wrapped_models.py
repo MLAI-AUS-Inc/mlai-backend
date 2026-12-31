@@ -111,6 +111,9 @@ PEOPLE = "mi_people"
 AUTOMATIC_MAKERS = (MEDIA_INTEL, PEOPLE)
 # A ``WrappedCleanup`` prefix for a media-intel show still to be withdrawn there, not a storage prefix.
 SHOW_CLEANUP = "media-intel:wrapped-show/"
+# A ``WrappedCleanup`` prefix for a people-route Wrapped still to be deleted in media-intel (``delete_wrapped``):
+# ``<wrapped id>[@<destination>][/<person id>/<name this request wrote on them>]`` (``wrapped_people.deletion``).
+WRAPPED_DELETE = "media-intel:wrapped-delete/"
 
 
 # Withdraws every show started for one request (media-intel's ``external_ref``), for a start whose answer was lost.
@@ -131,7 +134,7 @@ def show_withdrawal(row):
     """The cleanup that withdraws the request's show(s) in media-intel, or None when there is none to withdraw."""
     show = row.show or {}
     if row.maker == PEOPLE or show.get("route") == "people":
-        # The cut is the person's in media-intel, never a show to withdraw (``wrapped_people.forget``).
+        # The cut is the person's in media-intel, never a show to withdraw: it is deleted (``wrapped_people.deletion``).
         return None
     if show.get(UNCONFIRMED_START):
         prefix = shows_cleanup(row.pk)
@@ -159,7 +162,8 @@ class WrappedEvent(models.Model):
 
 
 class WrappedCleanup(models.Model):
-    """A storage prefix still to be emptied, or a media-intel show still to be withdrawn (``SHOW_CLEANUP``).
+    """A storage prefix still to be emptied, a media-intel show still to be withdrawn (``SHOW_CLEANUP``), or a
+    people-route Wrapped still to be deleted in media-intel (``WRAPPED_DELETE``).
 
     Survives the request and the account.
     """
@@ -171,12 +175,13 @@ class WrappedCleanup(models.Model):
 @receiver(pre_delete, sender=WrappedRequest, dispatch_uid="community_chat.wrapped_request_cleanup")
 def _schedule_media_removal(sender, instance, **kwargs):
     # Runs inside the caller's transaction, before the cascade loses the id.
+    from .wrapped_people import deletion
     from .wrapped_storage import stored_prefix
 
-    # Nothing stored here for a request whose files media-intel keeps: withdrawing its show removes them.
-    prefixes = [prefix for prefix in (stored_prefix(instance),) if prefix]
-    if show_withdrawal(instance):
-        prefixes.append(show_withdrawal(instance))
+    # Nothing stored here for a request whose files media-intel keeps: withdrawing its show, or deleting its
+    # people-route Wrapped there, removes them.
+    prefixes = [prefix for prefix in (stored_prefix(instance), show_withdrawal(instance),
+                                      deletion(instance, "account_deleted")) if prefix]
     for prefix in prefixes:
         WrappedCleanup.objects.update_or_create(prefix=prefix, defaults={"due": timezone.now()})
         transaction.on_commit(lambda prefix=prefix: _purge(prefix), robust=True)

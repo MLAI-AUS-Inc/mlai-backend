@@ -11,7 +11,7 @@ from django.test import SimpleTestCase
 
 from community_chat import media_intel_shows as mi
 from community_chat import wrapped_people as people
-from community_chat.wrapped_models import MEDIA_INTEL, PEOPLE, WrappedRequest, show_withdrawal
+from community_chat.wrapped_models import MEDIA_INTEL, PEOPLE, WRAPPED_DELETE, WrappedRequest, show_withdrawal
 
 State = WrappedRequest.State
 NOW = datetime(2026, 12, 31, 2, tzinfo=tz.utc)
@@ -377,27 +377,179 @@ class MediaLinkTests(FakeServiceMixin, SimpleTestCase):
         link.assert_called_once()
 
 
-class WithdrawalTests(SimpleTestCase):
-    def test_a_people_request_never_withdraws_a_show_or_touches_the_captains_cut(self):
-        row = WrappedRequest(maker=PEOPLE, show_id=CUT_ALAN,
-                             show={"route": "people", "cut_id": CUT_ALAN, "made_here": False,
-                                   "destination": "au-destination"})
-        self.assertIsNone(show_withdrawal(row))
-        with patch("community_chat.wrapped._event") as event:
-            people.forget(row, "withdrawn")
-        event.assert_not_called()
+DESTINATION = "au-destination"
 
-    def test_a_cut_made_here_is_listed_for_deletion(self):
-        row = WrappedRequest(maker=PEOPLE, show_id=CUT_NEW,
-                             show={"route": "people", "cut_id": CUT_NEW, "wrapped_id": WRAPPED_NEW, "made_here": True})
-        with patch("community_chat.wrapped._event") as event:
-            people.forget(row, "withdrawn")
-        event.assert_called_once_with(row, "cut_to_delete", cut_id=CUT_NEW, wrapped_id=WRAPPED_NEW,
-                                      reason="withdrawn")
+
+def shown(cut, wrapped_id, *, made_here, **show):
+    """A people-route request showing ``cut``, as the worker leaves it once the cut is chosen."""
+    return WrappedRequest(maker=PEOPLE, year=2026, state=State.READY, show_id=cut, display_name="Kim Nguyen",
+                          show={"route": "people", "match": "matched", "person_id": TWIN, "linked_by": "name",
+                                "destination": DESTINATION, "started_at": (NOW - timedelta(minutes=5)).isoformat(),
+                                "cut_id": cut, "wrapped_id": wrapped_id, "made_here": made_here, **show})
+
+
+WRITTEN = {"person_id": TWIN, "name": "Kim Nguyen"}
+
+
+class WithdrawalTests(SimpleTestCase):
+    """Deleting a member's Wrapped schedules ``delete_wrapped`` in media-intel, run once the caller commits."""
+
+    def setUp(self):
+        super().setUp()
+        self.schedule = self.enterContext(patch("community_chat.wrapped._schedule"))
+        self.event = self.enterContext(patch("community_chat.wrapped._event"))
+        self.on_commit = self.enterContext(patch.object(people.transaction, "on_commit"))
+
+    def scheduled(self):
+        return [call.args[0] for call in self.schedule.call_args_list]
+
+    def test_a_people_request_never_withdraws_a_show(self):
+        self.assertIsNone(show_withdrawal(shown(CUT_ALAN, WRAPPED_ALAN, made_here=False)))
+
+    def test_withdrawal_deletes_the_wrapped_whichever_way_its_cut_was_made(self):
+        cases = [
+            # (what the request shows, how its cut was made, a name its photo match wrote, the record)
+            ("advance cut", CUT_ALAN, WRAPPED_ALAN, False, None,
+             f"{WRAPPED_DELETE}{WRAPPED_ALAN}@{DESTINATION}"),
+            ("advance cut, name written", CUT_ALAN, WRAPPED_ALAN, False, WRITTEN,
+             f"{WRAPPED_DELETE}{WRAPPED_ALAN}@{DESTINATION}/{TWIN}/Kim Nguyen"),
+            ("selfie cut", CUT_NEW, WRAPPED_NEW, True, None,
+             f"{WRAPPED_DELETE}{WRAPPED_NEW}@{DESTINATION}"),
+            ("selfie cut, name written", CUT_NEW, WRAPPED_NEW, True, WRITTEN,
+             f"{WRAPPED_DELETE}{WRAPPED_NEW}@{DESTINATION}/{TWIN}/Kim Nguyen"),
+        ]
+        for label, cut, wrapped_id, made_here, written, record in cases:
+            with self.subTest(label):
+                self.schedule.reset_mock()
+                self.event.reset_mock()
+                self.on_commit.reset_mock()
+                extra = {"linked_by": "photo", "tagged": dict(written)} if written else {}
+                row = shown(cut, wrapped_id, made_here=made_here, **extra)
+                self.assertEqual(people.forget(row, "withdrawn"), record)
+                self.assertEqual(self.scheduled(), [record])
+                self.event.assert_called_once_with(row, "wrapped_to_delete", wrapped_id=wrapped_id, cut_id=cut,
+                                                   made_here=made_here, clears_name=bool(written),
+                                                   reason="withdrawn")
+                # The event never holds the name.
+                self.assertNotIn("Kim Nguyen", repr(self.event.call_args))
+                # media-intel is asked only once the withdrawal commits.
+                self.on_commit.assert_called_once()
+                with patch("community_chat.wrapped.purge") as purge:
+                    self.on_commit.call_args.args[0]()
+                purge.assert_called_once_with(record)
+
+    def test_a_name_an_operator_or_a_name_match_linked_is_never_cleared(self):
+        for linked_by in ("operator", "name"):
+            with self.subTest(linked_by):
+                row = shown(CUT_ALAN, WRAPPED_ALAN, made_here=False, linked_by=linked_by)
+                self.assertEqual(people.deletion(row, "withdrawn"), f"{WRAPPED_DELETE}{WRAPPED_ALAN}@{DESTINATION}")
+
+    def test_account_deletion_records_the_same_deletion(self):
+        row = shown(CUT_NEW, WRAPPED_NEW, made_here=True, linked_by="photo", tagged=dict(WRITTEN))
+        self.assertEqual(people.deletion(row, "account_deleted"),
+                         f"{WRAPPED_DELETE}{WRAPPED_NEW}@{DESTINATION}/{TWIN}/Kim Nguyen")
+
+    def test_nothing_is_deleted_before_a_cut_is_chosen_or_for_another_maker(self):
+        self.assertIsNone(people.forget(started(TWIN), "withdrawn"))
+        self.assertIsNone(people.forget(WrappedRequest(maker=MEDIA_INTEL, show={"wrapped_id": WRAPPED_NEW}),
+                                        "withdrawn"))
+        self.schedule.assert_not_called()
+
+    def test_relinking_deletes_only_a_cut_made_here(self):
+        found = shown(CUT_ALAN, WRAPPED_ALAN, made_here=False)
+        self.assertIsNone(people.forget(found, "relinked"), "a cut found already made is that person's")
+        made = shown(CUT_NEW, WRAPPED_NEW, made_here=True, linked_by="photo", tagged=dict(WRITTEN))
+        self.assertEqual(people.forget(made, "relinked"),
+                         f"{WRAPPED_DELETE}{WRAPPED_NEW}@{DESTINATION}/{TWIN}/Kim Nguyen")
+
+    def test_opening_again_keeps_the_written_name_for_the_same_person_and_deletes_for_another(self):
+        with patch.object(mi, "destination", return_value=DESTINATION):
+            row = shown(CUT_NEW, WRAPPED_NEW, made_here=True, linked_by="photo", tagged=dict(WRITTEN))
+            people.opened(row, {"match": "matched", "person_id": TWIN, "linked_by": "name"}, NOW)
+            self.assertEqual(row.show["tagged"], WRITTEN)
+            self.schedule.assert_not_called()
+            row = shown(CUT_NEW, WRAPPED_NEW, made_here=True, linked_by="photo", tagged=dict(WRITTEN))
+            people.opened(row, {"match": "matched", "person_id": SAM, "linked_by": "operator"}, NOW)
+            self.assertNotIn("tagged", row.show)
+            self.assertEqual(self.scheduled(), [f"{WRAPPED_DELETE}{WRAPPED_NEW}@{DESTINATION}/{TWIN}/Kim Nguyen"])
+
+    def test_a_name_too_long_to_record_is_left_rather_than_guessed(self):
+        row = shown(CUT_NEW, WRAPPED_NEW, made_here=True, destination="d" * 64, linked_by="photo",
+                    tagged={"person_id": TWIN, "name": "K" * 120})
+        self.assertEqual(people.deletion(row, "withdrawn"), f"{WRAPPED_DELETE}{WRAPPED_NEW}@{'d' * 64}")
+
+    def test_the_longest_name_written_fits_its_record(self):
+        row = shown(CUT_NEW, WRAPPED_NEW, made_here=True, destination="d" * 64, linked_by="photo",
+                    tagged={"person_id": TWIN, "name": "K" * people.TAG_NAME_MAX})
+        self.assertTrue(people.deletion(row, "withdrawn").endswith("/" + "K" * people.TAG_NAME_MAX))
 
     def test_an_old_show_request_still_withdraws_its_show(self):
         row = WrappedRequest(maker=MEDIA_INTEL, show_id="8d2b1c3e-0000-4000-8000-000000000001", show={})
         self.assertTrue(show_withdrawal(row))
+
+
+class DeleteWrappedTests(SimpleTestCase):
+    """The worker's call for a scheduled deletion (``wrapped.purge``), against the ``delete_wrapped`` contract."""
+
+    def setUp(self):
+        super().setUp()
+        self.call = self.enterContext(patch.object(mi, "call"))
+        self.enterContext(patch.object(mi, "destination", return_value=DESTINATION))
+        self.shown = self.enterContext(patch.object(people, "_shown", return_value=False))
+        self.call.side_effect = lambda tool, arguments: {
+            "deleted": True, "wrapped_id": arguments["wrapped_id"], "already_gone": False, "cut_deleted": True,
+            "renders_queued_for_removal": 1, "assets_removed": 4, "name_cleared": "clear_name" in arguments,
+            "name_kept_reason": None}
+
+    def test_the_wrapped_and_the_exact_name_written_are_sent(self):
+        people.delete_wrapped(f"{WRAPPED_NEW}@{DESTINATION}/{TWIN}/Kim / Nguyen @ MLAI")
+        self.call.assert_called_once_with("delete_wrapped", {
+            "wrapped_id": WRAPPED_NEW, "clear_name": {"person_id": TWIN, "name": "Kim / Nguyen @ MLAI"}})
+
+    def test_without_a_written_name_no_name_is_cleared(self):
+        people.delete_wrapped(f"{WRAPPED_ALAN}@{DESTINATION}")
+        self.call.assert_called_once_with("delete_wrapped", {"wrapped_id": WRAPPED_ALAN})
+
+    def test_already_gone_and_a_kept_name_count_as_done(self):
+        self.call.side_effect = lambda tool, arguments: {
+            "deleted": True, "wrapped_id": WRAPPED_NEW, "already_gone": True, "cut_deleted": False,
+            "renders_queued_for_removal": 0, "assets_removed": 0, "name_cleared": False, "name_kept_reason": "renamed"}
+        people.delete_wrapped(f"{WRAPPED_NEW}@{DESTINATION}/{TWIN}/Kim Nguyen")
+
+    def test_anything_short_of_a_receipt_is_retried(self):
+        for answer in ({}, {"deleted": True, "wrapped_id": WRAPPED_ALAN}, {"deleted": False, "wrapped_id": WRAPPED_NEW}):
+            with self.subTest(answer=answer):
+                self.call.side_effect = None
+                self.call.return_value = answer
+                with self.assertRaises(mi.ShowError) as raised:
+                    people.delete_wrapped(f"{WRAPPED_NEW}@{DESTINATION}")
+                self.assertTrue(raised.exception.transient)
+
+    def test_another_workspace_or_a_live_request_showing_it_waits(self):
+        with self.assertRaises(mi.ShowError) as raised:
+            people.delete_wrapped(f"{WRAPPED_NEW}@another-destination")
+        self.assertEqual(raised.exception.code, "cleanup_destination_changed")
+        self.shown.return_value = True
+        with self.assertRaises(people.StillInUse):
+            people.delete_wrapped(f"{WRAPPED_NEW}@{DESTINATION}")
+        self.call.assert_not_called()
+
+    def test_an_unreadable_record_is_never_sent(self):
+        for target in ("not-a-uuid", f"{WRAPPED_NEW}junk", f"{WRAPPED_NEW}@{DESTINATION}/not-a-person/Kim"):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                people.delete_wrapped(target)
+        self.call.assert_not_called()
+
+
+
+class CleanupCallTests(SimpleTestCase):
+    def test_a_deletion_keeps_retrying_while_new_requests_are_refused(self):
+        with patch.object(mi, "_config", return_value=("https://mi.example.test", "workspace", "token")), \
+                patch.object(mi, "approved_matcher", return_value=False), patch.object(mi.requests, "post") as post:
+            with self.assertRaises(mi.ShowError) as raised:
+                mi.call("delete_wrapped", {"wrapped_id": WRAPPED_NEW})
+        self.assertEqual((raised.exception.code, raised.exception.transient), ("cleanup_destination_changed", True))
+        post.assert_not_called()
 
 
 class TagTests(FakeServiceMixin, SimpleTestCase):
@@ -407,6 +559,8 @@ class TagTests(FakeServiceMixin, SimpleTestCase):
         self.assertTrue(people._tag(row, show))
         self.assertEqual(dict(self.mi.calls)["name_person"], {"person_id": TWIN, "name": "Kim Nguyen"})
         self.assertNotIn("tag_pending", show)
+        # Recorded exactly, so deleting the Wrapped clears this name and no other.
+        self.assertEqual(show["tagged"], {"person_id": TWIN, "name": "Kim Nguyen"})
 
     def test_a_person_named_as_someone_else_meanwhile_is_never_renamed(self):
         row = started(SAM, linked_by="photo", tag_pending=True)
@@ -415,8 +569,11 @@ class TagTests(FakeServiceMixin, SimpleTestCase):
 
     def test_a_person_already_named_with_the_members_name_is_left_as_is(self):
         row = started(NEW, linked_by="photo", tag_pending=True)
-        self.assertTrue(people._tag(row, dict(row.show)))
+        show = dict(row.show)
+        self.assertTrue(people._tag(row, show))
         self.assertNotIn("name_person", self.mi.tools())
+        # Someone else gave that name: deleting the Wrapped leaves it.
+        self.assertNotIn("tagged", show)
 
     def test_a_member_without_a_real_name_never_names_anyone(self):
         row = started(TWIN, linked_by="photo", tag_pending=True)

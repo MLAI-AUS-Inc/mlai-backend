@@ -342,9 +342,11 @@ started are still followed and withdrawn by `wrapped_media_intel.py`.
    Australian, discard-confirmed checks as before (`au-ephemeral-v1`, the
    disposal receipt), and its result is read with the query id. A single
    `strong` candidate who is still unnamed is linked, and the worker names
-   them in People with the member's display name (`name_person`) before
-   making the Wrapped; it re-reads People first and never renames a person
-   someone named meanwhile. A strong candidate already named as someone
+   them in People with the member's display name, up to 80 characters
+   (`name_person`), before making the Wrapped; it re-reads People first and
+   never renames a person someone named meanwhile. The request records the
+   exact name it wrote (`show.tagged`), so deleting the Wrapped can clear
+   it. A strong candidate already named as someone
    else, or several strong candidates, wait in `needs_attention`
    (`name_ambiguous`). A weak match, no match or a photo problem asks for
    another photo in `needs_photo` (`weak_match`, `not_found_in_photos`,
@@ -430,9 +432,12 @@ cached copy but never made from it.
 
 **For the captain: `python manage.py wrapped_people_report`.** It prints, as
 JSON, this year's requests waiting for a person (with any candidates),
-named people no request matches, and Wrapped cuts made here for a request
-that was withdrawn since. `--audience` also checks every member in the
-Wrapped audience who has not asked yet. `--link REQUEST_ID PERSON_ID` links a
+named people no request matches, and the members' Wrapped still to be
+deleted in media-intel (`wrapped_to_delete`, see Withdrawal below), each
+`pending`, `failed` (retried at `due`) or `in_use`. `legacy_cuts_to_delete`
+lists cuts made here for a request withdrawn before deletion was automatic;
+`--delete-legacy` hands them to the worker. `--audience` also checks every
+member in the Wrapped audience who has not asked yet. `--link REQUEST_ID PERSON_ID` links a
 waiting (or failed) request to a named person and starts it. A member who has
 not asked yet is linked by naming their person in People with the member's
 name, or by email:
@@ -447,17 +452,37 @@ consent version `wrapped-operator-link-1`, and started, so it is usually
 consent prompt. A relinked request loses the earlier video and its public
 link. It prints one JSON line per entry (email, person id and `linked`,
 `already_linked`, `no_account`, `ambiguous`, `unknown_person`, `withdrawn` or
-`kept_manual_request`) and the totals; nothing else about the member. Running
+`kept_manual_request`) and the totals; nothing else about the member. A
+relinked request's earlier Wrapped is deleted in media-intel as on
+withdrawal when it was made here; one found already made belongs to that
+other person and stays. Running
 it again changes nothing. A member who deleted this year's Wrapped is left
 alone, and deleting it afterwards works as for anyone else. Keep the map out
 of the repository.
 
-**Withdrawal** forgets the link and the video (`DELETE wrapped/`). It never
-renames or untags the person and never touches a cut the captain made. A
-cut made here for the member is recorded (`cut_to_delete` event) and listed
-by the report: media-intel's MCP tools have no way to delete a cut, so an
-operator deletes it in media-intel's editor. Account deletion removes the
-request and that record with it.
+**Withdrawal** (`DELETE wrapped/`) and **account deletion** delete the
+member's Wrapped in media-intel with its `delete_wrapped` tool: the cut the
+request shows, with its versions and renders (`renders/{ws}/{cut}/`), its
+`wrapped_recaps` row and the animated stat cards and made music that
+Wrapped created. That holds whichever way the cut came about: found
+already made for the member's tagged person, or made here from their photo.
+Library footage, uploads, event albums, other cuts and the person's faces
+and grouping stay. When this request's photo match wrote the member's name
+onto the person (`show.tagged`), that exact name is sent as `clear_name`
+and media-intel clears it back to unnamed only while the person still has
+it; a name an operator gave, or a person renamed since, keeps its name.
+
+The deletion is a `WrappedCleanup` record
+(`media-intel:wrapped-delete/<wrapped id>@<destination>[/<person id>/<name>]`),
+written in the same transaction as the withdrawal or, for account deletion,
+by the request's `pre_delete` before the cascade, so it outlives both. It
+runs once that commits and the worker retries it every five minutes until
+media-intel answers with a receipt (`deleted: true` for that Wrapped;
+`already_gone` counts), also while new requests are switched off. A record
+holds the written name only until media-intel confirms. While another live
+request still shows the same Wrapped the deletion waits for it, checked
+hourly. A `wrapped_to_delete` event (no name) notes each one on a request
+that is withdrawn rather than deleted.
 
 ### Automatic event matching
 
@@ -532,8 +557,9 @@ cannot be recalled. Say so beside the switch.
 ### `DELETE wrapped/`
 
 For a request made from a tagged person, see
-[Made from your tagged person](#made-from-your-tagged-person): nothing is
-withdrawn in media-intel. Otherwise: revoke pending camera access, clear the show, snapshot and public link,
+[Made from your tagged person](#made-from-your-tagged-person): its Wrapped is
+deleted in media-intel (`delete_wrapped`) rather than a show withdrawn.
+Otherwise: revoke pending camera access, clear the show, snapshot and public link,
 withdraw consent, and schedule the show, video, poster and any historical
 selfie for removal. The backend attempts cleanup after commit and retries
 failures in the worker. The response is 200 with `withdrawn` or `none`.
@@ -1063,7 +1089,7 @@ route starts no show, so the cleanup runs on its own.
 `COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED` is true. After switching Wrapped
 off, keep `COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED=true` until
 `process_wrapped --status` shows `photos_past_deadline`, `photos_to_send`,
-`shows_due`, `shows_to_withdraw` and `cleanup_pending` at zero, and
+`shows_due`, `shows_to_withdraw`, `wrapped_to_delete` and `cleanup_pending` at zero, and
 `holding_media` and `shows_live` count only ready videos (the `ready` state
 count). Ready videos stay in media-intel and need no worker until they are
 deleted. `cleanup_due` alone omits pending retries. Confirm removal in both
