@@ -1005,7 +1005,7 @@ jobs:
       run: python manage.py test crm.tests.test_api_database crm.tests.test_segments_database crm.tests.test_segment_builder_database crm.tests.test_audience_catalog_database crm.tests.test_audience_profile_database crm.tests.test_admin_gate_database community_chat.tests.test_admin_team_database community_chat.tests.test_wrapped_stats_database --verbosity 2
 
     - name: Verify MLAI Wrapped self-serve opt-in, private media, sharing and cleanup, and the media-intel maker
-      run: python manage.py test community_chat.tests.test_wrapped_self_serve community_chat.tests.test_wrapped_media_intel --noinput --verbosity 2
+      run: python manage.py test community_chat.tests.test_wrapped_self_serve community_chat.tests.test_wrapped_media_intel community_chat.tests.test_wrapped_roo_notify --noinput --verbosity 2
 
     - name: Verify CRM blasts, senders and listmonk feedback on PostgreSQL
       run: python manage.py test crm.tests.test_blasts_database crm.tests.test_sending_database crm.tests.test_resend_warmup_database crm.tests.test_deliverability_database crm.tests.test_legacy_mailbox_path_database crm.tests.test_deliverability_monitors_database crm.tests.test_send_simulation_database crm.tests.test_transactional_database crm.tests.test_lifecycle_database crm.tests.test_reconfirmation_database crm.tests.test_import_hygiene_database crm.tests.test_campaign_waves_database crm.tests.test_campaign_wave_migration_database crm.tests.test_preflight_database crm.tests.test_preflight_migration_database crm.tests.test_campaign_ui_database crm.tests.test_message_types_database --verbosity 2

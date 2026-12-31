@@ -671,6 +671,7 @@ ask the member to repeat the check.
 | `POST admin/wrapped/<id>/upload/` | Declare a finished video and poster; returns signed upload links |
 | `POST admin/wrapped/<id>/upload/complete/` | Verify the uploaded files and make the request `ready` |
 | `POST admin/wrapped/<id>/state/` | Mark `making`, `needs_photo`, `needs_attention`, `failed` or back to `queued`; `failed` also takes down a ready video |
+| `POST admin/wrapped/roo-notify/` | Roo's "your Wrapped is ready" DM; a dry run unless `send` is `true` ([below](#roos-wrapped-is-ready-message)) |
 
 ### The admin request object
 
@@ -752,6 +753,51 @@ the snapshot has been taken; the worker retries a failed snapshot.
   `ready` request only `failed` is allowed: it takes the video down by deleting
   the video and poster and ending the share link, and the member may then
   start again. Never allowed on a `withdrawn` request (`409 wrong_state`).
+
+### Roo's "Wrapped is ready" message
+
+An operator can have Roo tell members that their video is ready. It never runs
+on a schedule. Run it from the command line or call the endpoint:
+
+```sh
+python manage.py wrapped_roo_notify                       # dry run: who would be messaged, and why others are skipped
+python manage.py wrapped_roo_notify --email ada@example.com --send   # one member
+python manage.py wrapped_roo_notify --send                # everyone not yet messaged (50 a run; --limit up to 200)
+```
+
+`POST admin/wrapped/roo-notify/` takes `{"send": false, "emails": [], "year": 2026}`.
+Every field is optional, and the call is a dry run unless `send` is the
+boolean `true`. A call sends at most 10 messages in about 20 seconds. The rest
+come back as `deferred`, so call it again. Both answer with `mode`, `year`,
+`link`, `message`, `would_send`, `skipped` (each with a `reason`) and
+`unmatched_emails`. A send also returns `counts` and per-member `results`. A
+send whose Chat link is misconfigured answers `503 chat_link_unconfigured`.
+
+The message comes from verified Public Roo. It uses the same DM path as Roo's
+coworking reminders (`startup_updates/roo_update_reminders.py`). Roo writes to
+the member's Slack DM, and MLAI Chat shows it through the member's own Slack DM
+mirror. Only these requests are messaged:
+
+- the request is `ready` for the year, with a playable video;
+- the member still has community access;
+- the member has an active DM mirror grant.
+
+The reasons for skipping a member are `video_not_ready`, `already_notified`,
+`no_community_access`, `no_active_chat_connection`, `retry_backoff` and
+`retry_exhausted`.
+
+The text is a short Happy New Year note with one link,
+`<COMMUNITY_CHAT_FRONTEND_URL>/wrapped`. That is `https://chat.mlai.au/wrapped`
+in production, and it opens the signed-in member's own video. A send refuses
+any other origin. The message never carries a media-intel or storage URL, the
+video file, or another member's details.
+
+Each member is messaged at most once per year, so rerunning is safe. The
+ledger is `video.roo_notice` on the ready request. A `roo_new_year_notice`
+event is written when a message is sent or its delivery is ambiguous. That
+event also covers a video that is made again later. A Slack rate limit is
+retried on a later run with the same `client_msg_id`. An ambiguous failure is
+never sent again. Sends are spaced 1.5 seconds apart.
 
 ### Existing requests
 

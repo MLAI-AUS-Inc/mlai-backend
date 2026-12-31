@@ -27,7 +27,8 @@ from .admin_member_progress_views import AdminMemberProgressView
 from .admin_wrapped_stats_views import AdminWrappedStatsSendView, AdminWrappedStatsView
 from . import wrapped_capture
 from .wrapped_views import (
-    AdminWrappedDetailView, AdminWrappedListView, AdminWrappedSelfieView, AdminWrappedStateView,
+    AdminWrappedDetailView, AdminWrappedListView, AdminWrappedRooNotifyView, AdminWrappedSelfieView,
+    AdminWrappedStateView,
     AdminWrappedUploadCompleteView, AdminWrappedUploadView, WrappedConfirmView, WrappedPhotoView,
     WrappedCaptureView, WrappedShareView, WrappedStartView, WrappedUploadView, WrappedView,
 )
@@ -248,6 +249,8 @@ urlpatterns = [
     path("wrapped/share/", WrappedShareView.as_view(), name="community_chat_wrapped_share"),
     path("wrapped/photos/<int:number>/", WrappedPhotoView.as_view(), name="community_chat_wrapped_photo"),
     path("admin/wrapped/", AdminWrappedListView.as_view(), name="community_chat_admin_wrapped"),
+    path("admin/wrapped/roo-notify/", AdminWrappedRooNotifyView.as_view(),
+         name="community_chat_admin_wrapped_roo_notify"),
     path("admin/wrapped/<uuid:request_id>/", AdminWrappedDetailView.as_view(), name="community_chat_admin_wrapped_detail"),
     path("admin/wrapped/<uuid:request_id>/selfie/", AdminWrappedSelfieView.as_view(),
          name="community_chat_admin_wrapped_selfie"),
