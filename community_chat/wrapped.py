@@ -43,8 +43,12 @@ CONSENT_VERSION = "wrapped-au-3"
 UPLOAD_CONSENT_VERSION = "wrapped-au-upload-2"
 # Earlier wording only covered photos from events the member checked into. Those requests keep that filter.
 CHECK_IN_VERSIONS = ("wrapped-au-1", "wrapped-au-2", "wrapped-au-upload-1")
+# A request an operator linked to the member's tagged person (``operator_link``): no photo of theirs is used,
+# so it rests on no photo-match consent.
+OPERATOR_LINK_VERSION = "wrapped-operator-link-1"
 # The versions that authorise automatic selection and a new render.
-AUTOMATIC_VERSIONS = (CONSENT_VERSION, UPLOAD_CONSENT_VERSION, "wrapped-au-2", "wrapped-au-upload-1")
+AUTOMATIC_VERSIONS = (CONSENT_VERSION, UPLOAD_CONSENT_VERSION, "wrapped-au-2", "wrapped-au-upload-1",
+                      OPERATOR_LINK_VERSION)
 # Older opt-ins never authorise automatic selection. Already queued videos may finish.
 CAMERA_VERSIONS = (*AUTOMATIC_VERSIONS, "wrapped-au-1")
 PHOTO_MATCH = "wrapped_photo_match"
@@ -430,6 +434,15 @@ def standing_consent(user, row):
     return version if version in AUTOMATIC_VERSIONS else None
 
 
+def _start_consent(user, row):
+    """What a status read's start rests on: the member's standing consent, else an operator's link of this
+    request to their tagged person (no photo of theirs is used), else None."""
+    version = standing_consent(user, row)
+    if version is None and people.operator_linked(row):
+        return OPERATOR_LINK_VERSION
+    return version
+
+
 def _autostarts(user, row):
     """Whether a status read may make this member's Wrapped from their tagged person, before their consent is read."""
     if not maker.enabled() or not available(user, row):
@@ -449,8 +462,8 @@ def _autostarts(user, row):
 def autostart(user, row):
     """For ``status``: start the member's Wrapped from their tagged person, with no photo and no new tick.
 
-    Only when their name points at exactly one tagged person (or an operator linked them) and their consent
-    stands (``standing_consent``). The request is created, or a failed or waiting one, also one the retired show
+    Only when their name points at exactly one tagged person and their consent stands (``standing_consent``),
+    or an operator linked this request to their person (``operator_link``), which needs no consent. The request is created, or a failed or waiting one, also one the retired show
     route left, is restarted on the people route; its show, if any, is withdrawn. Anyone else keeps the photo
     path, untouched. People is read from a short-lived copy (``wrapped_people.directory_for_a_read``), and the
     first step runs once here like a photo start's, so a read asks media-intel for at most one heavy call.
@@ -458,7 +471,7 @@ def autostart(user, row):
     """
     if not _autostarts(user, row):
         return row
-    version = standing_consent(user, row)
+    version = _start_consent(user, row)
     if version is None:
         return row
     live = row is not None and row.state != State.WITHDRAWN
@@ -478,7 +491,7 @@ def autostart(user, row):
                                                                            getattr(row, "state", None)):
             # The member, an operator or the worker moved it meanwhile; show what it is now.
             return reachable(user)
-        if not _autostarts(user, locked) or standing_consent(user, locked) != version:
+        if not _autostarts(user, locked) or _start_consent(user, locked) != version:
             return locked
         previous = locked.state if live else None
         retry = people.read_retries(locked) + 1 if live and people.is_people(locked) and previous == State.FAILED else 0
@@ -507,6 +520,58 @@ def autostart(user, row):
     except Exception:
         logger.exception("Wrapped %s: the first step of the people route failed; the worker retries", locked.pk)
     return locked
+
+
+def operator_link(user, person_id):
+    """For ``wrapped_link_emails``: make this member's Wrapped from ``person_id``, a named person in People.
+
+    Creates this year's request, or relinks a live one, on the people route with the operator's link and starts
+    it. No photo of theirs is used, so a new request rests on the link (``OPERATOR_LINK_VERSION``), not on a
+    photo-match consent, and is shown when they open Wrapped. A member who deleted this year's Wrapped, or whose
+    request an operator made by hand, is left alone. Returns ``linked``, ``already_linked``, ``withdrawn`` or
+    ``kept_manual_request``.
+    """
+    ended = None
+    with transaction.atomic():
+        _lock_user(user)
+        row = current(user, lock=True)
+        if row is not None and row.state == State.WITHDRAWN:
+            return "withdrawn"
+        if row is not None and (row.maker not in AUTOMATIC_MAKERS or row.selfie):
+            return "kept_manual_request"
+        show = (row.show or {}) if row is not None else {}
+        if (people.is_people(row) and show.get("person_id") == person_id
+                and row.state in (State.QUEUED, State.MAKING, State.READY)):
+            if show.get("linked_by") != "operator":
+                row.show = {**show, "linked_by": "operator"}
+                row.save(update_fields=["show", "updated_at"])
+                _event(row, "person_linked", by="operator", via="email")
+            return "already_linked"
+        now = timezone.now()
+        if row is None:
+            row = WrappedRequest(user_id=user.pk, year=year(), consent_version=OPERATOR_LINK_VERSION)
+        else:
+            ended = maker._end_show(row, "replaced")
+            people.forget(row, "relinked")
+            if row.consent_version not in AUTOMATIC_VERSIONS:
+                row.consent_version = OPERATOR_LINK_VERSION
+            # A video of someone else, and any public link to it, goes.
+            row.video = row.poster = row.ready_at = row.share_code = row.shared_at = None
+        if not row.snapshot_at or row.state == State.FAILED:
+            row.stats, row.badges = member_snapshot(user, year(), now)
+            row.snapshot_at = now
+        row.display_name = display_name(user)
+        row.maker, row.character, row.alert_due = PEOPLE, False, ""
+        people.opened(row, {"match": "matched", "person_id": person_id, "linked_by": "operator"}, now)
+        row.save()
+        _event(row, "person_linked", by="operator", via="email")
+    if ended:
+        purge(ended)
+    try:
+        people.advance(row.pk)
+    except Exception:
+        logger.exception("Wrapped %s: the first step of the people route failed; the worker retries", row.pk)
+    return "linked"
 
 
 # ------------------------------------------------------------------- photo
