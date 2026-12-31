@@ -153,7 +153,7 @@ def submit(user, data, files, *, client_id="", platform=""):
         raise wrapped._invalid()
     wrapped._check_startable(row)
     if row and row.state != wrapped.State.WITHDRAWN and (
-            row.consent_version not in wrapped.AUTOMATIC_VERSIONS or row.maker != wrapped.MEDIA_INTEL
+            row.consent_version not in wrapped.AUTOMATIC_VERSIONS or row.maker not in wrapped.AUTOMATIC_MAKERS
             or row.selfie or wrapped.maker._withdrawing(row)):
         raise wrapped.WrappedError("restart_required", "Delete your earlier request or wait for cleanup.", 409)
     photo = clean(files["photo"])

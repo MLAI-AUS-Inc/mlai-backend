@@ -6,8 +6,10 @@ requests may also have a photo in the original bucket. A withdrawn row stays as 
 key, name and stat cleared, and a new opt-in creates a new row.
 
 A request is made either by an operator (step 1) or, when
-``COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED`` was on as it started, by a
-media-intel Wrapped show (``wrapped_media_intel``). The show's own records
+``COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED`` was on as it started, from the
+member's tagged person and their Wrapped cut in media-intel
+(``wrapped_people``, maker ``PEOPLE``). Earlier requests were made by a
+media-intel Wrapped show (``wrapped_media_intel``), which no longer starts. The show's own records
 live in media-intel; this row keeps only its id and the member-facing slice of
 its last answer.
 """
@@ -103,6 +105,10 @@ class WrappedRequest(models.Model):
 
 
 MEDIA_INTEL = "media_intel"
+# A request made from the member's tagged person and their Wrapped cut in media-intel (``wrapped_people``).
+PEOPLE = "mi_people"
+# Makers that work automatically, with no operator upload.
+AUTOMATIC_MAKERS = (MEDIA_INTEL, PEOPLE)
 # A ``WrappedCleanup`` prefix for a media-intel show still to be withdrawn there, not a storage prefix.
 SHOW_CLEANUP = "media-intel:wrapped-show/"
 
@@ -124,6 +130,9 @@ def shows_cleanup(request_id):
 def show_withdrawal(row):
     """The cleanup that withdraws the request's show(s) in media-intel, or None when there is none to withdraw."""
     show = row.show or {}
+    if row.maker == PEOPLE or show.get("route") == "people":
+        # The cut is the person's in media-intel, never a show to withdraw (``wrapped_people.forget``).
+        return None
     if show.get(UNCONFIRMED_START):
         prefix = shows_cleanup(row.pk)
     elif row.show_id:

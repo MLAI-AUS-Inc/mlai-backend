@@ -25,8 +25,11 @@ as described under Rollout.
   `static/chat-face/v1/wrapped-*.mjs` and `templates/community_chat/wrapped_camera.html`.
 - The temporary photo upload uses `wrapped_upload.py`.
 - Which event photos qualify (the year's MLAI events, or only checked-in events for requests under earlier wording) uses `wrapped_attendance.py`.
-- Code: `community_chat/wrapped.py` (rules), `wrapped_media_intel.py` (the
-  media-intel maker), `media_intel_shows.py` (media-intel's show tools),
+- Code: `community_chat/wrapped.py` (rules), `wrapped_people.py` (the
+  maker: the member's tagged person and their Wrapped cut, see
+  [Made from your tagged person](#made-from-your-tagged-person)),
+  `wrapped_media_intel.py` (the earlier show maker, kept only to follow and
+  withdraw shows already started), `media_intel_shows.py` (media-intel's MCP client),
   `wrapped_views.py` (member and admin endpoints), `wrapped_public.py` (share
   page), `wrapped_storage.py`, `wrapped_snapshot.py`, `wrapped_models.py`.
 - Schema: [`migration-proposals/community-chat-0029-wrapped.md`](migration-proposals/community-chat-0029-wrapped.md),
@@ -183,7 +186,7 @@ last year's back into reach.
 | `share.public` | Whether anyone with the link can watch. |
 | `share.url` | The public share page, or `null` while sharing is off. |
 | `share.caption` | Suggested post text for share buttons. |
-| `failure` | `null`, or `{"code": "...", "message": "..."}` for `needs_photo`, `needs_attention` and `failed`. `message` is written for the member. Codes: `photo_unusable`, `photo_expired`, `not_found_in_photos`, `could_not_make`, or an operator's own code; for media-intel requests also `weak_match` (repeat the camera check, or wait for the team), `claimed` (wait for the team) and `could_not_start` (wait for the team). |
+| `failure` | `null`, or `{"code": "...", "message": "..."}` for `needs_photo`, `needs_attention` and `failed`. `message` is written for the member. Codes: `photo_unusable`, `photo_expired`, `not_found_in_photos`, `could_not_make`, or an operator's own code; for media-intel requests also `weak_match` (repeat the camera check, or wait for the team), `claimed` (wait for the team) and `could_not_start` (wait for the team); for requests made from a tagged person also `not_tagged` and `name_ambiguous` (wait for the team). |
 | `requested_at`, `updated_at` | `null` in state `none`. |
 
 ### `GET wrapped/`
@@ -266,8 +269,14 @@ well to retire the upload.
 | `consent_photo_match` | `true`, sent only after the member agrees to the `photo_match` consent item |
 
 Any other field or file is refused with `400 invalid_request`. The answer is
-`201` with the status object, normally in `matching`; poll `GET wrapped/` as
-for the camera check. A member in `needs_photo`, `failed` or a weak-match
+`201` with the status object, normally in `queued` or `making` (or
+`needs_attention` when no tagged person has the member's name); poll
+`GET wrapped/` as for the camera check. **The photo is not sent anywhere
+now**: it is checked and re-encoded as below, then dropped, and the video is
+made from the member's tagged person
+([Made from your tagged person](#made-from-your-tagged-person)). The rest
+of this section describes the photo match, which comes back for members who
+are not tagged yet. A member in `needs_photo`, `failed` or a weak-match
 `needs_attention` sends another photo the same way; each counts against
 `max_attempts` like a camera check.
 
@@ -305,7 +314,66 @@ retried through either path, but each retry carries the consent version of
 the path it uses, so switching paths always takes fresh consent to that
 path's notice.
 
+### Made from your tagged person
+
+The captain tags people by name in media-intel's People and makes their
+Wrapped cuts there (`create_wrapped`). Since 2026-12-31 a member's Wrapped is
+their tagged person's cut (`wrapped_people.py`, request maker `mi_people`).
+The earlier show route (`start_wrapped_show`) needed a show pack and approved
+folders the workspace doesn't have, so it no longer starts; shows already
+started are still followed and withdrawn by `wrapped_media_intel.py`.
+
+1. **Match by name.** When the member starts (camera check or upload), their
+   Chat profile name and account name are compared with every named person
+   in the workspace's People, and with the name each existing Wrapped cut was
+   made for (`<name> - MLAI Wrapped <year>`). Case, accents, spacing,
+   punctuation and leading honorifics (`Dr`, `Prof`, `Mr`, `Ms`…) are
+   folded. Only one person in total is a match. No person or several people
+   are never guessed between: the request goes to `needs_attention` with
+   `failure.code` `not_tagged` or `name_ambiguous` and waits for an operator.
+   Every named person counts as an MLAI person; there is no other filter.
+2. **The person's cut.** Their newest Wrapped cut is reused as it is. Only a
+   person with none gets a new one from `create_wrapped`, made like the
+   existing ones: `sequence` `story`, animated cards, `music` `made`,
+   `intro_line` `MLAI Wrapped <year>`, the cut named
+   `<display name> - MLAI Wrapped <year>`, and the stat sheet and project of
+   the newest existing Wrapped (without the sheet if it has no row for them).
+   The worker then swaps in its animated cards and music with
+   `place_wrapped_cards` as they become ready (waiting at most about
+   20 minutes).
+3. **The video.** The cut's `full` render (`start_render`, which hands back a
+   render already queued, running or done for the same version, then
+   `get_render`) is the member's video. A finished render of an older version
+   of the cut is rendered again once. Its first bytes and size are checked
+   once through a pinned-origin link; the file stays in media-intel. Each
+   `video.url` the member follows asks `get_render` for a fresh 60-second
+   download link. The poster is the generic share card (no photo). The
+   status object, links and share page are unchanged; while rendering,
+   `progress_label` shows the render's percentage.
+
+The link is kept on the request row (`show`: the person id, how it was
+linked, the cut and render ids, and whether the cut was made here); the cut
+id is `show_id`. No new column or migration.
+
+**For the captain: `python manage.py wrapped_people_report`.** It prints, as
+JSON, this year's requests waiting for a person (with any candidates),
+named people no request matches, and Wrapped cuts made here for a request
+that was withdrawn since. `--audience` also checks every member in the
+Wrapped audience who has not asked yet. `--link REQUEST_ID PERSON_ID` links a
+waiting (or failed) request to a named person and starts it. A member who has
+not asked yet is linked by naming their person in People with the member's
+name.
+
+**Withdrawal** forgets the link and the video (`DELETE wrapped/`). It never
+renames or untags the person and never touches a cut the captain made. A
+cut made here for the member is recorded (`cut_to_delete` event) and listed
+by the report: media-intel's MCP tools have no way to delete a cut, so an
+operator deletes it in media-intel's editor. Account deletion removes the
+request and that record with it.
+
 ### Automatic event matching
+
+This describes the earlier show route, which no longer starts.
 
 Media-intel searches its approved event library internally. Only one strong
 match may proceed. An ambiguous match cannot start a video. Every photo
@@ -375,7 +443,9 @@ cannot be recalled. Say so beside the switch.
 
 ### `DELETE wrapped/`
 
-Revoke pending camera access, clear the show, snapshot and public link,
+For a request made from a tagged person, see
+[Made from your tagged person](#made-from-your-tagged-person): nothing is
+withdrawn in media-intel. Otherwise: revoke pending camera access, clear the show, snapshot and public link,
 withdraw consent, and schedule the show, video, poster and any historical
 selfie for removal. The backend attempts cleanup after commit and retries
 failures in the worker. The response is 200 with `withdrawn` or `none`.
