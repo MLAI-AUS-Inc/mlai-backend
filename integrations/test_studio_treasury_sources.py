@@ -6,8 +6,59 @@ from django.test import SimpleTestCase, override_settings
 from rest_framework.test import APIRequestFactory
 
 from integrations.api_views_studio_treasury import StudioTreasuryView
+from integrations.services.linear_meeting_actions import LinearMeetingGraphQLError
 from integrations.services.studio_meetings import occurrence_key, enrich, planned_sizing
+from integrations.services.studio_payment_rules import ReviewError
 from integrations.services.studio_treasury_sources import StudioSources
+
+
+@override_settings(LINEAR_API_KEY="synthetic-test-key")
+@patch("integrations.services.linear_meeting_actions.http_requests.post")
+class StudioLinearSourceTests(SimpleTestCase):
+    def setUp(self):
+        self.source = StudioSources(SimpleNamespace(configuration={
+            "linear_organization": "studio",
+            "projects": {"project-a": {}, "project-b": {}},
+        }))
+
+    def page(self, nodes, cursor=None, organization="studio"):
+        response = Mock(status_code=200)
+        response.json.return_value = {"data": {
+            "organization": {"id": organization},
+            "issues": {
+                "nodes": nodes,
+                "pageInfo": {"hasNextPage": cursor is not None, "endCursor": cursor},
+            },
+        }}
+        return response
+
+    def test_every_page_names_the_operation_and_keeps_the_project_scope(self, post):
+        post.side_effect = [self.page([{"id": "one"}], "next"), self.page([{"id": "two"}])]
+        self.assertEqual(self.source.issues(), [{"id": "one"}, {"id": "two"}])
+        self.assertEqual(post.call_count, 2)
+        for call, cursor in zip(post.call_args_list, [None, "next"]):
+            payload = call.kwargs["json"]
+            self.assertEqual(payload["operationName"], "StudioTreasuryWork")
+            self.assertIn("query StudioTreasuryWork(", payload["query"])
+            self.assertEqual(payload["variables"], {"projects": ["project-a", "project-b"], "after": cursor})
+
+    def test_empty_page_returns_no_work(self, post):
+        post.return_value = self.page([])
+        self.assertEqual(self.source.issues(), [])
+        post.assert_called_once()
+
+    def test_later_workspace_mismatch_rejects_the_entire_read(self, post):
+        post.side_effect = [self.page([{"id": "one"}], "next"), self.page([], organization="other")]
+        with self.assertRaisesRegex(ReviewError, "linear_workspace_mismatch"):
+            self.source.issues()
+
+    def test_provider_failure_never_returns_partial_work(self, post):
+        error = Mock(status_code=200)
+        error.json.return_value = {"errors": [{"message": "Test provider error"}]}
+        post.side_effect = [self.page([{"id": "one"}], "next"), error]
+        with self.assertRaises(LinearMeetingGraphQLError) as caught:
+            self.source.issues()
+        self.assertEqual(caught.exception.operation, "StudioTreasuryWork")
 
 
 class StudioSourceTests(SimpleTestCase):

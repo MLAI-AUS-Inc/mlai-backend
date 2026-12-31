@@ -68,14 +68,19 @@ class StudioSources:
     def issues(self):
         cursor, rows = None, []
         for _ in range(100):
-            data = _graphql("""query StudioTreasuryWork($projects:[ID!]!, $after:String) {
-              organization { id }
-              issues(first:100, after:$after, includeArchived:true,
-                filter:{project:{id:{in:$projects}}}) {
-                nodes { id identifier title description updatedAt completedAt
-                  state {type} assignee {id} project {id} labels {nodes {name}} }
-                pageInfo {hasNextPage endCursor}
-              }}""", {"projects": list(self.config["projects"]), "after": cursor})
+            data = _graphql(
+                """query StudioTreasuryWork($projects:[ID!]!, $after:String) {
+                  organization { id }
+                  issues(first:100, after:$after, includeArchived:true,
+                    filter:{project:{id:{in:$projects}}}) {
+                    nodes { id identifier title description updatedAt completedAt
+                      state {type} assignee {id} project {id} labels {nodes {name}} }
+                    pageInfo {hasNextPage endCursor}
+                  }
+                }""",
+                {"projects": list(self.config["projects"]), "after": cursor},
+                operation_name="StudioTreasuryWork",
+            )
             if data["organization"]["id"] != self.config["linear_organization"]:
                 raise ReviewError("linear_workspace_mismatch")
             page = data["issues"]
