@@ -885,6 +885,18 @@ class WrappedMediaIntelTests(TestCase):
         self.assertEqual((self.mi.wrapped, self.mi.people[0]["named"]), ([], False))
         self.assertFalse(WrappedCleanup.objects.exists())
 
+    def test_a_lost_wrapped_another_live_request_shows_is_reported_in_use(self):
+        row = self.without_a_cut(making=True, started_at="2026-12-21T10:40:00+00:00")
+        other = User.objects.create(email="grace@example.test", first_name="Grace")
+        WrappedRequest.objects.create(user=other, year=2026, state=State.READY, maker=PEOPLE, show_id=CUT,
+                                      show={**row.show, "wrapped_id": self.mi.wrapped[0]["wrapped_id"],
+                                            "cut_id": CUT, "linked_by": "name"})
+        self.withdraw()
+        self.assertEqual(self.deleted(), [])
+        [waiting] = wrapped.people.deletions()
+        self.assertEqual((waiting["kind"], waiting["state"]), ("made_after", "in_use"))
+        self.assertEqual(len(self.mi.wrapped), 1)
+
     def test_when_more_than_one_wrapped_could_be_the_lost_one_an_operator_decides(self):
         self.without_a_cut(making=True, started_at="2026-12-21T10:40:00+00:00")
         self.mi.wrapped.append({**self.mi.wrapped[0], "wrapped_id": str(uuid.uuid4()),
@@ -919,9 +931,17 @@ class WrappedMediaIntelTests(TestCase):
             self.mi.down = False
             WrappedCleanup.objects.update(due=later)
             wrapped.tick()
-        self.assertEqual(self.deleted()[-1], {"wrapped_id": row.show["wrapped_id"]})
+            self.assertEqual(self.deleted()[-1], {"wrapped_id": row.show["wrapped_id"]})
+            self.assertEqual(self.mi.wrapped, [])
+            # The name is still on the person: the record stays, for an operator, and is never run again.
+            [entry] = wrapped.people.deletions()
+            self.assertEqual((entry["kind"], entry["state"], entry["name_not_cleared"], entry["person_id"]),
+                             ("name", "failed", True, PERSON_A))
+            self.mi.calls.clear()
+            wrapped.tick()
+            self.assertEqual(self.deleted(), [])
         self.assertEqual(self.mi.people[0], {"person_id": PERSON_A, "name": "Ada Lovelace", "named": True})
-        self.assertFalse(WrappedCleanup.objects.exists())
+        self.assertNotIn("Ada Lovelace", WrappedCleanup.objects.get().prefix)
 
     def test_a_failed_people_video_is_made_again_on_opening_once_its_host_is_allowed(self):
         self.people_failed()

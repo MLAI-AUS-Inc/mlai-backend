@@ -13,12 +13,14 @@ Without arguments it prints, as JSON:
   withdrawal, a relink or an account deletion. ``kind`` is ``wrapped``,
   ``made_after`` (one whose making lost its answer, found by its person and
   time) or ``name``. ``state`` is ``pending`` (the worker tries it next),
-  ``in_use`` (another live request still shows that Wrapped, or is linked to
-  that person) or ``failed``: media-intel didn't confirm the last try (retried
-  at ``due``), or more than one Wrapped could be the ``made_after`` one (an
+  ``in_use`` (another live request still shows the Wrapped the worker would
+  delete, ``made_after`` ones included, or, for a name alone, is linked to that
+  person) or ``failed``: media-intel didn't confirm the last try (retried at
+  ``due``), or more than one Wrapped could be the ``made_after`` one (an
   operator decides; never retried), or the name was dropped unconfirmed after
-  30 days (``name_not_cleared``). The worker deletes them with media-intel's
-  ``delete_wrapped``.
+  30 days (``name_not_cleared``, with the ``person_id`` still carrying it; kept
+  after its Wrapped is deleted, until an operator removes it). The worker
+  deletes them with media-intel's ``delete_wrapped``.
 - ``legacy_cuts_to_delete``: cuts made here for a request withdrawn before
   deletion was automatic. Listed only: delete them in media-intel's editor.
 

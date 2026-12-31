@@ -659,8 +659,8 @@ class DeleteWrappedTests(SimpleTestCase):
 
     def test_a_name_dropped_unconfirmed_leaves_nothing_to_send(self):
         with self.assertRaises(people.Parked):
-            people.delete_wrapped(f"name@{DESTINATION}~{WRITTEN_AT}/-")
-        people.delete_wrapped(f"{WRAPPED_NEW}@{DESTINATION}~{WRITTEN_AT}/-")
+            people.delete_wrapped(f"name@{DESTINATION}~{WRITTEN_AT}/{TWIN}")
+        people.delete_wrapped(f"{WRAPPED_NEW}@{DESTINATION}~{WRITTEN_AT}/{TWIN}")
         self.assertEqual(self.sent(), [{"wrapped_id": WRAPPED_NEW}])
 
     def test_another_workspace_or_a_live_request_showing_it_waits(self):

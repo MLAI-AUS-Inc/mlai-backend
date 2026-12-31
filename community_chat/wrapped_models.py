@@ -112,7 +112,7 @@ AUTOMATIC_MAKERS = (MEDIA_INTEL, PEOPLE)
 # A ``WrappedCleanup`` prefix for a media-intel show still to be withdrawn there, not a storage prefix.
 SHOW_CLEANUP = "media-intel:wrapped-show/"
 # A ``WrappedCleanup`` prefix for a people-route Wrapped still to be deleted in media-intel (``delete_wrapped``):
-# ``<wrapped id | made.<person id>.<since> | name>[@<destination>]~<written>[/<person id>/<name it wrote>]``
+# ``<wrapped id | made.<person id>.<since> | name>[@<destination>]~<written>[/<person id>[/<name it wrote>]]``
 # (``wrapped_people.RECORD``).
 WRAPPED_DELETE = "media-intel:wrapped-delete/"
 

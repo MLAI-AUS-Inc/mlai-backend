@@ -434,9 +434,12 @@ cached copy but never made from it.
 JSON, this year's requests waiting for a person (with any candidates),
 named people no request matches, and the members' Wrapped still to be
 deleted in media-intel (`wrapped_to_delete`, see Withdrawal below), each
-`pending`, `in_use` or `failed`: retried at `due`, waiting for an operator
-(a `made_after` record that more than one Wrapped could match) or with its
-name dropped unconfirmed (`name_not_cleared`). `legacy_cuts_to_delete`
+`pending`, `in_use` (another live request shows the Wrapped the worker
+would delete, `made_after` ones included, or for a name alone is linked to
+that person) or `failed`: retried at `due`, waiting for an operator (a
+`made_after` record that more than one Wrapped could match) or with its
+name dropped unconfirmed (`name_not_cleared`, with the `person_id` still
+carrying it). `legacy_cuts_to_delete`
 lists cuts made here for a request withdrawn before deletion was automatic,
 for an operator to delete in media-intel's editor; earlier withdrawals are
 not deleted automatically. `--audience` also checks every
@@ -501,9 +504,13 @@ media-intel answers with a receipt (`deleted: true` for that Wrapped, or
 for none with a name alone; `already_gone` counts), also while new
 requests are switched off. A record holds the written name only until
 media-intel confirms, and for at most 30 days: if media-intel has not
-confirmed by then, the name is dropped from the record (its tail becomes
-`/-`), it is no longer sent, the Wrapped's deletion keeps being retried, and
-the report shows the record `failed` with `name_not_cleared`. While another
+confirmed by then, the name is dropped from the record (its tail keeps only
+`/<person id>`), it is no longer sent, the Wrapped's deletion keeps being
+retried, and the report shows the record `failed` with `name_not_cleared`.
+Once that Wrapped is deleted the record stays, as a name alone with only the
+person's id (`name@<destination>~<written>/<person id>`), never run again,
+so the report keeps showing that the name may still be on the person until
+an operator clears it in media-intel and removes the record. While another
 live request still shows the same Wrapped, or for a name alone is linked to
 that person, the deletion waits for it, checked hourly. A
 `wrapped_to_delete` event (no name) notes each one on a request that is
