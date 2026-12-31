@@ -77,8 +77,15 @@ class ChatStartupJourneyTests(TestCase):
 
     def test_unverified_startup_can_publish_current_update_without_earning(self):
         from roo.models import Ledger
+        from founder_tools.models import VibeRaisingCompany
+        from startup_updates.models import StartupProfile
         from startup_updates.rewards import MELBOURNE
 
+        # Rewards count the Melbourne month; report in the same zone so that
+        # month is not "future" while UTC is still in the previous month.
+        organization = VibeRaisingCompany.objects.get(pk=self.company).organization
+        StartupProfile.objects.update_or_create(
+            organization=organization, defaults={"reporting_timezone": "Australia/Melbourne"})
         today = timezone.localdate(timezone=MELBOURNE)
         update = self.save(month=today.strftime("%B"), year=today.year,
                            summary="Three local schools started classroom trials with us.")
