@@ -268,6 +268,33 @@ class CutTests(FakeServiceMixin, SimpleTestCase):
         self.assertEqual((show["cut_id"], show["made_here"]), (CUT_NEW, True))
         self.assertNotIn("create_wrapped", self.mi.tools())
 
+    def test_a_cut_made_here_stays_known_as_made_here_after_the_request_is_opened_again(self):
+        for label, lost in (("answer kept", False), ("answer lost", True)):
+            with self.subTest(label):
+                self.mi = FakeMediaIntel()
+                mi.call.side_effect = self.mi
+                people.forget_directory()
+                row = started(NEW)
+                show = dict(row.show)
+                if lost:
+                    self.mi.refuse["create_wrapped"] = mi.ShowError("unavailable", transient=True)
+                    with self.assertRaises(mi.ShowError):
+                        people._find_cut(row, show, NOW)
+                    del self.mi.refuse["create_wrapped"]
+                    self.mi("create_wrapped", {"person_id": NEW, "cut_name": "Kim Nguyen - MLAI Wrapped 2026"})
+                else:
+                    people._find_cut(row, show, NOW)
+                row.show = show
+                # A status read opens it again for the same person an hour later.
+                later = NOW + timedelta(hours=1)
+                people.opened(row, {"match": "matched", "person_id": NEW, "linked_by": "name"}, later)
+                show = dict(row.show)
+                people.forget_directory()
+                self.mi.calls.clear()
+                people._find_cut(row, show, later)
+                self.assertEqual((show["wrapped_id"], show["made_here"]), (WRAPPED_NEW, True))
+                self.assertNotIn("create_wrapped", self.mi.tools())
+
     def test_a_new_cuts_cards_and_music_are_placed_before_it_renders(self):
         show = {"wrapped_id": WRAPPED_NEW, "cut_id": CUT_NEW}
         self.mi.view.update(cards_rendering=3, music={"state": "preparing"})
@@ -378,6 +405,8 @@ class MediaLinkTests(FakeServiceMixin, SimpleTestCase):
 
 
 DESTINATION = "au-destination"
+# When a record written at ``NOW`` says it was written: Unix seconds.
+WRITTEN_AT = int(NOW.timestamp())
 
 
 def shown(cut, wrapped_id, *, made_here, **show):
@@ -391,6 +420,11 @@ def shown(cut, wrapped_id, *, made_here, **show):
 WRITTEN = {"person_id": TWIN, "name": "Kim Nguyen"}
 
 
+def record(what, name=None):
+    """The deletion record written at ``NOW`` for ``what``, clearing ``name`` on ``TWIN`` when given."""
+    return f"{WRAPPED_DELETE}{what}@{DESTINATION}~{WRITTEN_AT}" + (f"/{TWIN}/{name}" if name else "")
+
+
 class WithdrawalTests(SimpleTestCase):
     """Deleting a member's Wrapped schedules ``delete_wrapped`` in media-intel, run once the caller commits."""
 
@@ -399,6 +433,7 @@ class WithdrawalTests(SimpleTestCase):
         self.schedule = self.enterContext(patch("community_chat.wrapped._schedule"))
         self.event = self.enterContext(patch("community_chat.wrapped._event"))
         self.on_commit = self.enterContext(patch.object(people.transaction, "on_commit"))
+        self.enterContext(patch.object(people.timezone, "now", return_value=NOW))
 
     def scheduled(self):
         return [call.args[0] for call in self.schedule.call_args_list]
@@ -409,24 +444,20 @@ class WithdrawalTests(SimpleTestCase):
     def test_withdrawal_deletes_the_wrapped_whichever_way_its_cut_was_made(self):
         cases = [
             # (what the request shows, how its cut was made, a name its photo match wrote, the record)
-            ("advance cut", CUT_ALAN, WRAPPED_ALAN, False, None,
-             f"{WRAPPED_DELETE}{WRAPPED_ALAN}@{DESTINATION}"),
-            ("advance cut, name written", CUT_ALAN, WRAPPED_ALAN, False, WRITTEN,
-             f"{WRAPPED_DELETE}{WRAPPED_ALAN}@{DESTINATION}/{TWIN}/Kim Nguyen"),
-            ("selfie cut", CUT_NEW, WRAPPED_NEW, True, None,
-             f"{WRAPPED_DELETE}{WRAPPED_NEW}@{DESTINATION}"),
-            ("selfie cut, name written", CUT_NEW, WRAPPED_NEW, True, WRITTEN,
-             f"{WRAPPED_DELETE}{WRAPPED_NEW}@{DESTINATION}/{TWIN}/Kim Nguyen"),
+            ("advance cut", CUT_ALAN, WRAPPED_ALAN, False, None, record(WRAPPED_ALAN)),
+            ("advance cut, name written", CUT_ALAN, WRAPPED_ALAN, False, WRITTEN, record(WRAPPED_ALAN, "Kim Nguyen")),
+            ("selfie cut", CUT_NEW, WRAPPED_NEW, True, None, record(WRAPPED_NEW)),
+            ("selfie cut, name written", CUT_NEW, WRAPPED_NEW, True, WRITTEN, record(WRAPPED_NEW, "Kim Nguyen")),
         ]
-        for label, cut, wrapped_id, made_here, written, record in cases:
+        for label, cut, wrapped_id, made_here, written, expected in cases:
             with self.subTest(label):
                 self.schedule.reset_mock()
                 self.event.reset_mock()
                 self.on_commit.reset_mock()
                 extra = {"linked_by": "photo", "tagged": dict(written)} if written else {}
                 row = shown(cut, wrapped_id, made_here=made_here, **extra)
-                self.assertEqual(people.forget(row, "withdrawn"), record)
-                self.assertEqual(self.scheduled(), [record])
+                self.assertEqual(people.forget(row, "withdrawn"), expected)
+                self.assertEqual(self.scheduled(), [expected])
                 self.event.assert_called_once_with(row, "wrapped_to_delete", wrapped_id=wrapped_id, cut_id=cut,
                                                    made_here=made_here, clears_name=bool(written),
                                                    reason="withdrawn")
@@ -436,56 +467,92 @@ class WithdrawalTests(SimpleTestCase):
                 self.on_commit.assert_called_once()
                 with patch("community_chat.wrapped.purge") as purge:
                     self.on_commit.call_args.args[0]()
-                purge.assert_called_once_with(record)
+                purge.assert_called_once_with(expected)
+
+    def test_a_name_written_before_any_cut_was_chosen_is_still_cleared(self):
+        # The photo match named the person, then the cut wasn't chosen yet (a later turn, an error, a refusal).
+        row = started(TWIN, linked_by="photo", tagged=dict(WRITTEN))
+        expected = record("name", "Kim Nguyen")
+        self.assertEqual(people.forget(row, "withdrawn"), expected)
+        self.event.assert_called_once_with(row, "wrapped_to_delete", wrapped_id=None, cut_id=None, made_here=False,
+                                           clears_name=True, reason="withdrawn")
+        self.assertEqual(people.deletion(row, "account_deleted"), expected)
+
+    def test_a_wrapped_whose_making_lost_its_answer_is_found_by_person_and_time(self):
+        row = started(NEW, making=True)
+        since = int((NOW - timedelta(minutes=1)).timestamp())
+        self.assertEqual(people.forget(row, "withdrawn"),
+                         f"{WRAPPED_DELETE}made.{NEW}.{since}@{DESTINATION}~{WRITTEN_AT}")
+        row = started(TWIN, making=True, linked_by="photo", tagged=dict(WRITTEN))
+        self.assertEqual(people.deletion(row, "account_deleted"),
+                         f"{WRAPPED_DELETE}made.{TWIN}.{since}@{DESTINATION}~{WRITTEN_AT}/{TWIN}/Kim Nguyen")
 
     def test_a_name_an_operator_or_a_name_match_linked_is_never_cleared(self):
         for linked_by in ("operator", "name"):
             with self.subTest(linked_by):
                 row = shown(CUT_ALAN, WRAPPED_ALAN, made_here=False, linked_by=linked_by)
-                self.assertEqual(people.deletion(row, "withdrawn"), f"{WRAPPED_DELETE}{WRAPPED_ALAN}@{DESTINATION}")
+                self.assertEqual(people.deletion(row, "withdrawn"), record(WRAPPED_ALAN))
 
     def test_account_deletion_records_the_same_deletion(self):
         row = shown(CUT_NEW, WRAPPED_NEW, made_here=True, linked_by="photo", tagged=dict(WRITTEN))
-        self.assertEqual(people.deletion(row, "account_deleted"),
-                         f"{WRAPPED_DELETE}{WRAPPED_NEW}@{DESTINATION}/{TWIN}/Kim Nguyen")
+        self.assertEqual(people.deletion(row, "account_deleted"), record(WRAPPED_NEW, "Kim Nguyen"))
 
-    def test_nothing_is_deleted_before_a_cut_is_chosen_or_for_another_maker(self):
+    def test_nothing_is_deleted_before_a_cut_or_a_name_or_for_another_maker(self):
         self.assertIsNone(people.forget(started(TWIN), "withdrawn"))
         self.assertIsNone(people.forget(WrappedRequest(maker=MEDIA_INTEL, show={"wrapped_id": WRAPPED_NEW}),
                                         "withdrawn"))
         self.schedule.assert_not_called()
 
-    def test_relinking_deletes_only_a_cut_made_here(self):
+    def test_relinking_deletes_only_a_cut_made_here_and_clears_a_name_written_either_way(self):
         found = shown(CUT_ALAN, WRAPPED_ALAN, made_here=False)
         self.assertIsNone(people.forget(found, "relinked"), "a cut found already made is that person's")
+        named = shown(CUT_ALAN, WRAPPED_ALAN, made_here=False, linked_by="photo", tagged=dict(WRITTEN))
+        self.assertEqual(people.forget(named, "relinked"), record("name", "Kim Nguyen"))
         made = shown(CUT_NEW, WRAPPED_NEW, made_here=True, linked_by="photo", tagged=dict(WRITTEN))
-        self.assertEqual(people.forget(made, "relinked"),
-                         f"{WRAPPED_DELETE}{WRAPPED_NEW}@{DESTINATION}/{TWIN}/Kim Nguyen")
+        self.assertEqual(people.forget(made, "relinked"), record(WRAPPED_NEW, "Kim Nguyen"))
 
-    def test_opening_again_keeps_the_written_name_for_the_same_person_and_deletes_for_another(self):
+    def test_opening_again_keeps_what_it_made_for_the_same_person_and_deletes_it_for_another(self):
         with patch.object(mi, "destination", return_value=DESTINATION):
             row = shown(CUT_NEW, WRAPPED_NEW, made_here=True, linked_by="photo", tagged=dict(WRITTEN))
             people.opened(row, {"match": "matched", "person_id": TWIN, "linked_by": "name"}, NOW)
-            self.assertEqual(row.show["tagged"], WRITTEN)
+            self.assertEqual((row.show["tagged"], row.show["made_here_wrapped_id"]), (WRITTEN, WRAPPED_NEW))
             self.schedule.assert_not_called()
-            row = shown(CUT_NEW, WRAPPED_NEW, made_here=True, linked_by="photo", tagged=dict(WRITTEN))
+            # Linked to someone else before its cut is chosen again: what it made, and the name, still go.
             people.opened(row, {"match": "matched", "person_id": SAM, "linked_by": "operator"}, NOW)
             self.assertNotIn("tagged", row.show)
-            self.assertEqual(self.scheduled(), [f"{WRAPPED_DELETE}{WRAPPED_NEW}@{DESTINATION}/{TWIN}/Kim Nguyen"])
+            self.assertEqual(self.scheduled(), [record(WRAPPED_NEW, "Kim Nguyen")])
 
     def test_a_name_too_long_to_record_is_left_rather_than_guessed(self):
-        row = shown(CUT_NEW, WRAPPED_NEW, made_here=True, destination="d" * 64, linked_by="photo",
-                    tagged={"person_id": TWIN, "name": "K" * 120})
-        self.assertEqual(people.deletion(row, "withdrawn"), f"{WRAPPED_DELETE}{WRAPPED_NEW}@{'d' * 64}")
+        row = shown(CUT_NEW, WRAPPED_NEW, made_here=True, linked_by="photo", tagged={"person_id": TWIN,
+                                                                                    "name": "K" * 200})
+        self.assertEqual(people.deletion(row, "withdrawn"), record(WRAPPED_NEW))
+        row = started(TWIN, linked_by="photo", tagged={"person_id": TWIN, "name": "K" * 200})
+        self.assertIsNone(people.deletion(row, "withdrawn"))
 
-    def test_the_longest_name_written_fits_its_record(self):
-        row = shown(CUT_NEW, WRAPPED_NEW, made_here=True, destination="d" * 64, linked_by="photo",
-                    tagged={"person_id": TWIN, "name": "K" * people.TAG_NAME_MAX})
-        self.assertTrue(people.deletion(row, "withdrawn").endswith("/" + "K" * people.TAG_NAME_MAX))
+    def test_the_longest_name_written_fits_every_record(self):
+        name = "K" * people.TAG_NAME_MAX
+        # The workspace's destination is a 64-character hash; the record keeps its start.
+        rows = [shown(CUT_NEW, WRAPPED_NEW, made_here=True, destination="d" * 64, linked_by="photo",
+                      tagged={"person_id": TWIN, "name": name}),
+                started(TWIN, making=True, destination="d" * 64, linked_by="photo",
+                        tagged={"person_id": TWIN, "name": name})]
+        for row in rows:
+            prefix = people.deletion(row, "withdrawn")
+            self.assertTrue(prefix.endswith(f"@{'d' * 16}~{WRITTEN_AT}/{TWIN}/{name}"), prefix)
+            self.assertLessEqual(len(prefix), 255)
 
     def test_an_old_show_request_still_withdraws_its_show(self):
         row = WrappedRequest(maker=MEDIA_INTEL, show_id="8d2b1c3e-0000-4000-8000-000000000001", show={})
         self.assertTrue(show_withdrawal(row))
+
+
+def receipt(arguments):
+    """media-intel's ``delete_wrapped`` receipt, as the shared contract gives it."""
+    wrapped_id = arguments.get("wrapped_id")
+    return {"deleted": True, "wrapped_id": wrapped_id, "already_gone": wrapped_id is None,
+            "cut_deleted": wrapped_id is not None, "renders_queued_for_removal": int(wrapped_id is not None),
+            "assets_removed": 4 if wrapped_id else 0, "name_cleared": "clear_name" in arguments,
+            "name_kept_reason": None}
 
 
 class DeleteWrappedTests(SimpleTestCase):
@@ -496,50 +563,127 @@ class DeleteWrappedTests(SimpleTestCase):
         self.call = self.enterContext(patch.object(mi, "call"))
         self.enterContext(patch.object(mi, "destination", return_value=DESTINATION))
         self.shown = self.enterContext(patch.object(people, "_shown", return_value=False))
-        self.call.side_effect = lambda tool, arguments: {
-            "deleted": True, "wrapped_id": arguments["wrapped_id"], "already_gone": False, "cut_deleted": True,
-            "renders_queued_for_removal": 1, "assets_removed": 4, "name_cleared": "clear_name" in arguments,
-            "name_kept_reason": None}
+        self.linked = self.enterContext(patch.object(people, "_linked", return_value=False))
+        self.made = []
+        self.call.side_effect = lambda tool, arguments: (
+            {"wrapped": self.made} if tool == "list_wrapped" else receipt(arguments))
+
+    def tail(self, what, name=None):
+        return record(what, name)[len(WRAPPED_DELETE):]
+
+    def sent(self):
+        return [call.args[1] for call in self.call.call_args_list if call.args[0] == "delete_wrapped"]
 
     def test_the_wrapped_and_the_exact_name_written_are_sent(self):
-        people.delete_wrapped(f"{WRAPPED_NEW}@{DESTINATION}/{TWIN}/Kim / Nguyen @ MLAI")
-        self.call.assert_called_once_with("delete_wrapped", {
-            "wrapped_id": WRAPPED_NEW, "clear_name": {"person_id": TWIN, "name": "Kim / Nguyen @ MLAI"}})
+        people.delete_wrapped(self.tail(WRAPPED_NEW, "Kim / Nguyen @ MLAI ~ 2"))
+        self.assertEqual(self.sent(), [{"wrapped_id": WRAPPED_NEW,
+                                        "clear_name": {"person_id": TWIN, "name": "Kim / Nguyen @ MLAI ~ 2"}}])
 
     def test_without_a_written_name_no_name_is_cleared(self):
-        people.delete_wrapped(f"{WRAPPED_ALAN}@{DESTINATION}")
-        self.call.assert_called_once_with("delete_wrapped", {"wrapped_id": WRAPPED_ALAN})
+        people.delete_wrapped(self.tail(WRAPPED_ALAN))
+        self.assertEqual(self.sent(), [{"wrapped_id": WRAPPED_ALAN}])
+
+    def test_a_name_alone_is_cleared_with_nothing_deleted(self):
+        people.delete_wrapped(self.tail("name", "Kim Nguyen"))
+        self.assertEqual(self.sent(), [{"clear_name": WRITTEN}])
+        # The receipt may leave ``wrapped_id`` out.
+        self.call.side_effect = lambda tool, arguments: {"deleted": True, "already_gone": True, "cut_deleted": False,
+                                                         "assets_removed": 0, "name_cleared": False,
+                                                         "name_kept_reason": "renamed"}
+        people.delete_wrapped(self.tail("name", "Kim Nguyen"))
+
+    def test_a_name_alone_waits_while_a_live_request_is_linked_to_that_person(self):
+        self.linked.return_value = True
+        with self.assertRaises(people.StillInUse):
+            people.delete_wrapped(self.tail("name", "Kim Nguyen"))
+        self.linked.assert_called_once_with(TWIN)
+        self.assertEqual(self.sent(), [])
 
     def test_already_gone_and_a_kept_name_count_as_done(self):
         self.call.side_effect = lambda tool, arguments: {
             "deleted": True, "wrapped_id": WRAPPED_NEW, "already_gone": True, "cut_deleted": False,
             "renders_queued_for_removal": 0, "assets_removed": 0, "name_cleared": False, "name_kept_reason": "renamed"}
-        people.delete_wrapped(f"{WRAPPED_NEW}@{DESTINATION}/{TWIN}/Kim Nguyen")
+        people.delete_wrapped(self.tail(WRAPPED_NEW, "Kim Nguyen"))
 
     def test_anything_short_of_a_receipt_is_retried(self):
-        for answer in ({}, {"deleted": True, "wrapped_id": WRAPPED_ALAN}, {"deleted": False, "wrapped_id": WRAPPED_NEW}):
+        for answer in ({}, {"deleted": True}, {"deleted": True, "wrapped_id": WRAPPED_ALAN},
+                       {"deleted": False, "wrapped_id": WRAPPED_NEW}):
             with self.subTest(answer=answer):
                 self.call.side_effect = None
                 self.call.return_value = answer
                 with self.assertRaises(mi.ShowError) as raised:
-                    people.delete_wrapped(f"{WRAPPED_NEW}@{DESTINATION}")
+                    people.delete_wrapped(self.tail(WRAPPED_NEW))
                 self.assertTrue(raised.exception.transient)
+        # A name alone is not confirmed by a receipt for some Wrapped.
+        self.call.return_value = {"deleted": True, "wrapped_id": WRAPPED_NEW}
+        with self.assertRaises(mi.ShowError):
+            people.delete_wrapped(self.tail("name", "Kim Nguyen"))
+
+    def made_for(self, person, *created):
+        self.made[:] = [{"wrapped_id": f"01a2a000-0000-7000-8000-00000000f{index:03d}", "cut_id": CUT_NEW,
+                         "person_id": person, "created_at": when.isoformat()} for index, when in enumerate(created)]
+        return [entry["wrapped_id"] for entry in self.made]
+
+    def test_a_wrapped_whose_making_lost_its_answer_is_deleted_when_it_is_the_only_one(self):
+        since = int((NOW - timedelta(minutes=10)).timestamp())
+        target = f"made.{TWIN}.{since}@{DESTINATION}~{WRITTEN_AT}/{TWIN}/Kim Nguyen"
+        _, made = self.made_for(TWIN, NOW - timedelta(hours=1), NOW - timedelta(minutes=5))
+        # The first was made before it started making, and Alan's is another person's: neither is it.
+        self.made.append({"wrapped_id": WRAPPED_ALAN, "cut_id": CUT_ALAN, "person_id": ALAN,
+                          "created_at": (NOW - timedelta(minutes=5)).isoformat()})
+        people.delete_wrapped(target)
+        self.assertEqual(self.sent(), [{"wrapped_id": made, "clear_name": WRITTEN}])
+
+    def test_with_none_made_only_the_name_goes(self):
+        since = int((NOW - timedelta(minutes=10)).timestamp())
+        # Made after the record was written (beyond the clock margin): another request's.
+        self.made_for(TWIN, NOW + timedelta(minutes=10))
+        people.delete_wrapped(f"made.{TWIN}.{since}@{DESTINATION}~{WRITTEN_AT}/{TWIN}/Kim Nguyen")
+        self.assertEqual(self.sent(), [{"clear_name": WRITTEN}])
+        self.call.reset_mock()
+        people.delete_wrapped(f"made.{TWIN}.{since}@{DESTINATION}~{WRITTEN_AT}")
+        self.assertEqual(self.sent(), [])
+
+    def test_with_more_than_one_made_an_operator_decides(self):
+        since = int((NOW - timedelta(minutes=10)).timestamp())
+        # Within the clock margin both could be it.
+        self.made_for(TWIN, NOW - timedelta(minutes=5), NOW + timedelta(minutes=1))
+        with self.assertRaises(people.Parked) as parked:
+            people.delete_wrapped(f"made.{TWIN}.{since}@{DESTINATION}~{WRITTEN_AT}")
+        self.assertEqual(parked.exception.until, people.PARKED)
+        # A name it holds is looked at again when it may be kept no longer.
+        with self.assertRaises(people.Parked) as parked:
+            people.delete_wrapped(f"made.{TWIN}.{since}@{DESTINATION}~{WRITTEN_AT}/{TWIN}/Kim Nguyen")
+        self.assertEqual(parked.exception.until, NOW + timedelta(days=30))
+        self.assertEqual(self.sent(), [])
+
+    def test_a_name_dropped_unconfirmed_leaves_nothing_to_send(self):
+        with self.assertRaises(people.Parked):
+            people.delete_wrapped(f"name@{DESTINATION}~{WRITTEN_AT}/-")
+        people.delete_wrapped(f"{WRAPPED_NEW}@{DESTINATION}~{WRITTEN_AT}/-")
+        self.assertEqual(self.sent(), [{"wrapped_id": WRAPPED_NEW}])
 
     def test_another_workspace_or_a_live_request_showing_it_waits(self):
         with self.assertRaises(mi.ShowError) as raised:
-            people.delete_wrapped(f"{WRAPPED_NEW}@another-destination")
+            people.delete_wrapped(f"{WRAPPED_NEW}@another-dest~{WRITTEN_AT}")
         self.assertEqual(raised.exception.code, "cleanup_destination_changed")
         self.shown.return_value = True
         with self.assertRaises(people.StillInUse):
-            people.delete_wrapped(f"{WRAPPED_NEW}@{DESTINATION}")
+            people.delete_wrapped(self.tail(WRAPPED_NEW))
         self.call.assert_not_called()
 
+    def test_a_record_keeps_the_start_of_the_workspaces_destination(self):
+        mi.destination.return_value = "d" * 64
+        people.delete_wrapped(f"{WRAPPED_NEW}@{'d' * 16}~{WRITTEN_AT}")
+        self.assertEqual(self.sent(), [{"wrapped_id": WRAPPED_NEW}])
+
     def test_an_unreadable_record_is_never_sent(self):
-        for target in ("not-a-uuid", f"{WRAPPED_NEW}junk", f"{WRAPPED_NEW}@{DESTINATION}/not-a-person/Kim"):
+        for target in ("not-a-uuid", f"{WRAPPED_NEW}@{DESTINATION}", f"{WRAPPED_NEW}~{WRITTEN_AT}junk",
+                       f"{WRAPPED_NEW}@{DESTINATION}~{WRITTEN_AT}/not-a-person/Kim", f"name@{DESTINATION}~{WRITTEN_AT}",
+                       f"made.not-a-person.1@{DESTINATION}~{WRITTEN_AT}"):
             with self.subTest(target=target), self.assertRaises(ValueError):
                 people.delete_wrapped(target)
         self.call.assert_not_called()
-
 
 
 class CleanupCallTests(SimpleTestCase):

@@ -30,9 +30,11 @@ Deleting the member's Wrapped, or their account, deletes it in media-intel
 (``delete_wrapped``): the cut with its versions and renders, its animated cards
 and its made music, whether the cut was made here or found already made for
 their person. A name this request's photo match wrote onto the person goes with
-it, unless someone has renamed them since; a name an operator gave stays. The
-deletion is a ``WrappedCleanup`` (``deletion``), so it outlives the request and
-the account, and the worker retries it until media-intel confirms.
+it (or alone, before any cut was chosen, and on a relink), unless someone has
+renamed them since; a name an operator gave stays. The deletion is a
+``WrappedCleanup`` (``deletion``), so it outlives the request and the account,
+and the worker retries it until media-intel confirms; it keeps the name at most
+``NAME_KEPT_FOR``.
 """
 
 from __future__ import annotations
@@ -40,7 +42,8 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
-from datetime import datetime, timedelta
+from collections import namedtuple
+from datetime import datetime, timedelta, timezone as dt_timezone
 
 from django.core.cache import cache
 from django.db import transaction
@@ -88,6 +91,23 @@ WAITING = (NOT_TAGGED, AMBIGUOUS)
 TAG_NAME_MAX = 80
 # A deletion whose Wrapped another live request still shows is looked at again this often.
 IN_USE_RECHECK = timedelta(hours=1)
+# A deletion record keeps the name to clear this long; unconfirmed by then, the name is dropped from it.
+NAME_KEPT_FOR = timedelta(days=30)
+# How far media-intel's clock may run ahead of ours when a Wrapped made for a lost answer is looked for.
+CLOCK_MARGIN = timedelta(minutes=2)
+# A deletion record only an operator can settle: the worker never runs it again (``Parked``).
+PARKED = datetime(9000, 1, 1, tzinfo=dt_timezone.utc)
+# A record keeps the start of the workspace's ``mi.destination``: enough to tell a changed one.
+DESTINATION_TAG = 16
+# A ``WRAPPED_DELETE`` record's tail: what goes (a Wrapped id; ``made.<person>.<since>``, the person's one Wrapped
+# made from ``since`` until the record was written; or ``name``, only the name), the destination, when it was
+# written, and the name this request wrote on a person (``/<person id>/<name>``; ``/-`` once dropped unconfirmed).
+RECORD = re.compile(
+    r"(?:(?P<wrapped_id>[0-9a-fA-F-]{36})|(?P<name_only>name)"
+    r"|made\.(?P<made_by>[0-9a-fA-F-]{36})\.(?P<made_since>\d{1,12}))"
+    r"(?:@(?P<destination>[0-9A-Za-z-]{1,16}))?~(?P<written>\d{1,12})"
+    r"(?:/(?P<person>[0-9a-fA-F-]{36})/(?P<name>.+)|(?P<dropped>/-))?", re.S)
+Record = namedtuple("Record", "wrapped_id made_by made_since destination written clear dropped")
 
 
 class _Later(Exception):
@@ -304,8 +324,9 @@ def find_by_photo(photo):
 def opened(row, link, now):
     """Set a locked request from its link. A matched one is queued for the worker; the caller saves.
 
-    A request linked again to the same person keeps the record of a name its photo match wrote on them. One
-    that now points elsewhere has the Wrapped its earlier link made here, and that name, deleted (``forget``).
+    A request linked again to the same person keeps the record of a name its photo match wrote on them, and of
+    a Wrapped it made for them. One that now points elsewhere has the Wrapped its earlier link made here, and
+    that name, deleted (``forget``).
     """
     from .wrapped_media_intel import PHOTO_PROBLEMS
 
@@ -315,6 +336,11 @@ def opened(row, link, now):
         written = _written_name(row, previous)
         if written:
             kept["tagged"] = written
+        made, since = _made_here_id(previous), _making_since(previous)
+        if made:
+            kept["made_here_wrapped_id"] = made
+        if since:
+            kept["made_since"] = since.isoformat()
     elif previous:
         forget(row, "relinked")
     row.show = {"route": ROUTE, "destination": mi.destination(), "started_at": now.isoformat(), **link, **kept}
@@ -413,13 +439,14 @@ def _find_cut(row, show, now):
     if not cuts:
         people = directory()
         cuts = people["cuts"].get(person) or []
-    started = _when(show.get("started_at"))
+    since = _making_since(show)
     if cuts:
         cut = cuts[0]
         made = _when(cut["created_at"])
-        # A cut made after this request started was made by it, also when the answer to the start was lost.
+        # A cut made after this request started making one was made by it, also when the answer was lost.
         show.update(wrapped_id=cut["wrapped_id"], cut_id=cut["cut_id"],
-                    made_here=bool(show.get("making") and started and made and made >= started))
+                    made_here=bool(cut["wrapped_id"] == show.get("made_here_wrapped_id")
+                                   or (since and made and made >= since)))
     else:
         if not _heavy_turn():
             raise _Later
@@ -439,6 +466,7 @@ def _find_cut(row, show, now):
         show.update(wrapped_id=wrapped_id, cut_id=cut_id, made_here=True)
         forget_directory()
     show.pop("making", None)
+    show.pop("made_since", None)
     row.show_id = show["cut_id"]
     core()._event(row, "cut_chosen", made_here=show["made_here"])
 
@@ -711,7 +739,15 @@ def _gone_after_ready(request_id, cut):
 # ------------------------------------------------------------------ deletion
 
 class StillInUse(Exception):
-    """Another live request shows this Wrapped: its deletion waits until that one goes too."""
+    """Another live request shows this Wrapped, or is linked to the person whose name goes: it waits for that one."""
+
+
+class Parked(Exception):
+    """Nothing the worker can settle now: the record waits, shown as failed in the report, until ``until``."""
+
+    def __init__(self, until):
+        super().__init__(until)
+        self.until = until
 
 
 def _written_name(row, show):
@@ -735,29 +771,82 @@ def _written_name(row, show):
     return {"person_id": person, "name": name} if name and events.exists() else None
 
 
-def deletion(row, reason):
+def _made_here_id(show):
+    """The Wrapped this request made for its person, when it knows its id."""
+    return _id(show.get("wrapped_id")) if show.get("made_here") else _id(show.get("made_here_wrapped_id"))
+
+
+def _making_since(show):
+    """Since when this request may have made its person's Wrapped without learning its id (a lost answer)."""
+    if _id(show.get("wrapped_id")):
+        return None
+    if show.get("made_since"):
+        return _when(show["made_since"])
+    return _when(show.get("started_at")) if show.get("making") else None
+
+
+def _seconds(when):
+    return datetime.fromtimestamp(int(when), tz=dt_timezone.utc)
+
+
+def _tail(record):
+    if record.wrapped_id:
+        what = record.wrapped_id
+    elif record.made_by:
+        what = f"made.{record.made_by}.{int(record.made_since.timestamp())}"
+    else:
+        what = "name"
+    tail = what + (f"@{record.destination}" if record.destination else "") + f"~{int(record.written.timestamp())}"
+    if record.clear:
+        return tail + f"/{record.clear['person_id']}/{record.clear['name']}"
+    return tail + ("/-" if record.dropped else "")
+
+
+def _record(tail):
+    """The ``Record`` a ``WRAPPED_DELETE`` prefix's tail holds (``RECORD``). Raises ``ValueError``."""
+    found = RECORD.fullmatch(tail)
+    if not found:
+        raise ValueError("Not a Wrapped deletion record")
+    parts = found.groupdict()
+    clear = {"person_id": parts["person"], "name": parts["name"]} if parts["person"] else None
+    ids = [parts[key] for key in ("wrapped_id", "made_by", "person") if parts[key]]
+    if not all(_id(value) for value in ids) or (parts["name_only"] and not (clear or parts["dropped"])):
+        raise ValueError("Not a Wrapped deletion record")
+    return Record(parts["wrapped_id"], parts["made_by"],
+                  _seconds(parts["made_since"]) if parts["made_since"] else None, parts["destination"],
+                  _seconds(parts["written"]), clear, bool(parts["dropped"]))
+
+
+def deletion(row, reason, now=None):
     """The ``WrappedCleanup`` prefix that deletes this request's Wrapped in media-intel, or None for none.
 
     On withdrawal or account deletion: the cut it shows, whichever way it was made. When the request is linked
     to someone else instead (``relinked``), only a cut made here: one found already made belongs to that person.
-    With either, the name its photo match wrote onto the person, for ``delete_wrapped`` to clear if unchanged.
+    A Wrapped it started making without learning its id is looked for by its person and time (``made.``).
+    With any of these, or alone, the name its photo match wrote onto the person, for ``delete_wrapped`` to
+    clear if unchanged.
     """
     show = row.show if isinstance(row.show, dict) else {}
     if not is_people(row) or show.get("route") != ROUTE:
         return None
-    wrapped_id = _id(show.get("wrapped_id"))
-    if not wrapped_id or (reason == "relinked" and not show.get("made_here")):
-        return None
-    prefix = f"{WRAPPED_DELETE}{wrapped_id}"
-    if isinstance(show.get("destination"), str) and show["destination"] and "/" not in show["destination"]:
-        prefix += "@" + show["destination"]
+    made = _made_here_id(show)
+    wrapped_id = made if reason == "relinked" else (_id(show.get("wrapped_id")) or made)
+    since, person = (None if wrapped_id else _making_since(show)), _id(show.get("person_id"))
+    made_by = person if since and person else None
     written = _written_name(row, show)
-    if written:
-        cleared = f"{prefix}/{written['person_id']}/{written['name']}"
-        if len(cleared) <= WrappedCleanup._meta.get_field("prefix").max_length:
-            return cleared
+    if not (wrapped_id or made_by or written):
+        return None
+    destination = show.get("destination")
+    destination = (destination[:DESTINATION_TAG] if isinstance(destination, str)
+                   and re.fullmatch(r"[0-9A-Za-z-]+", destination) else None)
+    record = Record(wrapped_id, made_by, since if made_by else None, destination, now or timezone.now(), written,
+                    False)
+    if written and len(WRAPPED_DELETE + _tail(record)) > WrappedCleanup._meta.get_field("prefix").max_length:
         logger.warning("Wrapped %s: the name written on its person is too long to record for clearing", row.pk)
-    return prefix
+        record = record._replace(clear=None)
+        if not (wrapped_id or made_by):
+            return None
+    return WRAPPED_DELETE + _tail(record)
 
 
 def forget(row, reason):
@@ -770,28 +859,13 @@ def forget(row, reason):
         return None
     core()._schedule(prefix)
     show = row.show or {}
-    core()._event(row, "wrapped_to_delete", wrapped_id=show["wrapped_id"], cut_id=show.get("cut_id"),
-                  made_here=bool(show.get("made_here")), clears_name="/" in prefix[len(WRAPPED_DELETE):],
-                  reason=reason)
+    record = _record(prefix[len(WRAPPED_DELETE):])
+    core()._event(row, "wrapped_to_delete", wrapped_id=record.wrapped_id,
+                  cut_id=show.get("cut_id") if record.wrapped_id == show.get("wrapped_id") else None,
+                  made_here=bool(record.made_by or (record.wrapped_id and record.wrapped_id == _made_here_id(show))),
+                  clears_name=bool(record.clear), reason=reason)
     transaction.on_commit(lambda: core().purge(prefix), robust=True)
     return prefix
-
-
-def _target(target):
-    """``(wrapped id, destination or "", clear_name or None)`` from a ``WRAPPED_DELETE`` prefix's tail."""
-    wrapped_id, rest = target[:36], target[36:]
-    destination = ""
-    if rest.startswith("@"):
-        destination, slash, rest = rest[1:].partition("/")
-        rest = slash + rest
-    clear = None
-    if rest.startswith("/"):
-        person, _, name = rest[1:].partition("/")
-        clear = {"person_id": person, "name": name} if _id(person) and name else None
-        rest = "" if clear else rest
-    if not _id(wrapped_id) or rest:
-        raise ValueError("Not a Wrapped deletion record")
-    return wrapped_id, destination, clear
 
 
 def _shown(wrapped_id):
@@ -800,18 +874,54 @@ def _shown(wrapped_id):
         state=State.WITHDRAWN).exists()
 
 
+def _linked(person):
+    """Whether a live request is linked to this person."""
+    return WrappedRequest.objects.filter(maker=PEOPLE, show__person_id=person).exclude(
+        state=State.WITHDRAWN).exists()
+
+
+def _made_after(record):
+    """The Wrapped ids media-intel made for the record's person from ``made_since`` until it was written."""
+    made = mi.call("list_wrapped", {}).get("wrapped")
+    if not isinstance(made, list):
+        raise mi.ShowError("unreadable", transient=True)
+    found = set()
+    for entry in made:
+        if not isinstance(entry, dict) or entry.get("fake") or _id(entry.get("person_id")) != record.made_by:
+            continue
+        created = _when(entry.get("created_at"))
+        if _id(entry.get("wrapped_id")) and created and record.made_since <= created < record.written + CLOCK_MARGIN:
+            found.add(entry["wrapped_id"])
+    return found
+
+
 def delete_wrapped(target):
-    """For ``wrapped.purge``: delete one Wrapped in media-intel, and clear the name its request wrote.
+    """Delete one Wrapped in media-intel, and clear the name its request wrote, from a ``WRAPPED_DELETE`` tail.
 
     Done only on media-intel's receipt; ``already_gone`` counts. Raises ``StillInUse`` while another live
-    request shows it, and ``ShowError`` or ``ValueError`` when it must be retried.
+    request shows it (or, for a name alone, is linked to that person), ``Parked`` when only an operator can
+    settle it, and ``ShowError`` or ``ValueError`` when it must be retried.
     """
-    wrapped_id, destination, clear = _target(target)
-    if destination and destination != mi.destination():
+    record = _record(target)
+    if record.destination and record.destination != mi.destination()[:DESTINATION_TAG]:
         raise mi.ShowError("cleanup_destination_changed", transient=True)
-    if _shown(wrapped_id):
+    wrapped_id = record.wrapped_id
+    if record.made_by:
+        found = _made_after(record)
+        if len(found) > 1:
+            # Not one this request surely made: an operator decides, the name kept no longer than allowed.
+            raise Parked(record.written + NAME_KEPT_FOR if record.clear else PARKED)
+        wrapped_id = next(iter(found), None)
+    if not (wrapped_id or record.clear):
+        if record.made_by:
+            return
+        raise Parked(PARKED)
+    if (_shown(wrapped_id) if wrapped_id else _linked(record.clear["person_id"])):
         raise StillInUse
-    receipt = mi.call("delete_wrapped", {"wrapped_id": wrapped_id, **({"clear_name": clear} if clear else {})})
+    arguments = {"wrapped_id": wrapped_id} if wrapped_id else {}
+    if record.clear:
+        arguments["clear_name"] = record.clear
+    receipt = mi.call("delete_wrapped", arguments)
     if receipt.get("deleted") is not True or receipt.get("wrapped_id") != wrapped_id:
         raise mi.ShowError("unconfirmed_deletion", transient=True)
     forget_directory()
@@ -821,56 +931,81 @@ def delete_wrapped(target):
                 receipt.get("name_cleared"), receipt.get("name_kept_reason"))
 
 
-def deletions(now=None):
-    """Every people-route Wrapped still to be deleted in media-intel, for the report.
+def purge_deletion(prefix):
+    """For ``wrapped.purge``: run one scheduled ``WRAPPED_DELETE``; its record goes once media-intel confirms.
 
-    ``state`` is ``pending`` (not tried yet, or due for its retry), ``failed`` (media-intel didn't confirm the
-    last try; retried at ``due``) or ``in_use`` (another live request still shows it).
+    A name still unconfirmed ``NAME_KEPT_FOR`` after the record was written is dropped from it: the Wrapped's
+    deletion goes on without it. Returns False when the record stays.
+    """
+    now = timezone.now()
+    records = WrappedCleanup.objects.filter(prefix=prefix)
+    try:
+        record = _record(prefix[len(WRAPPED_DELETE):])
+        if record.clear and now >= record.written + NAME_KEPT_FOR:
+            logger.warning("Wrapped deletion %s: media-intel never confirmed the name's clearing; it is dropped",
+                           prefix.partition("/")[2].partition("/")[0])
+            prefix = WRAPPED_DELETE + _tail(record._replace(clear=None, dropped=True))
+            records.update(prefix=prefix)
+            records = WrappedCleanup.objects.filter(prefix=prefix)
+        delete_wrapped(prefix[len(WRAPPED_DELETE):])
+    except StillInUse:
+        records.update(due=now + IN_USE_RECHECK)
+        return False
+    except Parked as parked:
+        records.update(due=parked.until)
+        return False
+    except Exception:
+        # The record may carry a name: only what goes is logged.
+        logger.warning("Wrapped cleanup of %s will be retried", prefix.partition("/")[2].partition("/")[0],
+                       exc_info=True)
+        records.update(due=now + timedelta(minutes=5))
+        return False
+    # What media-intel confirmed deleted is gone for good: its record never runs again.
+    records.delete()
+    return True
+
+
+def deletions(now=None):
+    """Every people-route Wrapped (or name alone) still to be deleted in media-intel, for the report.
+
+    ``kind`` is ``wrapped``, ``made_after`` (a Wrapped started for a lost answer, found by person and time) or
+    ``name``. ``state`` is ``pending`` (due now), ``failed`` (media-intel didn't confirm the last try and the
+    worker retries at ``due``; or only an operator can settle it; or the name was dropped unconfirmed,
+    ``name_not_cleared``) or ``in_use`` (another live request still shows it, or is linked to that person).
     """
     now = now or timezone.now()
     found = []
     for prefix, due in WrappedCleanup.objects.filter(prefix__startswith=WRAPPED_DELETE).order_by("due").values_list(
             "prefix", "due"):
         try:
-            wrapped_id, _, clear = _target(prefix[len(WRAPPED_DELETE):])
+            record = _record(prefix[len(WRAPPED_DELETE):])
         except ValueError:
             found.append({"record": prefix[:80], "state": "unreadable", "due": due})
             continue
-        in_use = _shown(wrapped_id)
-        found.append({"wrapped_id": wrapped_id, "clears_name": bool(clear), "due": due,
-                      "state": "in_use" if in_use else "pending" if due <= now else "failed"})
+        if record.wrapped_id:
+            in_use = _shown(record.wrapped_id)
+        else:
+            in_use = bool(not record.made_by and record.clear and _linked(record.clear["person_id"]))
+        state = ("failed" if record.dropped else "in_use" if in_use else "pending" if due <= now else "failed")
+        found.append({"wrapped_id": record.wrapped_id,
+                      "kind": "wrapped" if record.wrapped_id else "made_after" if record.made_by else "name",
+                      "clears_name": bool(record.clear), "name_not_cleared": record.dropped,
+                      "written": record.written, "due": due, "state": state})
     return found
 
 
 def legacy_cuts_to_delete():
     """Cuts made here for a request withdrawn before deletions were scheduled (a ``cut_to_delete`` event and no
-    deletion since), and no live request uses."""
+    deletion since), and no live request uses. Listed only: an operator deletes them in media-intel's editor."""
     wanted = {}
-    for request, detail in WrappedEvent.objects.filter(kind="cut_to_delete").values_list("request_id", "detail"):
-        if isinstance(detail, dict) and _id(detail.get("cut_id")) and _id(detail.get("wrapped_id")):
-            wanted[detail["wrapped_id"]] = {**detail, "request_id": str(request)}
+    for detail in WrappedEvent.objects.filter(kind="cut_to_delete").values_list("detail", flat=True):
+        if isinstance(detail, dict) and _id(detail.get("cut_id")):
+            wanted[detail["cut_id"]] = detail
     scheduled = {detail.get("wrapped_id") for detail in WrappedEvent.objects.filter(
-        kind="wrapped_to_delete").values_list("detail", flat=True) if isinstance(detail, dict)}
+        kind="wrapped_to_delete").values_list("detail", flat=True) if isinstance(detail, dict)} - {None}
     in_use = {str(cut) for cut in WrappedRequest.objects.filter(maker=PEOPLE, show_id__isnull=False).exclude(
         state=State.WITHDRAWN).values_list("show_id", flat=True)}
-    return [detail for wrapped_id, detail in wanted.items()
-            if wrapped_id not in scheduled and detail["cut_id"] not in in_use]
-
-
-def schedule_legacy():
-    """Schedule the deletion of every ``legacy_cuts_to_delete`` in media-intel. Returns how many."""
-    count = 0
-    for detail in legacy_cuts_to_delete():
-        row = WrappedRequest.objects.filter(pk=detail["request_id"]).first()
-        if row is None:
-            continue
-        # Made in the workspace this backend is pinned to now.
-        prefix = f"{WRAPPED_DELETE}{detail['wrapped_id']}@{mi.destination()}"
-        core()._schedule(prefix)
-        core()._event(row, "wrapped_to_delete", wrapped_id=detail["wrapped_id"], cut_id=detail["cut_id"],
-                      made_here=True, clears_name=False, reason="legacy")
-        count += 1
-    return count
+    return [detail for cut, detail in wanted.items() if cut not in in_use and detail.get("wrapped_id") not in scheduled]
 
 
 def tick():

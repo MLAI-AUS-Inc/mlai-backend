@@ -329,10 +329,13 @@ class FakeMediaIntel:
                           download={"url": self._link(f"render-{render_id}.mp4", MP4, "video/mp4")})
         return answer
 
-    def tool_delete_wrapped(self, wrapped_id, clear_name=None):
+    def tool_delete_wrapped(self, wrapped_id=None, clear_name=None):
         """media-intel's ``delete_wrapped`` as the shared contract describes it: the Wrapped's cut and render go,
-        a name is cleared only while it is unchanged, and an unknown Wrapped is ``already_gone``."""
-        found = [entry for entry in self.wrapped if entry["wrapped_id"] == wrapped_id]
+        a name is cleared only while it is unchanged, and an unknown Wrapped is ``already_gone``. With only
+        ``clear_name`` nothing is deleted; with neither it is an error."""
+        if wrapped_id is None and clear_name is None:
+            raise Refused("Give wrapped_id, clear_name or both.")
+        found = [entry for entry in self.wrapped if wrapped_id is not None and entry["wrapped_id"] == wrapped_id]
         self.wrapped[:] = [entry for entry in self.wrapped if entry["wrapped_id"] != wrapped_id]
         for entry in found:
             self.renders.pop(entry["cut_id"], None)

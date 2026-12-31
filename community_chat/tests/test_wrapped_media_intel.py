@@ -830,7 +830,7 @@ class WrappedMediaIntelTests(TestCase):
         self.assertEqual(wrapped.people.deletions()[0]["state"], "in_use")
         self.assertEqual(len(self.mi.wrapped), 1)
 
-    def test_a_cut_listed_for_deletion_before_it_was_automatic_is_handed_to_the_worker(self):
+    def test_a_cut_listed_for_deletion_before_it_was_automatic_is_only_listed(self):
         row = self.people_ready()
         wrapped_id = row.show["wrapped_id"]
         # As the release before this one withdrew a cut made here: an event for the report, nothing else.
@@ -841,12 +841,87 @@ class WrappedMediaIntelTests(TestCase):
         call_command("wrapped_people_report", stdout=report)
         self.assertEqual(json.loads(report.getvalue())["legacy_cuts_to_delete"],
                          [{"cut_id": CUT, "wrapped_id": wrapped_id}])
-        call_command("wrapped_people_report", "--delete-legacy", stdout=io.StringIO())
         wrapped.tick()
-        self.assertEqual(self.deleted(), [{"wrapped_id": wrapped_id}])
-        report = io.StringIO()
-        call_command("wrapped_people_report", stdout=report)
-        self.assertEqual(json.loads(report.getvalue())["legacy_cuts_to_delete"], [])
+        self.assertEqual((self.deleted(), len(self.mi.wrapped)), ([], 1))
+
+    def without_a_cut(self, **show):
+        """The member's request as it is when its photo match named the person but no cut was chosen yet."""
+        row = self.people_ready(linked_by="photo", tagged={"person_id": PERSON_A, "name": "Ada Lovelace"}, **show)
+        row.show = {key: value for key, value in row.show.items()
+                    if key not in ("wrapped_id", "cut_id", "made_here", "render_id")}
+        row.state, row.show_id = State.FAILED, None
+        row.save(update_fields=["show", "state", "show_id"])
+        return row
+
+    def test_a_name_written_before_a_cut_was_chosen_is_cleared_on_withdrawal(self):
+        self.without_a_cut()
+        self.withdraw()
+        self.assertEqual(self.deleted(), [{"clear_name": {"person_id": PERSON_A, "name": "Ada Lovelace"}}])
+        self.assertEqual(self.mi.people[0]["named"], False)
+        self.assertEqual(len(self.mi.wrapped), 1, "the person's cut made in advance was never this request's")
+        self.assertFalse(WrappedCleanup.objects.exists())
+
+    def test_a_name_written_on_the_wrong_person_is_cleared_when_the_member_is_relinked(self):
+        row = self.people_ready(linked_by="photo", tagged={"person_id": PERSON_A, "name": "Ada Lovelace"})
+        WrappedRequest.objects.filter(pk=row.pk).update(state=State.FAILED)
+        self.mi.tag(PERSON_B, "Ada King", cut_id="dddddddd-0000-4000-8000-000000000002")
+        with self.captureOnCommitCallbacks(execute=True):
+            wrapped.people.set_link(None, row.pk, PERSON_B)
+        self.assertEqual(self.deleted(), [{"clear_name": {"person_id": PERSON_A, "name": "Ada Lovelace"}}])
+        self.assertEqual(self.mi.people[0]["named"], False)
+        # The earlier person's cut was found already made: it stays theirs.
+        self.assertIn(CUT, [entry["cut_id"] for entry in self.mi.wrapped])
+        self.assertFalse(WrappedCleanup.objects.exists())
+
+    def test_a_wrapped_whose_making_lost_its_answer_is_deleted_on_account_deletion(self):
+        # ``create_wrapped`` timed out after media-intel made the person's Wrapped (at 10:46:06).
+        row = self.without_a_cut(making=True, started_at="2026-12-21T10:40:00+00:00")
+        wrapped_id = self.mi.wrapped[0]["wrapped_id"]
+        with self.captureOnCommitCallbacks(execute=True):
+            self.ada.delete()
+        self.assertFalse(WrappedRequest.objects.filter(pk=row.pk).exists())
+        self.assertEqual(self.deleted(), [{"wrapped_id": wrapped_id,
+                                           "clear_name": {"person_id": PERSON_A, "name": "Ada Lovelace"}}])
+        self.assertEqual((self.mi.wrapped, self.mi.people[0]["named"]), ([], False))
+        self.assertFalse(WrappedCleanup.objects.exists())
+
+    def test_when_more_than_one_wrapped_could_be_the_lost_one_an_operator_decides(self):
+        self.without_a_cut(making=True, started_at="2026-12-21T10:40:00+00:00")
+        self.mi.wrapped.append({**self.mi.wrapped[0], "wrapped_id": str(uuid.uuid4()),
+                                "created_at": "2026-12-22T09:00:00Z"})
+        self.withdraw()
+        self.assertEqual(self.deleted(), [])
+        [waiting] = wrapped.people.deletions()
+        self.assertEqual((waiting["kind"], waiting["state"]), ("made_after", "failed"))
+        # Never asked again every five minutes: only once its name may be kept no longer.
+        self.mi.calls.clear()
+        wrapped.tick()
+        self.assertNotIn("list_wrapped", [tool for tool, _ in self.mi.calls])
+        self.assertEqual(len(self.mi.wrapped), 2)
+
+    def test_a_name_media_intel_never_confirms_is_dropped_after_thirty_days(self):
+        row = self.people_ready(linked_by="photo", made_here=True,
+                                tagged={"person_id": PERSON_A, "name": "Ada Lovelace"})
+        self.mi.down = True
+        self.withdraw()
+        [prefix] = WrappedCleanup.objects.values_list("prefix", flat=True)
+        self.assertIn("/Ada Lovelace", prefix)
+        later = timezone.now() + timedelta(days=31)
+        with patch("django.utils.timezone.now", return_value=later):
+            WrappedCleanup.objects.update(due=later)
+            wrapped.tick()
+            [prefix] = WrappedCleanup.objects.values_list("prefix", flat=True)
+            self.assertNotIn("Ada Lovelace", prefix)
+            [entry] = wrapped.people.deletions()
+            self.assertEqual((entry["state"], entry["name_not_cleared"], entry["clears_name"]),
+                             ("failed", True, False))
+            # The video's deletion goes on, without the name.
+            self.mi.down = False
+            WrappedCleanup.objects.update(due=later)
+            wrapped.tick()
+        self.assertEqual(self.deleted()[-1], {"wrapped_id": row.show["wrapped_id"]})
+        self.assertEqual(self.mi.people[0], {"person_id": PERSON_A, "name": "Ada Lovelace", "named": True})
+        self.assertFalse(WrappedCleanup.objects.exists())
 
     def test_a_failed_people_video_is_made_again_on_opening_once_its_host_is_allowed(self):
         self.people_failed()

@@ -434,9 +434,12 @@ cached copy but never made from it.
 JSON, this year's requests waiting for a person (with any candidates),
 named people no request matches, and the members' Wrapped still to be
 deleted in media-intel (`wrapped_to_delete`, see Withdrawal below), each
-`pending`, `failed` (retried at `due`) or `in_use`. `legacy_cuts_to_delete`
-lists cuts made here for a request withdrawn before deletion was automatic;
-`--delete-legacy` hands them to the worker. `--audience` also checks every
+`pending`, `in_use` or `failed`: retried at `due`, waiting for an operator
+(a `made_after` record that more than one Wrapped could match) or with its
+name dropped unconfirmed (`name_not_cleared`). `legacy_cuts_to_delete`
+lists cuts made here for a request withdrawn before deletion was automatic,
+for an operator to delete in media-intel's editor; earlier withdrawals are
+not deleted automatically. `--audience` also checks every
 member in the Wrapped audience who has not asked yet. `--link REQUEST_ID PERSON_ID` links a
 waiting (or failed) request to a named person and starts it. A member who has
 not asked yet is linked by naming their person in People with the member's
@@ -455,7 +458,10 @@ link. It prints one JSON line per entry (email, person id and `linked`,
 `kept_manual_request`) and the totals; nothing else about the member. A
 relinked request's earlier Wrapped is deleted in media-intel as on
 withdrawal when it was made here; one found already made belongs to that
-other person and stays. Running
+other person and stays. Either way, a name its photo match wrote onto the
+earlier person is cleared (by itself when there is no Wrapped to delete).
+A request opened again for the same person keeps knowing the Wrapped it
+made for them, so a later relink still deletes it. Running
 it again changes nothing. A member who deleted this year's Wrapped is left
 alone, and deleting it afterwards works as for anyone else. Keep the map out
 of the repository.
@@ -471,18 +477,37 @@ and grouping stay. When this request's photo match wrote the member's name
 onto the person (`show.tagged`), that exact name is sent as `clear_name`
 and media-intel clears it back to unnamed only while the person still has
 it; a name an operator gave, or a person renamed since, keeps its name.
+A name written before any Wrapped was chosen (the request then waited,
+failed or was withdrawn) is cleared on its own: `delete_wrapped` with only
+`clear_name` deletes nothing, and its receipt is `deleted: true`,
+`already_gone: true`, `cut_deleted: false`, `assets_removed: 0` with no
+`wrapped_id`. A request whose `create_wrapped` answer was lost (`making`,
+no Wrapped id yet) is deleted by its person and time: the worker reads
+`list_wrapped` and deletes that person's Wrapped created from when the
+request started making it until the record was written (plus two minutes
+for clock drift) only when there is exactly one; with none, only the name
+is cleared; with more than one, nothing is deleted and the record waits for
+an operator in the report, never retried.
 
-The deletion is a `WrappedCleanup` record
-(`media-intel:wrapped-delete/<wrapped id>@<destination>[/<person id>/<name>]`),
-written in the same transaction as the withdrawal or, for account deletion,
-by the request's `pre_delete` before the cascade, so it outlives both. It
+The deletion is a `WrappedCleanup` record,
+`media-intel:wrapped-delete/<what>[@<destination>]~<written>[/<person id>/<name>]`,
+where `<what>` is the Wrapped id, `made.<person id>.<since>` or `name`,
+`<destination>` is the first 16 characters of the workspace's destination
+hash and `<written>` and `<since>` are Unix seconds. It is written in the
+same transaction as the withdrawal or relink or, for account deletion, by
+the request's `pre_delete` before the cascade, so it outlives both. It
 runs once that commits and the worker retries it every five minutes until
-media-intel answers with a receipt (`deleted: true` for that Wrapped;
-`already_gone` counts), also while new requests are switched off. A record
-holds the written name only until media-intel confirms. While another live
-request still shows the same Wrapped the deletion waits for it, checked
-hourly. A `wrapped_to_delete` event (no name) notes each one on a request
-that is withdrawn rather than deleted.
+media-intel answers with a receipt (`deleted: true` for that Wrapped, or
+for none with a name alone; `already_gone` counts), also while new
+requests are switched off. A record holds the written name only until
+media-intel confirms, and for at most 30 days: if media-intel has not
+confirmed by then, the name is dropped from the record (its tail becomes
+`/-`), it is no longer sent, the Wrapped's deletion keeps being retried, and
+the report shows the record `failed` with `name_not_cleared`. While another
+live request still shows the same Wrapped, or for a name alone is linked to
+that person, the deletion waits for it, checked hourly. A
+`wrapped_to_delete` event (no name) notes each one on a request that is
+withdrawn or relinked rather than deleted.
 
 ### Automatic event matching
 
@@ -1089,7 +1114,9 @@ route starts no show, so the cleanup runs on its own.
 `COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED` is true. After switching Wrapped
 off, keep `COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED=true` until
 `process_wrapped --status` shows `photos_past_deadline`, `photos_to_send`,
-`shows_due`, `shows_to_withdraw`, `wrapped_to_delete` and `cleanup_pending` at zero, and
+`shows_due`, `shows_to_withdraw`, `wrapped_to_delete` and `cleanup_pending` at zero (a
+`wrapped_to_delete` record waiting for an operator stays until they delete the
+Wrapped in media-intel's editor and remove the record), and
 `holding_media` and `shows_live` count only ready videos (the `ready` state
 count). Ready videos stay in media-intel and need no worker until they are
 deleted. `cleanup_due` alone omits pending retries. Confirm removal in both
