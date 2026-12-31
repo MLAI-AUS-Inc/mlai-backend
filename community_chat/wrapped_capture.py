@@ -70,7 +70,7 @@ def issue(user, session, body):
         raise wrapped.WrappedError("capture_unavailable", UNAVAILABLE, 503)
     wrapped._check_startable(row)
     if row and row.state != wrapped.State.WITHDRAWN and (
-            row.consent_version not in wrapped.AUTOMATIC_VERSIONS or row.maker != wrapped.MEDIA_INTEL
+            row.consent_version not in wrapped.AUTOMATIC_VERSIONS or row.maker not in wrapped.AUTOMATIC_MAKERS
             or row.selfie or wrapped.maker._withdrawing(row)):
         raise wrapped.WrappedError("restart_required", "Delete your earlier request or wait for cleanup.", 409)
     if not session or session.user_id != user.pk or set(body) != {"consent_version"}:

@@ -13,10 +13,11 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from community_chat import wrapped, wrapped_attendance as access, wrapped_capture as capture
 from community_chat import wrapped_upload as upload, wrapped_views as views
-from community_chat.wrapped_models import MEDIA_INTEL, WrappedRequest
+from community_chat.wrapped_models import MEDIA_INTEL, PEOPLE, WrappedRequest
 from .wrapped_fixtures import photo
 
 ELIGIBLE = {("hack night", "2026-05")}
+PERSON = "01a1be6a-5ef1-777e-ade0-9f2127506da1"
 OPEN = dict(DEFAULT_BACKEND_URL="https://api.example.test", COMMUNITY_CHAT_WRAPPED_YEAR=2026,
             COMMUNITY_CHAT_WRAPPED_ENABLED=True, COMMUNITY_CHAT_WRAPPED_AUDIENCE="members",
             COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED=True, COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED=False,
@@ -62,6 +63,11 @@ class UploadTests(SimpleTestCase):
         self.match = self.enterContext(patch.object(
             wrapped.maker, "match_once", side_effect=lambda image: self.sent.append(image.read()) or "query-1"))
         self.begin = self.enterContext(patch.object(wrapped.maker, "begin"))
+        # The people route: the member's tagged person, found by name.
+        self.link = self.enterContext(patch.object(wrapped.people, "link_for", return_value={
+            "match": "matched", "person_id": PERSON, "linked_by": "name"}))
+        self.advance = self.enterContext(patch.object(wrapped.people, "advance", return_value=False))
+        self.alerts = self.enterContext(patch.object(wrapped, "deliver_alert"))
         self.enterContext(patch.object(wrapped.maker, "_withdrawing", return_value=False))
         # The photo never reaches a bucket.
         for name in ("put", "put_bytes", "sign", "get_storage_bucket"):
@@ -176,41 +182,62 @@ class UploadTests(SimpleTestCase):
 
     # ------------------------------------------------------------- start
 
-    def test_a_photo_starts_the_same_match_and_show_as_the_camera_check(self):
+    def test_a_tagged_member_starts_from_their_person_and_the_photo_goes_nowhere(self):
         response = self.post()
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response["Cache-Control"], "no-store")
-        self.assertEqual(len(self.sent), 1)
-        self.assertTrue(self.sent[0].startswith(b"\xff\xd8\xff"))
+        # The show-pack route is off: no photo match, no show.
+        self.assertEqual(self.sent, [])
+        self.match.assert_not_called()
+        self.begin.assert_not_called()
         row = self.saved[-1]
         self.assertEqual((row.state, row.maker, row.consent_version, row.attempts, row.selfie),
-                         ("matching", MEDIA_INTEL, "wrapped-au-upload-2", 1, None))
+                         ("queued", PEOPLE, "wrapped-au-upload-2", 1, None))
+        self.assertEqual((row.show["route"], row.show["person_id"], row.show["linked_by"]),
+                         ("people", PERSON, "name"))
         self.assertEqual(row.show["destination"], "au-destination")
-        self.begin.assert_called_once_with(row.pk, "query-1")
+        self.advance.assert_called_once_with(row.pk)
         kinds = [(c.args[1], c.kwargs) for c in self.events.call_args_list]
         self.assertEqual(kinds[0][0], "started")
         self.assertEqual(kinds[0][1]["via"], "photo_upload")
+        self.assertEqual(kinds[0][1]["route"], "people")
         self.assertEqual(kinds[0][1]["consent_version"], "wrapped-au-upload-2")
-        self.assertEqual(kinds[1][0], "disposal_acknowledged")
+        self.assertEqual(kinds[1][0], "photo_not_used")
         self.assertEqual([c.args[1:3] + c.args[4:] for c in self.consents.call_args_list],
                          [(wrapped.PHOTO_MATCH, True, "wrapped-au-upload-2"),
                           (wrapped.PIXEL_CHARACTER, False, "wrapped-au-upload-2")])
 
+    def test_no_unique_tagged_person_waits_for_an_admin_and_is_never_guessed(self):
+        for result, code in (("none", "not_tagged"), ("ambiguous", "name_ambiguous")):
+            with self.subTest(result=result):
+                self.row, self.saved[:] = None, []
+                self.advance.reset_mock()
+                self.link.return_value = {"match": result, "candidates": []}
+                response = self.post()
+                self.assertEqual(response.status_code, 201, response.data)
+                row = self.saved[-1]
+                self.assertEqual((row.state, row.failure_code, row.show_id), ("needs_attention", code, None))
+                self.assertNotIn("person_id", row.show)
+                self.advance.assert_not_called()
+                status = wrapped.status(self.user, row)
+                self.assertEqual(status["failure"]["code"], code)
+                self.assertEqual(status["failure"]["message"], wrapped.FAILURE_MESSAGES[code])
+                self.assertEqual(self.sent, [])
+
     def test_png_and_exif_are_re_encoded_to_a_clean_jpeg(self):
         for name, data, kind in (("me.png", rgba_png(), "image/png"), ("me.jpg", exif_photo(), "image/jpeg"),
                                  ("big.jpg", photo(size=(4000, 3000)), "image/jpeg")):
-            self.sent.clear()
             with self.subTest(name=name):
-                self.row = None
-                response = self.post({"photo": SimpleUploadedFile(name, data, kind)})
-                self.assertEqual(response.status_code, 201, response.data)
-                with Image.open(io.BytesIO(self.sent[0])) as sent:
+                cleaned = upload.clean(SimpleUploadedFile(name, data, kind)).read()
+                with Image.open(io.BytesIO(cleaned)) as sent:
                     self.assertEqual(sent.format, "JPEG")
                     self.assertFalse(sent.getexif())
                     self.assertLessEqual(max(sent.size), wrapped.CLIENT_PHOTO_SIDE)
                     if name == "me.jpg":
                         self.assertEqual(sent.size, (480, 640), "turned upright")
-                self.assertNotIn(b"SensitiveCamera", self.sent[0])
+                self.assertNotIn(b"SensitiveCamera", cleaned)
+                self.row = None
+                self.assertEqual(self.post({"photo": SimpleUploadedFile(name, data, kind)}).status_code, 201)
 
     @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=1)
     def test_the_photo_is_never_spooled_to_a_temporary_file(self):
@@ -288,11 +315,11 @@ class UploadTests(SimpleTestCase):
         self.assert_refused(self.post(big(wrapped.MAX_PHOTO_BYTES)), 413, "photo_too_large")
 
     def test_a_request_changed_during_the_match_never_starts(self):
-        def withdrawn_meanwhile(image):
+        def withdrawn_meanwhile(user, previous):
             self.row = WrappedRequest(user_id=18, year=2026, state="withdrawn")
-            return "query-1"
+            return {"match": "matched", "person_id": PERSON, "linked_by": "name"}
 
-        self.match.side_effect = withdrawn_meanwhile
+        self.link.side_effect = withdrawn_meanwhile
         response = self.post()
         self.assertEqual((response.status_code, response.data["error"]), (409, "request_changed"))
         self.begin.assert_not_called()
@@ -314,10 +341,10 @@ class UploadTests(SimpleTestCase):
                                   consent_version=wrapped.UPLOAD_CONSENT_VERSION)
         self.assert_refused(self.post(), 409, "wrong_state")
 
-    def test_matcher_outage_is_reported_and_nothing_is_saved(self):
-        self.match.side_effect = wrapped.WrappedError("private_match_unavailable", "Try later.", 503)
+    def test_media_intel_outage_is_reported_and_nothing_is_saved(self):
+        self.link.side_effect = wrapped.maker.mi.ShowError("unavailable", transient=True)
         response = self.post()
-        self.assertEqual((response.status_code, response.data["error"]), (503, "private_match_unavailable"))
+        self.assertEqual((response.status_code, response.data["error"]), (503, "maker_unavailable"))
         self.begin.assert_not_called()
         self.assertEqual(self.saved, [])
 

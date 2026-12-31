@@ -26,10 +26,11 @@ from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 
 from . import wrapped_media_intel as maker
+from . import wrapped_people as people
 from . import wrapped_storage as store
 from .onboarding_models import CommunityMemberConsent
 from .wrapped_models import (
-    MEDIA_INTEL, SHOW_CLEANUP, UNCONFIRMED_START, WrappedCleanup, WrappedEvent, WrappedRequest,
+    AUTOMATIC_MAKERS, MEDIA_INTEL, PEOPLE, SHOW_CLEANUP, WrappedCleanup, WrappedEvent, WrappedRequest,
 )
 from .wrapped_snapshot import display_name, member_snapshot, stat_cards
 
@@ -115,6 +116,9 @@ FAILURE_MESSAGES = {
     "photo_expired": "Your upload expired before we could make your video. You can delete this request below.",
     "not_found_in_photos": "We couldn't find you in this year's event photos.",
     "could_not_make": "We couldn't make your Wrapped. You can try again.",
+    # No tagged person in media-intel has the member's name, or more than one does (``wrapped_people``).
+    "not_tagged": "We're finding you in this year's event photos. The MLAI team will finish your Wrapped.",
+    "name_ambiguous": "We're finding you in this year's event photos. The MLAI team will finish your Wrapped.",
 }
 # What to ask for instead while only the temporary photo upload is open (``wrapped_upload``).
 UPLOAD_LABELS = {State.NEEDS_PHOTO: "Please send another photo of you."}
@@ -345,7 +349,7 @@ def status(user, row=None, *, load=True):
     from . import wrapped_capture, wrapped_upload
     can_start = available(user, row)
     takes_photo = can_start and (
-        not live or (row.year == year() and _takes_a_photo(row) and row.maker == MEDIA_INTEL
+        not live or (row.year == year() and _takes_a_photo(row) and row.maker in AUTOMATIC_MAKERS
                      and row.consent_version in AUTOMATIC_VERSIONS and not row.selfie
                      and (row.state == State.FAILED or row.attempts < MAX_ATTEMPTS))
     )
@@ -354,6 +358,8 @@ def status(user, row=None, *, load=True):
     can_upload = takes_photo and wrapped_upload.eligible(user)
     upload_only = wrapped_upload.enabled()
     shown, label = maker.member_view(row if live else None)
+    if live and people.is_people(row):
+        label = people.member_view(row)
     # Old clients understand needs_attention and keep the delete action. Leave
     # the operator queue and alert untouched so recovery stays possible.
     if (state == State.QUEUED and not row.maker and row.alert_due == "new"
@@ -448,13 +454,15 @@ def start(user, *, capture, photo, consent_version, photo_match, client_id="", p
         raise _unavailable()
     if previous and previous.state != State.WITHDRAWN and maker._withdrawing(previous):
         raise WrappedError("restart_required", "Your earlier request is still being deleted.", 409)
+    # The show-pack route (``wrapped_media_intel``) no longer starts: the video is the member's tagged
+    # person's Wrapped cut (``wrapped_people``). The photo is not sent anywhere and is dropped here.
+    photo.close()
     try:
-        query = maker.match_once(photo)
-    finally:
-        photo.close()
+        link = people.link_for(user, previous)
+    except maker.mi.ShowError:
+        raise WrappedError("maker_unavailable", "We couldn't start your Wrapped. Try again later.", 503) from None
 
-    # The matcher has acknowledged disposal before we get here.
-    # A cancellation or new grant during matching wins.
+    # A cancellation or new grant while media-intel was asked wins.
     with transaction.atomic():
         _lock_user(user)
         row = current(user, lock=True)
@@ -462,33 +470,37 @@ def start(user, *, capture, photo, consent_version, photo_match, client_id="", p
         gate.authorise_commit(user, row, capture)
         if row is None or row.state == State.WITHDRAWN:
             row = WrappedRequest(user_id=user.pk, year=year())
-        elif (row.consent_version not in AUTOMATIC_VERSIONS or row.maker != MEDIA_INTEL
+        elif (row.consent_version not in AUTOMATIC_VERSIONS or row.maker not in AUTOMATIC_MAKERS
               or row.selfie or maker._withdrawing(row)):
             raise WrappedError("restart_required", "Delete the earlier request or wait for cleanup, then start again.", 409)
+        elif row.maker == MEDIA_INTEL and row.show_id:
+            raise WrappedError("restart_required", "Delete the earlier request, then start again.", 409)
         now = timezone.now()
         if not row.snapshot_at or row.state == State.FAILED:
             row.stats, row.badges = member_snapshot(user, year(), now)
             row.snapshot_at = now
         row.attempts = 1 if row.state == State.FAILED else row.attempts + 1
         row.display_name, row.consent_version = display_name(user), consent_version
-        row.state, row.maker, row.character = State.MATCHING, MEDIA_INTEL, False
-        row.failure_code = row.failure_message = row.alert_due = ""
-        # If the process stops after starting the show but before recording its
-        # ID, the worker can still retire it using this request's reference.
-        if not maker.same_destination(row):
-            raise _unavailable()
-        row.show = {"destination": maker.mi.destination()}
-        if not row.show_id:
-            row.show[UNCONFIRMED_START] = True
-        row.sync_after = now + maker.RETRY
+        row.maker, row.character, row.alert_due = PEOPLE, False, ""
+        people.opened(row, link, now)
+        if row.state == State.NEEDS_ATTENTION:
+            row.alert_due = "attention"
         row.save()
         source = client_id or platform or "mlai_chat"
         _record_consent(user, PHOTO_MATCH, True, source, consent_version)
         _record_consent(user, PIXEL_CHARACTER, False, source, consent_version)
         _event(row, "started" if row.attempts == 1 else "photo_sent", actor=user, platform=platform,
-               attempt=row.attempts, consent_version=consent_version, **getattr(gate, "EVENT_DETAIL", {}))
-        _event(row, "disposal_acknowledged", attempt=row.attempts)
-    maker.begin(row.pk, query)
+               attempt=row.attempts, consent_version=consent_version, route=people.ROUTE,
+               match=link["match"], linked_by=link.get("linked_by", ""), **getattr(gate, "EVENT_DETAIL", {}))
+        _event(row, "photo_not_used", attempt=row.attempts)
+    if row.state == State.QUEUED:
+        try:
+            if people.advance(row.pk):
+                row.refresh_from_db()
+        except Exception:
+            logger.exception("Wrapped %s: the first step of the people route failed; the worker retries", row.pk)
+    if row.alert_due:
+        deliver_alert(row.pk)
     return row
 
 
@@ -536,6 +548,7 @@ def withdraw(user, *, client_id="", platform=""):
         if path:
             _schedule(path)
         ended = maker._end_show(row, "withdrawn")
+        people.forget(row, "withdrawn")
         row.show, row.show_id, row.sync_after = None, None, None
         row.state = State.WITHDRAWN
         row.withdrawn_at = timezone.now()
@@ -788,7 +801,7 @@ def _not_media_intel(row):
     """Operators leave a live media-intel show alone; ``failed`` (which withdraws it) is the exception."""
     if row.maker and (not row.show_id or row.state == State.READY):
         raise WrappedError("automated_request", "This request can only be made automatically.", 409)
-    if row.maker == MEDIA_INTEL and row.show_id is not None:
+    if row.maker in AUTOMATIC_MAKERS and row.show_id is not None:
         raise WrappedError(
             "made_by_media_intel", "media-intel is making this one. Mark it failed to stop it.", 409, state=row.state,
         )
@@ -943,7 +956,7 @@ def deliver_alert(request_id):
     if row is None:
         return False
     kind = row.alert_due
-    if row.consent_version in CAMERA_VERSIONS and row.maker == MEDIA_INTEL:
+    if row.consent_version in CAMERA_VERSIONS and row.maker in AUTOMATIC_MAKERS:
         # New requests stay in the local operator queue. No personal data in Slack.
         WrappedRequest.objects.filter(pk=row.pk, alert_due=kind).update(alert_due="")
         return False
@@ -1046,6 +1059,7 @@ def tick():
         "snapshots": sum(refresh_snapshot(pk) for pk in missing),
         "photos_expired": expire_photos(),
         **maker.tick(),
+        **people.tick(),
         "prefixes_cleaned": clean_objects(),
     }
 
@@ -1064,4 +1078,5 @@ def worker_status():
         "cleanup_due": WrappedCleanup.objects.filter(due__lte=now).count(),
         "cleanup_pending": WrappedCleanup.objects.count(),
         **maker.worker_status(),
+        **people.worker_status(),
     }

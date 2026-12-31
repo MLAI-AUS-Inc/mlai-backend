@@ -1,4 +1,8 @@
-"""MLAI Wrapped made by media-intel: the automatic maker behind a rollout flag.
+"""MLAI Wrapped made by a media-intel show: the earlier automatic maker, kept to follow and withdraw its shows.
+
+New requests no longer start here: they are made from the member's tagged person
+and their Wrapped cut (``wrapped_people``), because the show route needs a show
+pack and approved folders the workspace doesn't have. ``begin`` is not called.
 
 The matcher must confirm disposal of its input before returning a match
 reference. Only that reference reaches the show. Never persist a capture for
@@ -35,7 +39,7 @@ from . import media_intel_shows as mi
 from . import wrapped as core
 from . import wrapped_attendance as access
 from .wrapped_models import (
-    MEDIA_INTEL, SHOW_CLEANUP, SHOW_REF, UNCONFIRMED_START, WrappedCleanup, WrappedRequest, show_withdrawal,
+    MEDIA_INTEL, PEOPLE, SHOW_CLEANUP, SHOW_REF, UNCONFIRMED_START, WrappedCleanup, WrappedRequest, show_withdrawal,
     shows_cleanup,
 )
 from .wrapped_stats import COLUMNS, FALLBACK_NAME
@@ -589,6 +593,10 @@ def media_link(row, kind):
     no video to offer. One link is handed out again for ``LINK_REUSE`` seconds, so a busy share page asks
     media-intel at most that often; it is never kept longer or written anywhere else.
     """
+    if row is not None and row.maker == PEOPLE:
+        from . import wrapped_people
+
+        return wrapped_people.media_link(row, kind)
     if kind not in ("video", "poster") or not in_media_intel(getattr(row, kind, None)):
         raise mi.ShowError("not_in_media_intel", transient=False)
     if row.state != State.READY or not row.show_id or not same_destination(row):

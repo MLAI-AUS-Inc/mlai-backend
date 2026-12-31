@@ -125,6 +125,9 @@ def media(request, token, name):
     row = wrapped.linked(token, kind)
     if row is None:
         raise Http404
+    if kind == "poster" and wrapped.people.is_people(row):
+        # A Wrapped cut has no poster of its own: its poster is the share card, with no photo in it.
+        return _harden(HttpResponse(wrapped_card.render(_first_name(row), row.year), content_type="image/jpeg"))
     try:
         return _harden(HttpResponseRedirect(wrapped.maker.media_link(row, kind)))
     except media_intel_shows.ShowError as error:
