@@ -455,12 +455,17 @@ def start(user, *, capture, photo, consent_version, photo_match, client_id="", p
     if previous and previous.state != State.WITHDRAWN and maker._withdrawing(previous):
         raise WrappedError("restart_required", "Your earlier request is still being deleted.", 409)
     # The show-pack route (``wrapped_media_intel``) no longer starts: the video is the member's tagged
-    # person's Wrapped cut (``wrapped_people``). The photo is not sent anywhere and is dropped here.
-    photo.close()
+    # person's Wrapped cut (``wrapped_people``). The photo is sent, to the disposable Australian match only,
+    # when no tagged person has the member's name; otherwise it is dropped here.
+    sent = False
     try:
         link = people.link_for(user, previous)
+        if link["match"] == "none":
+            link, sent = people.find_by_photo(photo), True
     except maker.mi.ShowError:
         raise WrappedError("maker_unavailable", "We couldn't start your Wrapped. Try again later.", 503) from None
+    finally:
+        photo.close()
 
     # A cancellation or new grant while media-intel was asked wins.
     with transaction.atomic():
@@ -492,7 +497,7 @@ def start(user, *, capture, photo, consent_version, photo_match, client_id="", p
         _event(row, "started" if row.attempts == 1 else "photo_sent", actor=user, platform=platform,
                attempt=row.attempts, consent_version=consent_version, route=people.ROUTE,
                match=link["match"], linked_by=link.get("linked_by", ""), **getattr(gate, "EVENT_DETAIL", {}))
-        _event(row, "photo_not_used", attempt=row.attempts)
+        _event(row, "disposal_acknowledged" if sent else "photo_not_used", attempt=row.attempts)
     if row.state == State.QUEUED:
         try:
             if people.advance(row.pk):

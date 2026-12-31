@@ -70,6 +70,11 @@ class FakeMediaIntel:
             return {"wrapped_id": WRAPPED_NEW, "cut_id": CUT_NEW}
         if tool == "place_wrapped_cards":
             return {"placed": 1}
+        if tool == "name_person":
+            for person in self.people:
+                if person["person_id"] == arguments["person_id"]:
+                    person.update(name=arguments["name"], named=True)
+            return {"person_id": arguments["person_id"], "name": arguments["name"], "previous": None}
         if tool in ("start_render", "get_render"):
             return {**self.render, "cut_id": arguments["cut_id"]}
         raise AssertionError(f"unexpected tool {tool}")
@@ -85,6 +90,7 @@ class FakeServiceMixin:
         self.enterContext(patch.object(mi, "call", side_effect=self.mi))
         self.enterContext(patch.object(mi, "destination", return_value="au-destination"))
         self.events = self.enterContext(patch("community_chat.wrapped._event"))
+        self.turn = self.enterContext(patch.object(people, "_heavy_turn", return_value=True))
 
 
 class NameTests(SimpleTestCase):
@@ -342,3 +348,53 @@ class WithdrawalTests(SimpleTestCase):
     def test_an_old_show_request_still_withdraws_its_show(self):
         row = WrappedRequest(maker=MEDIA_INTEL, show_id="8d2b1c3e-0000-4000-8000-000000000001", show={})
         self.assertTrue(show_withdrawal(row))
+
+
+class TagTests(FakeServiceMixin, SimpleTestCase):
+    def test_an_unnamed_person_a_photo_matched_is_named_with_the_members_name(self):
+        row = started(TWIN, linked_by="photo", tag_pending=True)
+        show = dict(row.show)
+        self.assertTrue(people._tag(row, show))
+        self.assertEqual(dict(self.mi.calls)["name_person"], {"person_id": TWIN, "name": "Kim Nguyen"})
+        self.assertNotIn("tag_pending", show)
+
+    def test_a_person_named_as_someone_else_meanwhile_is_never_renamed(self):
+        row = started(SAM, linked_by="photo", tag_pending=True)
+        self.assertFalse(people._tag(row, dict(row.show)))
+        self.assertNotIn("name_person", self.mi.tools())
+
+    def test_a_person_already_named_with_the_members_name_is_left_as_is(self):
+        row = started(NEW, linked_by="photo", tag_pending=True)
+        self.assertTrue(people._tag(row, dict(row.show)))
+        self.assertNotIn("name_person", self.mi.tools())
+
+    def test_a_member_without_a_real_name_never_names_anyone(self):
+        row = started(TWIN, linked_by="photo", tag_pending=True)
+        from community_chat.wrapped_stats import FALLBACK_NAME
+
+        row.display_name = FALLBACK_NAME
+        self.assertFalse(people._tag(row, dict(row.show)))
+        self.assertNotIn("name_person", self.mi.tools())
+
+
+class SpacingTests(FakeServiceMixin, SimpleTestCase):
+    def test_create_and_render_wait_their_turn(self):
+        self.turn.return_value = False
+        with self.assertRaises(people._Later):
+            people._find_cut(started(NEW), dict(started(NEW).show), NOW)
+        row = started(ALAN)
+        with self.assertRaises(people._Later):
+            people._render(row, {**row.show, "cut_id": CUT_ALAN}, NOW)
+        self.assertNotIn("create_wrapped", self.mi.tools())
+        self.assertNotIn("start_render", self.mi.tools())
+        # Following a render already started needs no turn.
+        self.assertFalse(people._render(row, {**row.show, "cut_id": CUT_ALAN, "render_id": RENDER}, NOW))
+
+
+class HeavyTurnTests(SimpleTestCase):
+    def test_one_heavy_call_per_gap_across_workers(self):
+        with patch.object(people.cache, "add", side_effect=[True, False]) as add:
+            self.assertEqual((people._heavy_turn(), people._heavy_turn()), (True, False))
+        add.assert_called_with(people.HEAVY_KEY, 1, people.HEAVY_GAP)
+        with patch.object(people.cache, "add", side_effect=ConnectionError):
+            self.assertTrue(people._heavy_turn())
