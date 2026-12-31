@@ -6,7 +6,8 @@ for them there (``create_wrapped``). A member's Wrapped is that person's cut:
 1. The member is matched to a tagged person by name (``match``): their Chat
    profile name and account name, normalised for case, spacing, punctuation
    and honorifics, must point at exactly one tagged person. An operator can
-   set the link instead (``wrapped_people_report --link``). Several people
+   set the link instead (``wrapped_people_report --link``, or ``wrapped_link_emails`` by the member's email,
+   which needs no request and no photo-match consent first). Several people
    with the name are never guessed between: the request waits for an admin
    and the report lists it. When nobody has the name, the member's one photo
    finds them (``find_by_photo``, media-intel's disposable Australian match):
@@ -94,6 +95,12 @@ def _heavy_turn():
 
 def is_people(row):
     return row is not None and row.maker == PEOPLE
+
+
+def operator_linked(row):
+    """Whether an operator linked this live people-route request to the member's tagged person."""
+    return (is_people(row) and row.state != State.WITHDRAWN and isinstance(row.show, dict)
+            and row.show.get("linked_by") == "operator" and _id(row.show.get("person_id")) is not None)
 
 
 def _id(value):

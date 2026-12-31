@@ -29,7 +29,7 @@ from community_chat.onboarding_models import CommunityMemberConsent, CommunityMe
 from community_chat.wrapped_models import (
     MEDIA_INTEL, PEOPLE, WrappedCleanup, WrappedEvent, WrappedRequest, show_cleanup, shows_cleanup,
 )
-from core.models import User
+from core.models import User, UserEmailAlias
 from roo.models import PointsAdmin
 
 from .wrapped_fixtures import (
@@ -838,6 +838,97 @@ class WrappedMediaIntelTests(TestCase):
         self.assertEqual(self.status()["state"], "needs_attention")
         cache.clear()
         self.assertEqual(self.status()["state"], "ready")
+
+    # ------------------------------------------- an operator's link by email (wrapped_link_emails)
+
+    def link_emails(self, entries):
+        out = io.StringIO()
+        call_command("wrapped_link_emails", stdin=io.StringIO(json.dumps(entries)), stdout=out)
+        lines = [json.loads(line) for line in out.getvalue().splitlines()]
+        return {line["email"]: line["result"] for line in lines if "email" in line}
+
+    def test_an_operator_linked_member_sees_their_wrapped_with_no_photo_or_consent(self):
+        # Tagged under a name that is not theirs, so no name match would ever find them.
+        self.mi.tag(PERSON_A, "Ada - MLAI", cut_id=CUT)
+        self.assertFalse(CommunityMemberConsent.objects.exists())
+        self.assertEqual(self.link_emails({"ADA@Example.test": PERSON_A}), {"ADA@Example.test": "linked"})
+        row = self.row()
+        self.assertEqual((row.maker, row.state, row.show_id, row.show["person_id"], row.show["linked_by"]),
+                         (PEOPLE, State.READY, uuid.UUID(CUT), PERSON_A, "operator"))
+        self.assertEqual(row.consent_version, wrapped.OPERATOR_LINK_VERSION)
+        self.mi.calls.clear()
+        status = self.status()
+        self.assertEqual(status["state"], "ready", status)
+        self.assertTrue(status["video"]["url"])
+        self.assertEqual(self.mi.calls, [])
+        # No consent was asked for or recorded, and no photo was taken.
+        self.assertFalse(CommunityMemberConsent.objects.exists())
+        self.assertIsNone(row.selfie)
+        # Running it again changes nothing.
+        events = row.events.count()
+        self.assertEqual(self.link_emails({"ada@example.test": PERSON_A}), {"ada@example.test": "already_linked"})
+        self.assertEqual((self.row().pk, self.row().state, self.row().events.count()), (row.pk, State.READY, events))
+        self.assertNotIn("start_render", self.tools())
+        # Deleting their Wrapped still works, and it is never made again, by a read or by the operator's link.
+        self.assertEqual(self.call(views.WrappedView, "delete", self.ada).status_code, 200)
+        self.mi.calls.clear()
+        cache.clear()
+        self.assertEqual(self.status()["state"], "withdrawn")
+        self.assertEqual(self.mi.calls, [])
+        self.assertEqual(self.link_emails({"ada@example.test": PERSON_A}), {"ada@example.test": "withdrawn"})
+        self.assertFalse(WrappedRequest.objects.exclude(state=State.WITHDRAWN).exists())
+
+    def test_an_operator_link_replaces_a_name_match_to_someone_else(self):
+        self.failed_show()
+        self.mi.tag(PERSON_A, "Ada Lovelace", cut_id=CUT)
+        other = "dddddddd-0000-4000-8000-000000000002"
+        self.mi.tag(PERSON_B, "Ada - MLAI", cut_id=other)
+        self.assertEqual(self.status()["state"], "ready")
+        self.assertEqual(self.row().show["person_id"], PERSON_A)
+        # Within 30 seconds of that render the relinked request waits for the worker.
+        self.assertEqual(self.link_emails({"ada@example.test": PERSON_B}), {"ada@example.test": "linked"})
+        row = self.row()
+        self.assertEqual((row.state, row.show_id, row.video, row.show["person_id"]),
+                         (State.QUEUED, uuid.UUID(other), None, PERSON_B))
+        cache.delete(wrapped.people.HEAVY_KEY)
+        self.due()
+        wrapped.tick()
+        row = self.row()
+        self.assertEqual((row.state, row.show_id, row.show["person_id"]), (State.READY, uuid.UUID(other), PERSON_B))
+
+    def test_an_operator_linked_failed_video_is_made_again_on_opening_with_no_consent(self):
+        self.mi.tag(PERSON_A, "Ada - MLAI", cut_id=CUT)
+        with patch.object(mi, "checked_link", side_effect=mi.ShowError("unapproved_destination", transient=False)):
+            self.assertEqual(self.link_emails({"ada@example.test": PERSON_A}), {"ada@example.test": "linked"})
+        self.assertEqual(self.row().state, State.FAILED)
+        self.assertFalse(CommunityMemberConsent.objects.exists())
+        cache.clear()
+        status = self.status()
+        self.assertEqual(status["state"], "ready", status)
+        self.assertTrue(WrappedEvent.objects.filter(request=self.row(), kind="auto_started",
+                                                    detail__linked_by="operator",
+                                                    detail__consent_version=wrapped.OPERATOR_LINK_VERSION).exists())
+        self.assertFalse(CommunityMemberConsent.objects.exists())
+
+    def test_an_operator_link_needs_one_account_and_a_named_person(self):
+        self.mi.tag(PERSON_A, "Ada - MLAI", cut_id=CUT)
+        bea = User.objects.create(email="bea@example.test", first_name="Bea")
+        UserEmailAlias.objects.create(user=bea, email="bea.old@example.test")
+        gone = User.objects.create(email="gone@example.test", is_active=False)
+        results = self.link_emails({
+            "nobody@example.test": PERSON_A, "bea.old@example.test": PERSON_A, gone.email: PERSON_A,
+            "ada@example.test": PERSON_B, "bea@example.test": "not-a-person",
+        })
+        self.assertEqual(results, {
+            "nobody@example.test": "no_account", "bea.old@example.test": "no_account",
+            "gone@example.test": "no_account", "ada@example.test": "unknown_person",
+            "bea@example.test": "unknown_person",
+        })
+        self.assertFalse(WrappedRequest.objects.exists())
+        # A verified alias finds the account.
+        UserEmailAlias.objects.filter(user=bea).update(verified_at=timezone.now())
+        self.assertEqual(self.link_emails({"Bea.Old@example.test": PERSON_A}), {"Bea.Old@example.test": "linked"})
+        self.assertEqual(wrapped.current(bea).show["person_id"], PERSON_A)
 
     def test_a_leftover_show_withdrawal_never_blocks_the_people_route(self):
         row = self.failed_show()

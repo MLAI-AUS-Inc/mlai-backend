@@ -396,7 +396,9 @@ these hold:
   else their last `wrapped_photo_match` consent record is a grant; either
   way only a version that authorises the automatic video counts. Deleting
   their Wrapped records the consent's end, so a member who deleted it is
-  never started again until they ask;
+  never started again until they ask. A request an operator linked to the
+  member's person (`linked_by: operator`) needs no consent record: no photo
+  of theirs is used;
 - their name points at exactly one tagged person (or an operator linked
   them).
 
@@ -433,7 +435,22 @@ that was withdrawn since. `--audience` also checks every member in the
 Wrapped audience who has not asked yet. `--link REQUEST_ID PERSON_ID` links a
 waiting (or failed) request to a named person and starts it. A member who has
 not asked yet is linked by naming their person in People with the member's
-name.
+name, or by email:
+
+**`python manage.py wrapped_link_emails < map.json`** reads a JSON object
+`{"email": "person_id", ...}` on stdin. Each email finds the one active
+account with it as its primary email or a verified alias, case ignored, and
+the person must be named in People. The member's request for the year is
+created (or relinked) on the people route with `linked_by: operator` and
+consent version `wrapped-operator-link-1`, and started, so it is usually
+`ready` before they open Wrapped: they see the video with no photo and no
+consent prompt. A relinked request loses the earlier video and its public
+link. It prints one JSON line per entry (email, person id and `linked`,
+`already_linked`, `no_account`, `ambiguous`, `unknown_person`, `withdrawn` or
+`kept_manual_request`) and the totals; nothing else about the member. Running
+it again changes nothing. A member who deleted this year's Wrapped is left
+alone, and deleting it afterwards works as for anyone else. Keep the map out
+of the repository.
 
 **Withdrawal** forgets the link and the video (`DELETE wrapped/`). It never
 renames or untags the person and never touches a cut the captain made. A
