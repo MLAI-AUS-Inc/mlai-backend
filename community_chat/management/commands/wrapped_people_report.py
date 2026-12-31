@@ -19,7 +19,9 @@ Without arguments it prints, as JSON:
   ``due``), or more than one Wrapped could be the ``made_after`` one (an
   operator decides; never retried), or the name was dropped unconfirmed after
   30 days (``name_not_cleared``, with the ``person_id`` still carrying it; kept
-  after its Wrapped is deleted, until an operator removes it). The worker
+  after its Wrapped is deleted, until an operator removes it). A
+  ``made_after`` record is marked ``in_use_unknown`` when media-intel can't
+  list its Wrapped, its state then coming from ``due`` alone. The worker
   deletes them with media-intel's ``delete_wrapped``.
 - ``legacy_cuts_to_delete``: cuts made here for a request withdrawn before
   deletion was automatic. Listed only: delete them in media-intel's editor.

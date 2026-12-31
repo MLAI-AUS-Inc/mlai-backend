@@ -993,10 +993,11 @@ def deletions(now=None):
     ``name``. ``state`` is ``pending`` (due now), ``failed`` (media-intel didn't confirm the last try and the
     worker retries at ``due``; or only an operator can settle it; or the name was dropped unconfirmed,
     ``name_not_cleared``, with the ``person_id`` still carrying it) or ``in_use`` (another live request still
-    shows the Wrapped the worker would delete, or, for a name alone, is linked to that person).
+    shows the Wrapped the worker would delete, or, for a name alone, is linked to that person). When media-intel
+    can't list its Wrapped, a ``made_after`` record's state comes from ``due`` alone and ``in_use_unknown`` is set.
     """
     now = now or timezone.now()
-    found, made = [], None
+    found, made, unread = [], None, False
     for prefix, due in WrappedCleanup.objects.filter(prefix__startswith=WRAPPED_DELETE).order_by("due").values_list(
             "prefix", "due"):
         try:
@@ -1004,17 +1005,25 @@ def deletions(now=None):
         except ValueError:
             found.append({"record": prefix[:80], "state": "unreadable", "due": due})
             continue
-        if record.made_by and made is None:
-            made = _list_wrapped()
+        if record.made_by and made is None and not unread:
+            try:
+                made = _list_wrapped()
+            except mi.ShowError:
+                logger.warning("Wrapped report: media-intel's Wrapped could not be listed")
+                unread = True
+        unknown = bool(record.made_by and unread)
         try:
-            in_use = _resolved(record, made)[1]
+            in_use = not unknown and _resolved(record, made)[1]
         except Parked:
             in_use = False
         state = ("failed" if record.dropped else "in_use" if in_use else "pending" if due <= now else "failed")
-        found.append({"wrapped_id": record.wrapped_id,
-                      "kind": "wrapped" if record.wrapped_id else "made_after" if record.made_by else "name",
-                      "clears_name": bool(record.clear), "name_not_cleared": bool(record.dropped),
-                      "person_id": record.dropped, "written": record.written, "due": due, "state": state})
+        entry = {"wrapped_id": record.wrapped_id,
+                 "kind": "wrapped" if record.wrapped_id else "made_after" if record.made_by else "name",
+                 "clears_name": bool(record.clear), "name_not_cleared": bool(record.dropped),
+                 "person_id": record.dropped, "written": record.written, "due": due, "state": state}
+        if unknown:
+            entry["in_use_unknown"] = True
+        found.append(entry)
     return found
 
 

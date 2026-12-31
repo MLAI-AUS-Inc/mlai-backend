@@ -33,7 +33,7 @@ from core.models import User, UserEmailAlias
 from roo.models import PointsAdmin
 
 from .wrapped_fixtures import (
-    ASSETS, MI_FILES, MI_SETTINGS, MP4, PERSON_A, PERSON_B, FakeBucket, FakeMediaIntel, photo, poster,
+    ASSETS, MI_FILES, MI_SETTINGS, MP4, PERSON_A, PERSON_B, FakeBucket, FakeMediaIntel, Refused, photo, poster,
     show_route_start,
 )
 
@@ -896,6 +896,29 @@ class WrappedMediaIntelTests(TestCase):
         [waiting] = wrapped.people.deletions()
         self.assertEqual((waiting["kind"], waiting["state"]), ("made_after", "in_use"))
         self.assertEqual(len(self.mi.wrapped), 1)
+
+    def test_the_report_still_prints_when_media_intel_cannot_list_its_wrapped(self):
+        self.without_a_cut(making=True, started_at="2026-12-21T10:40:00+00:00")
+        self.mi.down = True
+        self.withdraw()
+        self.mi.down = False
+        listed = self.mi.tool_list_wrapped
+        answers = iter([listed])
+
+        def flaky():
+            # The report's own read of People gets an answer; the next listing is refused.
+            answer = next(answers, None)
+            if answer is None:
+                raise Refused("media-intel is busy.")
+            return answer()
+
+        self.mi.tool_list_wrapped = flaky
+        report = io.StringIO()
+        call_command("wrapped_people_report", stdout=report)
+        printed = json.loads(report.getvalue())
+        [entry] = printed["wrapped_to_delete"]
+        self.assertEqual((entry["kind"], entry["state"], entry["in_use_unknown"]), ("made_after", "failed", True))
+        self.assertIn("legacy_cuts_to_delete", printed)
 
     def test_when_more_than_one_wrapped_could_be_the_lost_one_an_operator_decides(self):
         self.without_a_cut(making=True, started_at="2026-12-21T10:40:00+00:00")

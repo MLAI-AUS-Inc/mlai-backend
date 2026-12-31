@@ -439,7 +439,9 @@ would delete, `made_after` ones included, or for a name alone is linked to
 that person) or `failed`: retried at `due`, waiting for an operator (a
 `made_after` record that more than one Wrapped could match) or with its
 name dropped unconfirmed (`name_not_cleared`, with the `person_id` still
-carrying it). `legacy_cuts_to_delete`
+carrying it). When media-intel can't list its Wrapped, a `made_after`
+record's state comes from `due` alone and it is marked `in_use_unknown`;
+the rest of the report still prints. `legacy_cuts_to_delete`
 lists cuts made here for a request withdrawn before deletion was automatic,
 for an operator to delete in media-intel's editor; earlier withdrawals are
 not deleted automatically. `--audience` also checks every
