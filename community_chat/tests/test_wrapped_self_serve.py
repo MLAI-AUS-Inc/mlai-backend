@@ -764,7 +764,7 @@ class WrappedSelfServeTests(TestCase):
         row.refresh_from_db()
         self.assertEqual((row.alert_due, row.stats, row.badges), ("", STATS, BADGES))
         self.assertEqual(wrapped.tick(), {"alerts": 0, "snapshots": 0, "photos_expired": 0, "photos_sent": 0,
-                                          "shows_read": 0, "prefixes_cleaned": 0})
+                                          "shows_read": 0, "cuts_read": 0, "prefixes_cleaned": 0})
 
     def test_without_a_channel_the_alert_stays_owed_until_one_is_set(self):
         with self.settings(COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL=""):
@@ -829,6 +829,7 @@ class WrappedSelfServeTests(TestCase):
             "alerts_owed": 0, "snapshots_missing": 0, "holding_media": 0,
             "photos_past_deadline": 0, "cleanup_due": 0, "cleanup_pending": 0,
             "shows_live": 0, "shows_due": 0, "photos_to_send": 0, "shows_to_withdraw": 0,
+            "people_waiting_for_a_person": 0, "people_in_progress": 0, "people_due": 0,
         })
 
     def test_worker_status_counts_requests_that_still_hold_media(self):

@@ -6,8 +6,13 @@ for them there (``create_wrapped``). A member's Wrapped is that person's cut:
 1. The member is matched to a tagged person by name (``match``): their Chat
    profile name and account name, normalised for case, spacing, punctuation
    and honorifics, must point at exactly one tagged person. An operator can
-   set the link instead (``wrapped_people_report --link``). No unique match is
-   never guessed: the request waits for an admin and the report lists it.
+   set the link instead (``wrapped_people_report --link``). Several people
+   with the name are never guessed between: the request waits for an admin
+   and the report lists it. When nobody has the name, the member's one photo
+   finds them (``find_by_photo``, media-intel's disposable Australian match):
+   a single strong match to an unnamed person is named with the member's name
+   and linked; a named one, or several, waits for an admin; a weak or no match
+   asks for another photo.
 2. The person's newest Wrapped cut is reused. Only when they have none is one
    made with ``create_wrapped``, paced and scored like the existing ones, and
    its animated cards and music placed (``place_wrapped_cards``).
@@ -57,10 +62,25 @@ DELIVERY_LEASE = timedelta(minutes=15)
 CARD_WAITS = 40
 PER_TICK = 10
 LINK_REUSE = 20
+# media-intel's database struggled under load: at most one create_wrapped or start_render this often, across workers.
+HEAVY_GAP = 30
+HEAVY_KEY = "wrapped:people:heavy-call"
 CARD_SIZE = (1200, 630)
 # Why a request waits for an admin on this route; the member's words are ``wrapped.FAILURE_MESSAGES``.
 NOT_TAGGED, AMBIGUOUS = "not_tagged", "name_ambiguous"
 WAITING = (NOT_TAGGED, AMBIGUOUS)
+
+
+class _Later(Exception):
+    """Another heavy call ran moments ago: try this step on a later read."""
+
+
+def _heavy_turn():
+    """Whether a ``create_wrapped`` or ``start_render`` may go now. An unreachable cache doesn't block them."""
+    try:
+        return bool(cache.add(HEAVY_KEY, 1, HEAVY_GAP))
+    except Exception:
+        return True
 
 
 def is_people(row):
@@ -172,13 +192,57 @@ def link_for(user, previous):
     return {"match": result, "candidates": found[:10]}
 
 
+def find_by_photo(photo):
+    """For a member nobody in People has the name of: their photo finds them. Returns a link for ``opened``.
+
+    The photo goes only to media-intel's disposable Australian match (``wrapped_media_intel.match_once``, which
+    requires the discard receipt). A single strong candidate is linked only while unnamed: the worker names them
+    with the member's name (``_tag``). Raises ``WrappedError`` when the match can't be made.
+    """
+    from . import wrapped as core_module
+    from . import wrapped_media_intel as shows
+
+    query = shows.match_once(photo)
+    try:
+        result = mi.call("find_person_by_photo", {"query_id": query})
+    except mi.ShowError:
+        raise core_module.WrappedError(
+            "private_match_unavailable", "We couldn’t complete the photo check. Try again later.", 503) from None
+    state = result.get("state")
+    if state == "photo_problem":
+        problem = result.get("problem")
+        return {"match": "photo", "code": "photo_unusable",
+                "reason": problem if problem in shows.PHOTO_PROBLEMS else ""}
+    if state == "no_match":
+        return {"match": "photo", "code": "not_found_in_photos", "reason": "no_match"}
+    if state == "weak_match":
+        return {"match": "photo", "code": "weak_match", "reason": ""}
+    candidates = result.get("candidates")
+    if state != "matched" or not isinstance(candidates, list):
+        raise core_module.WrappedError(
+            "private_match_unavailable", "We couldn’t complete the photo check. Try again later.", 503)
+    strong = [c for c in candidates if isinstance(c, dict) and c.get("band") == "strong" and _id(c.get("person_id"))]
+    if len(strong) == 1 and strong[0].get("named") is False:
+        return {"match": "matched", "person_id": strong[0]["person_id"], "linked_by": "photo", "tag_pending": True}
+    # Named as someone else, or more than one strong candidate: an admin decides.
+    return {"match": "ambiguous", "via": "photo",
+            "candidates": sorted({c["person_id"] for c in strong})[:10]}
+
+
 def opened(row, link, now):
     """Set a locked request from its link. A matched one is queued for the worker; the caller saves."""
+    from .wrapped_media_intel import PHOTO_PROBLEMS
+
     row.show = {"route": ROUTE, "destination": mi.destination(), "started_at": now.isoformat(), **link}
     row.show_id = None
     row.failure_code = row.failure_message = ""
     if link.get("match") == "matched":
         row.state, row.sync_after = State.QUEUED, now
+    elif link.get("match") == "photo":
+        # The existing "send another photo" states and words.
+        row.state, row.sync_after = State.NEEDS_PHOTO, None
+        row.failure_code = link["code"]
+        row.failure_message = PHOTO_PROBLEMS.get(link.get("reason"), "")
     else:
         row.state, row.sync_after = State.NEEDS_ATTENTION, None
         row.failure_code = NOT_TAGGED if link.get("match") == "none" else AMBIGUOUS
@@ -249,6 +313,8 @@ def _find_cut(row, show, now):
         show.update(wrapped_id=cut["wrapped_id"], cut_id=cut["cut_id"],
                     made_here=bool(show.get("making") and started and made and made >= started))
     else:
+        if not _heavy_turn():
+            raise _Later
         arguments = _make_arguments(row, person, people)
         show["making"] = True
         try:
@@ -266,6 +332,31 @@ def _find_cut(row, show, now):
     show.pop("making", None)
     row.show_id = show["cut_id"]
     core()._event(row, "cut_chosen", made_here=show["made_here"])
+
+
+def _tag(row, show):
+    """Name the person a photo matched with the member's name, only while nobody has named them.
+
+    Returns False when they were named as someone else meanwhile: the request then waits for an admin.
+    """
+    person = show["person_id"]
+    people = directory()
+    label = people["labels"].get(person)
+    name = " ".join(str(row.display_name or "").split())[:200]
+    if label is not None:
+        if not name or normalise(label) != normalise(name):
+            return False
+    else:
+        from .wrapped_stats import FALLBACK_NAME
+
+        if not name or name == FALLBACK_NAME:
+            return False
+        answer = mi.call("name_person", {"person_id": person, "name": name})
+        if not isinstance(answer, dict):
+            raise mi.ShowError("unreadable", transient=True)
+        core()._event(row, "person_tagged", by="photo")
+    show.pop("tag_pending", None)
+    return True
 
 
 def _cards_settled(show):
@@ -290,6 +381,8 @@ def _render(row, show, now):
     """Start or follow the cut's full render. Returns True once a render of its current version is done."""
     cut = show["cut_id"]
     if not show.get("render_id"):
+        if not _heavy_turn():
+            raise _Later
         answer = mi.call("start_render", {"cut_id": cut, "preset": "full"})
         render = _id(answer.get("id"))
         if not render or answer.get("cut_id", cut) != cut:
@@ -351,11 +444,21 @@ def advance(request_id):
             return False
         row.sync_after = now + READ_EVERY
         try:
+            if show.get("tag_pending") and not _tag(row, show):
+                row.state, row.failure_code, row.sync_after = State.NEEDS_ATTENTION, AMBIGUOUS, None
+                show.update(match="ambiguous", candidates=[show.pop("person_id")])
+                show.pop("tag_pending", None)
+                row.show = show
+                row.save()
+                core()._event(row, "maker_state", state=row.state, previous=State.QUEUED, reason="named_differently")
+                return True
             if not show.get("cut_id"):
                 _find_cut(row, show, now)
             if (not show.get("made_here") or show.get("cards_placed")
                     or _cards_settled(show)) and _render(row, show, now):
                 row.sync_after, deliver_now = now + DELIVERY_LEASE, True
+        except _Later:
+            row.sync_after = now + timedelta(seconds=HEAVY_GAP)
         except mi.ShowError as error:
             if error.transient:
                 row.sync_after = now + RETRY

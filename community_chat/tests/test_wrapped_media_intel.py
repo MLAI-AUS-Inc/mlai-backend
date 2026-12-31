@@ -32,6 +32,7 @@ from roo.models import PointsAdmin
 
 from .wrapped_fixtures import (
     ASSETS, MI_FILES, MI_SETTINGS, MP4, PERSON_A, PERSON_B, FakeBucket, FakeMediaIntel, photo, poster,
+    show_route_start,
 )
 
 STATS = {"year": 2026, "as_of": "2026-12-23T01:00:00+00:00",
@@ -71,6 +72,8 @@ class WrappedMediaIntelTests(TestCase):
         self.mi = FakeMediaIntel()
         for patcher in self.mi.patches(mi):
             self.enterContext(patcher)
+        # These tests cover shows started before the people route (#1746): start them the way that release did.
+        self.enterContext(patch.object(wrapped, "start", show_route_start))
 
     @override_settings(DEFAULT_BACKEND_URL="https://api.example.test")
     def test_account_bound_capture_through_review_with_real_event_and_no_check_in(self):
@@ -254,7 +257,7 @@ class WrappedMediaIntelTests(TestCase):
         self.assertNotIn(PERSON_A, json.dumps(row.show))
         self.assertNotIn(PERSON_B, json.dumps(row.show))
         self.assertNotIn("Sam", json.dumps(status, default=str))
-        kinds = list(row.events.values_list("kind", flat=True))
+        kinds = list(row.events.order_by("pk").values_list("kind", flat=True))
         self.assertEqual(kinds[:2], ["started", "disposal_acknowledged"])
         self.assertTrue(status["seasonal"])
         with self.settings(COMMUNITY_CHAT_WRAPPED_ENABLED=False):

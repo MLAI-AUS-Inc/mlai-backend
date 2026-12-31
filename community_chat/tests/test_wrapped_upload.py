@@ -207,8 +207,8 @@ class UploadTests(SimpleTestCase):
                          [(wrapped.PHOTO_MATCH, True, "wrapped-au-upload-2"),
                           (wrapped.PIXEL_CHARACTER, False, "wrapped-au-upload-2")])
 
-    def test_no_unique_tagged_person_waits_for_an_admin_and_is_never_guessed(self):
-        for result, code in (("none", "not_tagged"), ("ambiguous", "name_ambiguous")):
+    def test_several_people_with_the_name_wait_for_an_admin_and_the_photo_goes_nowhere(self):
+        for result, code in (("ambiguous", "name_ambiguous"),):
             with self.subTest(result=result):
                 self.row, self.saved[:] = None, []
                 self.advance.reset_mock()
@@ -223,6 +223,65 @@ class UploadTests(SimpleTestCase):
                 self.assertEqual(status["failure"]["code"], code)
                 self.assertEqual(status["failure"]["message"], wrapped.FAILURE_MESSAGES[code])
                 self.assertEqual(self.sent, [])
+
+    def untagged(self, answer):
+        """A member no tagged person has the name of, and what media-intel's photo match answers."""
+        self.row, self.saved[:], self.sent[:] = None, [], []
+        self.advance.reset_mock()
+        self.events.reset_mock()
+        self.link.return_value = {"match": "none", "candidates": []}
+        self.found = []
+        return patch.object(wrapped.people.mi, "call", side_effect=lambda tool, arguments: (
+            self.found.append((tool, arguments)) or answer))
+
+    def test_an_untagged_members_photo_finds_and_links_an_unnamed_person(self):
+        strong = {"person_id": PERSON, "band": "strong", "named": False}
+        with self.untagged({"state": "matched", "candidates": [strong, {"person_id": "x", "band": "possible"}]}):
+            response = self.post()
+        self.assertEqual(response.status_code, 201, response.data)
+        # Only the re-encoded JPEG, only to the disposable match.
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.sent[0].startswith(b"\xff\xd8\xff"))
+        self.assertEqual(self.found, [("find_person_by_photo", {"query_id": "query-1"})])
+        row = self.saved[-1]
+        self.assertEqual((row.state, row.maker, row.show["person_id"], row.show["linked_by"], row.show["tag_pending"]),
+                         ("queued", PEOPLE, PERSON, "photo", True))
+        self.advance.assert_called_once_with(row.pk)
+        self.assertEqual([c.args[1] for c in self.events.call_args_list], ["started", "disposal_acknowledged"])
+        self.begin.assert_not_called()
+
+    def test_a_photo_match_to_someone_named_or_to_several_waits_for_an_admin(self):
+        named = {"person_id": PERSON, "band": "strong", "named": True}
+        other = {"person_id": "01a2a000-0000-7000-8000-000000000002", "band": "strong", "named": False}
+        for candidates in ([named], [dict(named, named=False), other]):
+            with self.subTest(candidates=len(candidates)), \
+                    self.untagged({"state": "matched", "candidates": candidates}):
+                self.assertEqual(self.post().status_code, 201)
+                row = self.saved[-1]
+                self.assertEqual((row.state, row.failure_code), ("needs_attention", "name_ambiguous"))
+                self.assertNotIn("person_id", row.show)
+                self.advance.assert_not_called()
+
+    def test_a_weak_missing_or_unusable_match_asks_for_another_photo(self):
+        for answer, code in (({"state": "weak_match", "candidates": [{"band": "possible"}]}, "weak_match"),
+                             ({"state": "no_match", "candidates": []}, "not_found_in_photos"),
+                             ({"state": "photo_problem", "problem": "no_face", "candidates": []}, "photo_unusable")):
+            with self.subTest(state=answer["state"]), self.untagged(answer):
+                self.assertEqual(self.post().status_code, 201)
+                row = self.saved[-1]
+                self.assertEqual((row.state, row.failure_code, row.attempts), ("needs_photo", code, 1))
+                status = wrapped.status(self.user, row)
+                self.assertTrue(status["photo"]["upload"])
+                self.assertEqual(status["progress_label"], "Please send another photo of you.")
+                self.assertNotIn("camera", status["failure"]["message"])
+                self.advance.assert_not_called()
+
+    def test_a_photo_match_that_cannot_be_made_saves_nothing(self):
+        with self.untagged({}):
+            self.match.side_effect = wrapped.WrappedError("private_match_unavailable", "Try later.", 503)
+            response = self.post()
+        self.assertEqual((response.status_code, response.data["error"]), (503, "private_match_unavailable"))
+        self.assertEqual(self.saved, [])
 
     def test_png_and_exif_are_re_encoded_to_a_clean_jpeg(self):
         for name, data, kind in (("me.png", rgba_png(), "image/png"), ("me.jpg", exif_photo(), "image/jpeg"),

@@ -270,13 +270,13 @@ well to retire the upload.
 
 Any other field or file is refused with `400 invalid_request`. The answer is
 `201` with the status object, normally in `queued` or `making` (or
-`needs_attention` when no tagged person has the member's name); poll
-`GET wrapped/` as for the camera check. **The photo is not sent anywhere
-now**: it is checked and re-encoded as below, then dropped, and the video is
-made from the member's tagged person
-([Made from your tagged person](#made-from-your-tagged-person)). The rest
-of this section describes the photo match, which comes back for members who
-are not tagged yet. A member in `needs_photo`, `failed` or a weak-match
+`needs_attention` or `needs_photo` when no tagged person has the member's
+name); poll `GET wrapped/` as for the camera check. The video is made from
+the member's tagged person
+([Made from your tagged person](#made-from-your-tagged-person)). The photo
+is checked and re-encoded as below, then sent only when nobody in People has
+the member's name, and then only to media-intel's disposable photo match
+described next; otherwise it is dropped unsent. A member in `needs_photo`, `failed` or a weak-match
 `needs_attention` sends another photo the same way; each counts against
 `max_attempts` like a camera check.
 
@@ -328,11 +328,23 @@ started are still followed and withdrawn by `wrapped_media_intel.py`.
    in the workspace's People, and with the name each existing Wrapped cut was
    made for (`<name> - MLAI Wrapped <year>`). Case, accents, spacing,
    punctuation and leading honorifics (`Dr`, `Prof`, `Mr`, `Ms`…) are
-   folded. Only one person in total is a match. No person or several people
-   are never guessed between: the request goes to `needs_attention` with
-   `failure.code` `not_tagged` or `name_ambiguous` and waits for an operator.
-   Every named person counts as an MLAI person; there is no other filter.
-2. **The person's cut.** Their newest Wrapped cut is reused as it is. Only a
+   folded. Only one person in total is a match. Several people are never
+   guessed between: the request goes to `needs_attention` with
+   `failure.code` `name_ambiguous` and waits for an operator. Every named
+   person counts as an MLAI person; there is no other filter.
+2. **Nobody has the name: the photo.** The member's camera shot or upload
+   goes once to media-intel's `find_person_by_photo` with the same
+   Australian, discard-confirmed checks as before (`au-ephemeral-v1`, the
+   disposal receipt), and its result is read with the query id. A single
+   `strong` candidate who is still unnamed is linked, and the worker names
+   them in People with the member's display name (`name_person`) before
+   making the Wrapped; it re-reads People first and never renames a person
+   someone named meanwhile. A strong candidate already named as someone
+   else, or several strong candidates, wait in `needs_attention`
+   (`name_ambiguous`). A weak match, no match or a photo problem asks for
+   another photo in `needs_photo` (`weak_match`, `not_found_in_photos`,
+   `photo_unusable`) with the existing words and attempt limit.
+3. **The person's cut.** Their newest Wrapped cut is reused as it is. Only a
    person with none gets a new one from `create_wrapped`, made like the
    existing ones: `sequence` `story`, animated cards, `music` `made`,
    `intro_line` `MLAI Wrapped <year>`, the cut named
@@ -341,7 +353,7 @@ started are still followed and withdrawn by `wrapped_media_intel.py`.
    The worker then swaps in its animated cards and music with
    `place_wrapped_cards` as they become ready (waiting at most about
    20 minutes).
-3. **The video.** The cut's `full` render (`start_render`, which hands back a
+4. **The video.** The cut's `full` render (`start_render`, which hands back a
    render already queued, running or done for the same version, then
    `get_render`) is the member's video. A finished render of an older version
    of the cut is rendered again once. Its first bytes and size are checked
@@ -350,6 +362,11 @@ started are still followed and withdrawn by `wrapped_media_intel.py`.
    download link. The poster is the generic share card (no photo). The
    status object, links and share page are unchanged; while rendering,
    `progress_label` shows the render's percentage.
+
+media-intel's database struggled under load, so the worker spaces the heavy
+calls: at most one `create_wrapped` or `start_render` every 30 seconds across
+workers (a cache key); a request whose turn hasn't come is read again
+shortly. Reading renders and cards is not limited.
 
 The link is kept on the request row (`show`: the person id, how it was
 linked, the cut and render ids, and whether the cut was made here); the cut
