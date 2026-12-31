@@ -6,6 +6,7 @@ media-intel is a labelled stand-in answering its people, Wrapped and render tool
 from datetime import datetime, timedelta, timezone as tz
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.test import SimpleTestCase
 
 from community_chat import media_intel_shows as mi
@@ -91,6 +92,10 @@ class FakeServiceMixin:
         self.enterContext(patch.object(mi, "destination", return_value="au-destination"))
         self.events = self.enterContext(patch("community_chat.wrapped._event"))
         self.turn = self.enterContext(patch.object(people, "_heavy_turn", return_value=True))
+        # Each test reads its own People: nothing kept by another test.
+        for key in (people.DIRECTORY_KEY, people.DIRECTORY_READ_KEY):
+            cache.delete(key)
+            self.addCleanup(cache.delete, key)
 
 
 class NameTests(SimpleTestCase):
@@ -129,6 +134,51 @@ class DirectoryTests(FakeServiceMixin, SimpleTestCase):
         with self.assertRaises(mi.ShowError) as caught:
             people.directory()
         self.assertTrue(caught.exception.transient)
+
+
+class DirectoryCacheTests(FakeServiceMixin, SimpleTestCase):
+    def test_a_kept_copy_serves_reads_for_a_minute_and_a_fresh_read_replaces_it(self):
+        people.directory()
+        self.assertEqual(self.mi.tools(), ["list_people", "list_wrapped"])
+        self.mi.people, self.mi.wrapped = [], []
+        self.assertIn(ALAN, people.directory(cached=True)["labels"])
+        self.assertIsNotNone(people.directory_for_a_read())
+        self.assertEqual(len(self.mi.calls), 2)
+        # The worker and operators always read People, and keep what they read.
+        self.assertNotIn(ALAN, people.directory()["labels"])
+        self.assertNotIn(ALAN, people.directory(cached=True)["labels"])
+        self.assertEqual(len(self.mi.calls), 4)
+
+    def test_one_status_read_at_a_time_reads_people_while_nothing_is_kept(self):
+        with patch.object(people, "_read_directory", side_effect=mi.ShowError("unavailable", transient=True)):
+            with self.assertRaises(mi.ShowError):
+                people.directory_for_a_read()
+            # The read failed: the others wait out the gap instead of all asking media-intel again.
+            self.assertIsNone(people.directory_for_a_read())
+        cache.delete(people.DIRECTORY_READ_KEY)
+        self.assertIn(ALAN, people.directory_for_a_read()["labels"])
+        self.assertIn(ALAN, people.directory_for_a_read()["labels"])
+        self.assertEqual(self.mi.tools(), ["list_people", "list_wrapped"])
+
+    def test_an_unreachable_cache_reads_people_every_time(self):
+        broken = patch.object(people.cache, "get", side_effect=OSError("down"))
+        with broken, patch.object(people.cache, "set", side_effect=OSError("down")), \
+                patch.object(people.cache, "add", side_effect=OSError("down")):
+            people.directory_for_a_read()
+            people.directory(cached=True)
+        self.assertEqual(len(self.mi.calls), 4)
+
+    def test_a_cut_is_found_in_the_kept_copy_but_never_made_from_it(self):
+        people.directory()
+        row = WrappedRequest(maker=PEOPLE, year=2026, display_name="Kim Nguyen")
+        show = {"route": "people", "person_id": ALAN, "started_at": NOW.isoformat()}
+        people._find_cut(row, show, NOW)
+        self.assertEqual((show["cut_id"], len(self.mi.calls)), (CUT_ALAN, 2))
+        # Kim has no cut in the kept copy: People is read again first, and a cut made here drops the copy.
+        show = {"route": "people", "person_id": NEW, "started_at": NOW.isoformat()}
+        people._find_cut(row, show, NOW)
+        self.assertEqual(self.mi.tools()[2:], ["list_people", "list_wrapped", "get_wrapped", "create_wrapped"])
+        self.assertIsNone(cache.get(people.DIRECTORY_KEY))
 
 
 class LinkTests(FakeServiceMixin, SimpleTestCase):

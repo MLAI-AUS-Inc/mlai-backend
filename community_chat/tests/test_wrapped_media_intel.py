@@ -26,7 +26,9 @@ from community_chat.account_sessions import issue_account_session
 from crm.models import CrmEvent, EventRegistration
 from community_chat import wrapped, wrapped_media_intel as maker, wrapped_storage, wrapped_views as views
 from community_chat.onboarding_models import CommunityMemberConsent, CommunityMemberProfile
-from community_chat.wrapped_models import MEDIA_INTEL, WrappedCleanup, WrappedRequest, show_cleanup
+from community_chat.wrapped_models import (
+    MEDIA_INTEL, PEOPLE, WrappedCleanup, WrappedEvent, WrappedRequest, show_cleanup, shows_cleanup,
+)
 from core.models import User
 from roo.models import PointsAdmin
 
@@ -39,6 +41,9 @@ STATS = {"year": 2026, "as_of": "2026-12-23T01:00:00+00:00",
          "columns": {"Roo points earned": "120", "Level": "7", "Rank": "Prompt Heckler"}}
 BADGES = [{"id": "events.first-checkin", "name": "First Check-in", "awarded_on": "2026-11-20"}]
 State = WrappedRequest.State
+# The photo start of today's release; the tests below otherwise start shows the way the retired route did.
+PHOTO_START = wrapped.start
+CUT = "dddddddd-0000-4000-8000-000000000001"
 
 
 @override_settings(
@@ -673,6 +678,147 @@ class WrappedMediaIntelTests(TestCase):
         self.assertEqual(self.row().events.filter(kind="video_ready").count(), 1)
 
     # ------------------------------------------------------------ withdrawal and deletion
+
+    # ------------------------------------------- the tagged person, on opening Wrapped
+
+    def failed_show(self):
+        """The member's request as the retired show route left it: failed, its show withdrawn."""
+        self.to_queue()
+        self.mi.advance(str(self.row().show_id), "failed")
+        self.due()
+        wrapped.tick()
+        row = self.row()
+        self.assertEqual((row.state, row.maker, row.failure_code), (State.FAILED, MEDIA_INTEL, "could_not_make"))
+        self.mi.calls.clear()
+        cache.clear()
+        return row
+
+    def test_a_tagged_member_whose_show_failed_sees_their_wrapped_on_opening_it(self):
+        row = self.failed_show()
+        consents = list(CommunityMemberConsent.objects.values_list("pk", flat=True))
+        self.mi.tag(PERSON_A, "Ada Lovelace", cut_id=CUT)
+        status = self.status()
+        self.assertEqual(status["state"], "ready", status)
+        self.assertTrue(status["video"]["url"])
+        self.assertIsNone(status["failure"])
+        again = self.row()
+        self.assertEqual((again.pk, again.maker, again.show_id, again.show["person_id"], again.show["linked_by"]),
+                         (row.pk, PEOPLE, uuid.UUID(CUT), PERSON_A, "name"))
+        self.assertEqual(again.consent_version, wrapped.CONSENT_VERSION)
+        # The consent they gave is kept: nothing new was asked or recorded, and no photo was taken.
+        self.assertEqual(list(CommunityMemberConsent.objects.values_list("pk", flat=True)), consents)
+        self.assertEqual(self.tools(), ["list_people", "list_wrapped", "start_render", "get_render", "get_render"])
+        self.assertTrue(WrappedEvent.objects.filter(request=again, kind="auto_started",
+                                                    detail__previous=State.FAILED).exists())
+        # Once it is made, reading the status asks media-intel nothing.
+        self.mi.calls.clear()
+        self.assertEqual(self.status()["state"], "ready")
+        self.assertEqual(self.mi.calls, [])
+
+    def test_a_show_left_waiting_for_an_admin_is_withdrawn_and_the_tagged_person_used(self):
+        self.mi.outcome = "weak"
+        self.to_queue()
+        row = self.row()
+        show_id = str(row.show_id)
+        self.assertEqual((row.state, row.failure_code), (State.NEEDS_ATTENTION, "weak_match"))
+        cache.clear()
+        self.mi.tag(PERSON_A, "Ada Lovelace", cut_id=CUT)
+        self.assertEqual(self.status()["state"], "ready")
+        self.assertNotIn(show_id, self.mi.shows)
+        self.assertEqual(WrappedCleanup.objects.count(), 0)
+        self.assertEqual(self.row().maker, PEOPLE)
+
+    def test_a_failed_show_waits_on_the_worker_when_media_intel_is_slow_to_render(self):
+        self.failed_show()
+        self.mi.tag(PERSON_A, "Ada Lovelace", cut_id=CUT)
+        self.mi.renders[CUT] = {"id": "eeeeeeee-0000-4000-8000-000000000001", "state": "running"}
+        self.assertEqual(self.status()["state"], "making")
+        self.mi.renders[CUT]["state"] = "done"
+        self.due()
+        wrapped.tick()
+        self.assertEqual(self.status()["state"], "ready")
+
+    def test_one_heavy_call_at_a_time_also_on_opening_wrapped(self):
+        self.failed_show()
+        self.mi.tag(PERSON_A, "Ada Lovelace", cut_id=CUT)
+        cache.add(wrapped.people.HEAVY_KEY, 1, wrapped.people.HEAVY_GAP)
+        self.assertEqual(self.status()["state"], "queued")
+        self.assertEqual(self.tools(), ["list_people", "list_wrapped"])
+
+    def test_nobody_is_started_without_their_consent_standing(self):
+        self.mi.tag(PERSON_A, "Ada Lovelace", cut_id=CUT)
+        # Never opted in: the status asks media-intel nothing and starts nothing.
+        status = self.status()
+        self.assertEqual((status["state"], self.mi.calls, WrappedRequest.objects.count()), ("none", [], 0))
+        self.failed_show()
+        self.call(views.WrappedView, "delete", self.ada)
+        self.mi.calls.clear()
+        # Deleting their Wrapped ends the consent: it is never made again until they ask.
+        self.assertEqual(self.status()["state"], "withdrawn")
+        self.assertEqual((self.mi.calls, WrappedRequest.objects.exclude(state=State.WITHDRAWN).count()), ([], 0))
+
+    def test_an_untagged_or_ambiguous_member_keeps_the_photo_path(self):
+        self.failed_show()
+        status = self.status()
+        self.assertEqual((status["state"], status["photo"]["live_capture"]), ("failed", True))
+        cache.clear()
+        self.mi.tag(PERSON_A, "Ada Lovelace", cut_id=CUT)
+        self.mi.tag(PERSON_B, "Ada Lovelace")
+        status = self.status()
+        self.assertEqual((status["state"], status["failure"]["code"]), ("failed", "could_not_make"))
+        self.assertEqual(self.row().maker, MEDIA_INTEL)
+        self.assertNotIn("start_render", self.tools())
+
+    def test_status_reads_share_one_read_of_people(self):
+        self.failed_show()
+        for _ in range(3):
+            self.assertEqual(self.status()["state"], "failed")
+        self.assertEqual(self.tools(), ["list_people", "list_wrapped"])
+        # media-intel unreachable: the member still gets their status.
+        cache.clear()
+        self.mi.down = True
+        self.assertEqual(self.status()["state"], "failed")
+
+    def test_a_member_waiting_for_a_person_is_started_once_their_name_is_unique(self):
+        self.failed_show()
+        self.mi.tag(PERSON_A, "Ada Lovelace", cut_id=CUT)
+        self.mi.tag(PERSON_B, "Ada Lovelace")
+        with patch.object(wrapped_capture, "authorise_commit"):
+            PHOTO_START(self.ada, capture=None, photo=SimpleUploadedFile("live.jpg", photo(), "image/jpeg"),
+                        consent_version=wrapped.CONSENT_VERSION, photo_match=True, platform="macos")
+        row = self.row()
+        self.assertEqual((row.maker, row.state, row.failure_code), (PEOPLE, State.NEEDS_ATTENTION, "name_ambiguous"))
+        # The second person is renamed in People: the next read after the kept copy expires starts it.
+        self.mi.people[1]["name"] = "Ada Byron"
+        self.assertEqual(self.status()["state"], "needs_attention")
+        cache.clear()
+        self.assertEqual(self.status()["state"], "ready")
+
+    def test_a_leftover_show_withdrawal_never_blocks_the_people_route(self):
+        row = self.failed_show()
+        leftover = shows_cleanup(row.pk)
+        WrappedCleanup.objects.create(prefix=leftover, due=timezone.now() + timedelta(minutes=5))
+        self.assertTrue(maker._withdrawing(row))
+        self.mi.tag(PERSON_A, "Ada Lovelace", cut_id=CUT)
+        with patch.object(wrapped_capture, "authorise_commit"):
+            started = PHOTO_START(
+                self.ada, capture=None, photo=SimpleUploadedFile("live.jpg", photo(), "image/jpeg"),
+                consent_version=wrapped.CONSENT_VERSION, photo_match=True, platform="macos")
+        self.assertEqual((started.pk, started.maker), (row.pk, PEOPLE))
+        self.assertEqual(self.status()["state"], "ready")
+        # The withdrawal still runs on its own, once.
+        WrappedCleanup.objects.update(due=timezone.now())
+        self.assertEqual(wrapped.clean_objects(), 1)
+        self.assertEqual((WrappedCleanup.objects.count(), wrapped.clean_objects()), (0, 0))
+        self.assertEqual(self.tools().count("withdraw_wrapped_show"), 1)
+
+    def test_a_confirmed_withdrawal_clears_its_cleanup_whenever_it_runs(self):
+        for prefix in (show_cleanup(uuid.uuid4()), shows_cleanup(uuid.uuid4())):
+            target = prefix + "@" + mi.destination()
+            WrappedCleanup.objects.create(prefix=target, due=timezone.now() + timedelta(minutes=5))
+            self.assertTrue(wrapped.purge(target))
+            self.assertFalse(WrappedCleanup.objects.filter(prefix=target).exists())
+        self.assertEqual(self.tools(), ["withdraw_wrapped_show", "withdraw_wrapped_show"])
 
     def test_withdrawing_withdraws_the_show_in_media_intel(self):
         self.made()

@@ -134,6 +134,9 @@ OPERATOR_STATES = {
     State.QUEUED: "", State.MAKING: "", State.NEEDS_ATTENTION: "",
     State.NEEDS_PHOTO: "photo_unusable", State.FAILED: "could_not_make",
 }
+# States a request leaves by itself, with no photo, when a status read finds the member's tagged person
+# (``autostart``): one the retired show route left, or a people-route one still waiting for a person or a photo.
+AUTOSTART_FROM = {State.FAILED, State.NEEDS_ATTENTION, State.NEEDS_PHOTO}
 # Waiting states that cannot continue once the photo has been deleted.
 NEEDS_THE_PHOTO = {State.MATCHING, State.CONFIRM, State.QUEUED, State.NEEDS_ATTENTION}
 COMMITTEE_ROLES = ("committee", "portfolio_lead", "admin")
@@ -341,9 +344,9 @@ def _video(row):
 
 
 def status(user, row=None, *, load=True):
-    """The one object every member endpoint answers with."""
+    """The one object every member endpoint answers with. Reading it may start the member's Wrapped (``autostart``)."""
     if row is None and load:
-        row = reachable(user)
+        row = autostart(user, reachable(user))
     state = row.state if row is not None else "none"
     live = row is not None and state != State.WITHDRAWN
     from . import wrapped_capture, wrapped_upload
@@ -411,6 +414,95 @@ def status(user, row=None, *, load=True):
     }
 
 
+# --------------------------------------------------------- the tagged person
+
+def standing_consent(user, row):
+    """The consent version a request made with no new tick would rest on, or None when the member must give it.
+
+    Their own request's version while it lasts, else the version of their last photo-match consent while it
+    stands. A withdrawal records the consent's end, so a member who deleted their Wrapped is never started again.
+    Only versions that authorise an automatic video count.
+    """
+    latest = CommunityMemberConsent.objects.filter(user_id=user.pk, purpose=PHOTO_MATCH).order_by("-pk").first()
+    if latest is None or not latest.granted:
+        return None
+    version = row.consent_version if row is not None and row.state != State.WITHDRAWN else latest.policy_version
+    return version if version in AUTOMATIC_VERSIONS else None
+
+
+def _autostarts(user, row):
+    """Whether a status read may make this member's Wrapped from their tagged person, before their consent is read."""
+    if not maker.enabled() or not available(user, row):
+        return False
+    if row is None or row.state == State.WITHDRAWN:
+        return True
+    if (row.year != year() or row.state not in AUTOSTART_FROM or row.maker not in AUTOMATIC_MAKERS
+            or row.selfie or not maker.same_destination(row)):
+        return False
+    # A people-route video that failed is not made again on every read: another photo, or an operator, retries it.
+    return not (people.is_people(row) and row.state == State.FAILED)
+
+
+def autostart(user, row):
+    """For ``status``: start the member's Wrapped from their tagged person, with no photo and no new tick.
+
+    Only when their name points at exactly one tagged person (or an operator linked them) and their consent
+    stands (``standing_consent``). The request is created, or a failed or waiting one, also one the retired show
+    route left, is restarted on the people route; its show, if any, is withdrawn. Anyone else keeps the photo
+    path, untouched. People is read from a short-lived copy (``wrapped_people.directory_for_a_read``), and the
+    first step runs once here like a photo start's, so a read asks media-intel for at most one heavy call.
+    Returns the request to show.
+    """
+    if not _autostarts(user, row):
+        return row
+    version = standing_consent(user, row)
+    if version is None:
+        return row
+    live = row is not None and row.state != State.WITHDRAWN
+    try:
+        directory = people.directory_for_a_read()
+        link = people.link_for(user, row if live else None, directory) if directory is not None else None
+    except maker.mi.ShowError:
+        logger.warning("Wrapped: media-intel's People could not be read for account %s's status", user.pk)
+        return row
+    if link is None or link["match"] != "matched":
+        return row
+    ended = None
+    with transaction.atomic():
+        _lock_user(user)
+        locked = current(user, lock=True)
+        if (getattr(locked, "pk", None), getattr(locked, "state", None)) != (getattr(row, "pk", None),
+                                                                           getattr(row, "state", None)):
+            # The member, an operator or the worker moved it meanwhile; show what it is now.
+            return reachable(user)
+        if not _autostarts(user, locked) or standing_consent(user, locked) != version:
+            return locked
+        previous = locked.state if live else None
+        if not live:
+            locked = WrappedRequest(user_id=user.pk, year=year())
+        else:
+            ended = maker._end_show(locked, "replaced")
+        now = timezone.now()
+        if not locked.snapshot_at or locked.state == State.FAILED:
+            locked.stats, locked.badges = member_snapshot(user, year(), now)
+            locked.snapshot_at = now
+        locked.display_name, locked.consent_version = display_name(user), version
+        locked.maker, locked.character, locked.alert_due = PEOPLE, False, ""
+        people.opened(locked, link, now)
+        locked.save()
+        _event(locked, "auto_started", previous=previous, consent_version=version, route=people.ROUTE,
+               match=link["match"], linked_by=link.get("linked_by", ""))
+    logger.info("Wrapped %s: started from account %s's tagged person on a status read", locked.pk, user.pk)
+    if ended:
+        purge(ended)
+    try:
+        if people.advance(locked.pk):
+            locked.refresh_from_db()
+    except Exception:
+        logger.exception("Wrapped %s: the first step of the people route failed; the worker retries", locked.pk)
+    return locked
+
+
 # ------------------------------------------------------------------- photo
 
 def _takes_a_photo(row):
@@ -452,8 +544,7 @@ def start(user, *, capture, photo, consent_version, photo_match, client_id="", p
     gate.authorise_commit(user, previous, capture)
     if previous and not maker.same_destination(previous):
         raise _unavailable()
-    if previous and previous.state != State.WITHDRAWN and maker._withdrawing(previous):
-        raise WrappedError("restart_required", "Your earlier request is still being deleted.", 409)
+    # A withdrawal of an earlier show still to be done runs on its own: the people route starts no show.
     # The show-pack route (``wrapped_media_intel``) no longer starts: the video is the member's tagged
     # person's Wrapped cut (``wrapped_people``). The photo is sent, to the disposable Australian match only,
     # when no tagged person has the member's name; otherwise it is dropped here.
@@ -475,11 +566,10 @@ def start(user, *, capture, photo, consent_version, photo_match, client_id="", p
         gate.authorise_commit(user, row, capture)
         if row is None or row.state == State.WITHDRAWN:
             row = WrappedRequest(user_id=user.pk, year=year())
-        elif (row.consent_version not in AUTOMATIC_VERSIONS or row.maker not in AUTOMATIC_MAKERS
-              or row.selfie or maker._withdrawing(row)):
+        elif row.consent_version not in AUTOMATIC_VERSIONS or row.maker not in AUTOMATIC_MAKERS or row.selfie:
             raise WrappedError("restart_required", "Delete the earlier request or wait for cleanup, then start again.", 409)
-        elif row.maker == MEDIA_INTEL and row.show_id:
-            raise WrappedError("restart_required", "Delete the earlier request, then start again.", 409)
+        # A show the retired route left waiting is withdrawn: the request goes on from the tagged person.
+        ended = maker._end_show(row, "replaced") if row.maker == MEDIA_INTEL else None
         now = timezone.now()
         if not row.snapshot_at or row.state == State.FAILED:
             row.stats, row.badges = member_snapshot(user, year(), now)
@@ -498,6 +588,8 @@ def start(user, *, capture, photo, consent_version, photo_match, client_id="", p
                attempt=row.attempts, consent_version=consent_version, route=people.ROUTE,
                match=link["match"], linked_by=link.get("linked_by", ""), **getattr(gate, "EVENT_DETAIL", {}))
         _event(row, "disposal_acknowledged" if sent else "photo_not_used", attempt=row.attempts)
+    if ended:
+        purge(ended)
     if row.state == State.QUEUED:
         try:
             if people.advance(row.pk):
@@ -1013,7 +1105,12 @@ def purge(prefix):
         logger.warning("Wrapped storage cleanup of %s will be retried", prefix, exc_info=True)
         WrappedCleanup.objects.filter(prefix=prefix).update(due=timezone.now() + timedelta(minutes=5))
         return False
-    WrappedCleanup.objects.filter(prefix=prefix, due__lte=timezone.now()).delete()
+    done = WrappedCleanup.objects.filter(prefix=prefix)
+    if not prefix.startswith(SHOW_CLEANUP):
+        # A storage prefix rescheduled for later meanwhile may get a new object first.
+        done = done.filter(due__lte=timezone.now())
+    # A show media-intel confirmed withdrawn is gone for good: its record never runs again.
+    done.delete()
     return True
 
 

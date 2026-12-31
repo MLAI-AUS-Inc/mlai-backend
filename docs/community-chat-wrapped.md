@@ -193,6 +193,11 @@ last year's back into reach.
 
 Always `200` with the status object. Poll it while `working` is `true`.
 
+Reading it may start the member's Wrapped from their tagged person, with no
+photo and nothing for the client to do: see
+[Opening Wrapped starts it](#opening-wrapped-starts-it). The answer is then
+already `queued`, `making` or `ready`.
+
 ### Live camera
 
 Send only `{"consent_version":"wrapped-au-3"}` to `POST wrapped/capture/`.
@@ -371,6 +376,52 @@ shortly. Reading renders and cards is not limited.
 The link is kept on the request row (`show`: the person id, how it was
 linked, the cut and render ids, and whether the cut was made here); the cut
 id is `show_id`. No new column or migration.
+
+#### Opening Wrapped starts it
+
+For a member who is already tagged, the photo is only a courtesy: a status
+read (`GET wrapped/`) makes their Wrapped by itself. It does so when all of
+these hold:
+
+- Wrapped and the media-intel maker are switched on and the member may use
+  Wrapped;
+- they have no request for the year, or it is `failed`, `needs_attention` or
+  `needs_photo` (a people-route request that `failed` is not retried on every
+  read: another photo or an operator retries it), it was made automatically,
+  holds no stored photo and belongs to the pinned workspace;
+- their consent stands: their request's consent version while it lasts,
+  else their last `wrapped_photo_match` consent record is a grant; either
+  way only a version that authorises the automatic video counts. Deleting
+  their Wrapped records the consent's end, so a member who deleted it is
+  never started again until they ask;
+- their name points at exactly one tagged person (or an operator linked
+  them).
+
+The request is then created, or restarted in place, on the people route,
+also one the retired show route left `failed` or waiting for an admin; a show
+it still had is withdrawn. No new consent is asked for or recorded (an
+`auto_started` event notes the consent version it rests on). The first step
+runs once inside the read, as it does after a photo, so a cut that already
+has a finished render is usually `ready` in that same answer; otherwise the
+worker carries it on. Anyone else, unmatched, ambiguous or without standing
+consent, gets the status unchanged and keeps the photo path: a member who
+never opted in ticks the notice and sends a photo as before, and when their
+name matches, the photo is dropped unused (`photo_not_used`).
+
+The client needs no change, and there is no photo-free "show my Wrapped"
+button: a member without standing consent still opts in through the
+existing notice, because a photo-free notice would need new reviewed wording
+and a client change.
+
+Status reads stay cheap. People and the Wrapped cuts (`list_people`,
+`list_wrapped`) are read at most once a minute for every member's status
+together (a 60-second cache), and while nothing is cached only one read at a
+time asks media-intel (the others try again on their next poll). A read
+makes at most one heavy call, and only while it starts a request, still
+spaced to one `create_wrapped` or `start_render` every 30 seconds. A request
+already in progress or ready asks media-intel nothing on a status read. The
+worker and operators always read People afresh; a cut is found from the
+cached copy but never made from it.
 
 **For the captain: `python manage.py wrapped_people_report`.** It prints, as
 JSON, this year's requests waiting for a person (with any candidates),
@@ -978,6 +1029,15 @@ the backend, the pending request reference lets the worker withdraw the
 show by `external_ref`. The member must repeat the check if a new match
 is required. Withdrawal, account deletion and failure also schedule cleanup.
 Keep the approved credentials available until cleanup has succeeded.
+
+A withdrawal media-intel confirms removes its cleanup record for good. By
+`show_id` the receipt is `withdrawn: true` with the same `show_id`; by
+`external_ref` it is `withdrawn` (whether any went) and `withdrawn_count`
+(how many, 0 counts) with the same `external_ref`. Until 2026-12-31 the
+backend took only an integer `withdrawn` there, refused every by-reference
+receipt and repeated the same withdrawal every five minutes. A show
+withdrawal still to be done never holds up a member's new start: the people
+route starts no show, so the cleanup runs on its own.
 
 `deploy.sh` starts the worker when `COMMUNITY_CHAT_WRAPPED_ENABLED` or
 `COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED` is true. After switching Wrapped
