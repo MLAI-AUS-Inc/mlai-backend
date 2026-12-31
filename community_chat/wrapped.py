@@ -439,8 +439,11 @@ def _autostarts(user, row):
     if (row.year != year() or row.state not in AUTOSTART_FROM or row.maker not in AUTOMATIC_MAKERS
             or row.selfie or not maker.same_destination(row)):
         return False
-    # A people-route video that failed is not made again on every read: another photo, or an operator, retries it.
-    return not (people.is_people(row) and row.state == State.FAILED)
+    # A people-route video that failed, say on a download host not yet allowed, is made again by a read only
+    # now and then and a few times (``wrapped_people.read_may_retry``); after that, another photo or an operator.
+    if people.is_people(row) and row.state == State.FAILED:
+        return people.read_may_retry(row, timezone.now())
+    return True
 
 
 def autostart(user, row):
@@ -478,6 +481,7 @@ def autostart(user, row):
         if not _autostarts(user, locked) or standing_consent(user, locked) != version:
             return locked
         previous = locked.state if live else None
+        retry = people.read_retries(locked) + 1 if live and people.is_people(locked) and previous == State.FAILED else 0
         if not live:
             locked = WrappedRequest(user_id=user.pk, year=year())
         else:
@@ -489,9 +493,11 @@ def autostart(user, row):
         locked.display_name, locked.consent_version = display_name(user), version
         locked.maker, locked.character, locked.alert_due = PEOPLE, False, ""
         people.opened(locked, link, now)
+        if retry:
+            locked.show.update(read_retries=retry, read_retried_at=now.isoformat())
         locked.save()
         _event(locked, "auto_started", previous=previous, consent_version=version, route=people.ROUTE,
-               match=link["match"], linked_by=link.get("linked_by", ""))
+               match=link["match"], linked_by=link.get("linked_by", ""), **({"retry": retry} if retry else {}))
     logger.info("Wrapped %s: started from account %s's tagged person on a status read", locked.pk, user.pk)
     if ended:
         purge(ended)
@@ -939,6 +945,9 @@ def set_state(actor, request_id, *, state, code="", message=""):
         for folder in purge_now:
             if not folder.startswith(SHOW_CLEANUP):
                 _schedule(folder)
+        if state == State.FAILED and isinstance(row.show, dict):
+            # A status read never makes an operator's failed video again (``wrapped_people.read_may_retry``).
+            row.show = {**row.show, "operator_failed": True}
         row.state = state
         row.failure_code = code.strip() or OPERATOR_STATES[state]
         row.failure_message = message.strip() if row.failure_code else ""

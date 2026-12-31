@@ -72,6 +72,9 @@ DIRECTORY_KEY = "wrapped:people:directory"
 DIRECTORY_READ_KEY = "wrapped:people:directory-read"
 DIRECTORY_READ_GAP = 15
 CARD_SIZE = (1200, 630)
+# A failed video is made again by the member's status read (``read_may_retry``) at most this often, this many times.
+READ_RETRY_GAP = timedelta(minutes=10)
+READ_RETRIES = 3
 # Why a request waits for an admin on this route; the member's words are ``wrapped.FAILURE_MESSAGES``.
 NOT_TAGGED, AMBIGUOUS = "not_tagged", "name_ambiguous"
 WAITING = (NOT_TAGGED, AMBIGUOUS)
@@ -322,6 +325,26 @@ def set_link(actor, request_id, person_id):
         core._event(row, "person_linked", actor=actor, by="operator")
     advance(row.pk)
     return row
+
+
+def read_may_retry(row, now):
+    """Whether a status read may make a failed video again: one the maker failed (an operator's failure stays),
+    at most ``READ_RETRIES`` times and once per ``READ_RETRY_GAP``. The count is kept in ``show``."""
+    show = row.show if isinstance(row.show, dict) else {}
+    if show.get("route") != ROUTE or show.get("operator_failed"):
+        return False
+    count = show.get("read_retries", 0)
+    if type(count) is not int or count >= READ_RETRIES:
+        return False
+    last = show.get("read_retried_at")
+    last = _when(last) if last else None
+    return last is None or now - last >= READ_RETRY_GAP
+
+
+def read_retries(row):
+    """How many times status reads have already made this request's video again."""
+    count = (row.show or {}).get("read_retries", 0) if isinstance(row.show, dict) else 0
+    return count if type(count) is int else READ_RETRIES
 
 
 # ------------------------------------------------------------------ worker

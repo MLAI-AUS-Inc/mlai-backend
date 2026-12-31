@@ -386,8 +386,11 @@ these hold:
 - Wrapped and the media-intel maker are switched on and the member may use
   Wrapped;
 - they have no request for the year, or it is `failed`, `needs_attention` or
-  `needs_photo` (a people-route request that `failed` is not retried on every
-  read: another photo or an operator retries it), it was made automatically,
+  `needs_photo` (a people-route request that `failed`, for example on a
+  download host that was not yet allowed, is made again by a read at most
+  once every 10 minutes and at most 3 times, counted in its `show`; after
+  that, or when an operator set it `failed`, another photo or an operator
+  retries it), it was made automatically,
   holds no stored photo and belongs to the pinned workspace;
 - their consent stands: their request's consent version while it lasts,
   else their last `wrapped_photo_match` consent record is a grant; either

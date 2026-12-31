@@ -715,6 +715,51 @@ class WrappedMediaIntelTests(TestCase):
         self.assertEqual(self.status()["state"], "ready")
         self.assertEqual(self.mi.calls, [])
 
+    def people_failed(self):
+        """The member's people-route video, failed because its download host was not allowed."""
+        self.failed_show()
+        self.mi.tag(PERSON_A, "Ada Lovelace", cut_id=CUT)
+        with patch.object(mi, "checked_link", side_effect=mi.ShowError("unapproved_destination", transient=False)):
+            status = self.status()
+        self.assertEqual((status["state"], status["failure"]["code"]), ("failed", "could_not_make"))
+        self.assertEqual(self.row().maker, PEOPLE)
+        self.assertNotIn("read_retries", self.row().show)
+        self.mi.calls.clear()
+        cache.clear()
+
+    def test_a_failed_people_video_is_made_again_on_opening_once_its_host_is_allowed(self):
+        self.people_failed()
+        self.assertEqual(self.status()["state"], "ready")
+        self.assertEqual(self.row().show["read_retries"], 1)
+        self.assertTrue(WrappedEvent.objects.filter(request=self.row(), kind="auto_started",
+                                                    detail__previous=State.FAILED, detail__retry=1).exists())
+
+    def test_reads_retry_a_failed_people_video_at_most_three_times_ten_minutes_apart(self):
+        self.people_failed()
+        refused = mi.ShowError("unapproved_destination", transient=False)
+        for attempt in (1, 2, 3):
+            with patch.object(mi, "checked_link", side_effect=refused):
+                self.assertEqual(self.status()["state"], "failed")
+            self.assertIn("start_render", self.tools())
+            self.assertEqual(self.row().show["read_retries"], attempt)
+            # Not again within ten minutes, and that read asks media-intel nothing.
+            cache.clear()
+            self.mi.calls.clear()
+            self.assertEqual(self.status()["state"], "failed")
+            self.assertEqual(self.mi.calls, [])
+            row = self.row()
+            row.show["read_retried_at"] = (timezone.now() - timedelta(minutes=11)).isoformat()
+            row.save(update_fields=["show"])
+        # After three, another photo or an operator retries it.
+        self.assertEqual(self.status()["state"], "failed")
+        self.assertEqual(self.mi.calls, [])
+
+    def test_an_operators_failed_people_video_is_not_made_again_by_a_read(self):
+        self.people_failed()
+        wrapped.set_state(self.ada, self.row().pk, state="failed")
+        self.assertEqual(self.status()["state"], "failed")
+        self.assertEqual(self.mi.calls, [])
+
     def test_a_show_left_waiting_for_an_admin_is_withdrawn_and_the_tagged_person_used(self):
         self.mi.outcome = "weak"
         self.to_queue()
