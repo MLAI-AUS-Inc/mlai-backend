@@ -1,14 +1,15 @@
 """Self-service coworking for the authenticated MLAI Chat member."""
 
-from datetime import datetime, time, timedelta
-from zoneinfo import ZoneInfo
+from datetime import timedelta
 
 from django.db import transaction
-from django.utils import timezone
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from roo.coworking_calendar import (
+    CommitteeBookingRequired, melbourne_midnight, melbourne_today,
+)
 from roo.models import CoworkingBooking
 from roo.permissions import InsufficientBalanceError
 from roo.services import CoworkingPriceChangedError, CoworkingService
@@ -16,9 +17,6 @@ from roo.services import CoworkingPriceChangedError, CoworkingService
 from .authentication import CommunityChatAccountAuthentication
 from .coworking_announcement import announce_booking
 from .throttles import CommunityChatScopedThrottle
-
-
-MELBOURNE = ZoneInfo("Australia/Melbourne")
 
 
 class CoworkingTodayView(APIView):
@@ -40,19 +38,20 @@ class CoworkingTodayView(APIView):
 
     @staticmethod
     def _receipt(day, booking, points_cost, arcade_pass):
-        return {
+        receipt = {
             "date": day.isoformat(),
             "status": "booked" if booking else "available",
             "booking_id": str(booking.pk) if booking else None,
             "points_cost": points_cost,
             **({"arcade_pass": True} if arcade_pass else {}),
-            "resets_at": datetime.combine(
-                day + timedelta(days=1), time.min, tzinfo=MELBOURNE
-            ).isoformat(),
+            "resets_at": melbourne_midnight(day + timedelta(days=1)).isoformat(),
         }
+        if getattr(booking, "committee_check_in_required", False) is True:
+            receipt["committee_check_in_required"] = True
+        return receipt
 
     def get(self, request):
-        day = timezone.localdate(timezone=MELBOURNE)
+        day = melbourne_today()
         booking = CoworkingBooking.objects.filter(
             user=request.user, date=day, status="booked"
         ).first()
@@ -63,7 +62,7 @@ class CoworkingTodayView(APIView):
         return Response(self._receipt(day, booking, cost, arcade_pass))
 
     def post(self, request):
-        day = timezone.localdate(timezone=MELBOURNE)
+        day = melbourne_today()
         # A timeout/retry at midnight cannot silently charge for another day.
         if (
             not isinstance(request.data, dict)
@@ -93,6 +92,8 @@ class CoworkingTodayView(APIView):
             return Response(
                 {"code": "booking_price_changed", "detail": str(error)}, status=409
             )
+        except CommitteeBookingRequired as error:
+            return Response({"code": error.code, "detail": str(error)}, status=409)
         except InsufficientBalanceError:
             return Response(
                 {

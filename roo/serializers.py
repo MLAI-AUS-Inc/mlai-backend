@@ -276,14 +276,6 @@ class TaskSubmissionSerializer(serializers.ModelSerializer):
         ]
 
 
-class CoworkingAvailabilitySerializer(serializers.Serializer):
-    date = serializers.DateField()
-    available_slots = serializers.IntegerField()
-    total_capacity = serializers.IntegerField()
-    cost_points = serializers.IntegerField()
-    is_bookable = serializers.BooleanField()
-
-
 class CoworkingBookingSerializer(serializers.ModelSerializer):
     user_email = serializers.EmailField(source='user.email', read_only=True)
     is_refundable = serializers.SerializerMethodField()
