@@ -84,14 +84,47 @@ boundary, not a browser-provided completion checkbox.
 
 All required substantive checks plus a saved report meet minimum delivery.
 Finding count is irrelevant. Optional omissions produce partial coverage and
-do not force refunds. Below-minimum basic delivery retains only verified model
-usage using the receipt's conversion snapshot, capped at the basic price paid. Unknown
-usage leaves paid basic settlement pending. With sponsored basic delivery below
-the minimum, the receipt settles with zero points charged or refunded even if
-provider usage is unavailable. Below-minimum upgrades
-refund the full saved upgrade charge even if usage is unknown; the parent
-receipt is untouched. Replaying identical settlement is safe; contradictory
-evidence is rejected. Disabling new billing does not disable compensation.
+do not force refunds, except for a missing double-check (below). Below-minimum
+basic delivery retains only verified model usage using the receipt's conversion
+snapshot, capped at the basic price paid.
+
+Usage is verified in two cases. With `status: "complete"`, every call has a
+price and `modelCostUsd` is retained. With `status: "incomplete"`,
+`pendingCalls: 0` and a positive `unpricedCalls`, some calls were cut off and
+will never get a price. `knownModelCostUsd` is retained, MLAI carries the other
+calls, and the settlement records `unpriced_calls`. A call that is still
+running, or `storageFailed`, leaves paid basic settlement pending.
+
+With `CYBERTEST_CHARGE_NEEDS_DOUBLE_CHECK_ENABLED=true`, a paid basic check
+whose plan has an `evidence_review` that did not finish retains its model usage
+only, even though the minimum is met. Its settlement has the basis
+`double_check_not_delivered`, the receipt's `failure_code` is
+`DOUBLE_CHECK_NOT_DELIVERED`, and it can't be upgraded. Sponsored checks and
+upgrades keep the minimum-delivery rule. The default is off. Turn it on after
+the scan service that retries the double-check is live. A settled receipt is
+always replayed under the rule it was settled with, so the switch can go either
+way at any time.
+
+With sponsored basic delivery below the minimum, the receipt settles with zero
+points charged or refunded even if provider usage is unavailable. Below-minimum
+upgrades refund the full saved upgrade charge even if usage is unknown; the
+parent receipt is untouched. Replaying identical settlement is safe;
+contradictory evidence is rejected. Disabling new billing does not disable
+compensation.
+
+## A payment that stays open
+
+A paused basic check keeps its payment open for up to seven days, so that the
+founder can carry on without paying twice. The scan service settles it when the
+check finishes, when the founder stops it, or after those seven days. While a
+payment is open, `BASIC_PURCHASE_PENDING` blocks another check of that project.
+
+The discovery scheduler looks for live phased payments that are still open
+after eight days (`security_open_payments`). It logs
+`cybertest_payment_open` and posts the receipt ID and its points to
+`CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID`, once a week for each payment until it
+closes. The scan service's log has the reason it could not settle. The alert
+changes no receipt and no points.
 
 ## Recovering a purchase
 
@@ -210,8 +243,10 @@ in native history.
 New Basic plans use `basic-source-v2` and store one `backendAnswer` of
 `yes`, `no` or `unsure`. Version 1 plans retain their original schema.
 Basic recovery accepts an optional `backend_answer`. A changed answer cancels
-only an unaccepted quote. A previously approved or dispatched check returns
-409 `BACKEND_ANSWER_LOCKED` and keeps its original scope.
+only an unaccepted quote. An approved check that has not started returns 409
+`BACKEND_ANSWER_LOCKED` and keeps its original scope. A started check is
+returned with its original answer and scope, so its founder can reach it, also
+while it is paused.
 
 A full, persisted report queues one private MLAI Chat message for the original
 payer when `CYBERTEST_COMPLETION_NOTICES_ENABLED=true` on the web service and
@@ -233,7 +268,9 @@ use only their existing settlement endpoint.
 The minute scheduler retries private messages for up to two days. The report
 link checks company, workspace and account access when opened. The sender
 rechecks recipient membership and verified devices immediately before delivery.
-The message contains only a fixed completion sentence and the report link.
+A direct message holds eight devices, so a member with more receives it on the
+eight used most recently. The message contains only a fixed completion sentence
+and the report link.
 
 ## Personal Basic reviews
 

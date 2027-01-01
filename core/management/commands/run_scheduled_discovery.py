@@ -43,6 +43,7 @@ from jobs.services.job_pipeline import enqueue_daily_jobs as run_daily_jobs_sche
 from startup_grants.services import run_startup_grants_scheduler
 from hospital.sim_retention import run_scheduled_sim_conversation_cleanup
 from roo.cybertest_notifications import drain as drain_security_review_notifications
+from roo.cybertest_open_payments import report as report_open_security_payments
 from roo.coding import reconcile_coding_reservations
 from mentoring.instant_booking import process_due_bookings
 from community_chat.intro_welcome import run_chat_intro_welcome_sweep
@@ -99,6 +100,9 @@ class Command(BaseCommand):
             # pass every 10 minutes.
             ("founder_stuck_alerts", run_founder_stuck_alert_sweep),
             ("security_review_notifications", drain_security_review_notifications),
+            # Tells staff once a week about a Security check payment that could
+            # not be settled within eight days. Live payments only.
+            ("security_open_payments", report_open_security_payments),
             # Keeps each finished draft, so that the notice below finds it, and
             # settles changes that founders asked for before they left.
             ("founder_articles", collect_founder_articles),

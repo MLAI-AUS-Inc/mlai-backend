@@ -422,7 +422,10 @@ def recover_quote(intent, token, *, parent_checkout_id=None, backend_answer=None
             row.status = 'cancelled'
             row.save(update_fields=['status', 'updated_at'])
             return None
-    if backend_answer is not None and row.phase_contract['executionPlan'].get('backendAnswer') != backend_answer:
+    # A started check keeps its own answer. Its founder still has to reach it,
+    # because a paused one stays open for days and holds back a new check.
+    if (backend_answer is not None and row.status != 'started'
+            and row.phase_contract['executionPlan'].get('backendAnswer') != backend_answer):
         if row.status != 'quoted':
             raise CheckoutError('BACKEND_ANSWER_LOCKED', 'This check already has an approved plan. Open the existing check.')
         row.status = 'cancelled'

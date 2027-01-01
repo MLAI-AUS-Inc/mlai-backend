@@ -1,5 +1,5 @@
 """The delivery manifest is accepted only from the authenticated scan service."""
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from uuid import UUID
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
@@ -9,7 +9,9 @@ from rest_framework.test import APIClient
 from roo import cybertest_checkout as checkout, cybertest_phase_checkout
 from roo.cybertest_models import CybertestCheckout
 from roo.cybertest_policy import CheckoutError, binding, binding_digest, token_digest
-from roo.test_cybertest_delivery import basic, evidence, upgrade
+from roo.test_cybertest_delivery import AUDIT, basic, evidence, upgrade, usage
+
+CHECKOUT = '00000000-0000-4000-8000-000000000009'
 
 
 @override_settings(CYBERTEST_BILLING_API_KEY='synthetic-phase-service-key-not-secret')
@@ -252,6 +254,29 @@ class PhaseQuotePricingTests(SimpleTestCase):
         self.assertEqual(row.status, 'cancelled')
         self.assertFalse(self.wallet.mock_calls)
 
+    def test_a_started_check_is_found_again_whatever_is_answered_this_time(self):
+        """A paused check stays open for days. Its founder has to reach it, not an error."""
+        row = CybertestCheckout(id=self.checkout_id, phase_contract={'executionPlan': {'backendAnswer': 'no'}})
+        selection = {key: value for key, value in self.intent.items() if key != 'purchase'}
+
+        def recover(answer):
+            return checkout.recover_quote.__wrapped__(selection, self.token, backend_answer=answer)
+
+        with patch.object(checkout, '_pending_basic') as pending, patch.object(row, 'save') as save, \
+                patch.object(checkout, 'receipt_status', return_value={'status': 'started'}) as found:
+            pending.return_value.select_for_update.return_value.order_by.return_value.first.return_value = row
+            # Agreed to, but not running yet: the plan and the price stay the ones agreed to.
+            for row.status in ('authorized', 'charged'):
+                with self.assertRaises(CheckoutError) as error:
+                    recover('yes')
+                self.assertEqual(error.exception.code, 'BACKEND_ANSWER_LOCKED')
+            found.assert_not_called()
+            row.status = 'started'
+            for answer in ('yes', 'no', 'unsure'):
+                self.assertEqual(recover(answer), {'status': 'started'})
+                found.assert_called_with(row, include_plan=True)
+            save.assert_not_called()
+
     def test_failed_delivery_without_report_restores_prize_once(self):
         row = self._arcade_checkout()
         checkout.charge.__wrapped__(self.checkout_id, self.audit, self.intent)
@@ -286,3 +311,64 @@ class PhaseQuotePricingTests(SimpleTestCase):
         self.assertEqual(settlement['delivery']['status'], 'partial')
         self.assertEqual(settlement['basis'], 'sponsored_not_delivered')
         self.assertEqual((settlement['charge_microroo'], settlement['refund_microroo']), (0, 0))
+
+
+@override_settings(CYBERTEST_CHARGE_NEEDS_DOUBLE_CHECK_ENABLED=True, CYBERTEST_COMPLETION_NOTICES_ENABLED=False)
+class DoubleCheckSettlementTests(SimpleTestCase):
+    """The stored receipt and ledger calls of a check whose double-check never finished; no database."""
+    def setUp(self):
+        self.payer = get_user_model()(pk=123)
+        self.row = CybertestCheckout(
+            points=20, test_mode=False, status='started', dispatched_at=timezone.now(), audit_id=UUID(AUDIT),
+            user=self.payer, pricing_snapshot={'usd_per_aud': '0.5', 'aud_per_point': '2'},
+            phase_contract={**basic(), 'commitSha': 'c' * 40, 'sourceManifestSha256': 'd' * 64},
+            expires_at=timezone.now(), binding={'mlai_user_id': '123'})
+        self.enterContext(patch.object(checkout, '_get', return_value=self.row))
+        self.saved = self.enterContext(patch.object(CybertestCheckout, 'save'))
+        self.points = self.enterContext(patch.object(checkout, 'PointsService'))
+        self.points.refund.return_value = (None, True)
+        self.points.spend_microroo.return_value = (MagicMock(pk='ledger-row'), True)
+        self.evidence = evidence()
+        self.evidence['checks'][2]['status'] = 'error'
+        self.costs = {**usage(2.5)}
+
+    def settle(self):
+        return cybertest_phase_checkout.settle_delivery.__wrapped__(self.row.pk, AUDIT, self.evidence, self.costs)
+
+    def test_only_the_ai_cost_is_kept_and_the_receipt_says_why(self):
+        settled = self.settle()['settlement']
+        self.assertEqual((settled['basis'], settled['charge_microroo'], settled['refund_microroo']),
+                         ('double_check_not_delivered', 2_500_000, 17_500_000))
+        self.assertEqual((self.row.status, self.row.failure_code), ('started', 'DOUBLE_CHECK_NOT_DELIVERED'))
+        self.assertEqual(self.points.refund.call_args.kwargs['delta'], 20)
+        self.assertEqual(self.points.spend_microroo.call_args.kwargs['delta_microroo'], 2_500_000)
+        for call in (self.points.refund.call_args, self.points.spend_microroo.call_args):
+            self.assertIn('double-check', call.kwargs['description'])
+
+    def test_repeating_the_call_moves_points_once_even_after_the_rule_is_switched_off(self):
+        first = self.settle()
+        with override_settings(CYBERTEST_CHARGE_NEEDS_DOUBLE_CHECK_ENABLED=False):
+            self.assertEqual(self.settle(), first)
+        self.assertEqual(self.points.refund.call_count, 1)
+        self.assertEqual(self.points.spend_microroo.call_count, 1)
+        self.assertEqual(self.saved.call_count, 1)
+
+    def test_a_full_charge_made_before_the_rule_stays_as_it_is(self):
+        with override_settings(CYBERTEST_CHARGE_NEEDS_DOUBLE_CHECK_ENABLED=False):
+            first = self.settle()
+        self.assertEqual((first['settlement']['basis'], self.row.failure_code), ('phase_delivered', ''))
+        self.assertEqual(self.settle(), first)
+        self.points.refund.assert_not_called()
+
+    def test_required_work_that_is_missing_keeps_its_own_reason(self):
+        self.evidence['checks'][0]['status'] = 'incomplete'
+        self.assertEqual(self.settle()['settlement']['basis'], 'model_usage_only')
+        self.assertEqual(self.row.failure_code, 'DELIVERY_MINIMUM_NOT_MET')
+
+    def test_no_deeper_check_builds_on_it_even_when_the_ai_cost_reached_the_price(self):
+        self.costs = usage(99)
+        self.assertEqual(self.settle()['settlement']['charge_microroo'], 20_000_000)
+        intent = {'mlai_user_id': '123', 'purchase': {**upgrade(), 'commitSha': 'c' * 40, 'sourceManifestSha256': 'd' * 64}}
+        with self.assertRaises(CheckoutError) as raised:
+            cybertest_phase_checkout.lock_upgrade_parent(intent, test_mode=False, checkout_id=CHECKOUT)
+        self.assertEqual(raised.exception.code, 'UPGRADE_UNAVAILABLE')
