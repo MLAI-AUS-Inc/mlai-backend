@@ -111,7 +111,9 @@ class BootstrapView(ChatStartupAccess, APIView):
                         # Apps may send "queue": true and read GET runs/.
                         "queueMonths": True, "runsList": True,
                         # Always on since 6 Dec 2026; kept for app builds that still check it.
-                        "privateSharing": True, "inviteMinLevel": update_viewers.min_level()}
+                        "privateSharing": True, "inviteMinLevel": update_viewers.min_level(),
+                        # Reading the founder journey creates nothing here, so Home may say what waits.
+                        "passiveJourney": True}
         if getattr(settings, 'MY_STARTUP_TEAM_ENABLED', False):
             from founder_tools.startup_team import member_companies
             capabilities['hasStartupWorkspace'] = bool(companies_for_user(request.user).exists() or member_companies(request.user))

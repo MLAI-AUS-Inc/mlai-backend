@@ -252,6 +252,24 @@ def _check_version(expected, supplied, reason="stale_save"):
         raise Conflict(reason)
 
 
+def check_edit(company, data):
+    """Compare a plain profile edit with the number `read` shows for this startup now.
+
+    The caller holds the company lock. A startup that never had a review has a
+    number too, derived from its saved details.
+    """
+    if "expectedProfileRevision" not in data or not enabled() or not company.organization_id:
+        return
+    config = first._locked_config(company.organization)
+    company.refresh_from_db()
+    state = first.read_state(company.organization, config)
+    if state.get("websiteResearch"):
+        from . import website_research
+        website_research.check_edit(company, data)
+        return
+    _check_version(_revision(company, intake._snapshot(company, config), state), data["expectedProfileRevision"])
+
+
 def _receipt(request, state, operation):
     if not evidence.valid_id(operation):
         raise ValidationError("Use a unique operation identifier.")
