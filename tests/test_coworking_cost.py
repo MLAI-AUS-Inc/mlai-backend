@@ -114,7 +114,7 @@ class CoworkingArcadeTests(TestCase):
 
     def test_regular_paid_booking_still_uses_a_wallet_debit(self):
         self.redeem.return_value = False
-        ledger = Ledger(pk=1)
+        ledger = Ledger(pk=1, purchased_delta_microroo=-3_000_000)
         self.spend.return_value = (ledger, True)
         with patch.object(PointsAccount.objects, "select_for_update") as accounts:
             accounts.return_value.filter.return_value.first.return_value = None
@@ -122,6 +122,7 @@ class CoworkingArcadeTests(TestCase):
         self.assertTrue(created)
         self.assertFalse(booking.arcade_pass)
         self.assertEqual(booking.ledger_entry, ledger)
+        self.assertEqual(booking.purchased_points_cost_microroo, 3_000_000)
         self.assertEqual(self.spend.call_args.kwargs["delta"], 4)
 
     def test_batch_preflight_accepts_a_pass_holder_without_a_wallet(self):
