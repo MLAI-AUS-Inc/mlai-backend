@@ -266,7 +266,9 @@ use only their existing settlement endpoint.
 The minute scheduler retries private messages for up to two days. The report
 link checks company, workspace and account access when opened. The sender
 rechecks recipient membership and verified devices immediately before delivery.
-The message contains only a fixed completion sentence and the report link.
+A direct message holds eight devices, so a member with more receives it on the
+eight used most recently. The message contains only a fixed completion sentence
+and the report link.
 
 ## Personal Basic reviews
 

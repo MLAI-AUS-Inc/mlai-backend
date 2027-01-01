@@ -504,6 +504,20 @@ class FreeRepositoryCheckTests(TestCase):
         self.assertEqual(checkout.status(quote)['settlement'], previous)
         self.assertFalse(Ledger.objects.exists())
 
+    def test_a_notice_reaches_the_eight_devices_used_most_recently(self):
+        from community_chat.models import CommunityChatDevice, DeviceBindingStatus
+        from roo.cybertest_notifications import notice_devices
+        now = timezone.now()
+        for number in range(1, 11):
+            CommunityChatDevice.objects.create(
+                user=self.user, public_key=f'{number:064x}', status=DeviceBindingStatus.VERIFIED, verified_at=now,
+                last_seen_at=None if number == 10 else now - timedelta(days=10 - number))
+        CommunityChatDevice.objects.create(user=self.user, public_key='f'*64, status=DeviceBindingStatus.VERIFIED,
+                                           verified_at=now, last_seen_at=now, revoked_at=now)
+        CommunityChatDevice.objects.create(user=self.other, public_key='e'*64, status=DeviceBindingStatus.VERIFIED,
+                                           verified_at=now, last_seen_at=now)
+        self.assertEqual(notice_devices(self.user), tuple(f'{number:064x}' for number in range(2, 10)))
+
     def test_free_basic_and_upgrade_cost_nothing_and_settle_without_ledger_rows(self):
         quote, audit, _ = self.start(basic(), 20)
         receipt = checkout.status(quote)

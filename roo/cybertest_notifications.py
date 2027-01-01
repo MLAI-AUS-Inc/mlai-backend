@@ -6,7 +6,7 @@ from datetime import timedelta
 from uuid import UUID
 
 from django.conf import settings
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 
 from agent_runtime import native_crypto
@@ -27,6 +27,7 @@ EVENT_TYPE = 'cybertest_report_ready'
 PREFIX = 'security-report-ready:'
 LEASE = timedelta(minutes=10)
 RETRY_WINDOW = timedelta(days=2)
+# A Chat direct message holds nine people: the sender and eight devices.
 MAX_DEVICES = 8
 
 
@@ -75,6 +76,21 @@ def completed(checkout_id, audit_id, evidence):
     return enqueue(receipt)
 
 
+def notice_devices(user):
+    """The Chat devices a notice goes to: all of them, or the eight used most recently.
+
+    Every sign-in adds a device, so people who use Chat a lot pass the direct
+    message limit. They must still hear that their report is ready. The result is
+    sorted, because a retry has to produce the same signed message."""
+    recent = CommunityChatDevice.objects.filter(
+        user=user, status=DeviceBindingStatus.VERIFIED, revoked_at__isnull=True,
+        verified_at__isnull=False).order_by(
+            F('last_seen_at').desc(nulls_last=True), '-verified_at', 'public_key'
+        ).values_list('public_key', flat=True)
+    # A key in use belongs to one device only, so eight rows are eight keys.
+    return tuple(sorted(recent[:MAX_DEVICES]))
+
+
 def recipient(audit_id):
     """Resolve the original payer and verified Chat devices against current access."""
     receipt = CybertestCheckout.objects.select_related('user').filter(audit_id=audit_id, test_mode=staging_enabled()).first()
@@ -91,12 +107,8 @@ def recipient(audit_id):
             company=company, workspace_id=receipt.binding.get('workspace_id'),
             is_active=True, verified_at__isnull=False).exists():
         return None
-    devices = tuple(CommunityChatDevice.objects.filter(
-        user=user, status=DeviceBindingStatus.VERIFIED, revoked_at__isnull=True,
-        verified_at__isnull=False).order_by('public_key').values_list('public_key', flat=True).distinct()[:MAX_DEVICES+1])
-    if not 1 <= len(devices) <= MAX_DEVICES:
-        return None
-    return str(company.pk), devices
+    devices = notice_devices(user)
+    return (str(company.pk), devices) if devices else None
 
 
 def send_claimed(row, claim):

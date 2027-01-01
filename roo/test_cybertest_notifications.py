@@ -120,7 +120,7 @@ class CompletionTests(SimpleTestCase):
             checkouts.return_value.filter.return_value.first.return_value = row
             companies.return_value.filter.return_value.first.return_value = company
             bindings.return_value.exists.return_value = True
-            devices.return_value.order_by.return_value.values_list.return_value.distinct.return_value = [KEY]
+            devices.return_value.order_by.return_value.values_list.return_value = [KEY]
             self.assertEqual(notices.recipient(AUDIT), (COMPANY, (KEY,)))
             bindings.assert_called_once_with(company=company, workspace_id=WORKSPACE, is_active=True, verified_at__isnull=False)
             devices.assert_called_once_with(user=row.user, status=notices.DeviceBindingStatus.VERIFIED,
@@ -137,6 +137,22 @@ class CompletionTests(SimpleTestCase):
             row.binding['mlai_user_id'] = 'other'
             self.assertIsNone(notices.recipient(AUDIT))
             self.assertEqual(devices.call_count, 1)
+
+    def test_people_with_more_devices_than_a_message_holds_are_still_told(self):
+        # Most recently used first, as the database returns them.
+        recent = [f'{number:064x}' for number in (9, 2, 11, 4, 7, 1, 12, 3, 10, 5, 8, 6)]
+        with patch.object(notices.CommunityChatDevice.objects, 'filter') as devices:
+            order_by = devices.return_value.order_by
+            order_by.return_value.values_list.return_value = recent
+            chosen = notices.notice_devices(SimpleNamespace(pk=42))
+            self.assertEqual(len(chosen), notices.MAX_DEVICES)
+            self.assertEqual(set(chosen), set(recent[:notices.MAX_DEVICES]))
+            # A retry signs the same message, so the order never depends on use.
+            self.assertEqual(list(chosen), sorted(chosen))
+            newest, *_ = order_by.call_args.args
+            self.assertEqual((newest.expression.name, newest.descending, newest.nulls_last), ('last_seen_at', True, True))
+            order_by.return_value.values_list.return_value = []
+            self.assertEqual(notices.notice_devices(SimpleNamespace(pk=42)), ())
 
     def test_private_message_replay_after_lost_ack_and_revoked_device(self):
         from agent_runtime.native_crypto import signing_key
