@@ -83,7 +83,11 @@ def is_points_admin_user(user) -> bool:
 
 
 def coworking_checkin_role(slack_id: str, *, allow_account_lookup: bool = True) -> Optional[str]:
-    """Current roster role for this Slack actor, scoped to coworking only.
+    return active_slack_roster_role(slack_id, allow_account_lookup=allow_account_lookup)
+
+
+def active_slack_roster_role(slack_id: str, *, allow_account_lookup: bool = True) -> Optional[str]:
+    """Current roster role for a verified workspace actor. Callers must apply their own role allowlist.
 
     An explicit Slack row takes precedence, including a removal or demotion.
     Users and teams can also grant a role before the account links Slack.

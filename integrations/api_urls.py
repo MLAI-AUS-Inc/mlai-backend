@@ -5,6 +5,7 @@ from . import api_views_connectors
 from . import api_views_finance
 from .api_views_managed_channels import managed_channel_webhook
 from . import api_views_luma
+from .api_views_event_setup import LumaEventSetupView
 from . import api_views_reconciliation
 from .api_views_studio_reports import StudioReportPrepareView
 from .api_views_studio_treasury import StudioTreasuryView, StudioMeetingCalendarView
@@ -18,6 +19,7 @@ urlpatterns = [
     path('studio-reports/prepare', StudioReportPrepareView.as_view(), name='studio_reports_prepare'),
     path('studio-treasury/action', StudioTreasuryView.as_view(), name='studio_treasury_action'),
     path('linear/meeting-actions/calendar', StudioMeetingCalendarView.as_view(), name='studio_meeting_calendar'),
+    path('luma/event-setup', LumaEventSetupView.as_view(), name='luma_event_setup'),
     path('luma/attendee-report', api_views_luma.LumaAttendeeReportView.as_view(), name='luma_attendee_report'),
     path('reconciliation/report', api_views_reconciliation.ReconciliationReportView.as_view(), name='reconciliation_report'),
     path('reconciliation/profile', api_views_reconciliation.ReconciliationProfileView.as_view(), name='reconciliation_profile'),
