@@ -198,7 +198,7 @@ class CompanyBillingPrivacyTests(CardFixture, TransactionTestCase):
 
     def test_missing_account_data_cannot_be_presented_as_zero(self):
         for value in (None, "73519", True, -1):
-            with patch.object(PointsService, "get_balance", return_value={"digital_service_balance_microroo": value}):
+            with patch.object(PointsService, "get_balance", return_value={"available_microroo": value}):
                 reply = self.client.get(self.endpoint + PRIVATE)
                 self.assertEqual(reply.status_code, 503)
                 self.assertEqual(set(reply.data), {"detail"})

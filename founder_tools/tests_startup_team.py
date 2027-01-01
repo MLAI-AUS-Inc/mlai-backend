@@ -259,7 +259,7 @@ class TeamTests(TransactionTestCase):
         self.org.save(update_fields=['billing_user'])
         row = self.approve()
         def balance(user):
-            return {'digital_service_balance_microroo': (20 if user.pk == self.owner.pk else 4) * 1_000_000}
+            return {'available_microroo': (20 if user.pk == self.owner.pk else 4) * 1_000_000}
         with patch('roo.services.PointsService.get_balance', side_effect=balance), \
                 patch('content_factory.billing.get_content_factory_article_cost_points', return_value=12):
             own = billing_summary(self.org, self.member)

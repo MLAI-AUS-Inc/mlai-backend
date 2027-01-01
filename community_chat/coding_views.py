@@ -91,7 +91,6 @@ class CodingEntitlementView(APIView):
             pricing = current_pricing()
         except CodingError as exc:
             return _error_response(exc)
-        balance = PointsService.get_balance(request.user)
         active = (
             CodingTurn.objects.filter(
                 user=request.user,
@@ -101,13 +100,8 @@ class CodingEntitlementView(APIView):
             .first()
         )
         coding_access = user_can_use_coding(request.user)
-        available = max(
-            balance["digital_service_balance_microroo"]
-            - PointsService._reserved_microroo(
-                request.user, exclude_turn_id=active.pk if active else None,
-                include_digital=True,
-            ),
-            0,
+        available = PointsService.get_available_microroo(
+            request.user, exclude_turn_id=active.pk if active else None,
         )
         return Response(
             {
@@ -200,7 +194,7 @@ class CodingTurnFinalizeView(APIView):
             )
         except CodingError as exc:
             return _error_response(exc)
-        balance = PointsService.get_balance(request.user)
+        balance = PointsService.get_available_microroo(request.user)
         has_ambiguous = turn.model_calls.filter(
             status=CodingModelCall.Status.AMBIGUOUS
         ).exists()
@@ -210,8 +204,8 @@ class CodingTurnFinalizeView(APIView):
                 "status": turn.status,
                 "charged_microroo": microroo_string(turn.settled_microroo),
                 "released_microroo": microroo_string(turn.released_microroo),
-                "balance_microroo": microroo_string(balance["digital_service_balance_microroo"]),
-                "balance_roo": roo_decimal_string(balance["digital_service_balance_microroo"]),
+                "balance_microroo": microroo_string(balance),
+                "balance_roo": roo_decimal_string(balance),
             },
             status=status.HTTP_202_ACCEPTED if has_ambiguous else status.HTTP_200_OK,
         )

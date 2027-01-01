@@ -289,7 +289,8 @@ class NativeBoostPostAdmissionService:
             return NativeBoostDecision(
                 status="approved", charged_points=charged, base_cost_points=base,
                 discount_cost_points=discount, discount_applied=charged == discount,
-                new_balance=account.balance if account else None,
+                new_balance=(PointsService.microroo_to_legacy_whole(PointsService.available_for_account(account))
+                             if account else None),
                 ledger_entry_id=existing.pk, idempotent_replay=True, dry_run=dry_run,
             )
         if cache.get(_void_cache_key(event_id)):
@@ -312,7 +313,8 @@ class NativeBoostPostAdmissionService:
             if account is None:
                 PointsAccount.objects.create(user=user)
                 account = PointsAccount.objects.select_for_update().get(user=user)
-        balance_before = account.balance if account else 0
+        balance_before = (PointsService.microroo_to_legacy_whole(PointsService.available_for_account(account))
+                          if account else 0)
         refused = NativeBoostDecision(
             status="insufficient_points", charged_points=price, base_cost_points=base,
             discount_cost_points=discount, discount_applied=discount_applied,
@@ -343,11 +345,10 @@ class NativeBoostPostAdmissionService:
         except _VoidedDuringAdmit:
             return NativeBoostDecision(status="voided", base_cost_points=base,
                                        discount_cost_points=discount, dry_run=dry_run)
-        account.refresh_from_db(fields=["balance"])
         return NativeBoostDecision(
             status="approved", charged_points=price, base_cost_points=base,
             discount_cost_points=discount, discount_applied=discount_applied,
-            balance_before=balance_before, new_balance=account.balance, ledger_entry_id=ledger.pk,
+            balance_before=balance_before, new_balance=balance_before - price, ledger_entry_id=ledger.pk,
         )
 
     @classmethod

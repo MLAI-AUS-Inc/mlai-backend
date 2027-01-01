@@ -1,16 +1,8 @@
-"""One record per contribution: which Roo wallet credits count toward level.
+"""Earned Roo Points count once toward level, whether or not a Volunteer
+record mirrors the award. Purchases, spends, refunds and transfers never do.
 
-Volunteer build step 2. Everything here is inert until
-COMMUNITY_CHAT_VOLUNTEER_ONE_RECORD_ENABLED is on. With it on:
-
-- every earned wallet credit has a label saying whether it counts toward a
-  member's level, taken from the back-fill plan's ledger table;
-- rate-card task approvals, manual awards and points requests each write one
-  approved Volunteer record linked to their ledger row;
-- a member's opening balance is the sum of their opening entries (or the old
-  single opening number until the back-fill gives them entries);
-- a credit with no label raises an admin alert and is left out of the level,
-  instead of hiding the member's level as "being checked".
+The one-record flag controls reviewed opening entries, recording task, manual
+and request credits, alerting on unknown labels and storing the level.
 """
 
 import hashlib
@@ -20,13 +12,15 @@ from django.conf import settings
 from django.db.models import Q, Sum
 from django.utils import timezone
 
+from roo.wallet_activity import with_wallet_amount
+
 from .access import community_id
 
 logger = logging.getLogger(__name__)
 
 COUNTS = "counts"
 NOT_LEVEL = "not_level"
-UNLABELLED = "unlabelled"
+UNKNOWN_KINDS = frozenset(("unknown", "unknown_reference"))
 
 # Ledger reference types and what each one is. Checked before source or
 # description, as in the back-fill plan (section 5.5).
@@ -37,19 +31,25 @@ REFERENCE_LABELS = {
     "POINTS_REQUEST": (COUNTS, "points_request"),
     "VOLUNTEER_CONTRIBUTION": (COUNTS, "volunteer_recognition"),
     "FIRST_CHANNEL_POST": (COUNTS, "first_channel_post"),
-    "MONTHLY_UPDATE_DRAFT": (NOT_LEVEL, "startup_update"),
-    "MENTOR_SESSION": (NOT_LEVEL, "mentor_payout"),
-    "MLAI_ARCADE": (NOT_LEVEL, "arcade_prize"),
-    "CHAT_THEME_ACCEPTED": (NOT_LEVEL, "theme_acceptance"),
-    "CHAT_THEME_ADOPTED": (NOT_LEVEL, "theme_adoption"),
-    "BADGE_REVEAL": (NOT_LEVEL, "badge_reveal"),
-    "VOLUNTEER_LEVEL_BONUS": (NOT_LEVEL, "level_bonus"),
+    "MONTHLY_UPDATE_DRAFT": (COUNTS, "startup_update"),
+    "MENTOR_SESSION": (COUNTS, "mentor_payout"),
+    "MLAI_ARCADE": (COUNTS, "arcade_prize"),
+    "CHAT_THEME_ACCEPTED": (COUNTS, "theme_acceptance"),
+    "CHAT_THEME_ADOPTED": (COUNTS, "theme_adoption"),
+    "BADGE_REVEAL": (COUNTS, "badge_reveal"),
+    "VOLUNTEER_LEVEL_BONUS": (COUNTS, "level_bonus"),
     "VOLUNTEER_CORRECTION": (NOT_LEVEL, "correction"),
+    "COWORKING_REFUND": (NOT_LEVEL, "refund"),
+    "MEETING_ROOM_REFUND": (NOT_LEVEL, "refund"),
     "ACCOUNT_MERGE": (NOT_LEVEL, "account_merge"),
+    "OPENING_BALANCE": (NOT_LEVEL, "opening_balance"),
     "POINTS_PURCHASE": (NOT_LEVEL, "purchase"),
     "PLAY_IAP": (NOT_LEVEL, "purchase"),
     "APPLE_IAP": (NOT_LEVEL, "purchase"),
 }
+
+# The same exceptions apply to legacy rows that have only a signed amount.
+NON_EARNING_REFERENCES = tuple(key for key, (label, _) in REFERENCE_LABELS.items() if label == NOT_LEVEL)
 
 # Ledger kinds that write their own Volunteer record when they are credited.
 RECORDED_KINDS = {
@@ -58,10 +58,6 @@ RECORDED_KINDS = {
     "points_request": "Approved points request",
 }
 
-# Volunteer actions whose Roo still pays but no longer counts toward level:
-# reaction rewards and a founder's own startup update (main plan 3.4).
-NON_LEVEL_ACTIONS = frozenset(("boost_startup", "monthly_startup_update"))
-
 
 def one_record_enabled():
     """Read the step 2 switch; off unless the deployment turns it on."""
@@ -69,8 +65,13 @@ def one_record_enabled():
 
 
 def earned(queryset):
-    """Earned rows: kind EARN, or a legacy row with no kind and a positive delta."""
-    return queryset.filter(Q(kind="EARN") | Q(kind__isnull=True, delta__gt=0))
+    """The same positive credits feed both earned history and the ladder."""
+    return (
+        with_wallet_amount(queryset.filter(Q(kind="EARN") | Q(kind__isnull=True)))
+        .exclude(source="purchased_topup")
+        .exclude(reference_type__in=NON_EARNING_REFERENCES)
+        .filter(amount__gt=0, refund_of__isnull=True)
+    )
 
 
 def ledger_amount(ledger):
@@ -89,26 +90,30 @@ def classify(ledger):
     if ledger.reference_type in REFERENCE_LABELS:
         return REFERENCE_LABELS[ledger.reference_type]
     if ledger.reference_type:
-        return UNLABELLED, "unknown_reference"
+        return COUNTS, "unknown_reference"
     if ledger.source == "STARTUP_UPDATE":
-        return NOT_LEVEL, "startup_update"
+        return COUNTS, "startup_update"
     description = (ledger.description or "").strip()
     if description == "link-love":
-        return NOT_LEVEL, "reaction"
+        return COUNTS, "reaction"
     if description.startswith("First post in channel"):
         return COUNTS, "first_post"
     if description == "Weekly committee points remuneration":
-        return NOT_LEVEL, "committee_pay"
-    return UNLABELLED, "unknown"
+        return COUNTS, "committee_pay"
+    return COUNTS, "unknown"
 
 
 def recognition_level_microroo(record):
     """Points one Volunteer record adds toward level."""
-    if record.action_key in NON_LEVEL_ACTIONS:
-        return 0
-    if record.level_microroo is not None:
-        return record.level_microroo
-    return record.reward_microroo
+    if record.ledger_id is not None:
+        # A mirror must not promote a purchase to an award or discount a paid
+        # reward under an older action-specific policy.
+        ledger = record.ledger
+        if ledger.kind not in (None, "EARN") or ledger.refund_of_id or classify(ledger)[0] != COUNTS:
+            return 0
+        return ledger_amount(ledger)
+    # Preserve approved rank-only recognition without minting any wallet Roo.
+    return record.level_microroo if record.level_microroo is not None else record.reward_microroo
 
 
 def opening_entries(user):
@@ -150,7 +155,7 @@ def unlabelled_credits(user, state):
     return [
         ledger
         for ledger in _later_credits(user, state).order_by("pk")
-        if classify(ledger)[0] == UNLABELLED
+        if classify(ledger)[1] in UNKNOWN_KINDS
     ]
 
 
@@ -159,26 +164,26 @@ def rank_activity(user, state, *, with_details=False):
     from .models import VolunteerRecognition
 
     cutoff = state.historical_ledger_cutoff
-    records = VolunteerRecognition.objects.filter(community=community_id(), user=user)
+    records = VolunteerRecognition.objects.filter(community=community_id(), user=user).select_related("ledger")
+    if with_details:
+        records = records.select_related("opportunity")
+    else:
+        records = records.only("reward_microroo", "level_microroo", "ledger")
     approved = records.filter(status="approved").filter(
         Q(ledger_id__gt=cutoff) | Q(ledger__isnull=True)
     )
     corrections = records.filter(status="reversed", ledger_id__lte=cutoff)
-    if with_details:
-        approved = approved.select_related("opportunity", "ledger")
-        corrections = corrections.select_related("opportunity")
     for record in approved:
         yield "contribution", record, recognition_level_microroo(record)
     for record in corrections:
         yield "correction", record, -recognition_level_microroo(record)
     for ledger in _later_credits(user, state):
-        if classify(ledger)[0] == COUNTS:
-            yield "ledger", ledger, ledger_amount(ledger)
+        yield "ledger", ledger, ledger.amount
 
 
-def one_record_total(user, state):
+def earned_total(user, state):
     """Return the reconciled level total without changing wallet or ledger data."""
-    opening = opening_microroo(user, state)
+    opening = opening_microroo(user, state) if one_record_enabled() else state.historical_microroo
     if opening is None:
         return None
     return max(0, opening + sum(amount for _, _, amount in rank_activity(user, state)))

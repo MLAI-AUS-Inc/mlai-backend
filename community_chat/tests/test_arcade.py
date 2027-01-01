@@ -246,8 +246,28 @@ class ArcadeTests(TestCase):
                          [{"trigger": "level", "level": 1}, {"trigger": "level", "level": 2}])
         with patch.object(arcade, "draw_prize", return_value=("roo_points", 5)):
             arcade.spin(self.member, rounds[0].pk)
-        self.assertEqual(contribution_total(self.member), 25_000_000)
+        self.assertEqual(contribution_total(self.member), 30_000_000)
         self.assertEqual(rounds.count(), 2)
+
+    def test_existing_earned_credits_update_display_without_retroactive_plays(self):
+        from community_chat import level_up
+        from community_chat.volunteer.display_level import establish
+        from community_chat.volunteer.services import state_for
+
+        state_for(self.member)
+        establish(self.member, 0, [])
+        # A previously excluded badge is already in the ledger.
+        Ledger.objects.create(user=self.member, kind="EARN", source="EVENT", delta=15,
+                              reference_type="BADGE_REVEAL")
+        initial = level_up.summary(self.member)
+        self.assertEqual((initial["displayLevel"], initial["available"]), (1, 0))
+        PointsService.award(user=self.member, delta=10, source="EVENT", description="Theme reward",
+                            created_by_slack_id="system", reference_type="CHAT_THEME_ACCEPTED",
+                            idempotency_key="arcade:test:theme")
+        crossing = arcade.rounds_for(self.member).get()
+        self.assertEqual(crossing.source, {"trigger": "level", "level": 2})
+        self.assertEqual(level_up.summary(self.member)["displayLevel"], 1)
+        self.assertEqual(level_up.claim(self.member, [crossing.pk])["displayLevel"], 2)
 
     def test_direct_rank_credit_crossing_also_grants_round(self):
         for i in range(3):
@@ -372,6 +392,9 @@ class ArcadeTests(TestCase):
                 self.assertEqual(self.client.post(path).data, result.data)
         self.assertEqual(draw.call_count, 3)
         self.assertEqual(PointsAccount.objects.get(user=self.member).balance, 16)
+        self.assertEqual(contribution_total(self.member), 16_000_000)
+        level = arcade.rounds_for(self.member).get(source__trigger="level")
+        self.assertEqual((level.source["level"], level.status), (1, "ready"))
 
     def test_missing_stock_substitutes_wallet_credit_and_a_miss_pays_nothing(self):
         with patch.object(arcade, "draw_prize",

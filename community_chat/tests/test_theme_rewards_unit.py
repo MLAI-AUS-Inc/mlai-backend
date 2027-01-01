@@ -14,7 +14,7 @@ from rest_framework.test import APIRequestFactory
 
 from community_chat import theme_registry as registry, theme_rewards as rewards, theme_views
 from community_chat.account_sessions import ACCESS_TOKEN_PREFIX
-from community_chat.volunteer.credits import NOT_LEVEL, classify
+from community_chat.volunteer.credits import COUNTS, classify
 from roo.models import Ledger
 from roo.services import PointsService
 
@@ -116,7 +116,7 @@ class ThemeRewardTests(SimpleTestCase):
         self.assertEqual([row.delta for row in self.credits.values()], [12, 1, 1])
         for key, row in self.credits.items():
             self.assertIs(row.user, self.creator)
-            self.assertEqual(classify(row)[0], NOT_LEVEL)
+            self.assertEqual(classify(row)[0], COUNTS)
             self.assertNotIn(str(self.adopter.community_chat_profile_id), key)
             self.assertLessEqual(len(key), 255)
 

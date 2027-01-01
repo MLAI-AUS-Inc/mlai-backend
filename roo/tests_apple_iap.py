@@ -55,7 +55,7 @@ class AppleLedgerTests(TestCase):
             created_by_slack_id="test", idempotency_key=key, original_spend_key="spend",
         )
 
-    def test_duplicate_delivery_cannot_credit_physical_or_lifetime_earned(self):
+    def test_duplicate_delivery_funds_any_reward_once_without_level_credit(self):
         first = self.deliver()
         self.assertEqual(self.deliver().pk, first.pk)
         account = self.account()
@@ -63,9 +63,11 @@ class AppleLedgerTests(TestCase):
         self.assertEqual(account.balance_microroo, 0)
         self.assertEqual(account.lifetime_earned_microroo, 0)
         self.assertEqual(Ledger.objects.count(), 1)
-        with self.assertRaises(InsufficientBalanceError):
-            PointsService.spend(user=self.user, delta=1, source="COWORKING", description="Physical",
-                                created_by_slack_id="test", idempotency_key="physical")
+        self.assertEqual(PointsService.get_available_microroo(self.user), 10_000_000)
+        PointsService.spend(user=self.user, delta=1, source="COWORKING", description="Physical",
+                            created_by_slack_id="test", idempotency_key="physical")
+        self.assertEqual(PointsService.get_balance(self.user)["balance"], 9)
+        self.assertEqual(self.account().lifetime_earned_microroo, 0)
 
     def test_wrong_account_and_environment_make_no_records(self):
         for changes in ({"account_token": uuid4()}, {"environment": "Sandbox"}):
@@ -103,7 +105,7 @@ class AppleLedgerTests(TestCase):
                          event_signed_at=later + timedelta(seconds=20))
         self.assertEqual(self.account().digital_balance_microroo, 10_000_000)
 
-    def test_refund_of_consumed_credit_blocks_digital_spending_not_earned_points(self):
+    def test_refund_of_consumed_credit_prevents_overspend_until_reversed(self):
         self.deliver()
         self.spend(8_000_000)
         when = self.purchase.signed_at + timedelta(seconds=10)

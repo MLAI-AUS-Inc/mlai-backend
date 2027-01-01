@@ -31,7 +31,6 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from community_chat import arcade_passes
-from roo.models import PointsAccount
 from roo.permissions import InsufficientBalanceError
 from roo.services import PointsService
 
@@ -580,6 +579,7 @@ def _refund_charge(session, *, actor_slack_id):
         idempotency_key=f'mentor_release:{session.pk}',
         reference_type=LEDGER_REFERENCE_TYPE,
         reference_id=str(session.pk),
+        original_spend_id=session.charge_ledger_entry_id,
         purchased_delta_microroo=session.purchased_points_cost_microroo,
         reverse_lifetime_spent=True,
     )
@@ -598,11 +598,6 @@ def _charge_founder(session):
     # Never silently spend Roo when a quote or request promised a free session.
     if _uses_arcade_pass(session):
         raise _pass_unavailable()
-    account = PointsAccount.objects.select_for_update().filter(user=session.founder).first()
-    if account is not None:
-        PointsService._ensure_microroo_account(account)
-    price_microroo = PointsService.roo_to_microroo(session.price_roo)
-    purchased = min(account.purchased_topup_balance_microroo if account else 0, price_microroo)
     try:
         ledger, _ = PointsService.spend(
             user=session.founder, delta=session.price_roo, source=LEDGER_SOURCE,
@@ -610,7 +605,6 @@ def _charge_founder(session):
             created_by_slack_id=session.founder.slack_id or '',
             idempotency_key=f'mentor_charge:{session.pk}',
             reference_type=LEDGER_REFERENCE_TYPE, reference_id=str(session.pk),
-            purchased_delta_microroo=purchased,
         )
     except InsufficientBalanceError:
         raise MentoringError(
@@ -618,7 +612,7 @@ def _charge_founder(session):
             'The founder no longer has enough Roo Points. The request stays open.', 409,
         )
     session.charge_ledger_entry = ledger
-    session.purchased_points_cost_microroo = purchased
+    session.purchased_points_cost_microroo = -ledger.purchased_delta_microroo
 
 
 def _pay_mentor(session):

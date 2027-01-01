@@ -11,16 +11,21 @@ from .coding import MICROROO_PER_ROO, roo_decimal_string
 from .models import Ledger
 
 
-PURCHASE = Q(source="purchased_topup") | Q(reference_type__in=["POINTS_PURCHASE", "APPLE_IAP"])
+PURCHASE = Q(source="purchased_topup") | Q(reference_type__in=["POINTS_PURCHASE", "APPLE_IAP", "PLAY_IAP"])
 TRANSFER = Q(reference_type="ACCOUNT_MERGE")
 
 
 def with_wallet_amount(queryset):
     """Annotate signed microroo, preserving the exact amount of legacy rows."""
-    return queryset.annotate(amount=Coalesce(
+    # Store purchases have a zero legacy delta. Debits and refunds include
+    # their store portion in the full signed amount already.
+    return queryset.annotate(posted=Coalesce(
         "delta_microroo", "points_delta_microroo",
         Cast(Coalesce("delta", "points_delta", Value(0)), BigIntegerField()) * MICROROO_PER_ROO,
         output_field=BigIntegerField(),
+    )).annotate(amount=Case(
+        When(posted=0, reference_type__in=("APPLE_IAP", "PLAY_IAP"), then=F("digital_delta_microroo")),
+        default=F("posted"),
     ))
 
 
@@ -95,8 +100,9 @@ def _title(entry):
         "content_factory:topic_generation:"
     ):
         return "Topic generation"
-    if entry.reference_type == "APPLE_IAP":
-        return "Apple digital top-up" if entry.change > 0 else "Apple top-up reversal"
+    if entry.reference_type in ("APPLE_IAP", "PLAY_IAP"):
+        provider = "Apple" if entry.reference_type == "APPLE_IAP" else "Google Play"
+        return f"{provider} top-up" if entry.change > 0 else f"{provider} top-up reversal"
     if entry.category == "purchased":
         return _CATEGORY_TITLES["purchased"]
     return (_REFERENCE_TITLES.get(entry.reference_type)
@@ -122,11 +128,9 @@ def wallet_activity(user, *, scope="all", cursor=""):
     if scope not in ("all", "earned", "spent"):
         raise ValidationError({"filter": "Choose all, earned or spent."})
 
-    # A service charge already includes the digital portion. Standalone Apple
-    # credits and reversals instead carry a zero general-wallet delta.
-    rows = with_wallet_amount(Ledger.objects.filter(user=user)).annotate(
-        change=Case(When(amount=0, then=F("digital_delta_microroo")), default=F("amount")),
-    ).exclude(change=0).annotate(category=_category())
+    rows = with_wallet_amount(Ledger.objects.filter(user=user)).exclude(amount=0).annotate(
+        change=F("amount"), category=_category(),
+    )
     if scope != "all":
         rows = rows.filter(category=scope)
 

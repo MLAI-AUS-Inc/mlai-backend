@@ -10,7 +10,7 @@ from . import arcade, arcade_passes
 from .roo_avatar.policy import CATALOG
 from .roo_avatar.services import owned_items_for
 from .volunteer.access import community_id, flag
-from .volunteer.display_level import confirmed_level, establish, level_rounds
+from .volunteer.display_level import confirmed_level, confirmed_with_history, establish, level_rounds
 from .volunteer.ladder import level_for, rank_for
 from .volunteer.models import VolunteerMemberState
 from .volunteer.services import contribution_total, lock_member
@@ -163,8 +163,9 @@ def claim(user, ids, *, passes=True):
     if total is None:
         return None
     earned = level_for(total)
-    record = establish(user, earned, level_rounds(user))
-    confirmed = record.metadata["level"]
+    rounds = level_rounds(user)
+    record = establish(user, earned, rounds)
+    confirmed = confirmed_with_history(record, earned, rounds)
     selected = sorted(row.source["level"] for row in remaining)
     requested = selected[-1]
     if requested > earned or selected != list(range(confirmed + 1, requested + 1)):

@@ -96,8 +96,11 @@ iPhone and keep Apple's sign-in, purchase and deletion notes current.
 
 The app remains free. Proposed consumable packs match the existing price/quantity
 schedule: 10 digital points for AUD 19.99, 20 for AUD 36.99, and 50 for AUD 63.99.
-Use StoreKit's localized product price in the UI. Digital points do not expire
-and must not pay for coworking, events or physical rewards.
+Use StoreKit's localized product price in the UI. Purchased points do not
+expire. The September review below describes the original digital-only scope.
+The [shared wallet](roo-chat-only-points.md#mobile-roo-points-wallet) now
+allows every funding source. Check store payment rules for physical goods and
+services before release. The previous review did not cover that change.
 
 The September inspection showed the agreement as `New`. See the build 166
 handoff above for the later activation and submission.

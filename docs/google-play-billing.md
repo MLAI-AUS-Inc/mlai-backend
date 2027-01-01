@@ -73,7 +73,9 @@ Schedule `python manage.py reconcile_play_purchases` hourly before enabling
 sales. Alert on failure and missing runs. The command follows all pages of
 Google's rolling 30-day voided purchase feed and can be rerun safely. Reversals
 use the same user lock as grants and never debit earned points. A refund after
-use creates digital debt offset by future digital credits. Investigate gaps
+use reduces the [shared available balance](roo-chat-only-points.md#mobile-roo-points-wallet)
+by the outstanding debt. Future store credits settle that debt before they
+increase the recorded store funds. Investigate gaps
 approaching 30 days with the merchant order report before resuming sales.
 Keep the command active while orders can be refunded.
 

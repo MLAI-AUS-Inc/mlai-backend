@@ -173,7 +173,7 @@ rollout sequence.
 - [MLAI Arcade](mlai-arcade.md) — Pulse and level-up pulls, prize policy and account API.
 - [Roo awards to members without Slack](roo-chat-only-points.md)
 
-- [Roo event discounts](roo-event-discounts.md) — private quotes, general-point holds, one-use Luma coupons and supervised reconciliation.
+- [Roo event discounts](roo-event-discounts.md) — private quotes, shared wallet holds, one-use Luma coupons and supervised reconciliation.
 
 - [`roo-points-gst.md`](roo-points-gst.md) — inclusive GST checkout, payment evidence and release configuration
 

@@ -1,4 +1,4 @@
-"""Idempotent Apple delivery and ordered refunds, separate from physical points."""
+"""Idempotent Apple delivery and ordered refunds for the shared Roo Points wallet."""
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -35,7 +35,7 @@ def _validate_owner(user, purchase):
 
 
 def apply_digital_credit(account, amount):
-    """Cancel nonmonetary refund debt before making digital credit spendable."""
+    """Cancel nonmonetary refund debt before increasing spendable points."""
     offset = min(account.digital_refund_debt_microroo, amount)
     account.digital_refund_debt_microroo -= offset
     account.digital_balance_microroo += amount - offset

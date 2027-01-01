@@ -1337,7 +1337,7 @@ class UserBalanceViewSet(viewsets.ViewSet):
             user = User.objects.filter(pk=account_id, is_active=True).first()
         if user:
             balance_data = PointsService.get_balance(user)
-            available_microroo = PointsService.get_available_microroo(user)
+            available_microroo = balance_data['available_microroo']
             total_microroo = balance_data['balance_microroo']
             reserved_microroo = max(total_microroo - available_microroo, 0)
             
@@ -1390,12 +1390,8 @@ class CurrentUserBalanceView(APIView):
 
     def get(self, request):
         user = request.user
-        if self.passive_read:
-            balance_data = PointsService.get_balance(user, create=False)
-            available_microroo = max(balance_data['balance_microroo'] - PointsService._reserved_microroo(user), 0)
-        else:
-            balance_data = PointsService.get_balance(user)
-            available_microroo = PointsService.get_available_microroo(user)
+        balance_data = PointsService.get_balance(user, create=not self.passive_read)
+        available_microroo = balance_data['available_microroo']
         total_microroo = balance_data['balance_microroo']
         reserved_microroo = max(total_microroo - available_microroo, 0)
         return Response(

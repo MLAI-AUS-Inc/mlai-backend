@@ -13,15 +13,15 @@ from django.utils.dateparse import parse_date, parse_datetime
 
 from crm.models import CrmEvent
 from roo.models import Ledger
+from roo.wallet_activity import with_wallet_amount
 
 from . import ladder
 from .access import VolunteerError, community_id
 from .badges import catalogue, keys, member, reveal
 from .badges.checkins import recent_member_checkins
-from .credits import COUNTS, NON_LEVEL_ACTIONS, classify, one_record_enabled, recognition_level_microroo
+from .credits import COUNTS, classify, earned, one_record_enabled, recognition_level_microroo
 from .display_level import confirmation_rows, level_rounds
 from .models import VolunteerMemberState, VolunteerOpeningEntry, VolunteerRecognition
-from .point_history import earned_wallet_credits, with_wallet_amount
 from .policy import MELBOURNE, roo
 
 logger = logging.getLogger(__name__)
@@ -163,7 +163,10 @@ def _wallet_row(ledger, user, state):
     if ledger.kind == "REFUND":
         category, title, destination = "refund", "Roo refunded", _refund_destination(ledger)
     elif ledger.source == "purchased_topup" or reference in PURCHASES:
-        category, title = "purchase", "Bought Roo points"
+        if amount > 0:
+            category, title = "purchase", "Bought Roo points"
+        else:
+            title = "Roo Points top-up reversed"
     elif reference in ("VOLUNTEER_CORRECTION", "ACCOUNT_MERGE") or ledger.kind == "ADJUST":
         title = "Roo balance adjusted"
     elif amount < 0 and ledger.kind in (None, "SPEND"):
@@ -208,7 +211,7 @@ def _wallet(user, selected, now, state):
         "volunteer_recognition", "refund_of",
     )
     if selected == "earned":
-        query = earned_wallet_credits(query).exclude(reference_type__in=NON_EARNED)
+        query = earned(query).exclude(reference_type__in=NON_EARNED)
     else:
         query = with_wallet_amount(query).exclude(amount=0)
         if selected == "spent":
@@ -219,7 +222,7 @@ def _wallet(user, selected, now, state):
 def _event_credits(user, now, state, event_ids):
     if not event_ids:
         return []
-    ledgers = earned_wallet_credits(Ledger.objects.filter(
+    ledgers = earned(Ledger.objects.filter(
         user=user, created_at__lte=now,
         volunteer_recognition__user=user, volunteer_recognition__community=community_id(),
         volunteer_recognition__action_key=ATTENDANCE_ACTION, volunteer_recognition__status="approved",
@@ -234,7 +237,7 @@ def _contributions(user, selected, now, state):
     records = VolunteerRecognition.objects.filter(
         community=community_id(), user=user, status="approved", ledger__isnull=True,
         occurred_at__lte=now,
-    ).exclude(action_key__in=NON_LEVEL_ACTIONS).filter(
+    ).filter(
         Q(level_microroo__gt=0) | Q(level_microroo__isnull=True, reward_microroo__gt=0),
     ).order_by("-occurred_at", "-pk")[:LIMIT]
     result = [

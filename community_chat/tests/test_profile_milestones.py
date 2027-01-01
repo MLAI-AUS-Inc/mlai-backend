@@ -56,6 +56,17 @@ class ProfileMilestonesTests(TestCase):
         with patch("community_chat.volunteer.profile_milestones.timezone.now", return_value=NOW):
             return profile_milestones(self.user, filter_)
 
+    def test_store_top_ups_and_reversals_appear_once_outside_earnings_and_spending(self):
+        for provider in ("APPLE_IAP", "PLAY_IAP"):
+            for delta in (5_000_000, -5_000_000):
+                self.ledger(kind="ADJUST", amount=0, reference_type=provider, digital_delta_microroo=delta)
+        self.assertEqual(
+            [(row["title"], row["amount"]) for row in self.read()["items"]],
+            [("Roo Points top-up reversed", "-5"), ("Bought Roo points", "5")] * 2,
+        )
+        self.assertEqual(self.read("earned")["items"], [])
+        self.assertEqual(self.read("spent")["items"], [])
+
     def test_filtered_window_reads_older_spend_and_uses_stable_ties(self):
         old_spend = self.ledger(days=20, kind=None, amount=-50, reference_type="EVENT_DISCOUNT")
         self.ledger(days=19, kind="SPEND", amount=-20, owner=self.other)

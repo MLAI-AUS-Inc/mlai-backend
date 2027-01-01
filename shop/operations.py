@@ -111,6 +111,7 @@ def operate(actor, pk, data):
         order.payment = "refund_pending"
         if order.method == "points":
             PointsService.refund(
+                original_spend_id=order.ledger_id,
                 user=order.buyer, delta=order.total_points, source="MERCH",
                 description=f"MLAI shop reversal {order.pk}", created_by_slack_id=None,
                 idempotency_key=f"shop:{order.pk}:refund", reference_type="SHOP_ORDER",

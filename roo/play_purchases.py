@@ -46,7 +46,7 @@ def _post(row, account, amount):
     return Ledger.objects.create(
         user_id=row.user_id, kind="ADJUST", source="purchased_topup", delta=0,
         delta_microroo=0, digital_delta_microroo=amount, reference_type="PLAY_IAP",
-        reference_id=row.fingerprint, description=f"Google Play digital points {action}",
+        reference_id=row.fingerprint, description=f"Google Play Roo Points {action}",
         idempotency_key=f"play:{action}:{row.fingerprint}",
     )
 

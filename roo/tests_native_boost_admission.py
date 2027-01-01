@@ -122,7 +122,9 @@ class NativeBoostAdmissionAPITests(APITestCase):
         self.assertEqual(self.balance(), 12)
         self.assertEqual(BoostModerationWork.objects.filter(kind="alert").count(), 1)
 
-        PointsAccount.objects.filter(user=self.user).update(balance=0, earned_balance=0)
+        PointsAccount.objects.filter(user=self.user).update(
+            balance=0, earned_balance=0, balance_microroo=0, earned_balance_microroo=0,
+        )
         unpaid = {**body, "event_id": "b" * 64, "sequence": 12}
         self.assertEqual(self.client.post(url, unpaid, format="json").data["status"], "removal_pending")
         self.assertEqual(self.charges().count(), 1)
@@ -146,6 +148,19 @@ class NativeBoostAdmissionAPITests(APITestCase):
             self.client.credentials(HTTP_AUTHORIZATION="Bearer short")
             self.assertIn(self.admit().status_code, (401, 403))
         self.assertFalse(self.charges().exists())
+
+    def test_boost_checks_and_spends_the_same_combined_points(self):
+        PointsAccount.objects.filter(user=self.user).update(
+            balance=1, earned_balance=1, balance_microroo=1_000_000, earned_balance_microroo=1_000_000,
+            digital_balance_microroo=7_500_000,
+        )
+        first = self.admit()
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertEqual((first.data["balance_before"], first.data["new_balance"]), (8, 0))
+        self.assertEqual(self.admit().data["new_balance"], 0)
+        self.assertEqual(PointsService.get_available_microroo(self.user), 500_000)
+        self.refund()
+        self.assertEqual(PointsService.get_available_microroo(self.user), 8_500_000)
 
     def test_charges_eight_once_across_retried_publishes(self):
         first = self.admit()
@@ -192,7 +207,9 @@ class NativeBoostAdmissionAPITests(APITestCase):
         self.assertEqual(self.balance(), 16)
 
     def test_insufficient_points_is_402_with_the_slack_message_and_no_ledger(self):
-        PointsAccount.objects.filter(user=self.user).update(balance=3, earned_balance=3)
+        PointsAccount.objects.filter(user=self.user).update(
+            balance=3, earned_balance=3, balance_microroo=3_000_000, earned_balance_microroo=3_000_000,
+        )
         response = self.admit()
         self.assertEqual(response.status_code, status.HTTP_402_PAYMENT_REQUIRED)
         self.assertEqual(response.data["status"], "insufficient_points")
@@ -251,7 +268,9 @@ class NativeBoostAdmissionAPITests(APITestCase):
         self.assertTrue(response.data["dry_run"])
         self.assertEqual(response.data["new_balance"], 12)
         self.assertIsNone(response.data["ledger_entry_id"])
-        PointsAccount.objects.filter(user=self.user).update(balance=3, earned_balance=3)
+        PointsAccount.objects.filter(user=self.user).update(
+            balance=3, earned_balance=3, balance_microroo=3_000_000, earned_balance_microroo=3_000_000,
+        )
         refused = self.admit(dry_run=True)
         self.assertEqual(refused.status_code, status.HTTP_402_PAYMENT_REQUIRED)
         self.assertTrue(refused.data["dry_run"])

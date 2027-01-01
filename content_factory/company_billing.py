@@ -49,7 +49,7 @@ def other_founder_has_points(organization, requester, required):
     from roo.services import PointsService
     for company in organization.founder_companies.filter(profile__user__is_active=True).exclude(profile__user_id=requester.pk).select_related("profile__user")[:20]:
         balance = PointsService.get_balance(company.profile.user)
-        if int(balance.get("digital_service_balance_microroo") or 0) >= required * 1_000_000:
+        if int(balance.get("available_microroo") or 0) >= required * 1_000_000:
             return True
     return False
 
@@ -74,7 +74,7 @@ def billing_summary(organization, requester, *, supports_private_balance=True):
     cost = 0 if free else get_content_factory_article_cost_points(organization.domain, user=requester)
     if own or cost:
         balance = PointsService.get_balance(payer)
-        micros = balance.get("digital_service_balance_microroo") if isinstance(balance, dict) else None
+        micros = balance.get("available_microroo") if isinstance(balance, dict) else None
         if type(micros) is not int or micros < 0:
             raise _BalanceUnavailable()
         points = micros // 1_000_000

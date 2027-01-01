@@ -557,25 +557,12 @@ class PointsService:
     @staticmethod
     def _reserved_microroo(
         user: User, *, exclude_turn_id=None, exclude_event_redemption_id=None,
-        include_digital=False,
     ) -> int:
-        """Return outstanding holds in the caller's eligible points bucket.
-
-        Coding reserves digital credits as well as general points. General-only
-        spends must protect only the part that cannot be covered by remaining
-        digital credits. Digital-service spends protect the whole coding hold.
-        Event discounts always reserve general points.
-        """
-        coding_reserved, events = PointsService._reservation_totals(
+        """Every open reservation protects the same wallet, regardless of source."""
+        return sum(PointsService._reservation_totals(
             user, exclude_turn_id=exclude_turn_id,
             exclude_event_redemption_id=exclude_event_redemption_id,
-        )
-        if not include_digital and coding_reserved:
-            digital = PointsAccount.objects.filter(user=user).values_list(
-                "digital_balance_microroo", flat=True,
-            ).first() or 0
-            coding_reserved = max(coding_reserved - digital, 0)
-        return coding_reserved + events
+        ))
 
     @staticmethod
     def _reservation_totals(
@@ -604,41 +591,16 @@ class PointsService:
         return coding_reserved, sum(events.values_list("reserved_microroo", flat=True))
 
     @staticmethod
-    def _wallet_account(user: User) -> PointsAccount:
-        account = PointsService.get_or_create_account(user)
-        initialized = PointsService._ensure_microroo_account(account)
-        if initialized:
-            account.save(
-                update_fields=(
-                    "balance_microroo",
-                    "earned_balance_microroo",
-                    "purchased_topup_balance_microroo",
-                    "lifetime_earned_microroo",
-                    "lifetime_purchased_topup_microroo",
-                    "lifetime_spent_microroo",
-                    "expired_or_reversed_microroo",
-                    "microroo_initialized",
-                    "updated_at",
-                )
-            )
-        return account
-
-    @staticmethod
     def wallet_summary(user: User) -> dict:
-        """Return overlapping spending limits from one account and one set of holds."""
-        from .digital_points import spendable_balance
-
-        account = PointsService._wallet_account(user)
-        coding, events = PointsService._reservation_totals(user)
-        # Coding reserves digital points first. Events only reserve general Roo.
-        general_hold = events + max(coding - account.digital_balance_microroo, 0)
-        perks = max(account.balance_microroo - general_hold, 0)
-        tools = max(spendable_balance(account) - coding - events, 0)
+        """Expose one spendable amount, with equal aliases for installed clients."""
+        account = PointsService.get_or_create_account(user)
+        available = PointsService.available_for_account(account)
         return {
-            "balance": PointsService.microroo_to_legacy_whole(perks),
-            "perks_available_microroo": perks,
-            "tools_available_microroo": tools,
-            "tools_paused": bool(account.digital_refund_debt_microroo),
+            "balance": PointsService.microroo_to_legacy_whole(available),
+            "available_microroo": available,
+            "perks_available_microroo": available,
+            "tools_available_microroo": available,
+            "tools_paused": False,
             "earned_balance": account.earned_balance,
             "purchased_topup_balance": account.purchased_topup_balance,
             "lifetime_earned": account.lifetime_earned,
@@ -646,14 +608,18 @@ class PointsService:
         }
 
     @staticmethod
+    def available_for_account(account: PointsAccount, *, exclude_turn_id=None) -> int:
+        """Read an already loaded account without creating or writing a wallet."""
+        from .digital_points import available_balance
+        PointsService._ensure_microroo_account(account)
+        return available_balance(account.user, account, exclude_turn_id=exclude_turn_id)
+
+    @staticmethod
     def get_available_microroo(user: User, *, exclude_turn_id=None) -> int:
-        account = PointsService._wallet_account(user)
-        return max(
-            account.balance_microroo
-            - PointsService._reserved_microroo(user, exclude_turn_id=exclude_turn_id),
-            0,
+        return PointsService.available_for_account(
+            PointsService.get_or_create_account(user), exclude_turn_id=exclude_turn_id,
         )
-    
+
     @staticmethod
     def get_or_create_account(user: User) -> PointsAccount:
         """Get the account, serializing first-time creation on the member row where supported."""
@@ -675,7 +641,8 @@ class PointsService:
     @staticmethod
     def get_balance(user: User, *, create=True) -> dict:
         """
-        Get the current balance and lifetime stats for a user.
+        Return available whole points and lifetime stats. Exact amounts distinguish
+        the total before holds (balance_microroo) from available_microroo.
         
         Args:
             user: The User instance
@@ -687,18 +654,21 @@ class PointsService:
                    PointsAccount.objects.filter(user=user).first() or PointsAccount(user=user))
         PointsService._ensure_microroo_account(account)
         from .digital_points import spendable_balance
+        total = spendable_balance(account)
+        available = PointsService.available_for_account(account)
         return {
             'digital_balance_microroo': account.digital_balance_microroo,
             'digital_refund_debt_microroo': account.digital_refund_debt_microroo,
-            'digital_service_balance_microroo': spendable_balance(account),
-            'balance': account.balance,
+            'digital_service_balance_microroo': available,
+            'available_microroo': available,
+            'balance': PointsService.microroo_to_legacy_whole(available),
             'earned_balance': account.earned_balance,
             'purchased_topup_balance': account.purchased_topup_balance,
             'lifetime_earned': account.lifetime_earned,
             'lifetime_purchased_topup': account.lifetime_purchased_topup,
             'lifetime_spent': account.lifetime_spent,
             'expired_or_reversed_points': account.expired_or_reversed_points,
-            'balance_microroo': account.balance_microroo,
+            'balance_microroo': total,
             'earned_balance_microroo': account.earned_balance_microroo,
             'purchased_topup_balance_microroo': account.purchased_topup_balance_microroo,
             'lifetime_earned_microroo': account.lifetime_earned_microroo,
@@ -706,56 +676,6 @@ class PointsService:
             'lifetime_spent_microroo': account.lifetime_spent_microroo,
             'expired_or_reversed_microroo': account.expired_or_reversed_microroo,
         }
-
-    @staticmethod
-    def _debit_account_balances(account: PointsAccount, delta: int) -> None:
-        """
-        Deduct spendable points while keeping earned/top-up sub-balances coherent.
-
-        A full point-lot allocator can replace this when expiry-aware redemption
-        lands. For now, spend purchased top-up points first, then earned points.
-        """
-        remaining = delta
-        purchased_debit = min(account.purchased_topup_balance, remaining)
-        account.purchased_topup_balance -= purchased_debit
-        remaining -= purchased_debit
-
-        earned_debit = min(account.earned_balance, remaining)
-        account.earned_balance -= earned_debit
-
-    @staticmethod
-    def _debit_account_microroo_balances(
-        account: PointsAccount,
-        delta_microroo: int,
-        *,
-        purchased_delta_microroo: Optional[int] = None,
-    ) -> None:
-        if purchased_delta_microroo is not None:
-            earned_delta_microroo = (
-                delta_microroo - purchased_delta_microroo
-            )
-            if (
-                purchased_delta_microroo < 0
-                or earned_delta_microroo < 0
-                or account.purchased_topup_balance_microroo
-                < purchased_delta_microroo
-                or account.earned_balance_microroo < earned_delta_microroo
-            ):
-                raise InsufficientBalanceError(
-                    "The original purchased/earned point allocation is no "
-                    "longer available"
-                )
-            account.purchased_topup_balance_microroo -= (
-                purchased_delta_microroo
-            )
-            account.earned_balance_microroo -= earned_delta_microroo
-            return
-        remaining = delta_microroo
-        purchased_debit = min(account.purchased_topup_balance_microroo, remaining)
-        account.purchased_topup_balance_microroo -= purchased_debit
-        remaining -= purchased_debit
-        earned_debit = min(account.earned_balance_microroo, remaining)
-        account.earned_balance_microroo -= earned_debit
 
     @staticmethod
     @transaction.atomic
@@ -774,85 +694,13 @@ class PointsService:
         """Spend an exact microroo amount without allowing a negative balance."""
         if delta_microroo <= 0:
             raise ValueError("Microroo spend delta must be positive")
-        from .digital_points import DIGITAL_SOURCES, spend as spend_digital
-        if source in DIGITAL_SOURCES:
-            return spend_digital(
-                user=user, amount=delta_microroo, source=source, description=description,
-                actor=created_by_slack_id, key=idempotency_key, reference_type=reference_type,
-                reference_id=reference_id, allow_reserved_turn_id=allow_reserved_turn_id,
-            )
-        def validate_existing(existing: Ledger) -> None:
-            PointsService._validate_idempotent_ledger(
-                existing,
-                user=user,
-                kind="SPEND",
-                source=source,
-                # The legacy whole-Roo projection of a fractional debit depends
-                # on the balance boundary crossed by the original call.  The
-                # exact microroo delta below is the authoritative amount.
-                delta=None,
-                delta_microroo=-delta_microroo,
-                reference_type=reference_type,
-                reference_id=reference_id,
-            )
-
-        existing = Ledger.objects.filter(idempotency_key=idempotency_key).first()
-        if existing:
-            validate_existing(existing)
-            return existing, False
-
-        # Global mutation lock order starts with the user row. Identity merges
-        # take the same lock before bookings/accounts, preventing FK/deadlock
-        # cycles with concurrent ledger writes.
-        User.objects.select_for_update().get(pk=user.pk)
-
-        account = PointsAccount.objects.select_for_update().filter(user=user).first()
-        if not account:
-            account = PointsAccount.objects.create(user=user)
-            account = PointsAccount.objects.select_for_update().get(user=user)
-        PointsService._ensure_microroo_account(account)
-
-        reserved_elsewhere = PointsService._reserved_microroo(
-            user,
-            exclude_turn_id=allow_reserved_turn_id,
+        from .digital_points import spend
+        return spend(
+            user=user, amount=delta_microroo, source=source, description=description,
+            actor=created_by_slack_id, key=idempotency_key, reference_type=reference_type,
+            reference_id=reference_id, allow_reserved_turn_id=allow_reserved_turn_id,
         )
-        available = max(account.balance_microroo - reserved_elsewhere, 0)
-        if available < delta_microroo:
-            raise InsufficientBalanceError(
-                f"Insufficient microroo balance: {available} < {delta_microroo} required"
-            )
 
-        before_whole = PointsService.microroo_to_legacy_whole(account.balance_microroo)
-        account.balance_microroo -= delta_microroo
-        PointsService._debit_account_microroo_balances(account, delta_microroo)
-        account.lifetime_spent_microroo += delta_microroo
-        PointsService._sync_legacy_account(account)
-        after_whole = account.balance
-        legacy_delta = after_whole - before_whole
-
-        try:
-            # Use a savepoint: an idempotency race must not poison the outer
-            # transaction before we can safely load the winning row.
-            with transaction.atomic():
-                ledger = Ledger.objects.create(
-                    user=user,
-                    delta=legacy_delta,
-                    delta_microroo=-delta_microroo,
-                    kind='SPEND',
-                    source=source,
-                    reference_type=reference_type,
-                    reference_id=reference_id,
-                    description=description,
-                    created_by_slack_id=created_by_slack_id,
-                    idempotency_key=idempotency_key,
-                )
-        except IntegrityError:
-            existing = Ledger.objects.get(idempotency_key=idempotency_key)
-            validate_existing(existing)
-            return existing, False
-        account.save()
-        return ledger, True
-    
     @staticmethod
     def get_user_by_slack_id(slack_id: str) -> Optional[User]:
         """
@@ -1162,7 +1010,6 @@ class PointsService:
         idempotency_key: str,
         reference_type: Optional[str] = None,
         reference_id: Optional[str] = None,
-        purchased_delta_microroo: Optional[int] = None,
         allow_event_redemption_id=None,
     ) -> Tuple[Ledger, bool]:
         """
@@ -1192,100 +1039,14 @@ class PointsService:
             or str(reference_id) != str(allow_event_redemption_id)
         ):
             raise ValueError("An event hold can only settle its matching event redemption")
-        from .digital_points import DIGITAL_SOURCES, spend as spend_digital
-        if source in DIGITAL_SOURCES:
-            if purchased_delta_microroo is not None:
-                raise ValueError("Digital service spends allocate their own point buckets")
-            return spend_digital(
-                user=user, amount=PointsService.roo_to_microroo(delta), source=source,
-                description=description, actor=created_by_slack_id, key=idempotency_key,
-                reference_type=reference_type, reference_id=reference_id,
-            )
-        delta_microroo = PointsService.roo_to_microroo(delta)
-        if (
-            purchased_delta_microroo is not None
-            and not 0 <= purchased_delta_microroo <= delta_microroo
-        ):
-            raise ValueError(
-                "Purchased spend delta must be between zero and delta"
-            )
-
-        def validate_existing(existing: Ledger) -> None:
-            PointsService._validate_idempotent_ledger(
-                existing,
-                user=user,
-                kind="SPEND",
-                source=source,
-                delta=-delta,
-                delta_microroo=-delta_microroo,
-                reference_type=reference_type,
-                reference_id=reference_id,
-            )
-
-        # Check for existing entry with same idempotency key
-        existing = Ledger.objects.filter(idempotency_key=idempotency_key).first()
-        if existing:
-            validate_existing(existing)
-            return existing, False
-
-        User.objects.select_for_update().get(pk=user.pk)
-        
-        # Lock the account row for update
-        account = PointsAccount.objects.select_for_update().filter(user=user).first()
-        if not account:
-            account = PointsAccount.objects.create(user=user)
-            account = PointsAccount.objects.select_for_update().get(user=user)
-        PointsService._ensure_microroo_account(account)
-        
-        # Check balance
-        available_microroo = max(
-            account.balance_microroo - PointsService._reserved_microroo(
-                user, exclude_event_redemption_id=allow_event_redemption_id,
-            ),
-            0,
+        from .digital_points import spend
+        return spend(
+            user=user, amount=PointsService.roo_to_microroo(delta), source=source,
+            description=description, actor=created_by_slack_id, key=idempotency_key,
+            reference_type=reference_type, reference_id=reference_id,
+            allow_event_redemption_id=allow_event_redemption_id,
         )
-        if available_microroo < delta_microroo:
-            raise InsufficientBalanceError(
-                f"Insufficient balance: {PointsService.microroo_to_legacy_whole(available_microroo)} < {delta} required"
-            )
-        
-        # Create ledger entry (negative delta)
-        try:
-            with transaction.atomic():
-                ledger = Ledger.objects.create(
-                    user=user,
-                    delta=-delta,
-                    delta_microroo=-delta_microroo,
-                    purchased_delta_microroo=-(
-                        purchased_delta_microroo if purchased_delta_microroo is not None
-                        else min(account.purchased_topup_balance_microroo, delta_microroo)
-                    ),
-                    kind='SPEND',
-                    source=source,
-                    reference_type=reference_type,
-                    reference_id=reference_id,
-                    description=description,
-                    created_by_slack_id=created_by_slack_id,
-                    idempotency_key=idempotency_key,
-                )
-        except IntegrityError:
-            existing = Ledger.objects.get(idempotency_key=idempotency_key)
-            validate_existing(existing)
-            return existing, False
-        
-        # Update account
-        account.balance_microroo -= delta_microroo
-        PointsService._debit_account_microroo_balances(
-            account,
-            delta_microroo,
-            purchased_delta_microroo=purchased_delta_microroo,
-        )
-        account.lifetime_spent_microroo += delta_microroo
-        PointsService._sync_legacy_account(account)
-        account.save()
-        
-        return ledger, True
-    
+
     @staticmethod
     @transaction.atomic
     def refund(
@@ -1301,6 +1062,7 @@ class PointsService:
         purchased_delta_microroo: Optional[int] = None,
         reverse_lifetime_spent: bool = False,
         original_spend_key: Optional[str] = None,
+        original_spend_id=None,
     ) -> Tuple[Ledger, bool]:
         """
         Refund points to a user (restore previously spent points).
@@ -1313,9 +1075,12 @@ class PointsService:
         """
         if delta <= 0:
             raise ValueError("Refund delta must be positive")
-        from .digital_points import DIGITAL_SOURCES, refund as refund_digital
-        if source in DIGITAL_SOURCES:
-            return refund_digital(
+        from .digital_points import DIGITAL_SOURCES, refund as refund_charge
+        if source in DIGITAL_SOURCES or original_spend_id is not None or original_spend_key is not None:
+            return refund_charge(
+                original_id=original_spend_id,
+                legacy_purchased=purchased_delta_microroo,
+                reverse_lifetime_spent=reverse_lifetime_spent or source in DIGITAL_SOURCES,
                 user=user, original_key=original_spend_key, amount=PointsService.roo_to_microroo(delta),
                 source=source, description=description, actor=created_by_slack_id, key=idempotency_key,
                 reference_type=reference_type, reference_id=reference_id,
@@ -1906,15 +1671,6 @@ class CoworkingService:
         if expected_points_cost is not None and cost > expected_points_cost:
             raise CoworkingPriceChangedError("The price has changed. Please check the new price.")
 
-        account = PointsAccount.objects.select_for_update().filter(
-            user=user
-        ).first()
-        if account is not None:
-            PointsService._ensure_microroo_account(account)
-        booking.purchased_points_cost_microroo = min(
-            account.purchased_topup_balance_microroo if account else 0,
-            PointsService.roo_to_microroo(cost),
-        )
         idempotency_key = f"coworking_book:{booking.id}"
         
         # Spend points (this also validates balance)
@@ -1932,6 +1688,7 @@ class CoworkingService:
         # Commit the lifecycle only after its debit is durable. The surrounding
         # transaction rolls both records back together on any failure.
         booking.ledger_entry = ledger
+        booking.purchased_points_cost_microroo = -ledger.purchased_delta_microroo
         booking.save(force_insert=True)
         
         return booking, True
@@ -2031,7 +1788,7 @@ class CoworkingService:
         balance_errors = []
         for user in users_to_book:
             account = accounts_by_user_id.get(user.id)
-            balance = account.balance if account else 0
+            balance = PointsService.microroo_to_legacy_whole(PointsService.available_for_account(account)) if account else 0
             cost = costs_by_user_id[user.id]
             if cost > 0 and balance < cost:
                 balance_errors.append({
@@ -2201,6 +1958,7 @@ class CoworkingService:
                 idempotency_key=idempotency_key,
                 reference_type='COWORKING_REFUND',
                 reference_id=str(booking.id),
+                original_spend_id=booking.ledger_entry_id,
                 purchased_delta_microroo=purchased_points_cost_microroo,
                 reverse_lifetime_spent=True,
             )
@@ -2453,7 +2211,7 @@ class BoostPostAdmissionService:
         if account is None:
             account = PointsAccount.objects.create(user=user)
             account = PointsAccount.objects.select_for_update().get(user=user)
-        balance_before = account.balance
+        balance_before = PointsService.microroo_to_legacy_whole(PointsService.available_for_account(account))
         ledger = None
         if balance_before >= charged_points:
             try:
@@ -2468,8 +2226,7 @@ class BoostPostAdmissionService:
                     reference_id=submission_key,
                 )
             except InsufficientBalanceError:
-                # Digital-first spending also honours active reservations, so
-                # it can refuse after the whole-Roo balance check passed.
+                # The locked spend is authoritative if availability changed.
                 ledger = None
         if ledger is None:
             admission.user = user
@@ -2496,13 +2253,12 @@ class BoostPostAdmissionService:
             )
             return admission, created
 
-        account.refresh_from_db(fields=['balance'])
         admission.user = user
         admission.status = 'approved'
         admission.charged_points = charged_points
         admission.discount_applied = discount_applied
         admission.balance_before = balance_before
-        admission.new_balance = account.balance
+        admission.new_balance = balance_before - charged_points
         admission.ledger_entry = ledger
         admission.rejection_message = ''
         admission.save(
@@ -3122,6 +2878,8 @@ class RewardsService:
         if settings.SHOP_REWARD_CODES:
             rewards = rewards.exclude(code__in=settings.SHOP_REWARD_CODES)
         result = []
+        if user:
+            balance = PointsService.microroo_to_legacy_whole(PointsService.get_available_microroo(user))
         for reward in rewards:
             item = {
                 'code': reward.code,
@@ -3133,9 +2891,8 @@ class RewardsService:
             }
             
             if user:
-                account = PointsService.get_or_create_account(user)
-                item['can_afford'] = account.balance >= reward.cost_points
-                item['user_balance'] = account.balance
+                item['can_afford'] = balance >= reward.cost_points
+                item['user_balance'] = balance
             
             result.append(item)
         

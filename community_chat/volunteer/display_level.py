@@ -41,10 +41,28 @@ def level_rounds(user):
     return rounds_for(user).filter(source__trigger="level").order_by("created_at", "pk")
 
 
+def confirmed_with_history(receipt, earned, rounds):
+    """A reclassified historical award has no ceremony to claim. Advance
+    across those levels only, stopping at the next actual crossing.
+    """
+    confirmed = receipt.metadata["level"]
+    if earned <= confirmed:
+        return confirmed
+    levels = {
+        row.source["level"] for row in rounds
+        if row.metadata.get("level_celebration") is not None
+    }
+    while confirmed < earned and confirmed + 1 not in levels:
+        confirmed += 1
+    return confirmed
+
+
 def confirmed_level(user, earned, rounds):
     """Read the high-water mark or project the legacy baseline."""
     receipt = VolunteerSourceReceipt.objects.filter(**_scope(user)).first()
-    return receipt.metadata["level"] if receipt is not None else baseline(rounds, earned)
+    if receipt is None:
+        return baseline(rounds, earned)
+    return confirmed_with_history(receipt, earned, rounds)
 
 
 def establish(user, earned, rounds):

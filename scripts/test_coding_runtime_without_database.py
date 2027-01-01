@@ -18,12 +18,14 @@ from django.conf import settings
 settings.configure(
     SECRET_KEY="coding-runtime-unit-tests-only",
     INSTALLED_APPS=[
+        "django.contrib.admin",
         "django.contrib.auth",
         "django.contrib.contenttypes",
         "core",
         "organizations",
         "workflow_runs",
         "content_factory",
+        "founder_tools",
         "roo",
         "community_chat",
     ],
@@ -46,7 +48,6 @@ class CodingRuntimeContractTests(unittest.TestCase):
 
     def entitlement(
         self, *, eligible=True, balance=1_000_000, active=None,
-        digital_balance=None, reserved=0,
     ):
         request = SimpleNamespace(user=object())
         pricing = {"version": "existing-tariff"}
@@ -65,23 +66,8 @@ class CodingRuntimeContractTests(unittest.TestCase):
             stack.enter_context(
                 patch.object(coding_views, eligibility_name, return_value=eligible)
             )
-            stack.enter_context(
-                patch.object(
-                    coding_views.PointsService,
-                    "get_balance",
-                    return_value={
-                        "balance_microroo": balance,
-                        "digital_service_balance_microroo": (
-                            balance if digital_balance is None else digital_balance
-                        ),
-                    },
-                )
-            )
-            reservation = stack.enter_context(
-                patch.object(
-                    coding_views.PointsService, "_reserved_microroo",
-                    return_value=reserved,
-                )
+            available = stack.enter_context(
+                patch.object(coding_views.PointsService, "get_available_microroo", return_value=balance)
             )
             stack.enter_context(
                 patch.object(coding_views, "pricing_payload", return_value=pricing)
@@ -96,9 +82,8 @@ class CodingRuntimeContractTests(unittest.TestCase):
             response = coding_views.CodingEntitlementView().get(request)
             reconcile.assert_called_once_with(user=request.user)
             self.assertEqual(manager.filter.call_args.kwargs["user"], request.user)
-            reservation.assert_called_once_with(
+            available.assert_called_once_with(
                 request.user, exclude_turn_id=active["id"] if active else None,
-                include_digital=True,
             )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["model"], "kimi-k3")
@@ -129,12 +114,10 @@ class CodingRuntimeContractTests(unittest.TestCase):
                 self.assertEqual(entitlement["pilot_access"], options.get("eligible", True))
                 self.assertEqual(entitlement["active_turn"], options.get("active"))
 
-    def test_digital_service_balance_and_reservations_remain_authoritative(self):
-        restricted_only = self.entitlement(balance=10_000_000, digital_balance=0)
-        fully_reserved = self.entitlement(balance=1_000_000, reserved=1_000_000)
-        for entitlement in (restricted_only, fully_reserved):
-            self.assertFalse(entitlement["can_start_turn"])
-            self.assertEqual(entitlement["balance_microroo"], "0")
+    def test_single_spendable_balance_is_authoritative(self):
+        entitlement = self.entitlement(balance=1_500_001)
+        self.assertEqual(entitlement["balance_microroo"], "1500001")
+        self.assertTrue(entitlement["can_start_turn"])
 
 
 if __name__ == "__main__":

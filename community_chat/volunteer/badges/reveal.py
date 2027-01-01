@@ -8,8 +8,7 @@ stays face up and never pays.
 
 Flipping (``reveal``) sets ``revealed_at`` and, with the points switch on, pays
 the catalogue band in Roo once per row (``catalogue.reveal_roo``). The ledger
-row uses ``reference_type="BADGE_REVEAL"``, which ``credits.py`` labels as
-never counting toward level, and the row's ``source_key`` as its idempotency
+row uses ``reference_type="BADGE_REVEAL"`` and the row's ``source_key`` as its idempotency
 key, so a double tap, a second device or a revoke and re-award cannot pay twice.
 
 A tiered badge is flipped one tier at a time. Its base grant is not a card of
@@ -231,7 +230,7 @@ def _mark(row, now, amount, ledger_id):
 def _pay(user, row, amount, name):
     from ..services import state_for
 
-    # Establish a fresh member's opening before this wallet-only credit (as the Arcade does).
+    # Establish the member's opening before awarding points.
     state_for(user)
     ledger, _ = PointsService.award(
         user=user, delta=amount, source="EVENT", description=f"Badge revealed: {name}"[:255],
