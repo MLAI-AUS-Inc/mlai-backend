@@ -1427,6 +1427,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "ROO_LUMA_EVENT_SETUP_ENABLED",
+      "default": "true",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "ROO_FOUNDER_LINK_CHAT_ENABLED",
       "default": "false",
       "owner": "platform",
