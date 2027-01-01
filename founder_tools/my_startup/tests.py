@@ -172,6 +172,13 @@ class StartupContractTests(TestCase):
             ORIGIN + "/my-startup/runs/123?step=review&company_id=company-a",
         )
 
+    def test_an_invitation_keeps_the_link_it_was_made_with(self):
+        """Every app checks for exactly /my-startup/join before it offers Copy and Share."""
+        for link in ("/my-startup/join#a-token", "/my-startup/join?invitation=7#a-token", "/my-startup/join"):
+            self.assertEqual(rewrite_payload({"url": ORIGIN + link}, company_id="one"), {"url": ORIGIN + link})
+        self.assertEqual(rewrite_url(ORIGIN + "/my-startup/joining", company_id="one"),
+                         ORIGIN + "/my-startup/joining?company_id=one")
+
     def test_nested_google_return_carries_startup(self):
         from urllib.parse import urlencode, parse_qs, urlsplit
 
