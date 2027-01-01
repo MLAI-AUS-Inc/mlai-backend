@@ -649,7 +649,11 @@ Show `progress.words` when it is there. It is one sentence for the founder.
 
 A page that the worker couldn't finish reads as `review.state=superseded` with
 `recheck` and its sentence in `progress.words`. With two or more lists to choose
-from it reads as `decision_needed` with `select`. `select` can also be offered
+from it reads as `decision_needed` with `select`. `githubAccess` says the same:
+its action is `recheck` for an unfinished page, and for a choice
+`githubDestination.comparison` passes on a match of the two websites. Apps from
+before the sentence open the articles page only after a comparison, and would
+have nothing to press. `select` can also be offered
 beside a finished page, for a founder who wants another of their lists. It is
 absent while an article of ours is in their code, because that one would stay
 at its older address. Every state has an action, except while MLAI works.

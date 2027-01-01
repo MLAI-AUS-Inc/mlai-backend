@@ -747,6 +747,38 @@ class IntegratedRelease(Fixture, TestCase):
                 self.press("recheck")
                 again.assert_called_once()
 
+    def test_both_halves_ask_for_the_same_press_when_there_is_no_page_yet(self):
+        """Apps from before the newer screens show the articles page only after a comparison. They stood at "We need help
+        checking your site" with nothing to press, also where the founder only had to choose a list."""
+        both = [{"id": "news", "title": "News", "url": LIST}, {"id": "blog", "title": "Blog", "url": HOME + "/blog"}]
+
+        def halves():
+            read = self.both()
+            return (read["githubAccess"]["phase"], read["githubAccess"]["action"], read["githubDestination"]["comparison"]["state"],
+                    [each["action"] for each in read["directory"]["actions"]])
+
+        for how, expected in (
+                ({"blockedStep": "check_selection"}, ("attention", "recheck", "unknown", ["recheck"])),
+                ({"blockedStep": "check_selection", "comparison": "unknown"}, ("attention", "recheck", "unknown", ["recheck"])),
+                ({"blockedStep": "select", "candidates": both}, ("prepared", "open_directory", "match", ["select"])),
+                ({"blockedStep": "select", "candidates": both, "comparison": "unknown"}, ("prepared", "open_directory", "unknown", ["select"]))):
+            with self.subTest(how), transaction.atomic():
+                Fixture.connect(self, kind="unresolved", **how)
+                self.assertEqual(halves(), expected)
+                self.assertFalse(self.both()["githubAccess"]["canPublish"])
+                transaction.set_rollback(True)
+        Fixture.connect(self, kind="unresolved", blockedStep="check_selection")
+        self.assertEqual(self.press("recheck")["githubAccess"]["action"], "view_progress")
+        self.assertEqual(self.connect(again=True)["review"]["state"], "awaiting_review")
+
+    def test_a_write_that_nobody_finished_is_for_us_to_look_at(self):
+        """Another preparation is refused there, so no half offers one."""
+        Fixture.connect(self, kind="unresolved", blockedStep="check_selection")
+        WebsiteChange.objects.create(connection=self.connection, number=1, kind="article", article_id=str(self.article.pk), article_version="v1", state="publishing")
+        self.press("recheck", 409)
+        read = self.both()
+        self.assertEqual((read["githubAccess"]["action"], read["directory"]["progress"]["phase"], read["directory"]["actions"]), ("open_directory", "needs_us", []))
+
     def test_whose_website_it_is_has_to_be_said_only_once(self):
         """First on the Website screen, then a second look, then twice more: all for the same two pictures."""
         unsure = self.connect(comparison="unknown", deployment=True)
