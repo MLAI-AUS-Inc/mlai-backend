@@ -13,7 +13,7 @@ from workflow_runs.models import ContentFactoryRun
 
 from . import first_article_entitlement as grants
 from .article_briefs import BriefError
-from .article_briefs_store import locked_briefs
+from .article_briefs_store import open_briefs
 from .dispatch_models import ContentFactoryDispatchOutbox
 from .founder_article_controls import article_controls
 from .founder_journey import is_hidden_run, writing_facts
@@ -40,7 +40,7 @@ def _scope(context, user):
 
 def active_orders(context, user):
     """Restore all pending orders and the 20 most recent, even after a change to the working brief."""
-    with locked_briefs(context, user) as scope:
+    with open_briefs(context, user) as scope:
         return _orders(scope._context, user)
 
 
@@ -78,8 +78,8 @@ class _Snapshot:
 
 
 def receipts(context, user):
-    """Project pending and recent receipts without reacquiring the startup lock for each order."""
-    with locked_briefs(context, user) as scope:
+    """Project pending and recent receipts under one check of the startup, not one for each order."""
+    with open_briefs(context, user) as scope:
         current = scope._context
         rows = _orders(current, user)
         if not rows:
@@ -270,7 +270,7 @@ def _receipt(context, user, row, config, *, snapshot=None):
 
 def receipt(context, user, outbox):
     """Return one private request receipt. Receipt access outlives quote expiry and brief deletion."""
-    with locked_briefs(context, user) as scope:
+    with open_briefs(context, user) as scope:
         current = scope._context
         row = _scope(current, user).filter(pk=outbox.pk).first()
         if not row:

@@ -12,19 +12,38 @@ from .article_briefs import BriefError, _not_found
 from .models import PrivateArticleBrief
 
 
-@contextmanager
 def locked_briefs(context, user, *, write=False):
     """Serialize access with startup closure, membership changes and concurrent edits."""
+    return _briefs(context, user, write=write, locked=True)
+
+
+def open_briefs(context, user):
+    """The same checks for a page that only shows, without holding the startup's records.
+
+    It waits for nobody and nobody waits for it. With the lock, a page waits
+    for every background job and every other device of the startup, and can be
+    the one that fails when two of them wait for each other. Never save
+    anything from it: a command takes ``locked_briefs``, also to look first.
+    """
+    return _briefs(context, user, write=False, locked=False)
+
+
+def _rows(manager, locked):
+    return manager.select_for_update() if locked else manager
+
+
+@contextmanager
+def _briefs(context, user, *, write, locked):
     if (not startup_team._valid_user(user) or not context.organization or not context.company
             or context.profile and context.profile.user_id != user.pk):
         raise _not_found()
     try:
-        with startup_team._locked(context.organization) as (config, roster):
+        with (startup_team._locked if locked else startup_team._seen)(context.organization) as (config, roster):
             profile = None
             if context.profile:
-                profile = VibeRaisingProfile.objects.select_for_update().get(
+                profile = _rows(VibeRaisingProfile.objects, locked).get(
                     pk=context.profile.pk, user_id=user.pk, user__is_active=True)
-            company = VibeRaisingCompany.objects.select_for_update().get(
+            company = _rows(VibeRaisingCompany.objects, locked).get(
                 pk=context.company.pk, organization_id=context.organization.pk, closed_at__isnull=True)
             org = company.organization
             if org.domain != context.organization.domain:
@@ -55,7 +74,7 @@ def locked_briefs(context, user, *, write=False):
             current = replace(context, profile=profile, company=company, organization=org,
                               role="owner" if full_access else "member")
             one_off = settings.MY_STARTUP_ARTICLE_ONLY_READER_ENABLED and writable and full_access
-            yield _ScopedBriefs(current, user.pk, config, one_off)
+            yield _ScopedBriefs(current, user.pk, config, one_off, locked)
     except (Organization.DoesNotExist, VibeRaisingCompany.DoesNotExist, VibeRaisingProfile.DoesNotExist):
         raise _not_found() from None
 
@@ -63,9 +82,10 @@ def locked_briefs(context, user, *, write=False):
 class _ScopedBriefs:
     """Only rows belonging to the authenticated author and this exact startup are addressable."""
 
-    def __init__(self, context, owner_id, config, can_use_one_off):
+    def __init__(self, context, owner_id, config, can_use_one_off, locked):
         self._context = context
         self._config = config
+        self._is_locked = locked
         self._scope = {"owner_id": owner_id, "company_id": context.company.pk,
                        "organization_id": context.organization.pk}
         self.company_name = context.company.name
@@ -82,8 +102,12 @@ class _ScopedBriefs:
     def active_count(self):
         return self.active().count()
 
+    def rows(self, manager):
+        """These rows, held until the session ends unless it is one that only shows."""
+        return _rows(manager, self._is_locked)
+
     def find(self, **filters):
-        return self._rows.select_for_update().filter(**filters).first()
+        return self.rows(self._rows).filter(**filters).first()
 
     def insert(self, **values):
         return PrivateArticleBrief.objects.create(**self._scope, **values)

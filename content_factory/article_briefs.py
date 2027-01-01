@@ -277,8 +277,8 @@ def _saved(scope, row, *, review=False):
 class ArticleBriefService:
     """The scope factory rechecks account and startup access on every call."""
 
-    def __init__(self, locked_scope, *, now=lambda: datetime.now(timezone.utc)):
-        self._scope = locked_scope
+    def __init__(self, scope, *, now=lambda: datetime.now(timezone.utc)):
+        self._scope = scope
         self._now = now
 
     def list(self):
@@ -350,5 +350,8 @@ class ArticleBriefService:
 
 def article_brief_service(context, user):
     """Build a service for an authenticated caller's explicit FounderCompanyContext."""
-    from .article_briefs_store import locked_briefs
-    return ArticleBriefService(lambda **kwargs: locked_briefs(context, user, **kwargs))
+    from .article_briefs_store import locked_briefs, open_briefs
+
+    def scope(*, write=False):
+        return locked_briefs(context, user, write=True) if write else open_briefs(context, user)
+    return ArticleBriefService(scope)

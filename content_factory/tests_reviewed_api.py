@@ -55,6 +55,17 @@ class ReviewedApiTests(TestCase):
         self.assertEqual(workspace["briefs"][0]["id"], self.brief["id"])
         self.assertNotIn("points", workspace["researchHint"])
 
+    def test_opening_the_articles_page_holds_and_changes_nothing(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        for accept in ("application/json", "application/json, application/vnd.mlai.article-options+json"):
+            self.factory.defaults["HTTP_ACCEPT"] = accept
+            with CaptureQueriesContext(connection) as page:
+                self.assertEqual(self.open()["briefs"][0]["id"], self.brief["id"])
+            self.assertGreater(len(page), 0)
+            for query in page:
+                self.assertNotRegex(query["sql"], r"^(INSERT|UPDATE|DELETE)|FOR (NO KEY )?UPDATE")
+
     def test_the_next_article_starts_with_the_same_reader(self):
         self.assertEqual(self.open()["defaults"]["reader"], ONCE)
         named = {"mode": "article_only", "description": "Balcony gardeners"}
@@ -91,7 +102,7 @@ class ReviewedApiTests(TestCase):
         from .reviewed_inputs import _profile
         org = self.company.organization
         session = SimpleNamespace(_context=SimpleNamespace(organization=org),
-                                  company_name=self.company.name, _config=None)
+                                  company_name=self.company.name, _config=None, rows=lambda rows: rows)
         website = SimpleNamespace(current=lambda *_: {"requiresConfirmation": ["competitors"]},
                                   snapshot=lambda *_: {"accepted_profile_revision": 3, "accepted_profile": {
                                       "public_url": "https://example.org/new", "company_context": "",

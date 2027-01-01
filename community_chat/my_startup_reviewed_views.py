@@ -7,7 +7,7 @@ from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 
 from content_factory.article_briefs import BriefError
-from content_factory.article_briefs_store import locked_briefs
+from content_factory.article_briefs_store import locked_briefs, open_briefs
 from content_factory.founder_journey_contract import FounderContractMismatch, _schema, _validate
 
 from .my_startup_research_views import _ResearchAccess
@@ -102,7 +102,7 @@ class ReviewedWorkspaceView(_ResearchAccess):
         from content_factory.reviewed_inputs import brief_defaults
 
         ctx, user = self.context(), request.user
-        with locked_briefs(ctx, user) as session:
+        with open_briefs(ctx, user) as session:
             from content_factory.founder_journey_cohort import organization_has_website
             from content_factory.reviewed_inputs import _profile
             from content_factory.reviewed_orders import _first_article, require_site_for_writing

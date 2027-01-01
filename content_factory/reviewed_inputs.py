@@ -42,7 +42,7 @@ def _profile(session):
     from startup_updates.models import StartupProfile
     from .content_first_article import first_profile_state
     org, config = session._context.organization, session._config
-    details = StartupProfile.objects.select_for_update().filter(organization=org).first()
+    details = session.rows(StartupProfile.objects).filter(organization=org).first()
     saved = first_profile_state(config)
     connection = config.website_connection if config else None
     if connection and connection.organization_id != org.pk:
