@@ -5,14 +5,14 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
-from django.db import connection as database
+from django.db import connection as database, transaction
 from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from content_factory.models import OrganizationContentConfig
 from founder_tools.models import VibeRaisingCompany
 
-from .. import connecting, directory, granted, publishing, queue, trying
+from .. import connecting, directory, granted, publishing, queue, tell, trying
 from ..directory_contract import CAPABILITY, PRIVATE, VIEWS, WIDTHS, digest
 from ..models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .support import KEY, App, Worker, Written, change, founder, website
@@ -39,6 +39,16 @@ def manifest(job, variant):
 def scope(job):
     return {**{k: job["request"][CAPABILITY][k] for k in ("generation", "connectionId", "organizationId", "repositoryId", "revision", "targetRevision")},
             "jobId": job["id"], "attempt": job["attempts"]}
+
+
+def shown_to_visitors(job):
+    """Everybody can open the first article and the page that lists it, as ``directory_visits.observe`` sends it."""
+    seen = {"state": "verified", "canonical": True, "fresh": True, "checkedAt": timezone.now().isoformat()}
+    return {"directory": {**scope(job), "release": {
+        "state": "verified", "landed": True, "intent": job["request"][CAPABILITY]["intent"], "releaseId": job["request"][CAPABILITY]["releaseId"],
+        "targets": [{"url": LIST, "role": "list", **seen}, {"url": ARTICLE, "role": "article", "expectedVersion": "v1", **seen}],
+        "pages": [{"address": "/news", "evidence": {"role": "list", "links": ["/news/one"]}},
+                  {"address": "/news/one", "words": ["How to save", "The first paragraph."], "evidence": {"role": "article", "expectedVersion": "v1"}}]}}}
 
 
 class DirectoryIdentityTests(SimpleTestCase):
@@ -166,13 +176,14 @@ class Fixture:
     def say(self, action, **values):
         return {**self.base, "directoryRevision": self.get()["revision"], "requestId": str(uuid4()), "action": action, **values}
 
-    def connect(self, *, kind="new", comparison="match", missing=False, candidates=None, again=False, deployment=False):
+    def connect(self, *, kind="new", comparison="match", missing=False, candidates=None, again=False, deployment=False, same=False, folder="", **more):
+        """``same``: the worker took the short way and made the pictures of the finished page once more."""
         if not again:
             connecting.start_over(self.connection, self.user)
         self.assertIsNone(self.worker.claim("connect"))
         job = self.claim("connect")
         self.assertEqual(self.worker.post(job["id"] + "/token/", write=True).json()["problem"], "needs_a_person")
-        self.setup = change("setup")
+        self.setup = self.setup if same else change("setup")
         self.setup["made"].update(digest="design", addresses=["/news"])
         if kind == "existing":
             self.setup.update(state="live", approved={"by": self.user.pk}, contents="")
@@ -185,12 +196,17 @@ class Fixture:
             proof["deployment"] = {"repositoryId": "42", "branch": "main", "folder": "", "url": HOME, "verified": True}
         result = {**scope(job), "kind": kind, "candidates": candidates or [], "comparison": proof, "setupId": self.setup["id"],
                   "setupDigest": "design", "methodDigest": digest(self.method), "preparedCommit": "c0",
-                  "destination": {"requested": HOME, "resolved": HOME, "list": LIST, "title": "News", "folder": "",
+                  "destination": {"requested": HOME, "resolved": HOME, "list": LIST, "title": "News", "folder": folder,
                                   "branch": "main", "repository": "ada/site", "repositoryId": "42", "detailExample": ARTICLE,
                                   "articlePattern": "/news/{slug}"},
-                  "emptyMessage": "No posts yet", "emptyRendition": "empty", "previews": [current, sample, empty], "changes_code": kind == "new"}
+                  "emptyMessage": "No posts yet", "emptyRendition": "empty", "previews": [current, sample, empty], "changes_code": kind == "new", **more}
+        if kind == "unresolved":            # Nothing of it is kept, as the worker sends it.
+            result = {key: value for key, value in result.items() if key not in ("setupId", "setupDigest", "methodDigest")}
+            response = self.worker.finish(job, "done", result={"directory": result})
+            self.assertEqual(response.status_code, 200, response.content)
+            return self.get()
         response = self.worker.finish(job, "done", changes=[self.setup], result={"directory": result},
-            setup={"method": self.method, "prepared_commit": "c0", "facts": {"address": HOME, "articles_at": "/news",
+            setup={"method": self.method, "prepared_commit": "c0", "facts": {"address": HOME, "articles_at": "/news", "build": {"folder": folder},
                 "article_address": "/news/{slug}", PRIVATE: {"accepted": True}}})
         self.assertEqual(response.status_code, 200, response.content)
         return self.get()
@@ -360,6 +376,91 @@ class Decisions(Fixture, TestCase):
         result = self.send(DECIDE, self.say("confirm_destination"), 200)
         self.assertTrue(result["directory"]["comparison"]["confirmed"])
         self.accept()
+
+    def test_a_page_that_was_not_finished_can_be_made_once_more(self):
+        """It said that one of us had to look at "an existing change", with nothing to press, and nobody had heard of it."""
+        page = self.connect(kind="unresolved", candidates=[{"id": "news", "title": "News", "url": LIST}], blockedStep="check_selection")
+        self.assertEqual((page["review"]["state"], page["progress"]["actor"], page["access"]["blocker"]), ("superseded", "manager", ""))
+        self.assertEqual((page["actions"], page["progress"]["words"]), ([{"action": "recheck"}], directory._UNFINISHED))
+        self.send(DECIDE, self.say("select", candidateId="news"), 409)
+        self.send(DECIDE, self.say("recheck"), 202)
+        self.assertEqual((self.get()["review"]["state"], self.get()["actions"]), ("preparing", []))
+        self.assertEqual(self.connect(again=True)["review"]["state"], "awaiting_review")
+
+    def test_another_list_can_be_chosen_while_the_page_is_reviewed(self):
+        both = [{"id": "news", "title": "News", "url": LIST + "/"}, {"id": "blog", "title": "Blog", "url": HOME + "/blog"}]
+        self.assertNotIn({"action": "select"}, self.connect(candidates=both[:1])["actions"])
+        self.assertIn({"action": "select"}, self.connect(candidates=both)["actions"])
+        self.accept()
+        self.assertIn({"action": "select"}, self.get()["actions"])
+        self.send(DECIDE, self.say("select", candidateId="news"), 409)
+        self.send(DECIDE, self.say("select", candidateId="blog"), 202)
+        self.assertEqual(self.claim("connect")["request"][CAPABILITY]["candidateId"], "blog")
+
+    def test_no_other_page_is_offered_while_articles_of_ours_are_in_their_code(self):
+        """They would stay at the older address. Each of these presses was refused, and still on the screen."""
+        both = [{"id": "news", "title": "News", "url": LIST}, {"id": "blog", "title": "Blog", "url": HOME + "/blog"}]
+        WebsiteChange.objects.create(connection=self.connection, number=1, kind="article", article_id=str(self.article.pk), article_version="v1",
+                                     state="live", made={"files": [{"path": "news/one.md"}]})
+        self.assertEqual({item["action"] for item in self.connect(kind="existing", candidates=both)["actions"]}, {"accept", "retry_preview"})
+        unsure = self.connect(kind="unresolved", candidates=both, blockedStep="select", again=self.send(DECIDE, self.say("retry_preview"), 202))
+        self.assertEqual((unsure["review"]["state"], unsure["actions"]), ("superseded", [{"action": "recheck"}]))
+
+    def test_an_older_branch_of_ours_holds_nobody_up(self):
+        self.assertEqual(self.connect(olderProposals=["content/old"])["review"]["state"], "awaiting_review")
+
+    def test_a_folder_that_nobody_chose_is_the_one_we_found(self):
+        self.assertEqual(self.connect(folder="apps/web")["review"]["state"], "awaiting_review")
+        self.assertEqual(self.get()["destination"]["folder"], "apps/web")
+        type(self.connection).objects.update(app_root="apps/docs")
+        self.assertNotEqual(self.get()["review"]["state"], "awaiting_review")
+
+    def test_the_promise_to_tell_is_only_made_where_it_is_kept(self):
+        connecting.start_over(self.connection, self.user)
+        with self.settings(MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=True):
+            self.assertEqual(self.get()["progress"]["words"], directory._LEAVE)
+        with self.settings(MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=False):
+            self.assertNotIn("words", self.get()["progress"])
+
+    def test_a_founder_who_left_hears_how_it_ended(self):
+        """Our screens said so, and nobody wrote: the page was ready, or wasn't, and they had to come and look."""
+        both = [{"id": "news", "title": "News", "url": LIST}, {"id": "blog", "title": "Blog", "url": HOME + "/blog"}]
+
+        def heard():
+            for _ in range(2):
+                self.assertEqual(tell.sweep()["status"], "completed")
+            written = OrganizationContentConfig.objects.get(organization=self.connection.organization).pillar_strategy or {}
+            letters = [(row["subject"], row["body"], row["button"]) for row in (written.get("founder_notices") or {}).get("outbox", {}).values() if row["channel"] == "email"]
+            return letters, [row["details"]["problem"] for row in (written.get("ops_alerts") or {}).values()]
+
+        for how, subject, body, button, staff in (
+                ({}, "Your articles page is ready to check", "private preview", "See my articles page", []),
+                ({"kind": "existing"}, "Your articles page is ready to check", "private preview", "See my articles page", []),
+                ({"kind": "unresolved", "blockedStep": "select", "candidates": both}, "Choose where your articles go", "more than one page", "Choose the page", []),
+                ({"kind": "unresolved", "blockedStep": "check_selection"}, "Your articles page isn't ready yet", "Check again", "Open MLAI", ["articles_page_unfinished"]),
+                ({"missing": True}, "Your articles page isn't ready yet", "Make a new one", "Open MLAI", ["articles_page_unfinished"]),
+                ({"comparison": "unknown"}, "Check that this is your website", "both pictures", "Check my website", ["articles_page_uncertain"]),
+                ({"comparison": "differs"}, "Check that this is your website", "both pictures", "Check my website", [])):
+            with self.subTest(how), transaction.atomic():
+                with self.settings(MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=True, COMMUNITY_CHAT_FRONTEND_URL="https://chat.mlai.au"):
+                    connecting.start_over(self.connection, self.user)
+                    self.assertEqual(heard(), ([], []), "nothing while we work")
+                    self.connect(again=True, **how)
+                    [told], staffed = heard()
+                self.assertEqual((told[0], told[2], staffed), (subject, button, staff))
+                self.assertIn(body, told[1])
+                transaction.set_rollback(True)
+
+    def test_nobody_hears_of_a_page_that_moved_on(self):
+        with self.settings(MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=True), patch("content_factory.founder_transitions.notify_website_work") as sent:
+            self.connect()
+            self.accept()
+            tell.sweep()
+            self.connect()
+            self.send(DECIDE, self.say("feedback", note="Use wider cards"), 202)
+            tell.sweep()
+            sent.assert_not_called()
+            self.assertEqual(WebsiteJob.objects.filter(state="done", told="done").count(), 2, "and it isn't asked again")
 
     def test_select_only_offered_destination(self):
         self.connect(kind="unresolved", candidates=[{"id": "news", "title": "News", "url": LIST}])
@@ -572,6 +673,7 @@ class IntegratedRelease(Fixture, TestCase):
 
         super().setUp()
         authority.remember(self.connection, address_reviewed=True)
+        self.connection.capabilities["github_user_id"] = "801"
         self.connection.save(update_fields=["capabilities"])
         self.grant = self.enterContext(patch("website_adapter.destination.fresh_grant", return_value=True))
 
@@ -584,10 +686,11 @@ class IntegratedRelease(Fixture, TestCase):
         self.assertTrue(plan["directoryV1"])
         return job
 
-    def test_two_distinct_decisions_and_both_revisions_at_the_write_boundary(self):
-        finish = self.worker.finish
+    def connect(self, **how):
+        """The worker sends both comparisons. They come from the same two pictures."""
+        finish, state = self.worker.finish, how.get("comparison", "match")
 
-        def with_destination(job, state, **kwargs):
+        def with_destination(job, ended, **kwargs):
             plan = job["request"][CAPABILITY]
             observed = {"repositoryId": plan["repositoryId"], "branch": plan["branch"], "folder": ""}
             kwargs["setup"]["facts"].update(
@@ -596,14 +699,133 @@ class IntegratedRelease(Fixture, TestCase):
                              "build_folder": "", "base_path": "/", "host": "vercel", "online_branch": plan["branch"],
                              "source": HOME, "redirects": [], "job_id": job["id"], "attempt": 1, "commit": "c0",
                              "requested": HOME, "resolved": HOME, "target_revision": plan["targetRevision"]},
-                comparison={"state": "match", "target_revision": plan["targetRevision"],
-                            "checked_at": timezone.now().isoformat(), "reason": "matching_content"},
+                comparison={"state": state, "target_revision": plan["targetRevision"], "checked_at": timezone.now().isoformat(),
+                            "reason": "matching_content" if state == "match" else "short_page",
+                            **({"deployment": {**observed, "verified": True, "source": "github_deployment", "url": HOME}} if how.get("deployment") else {})},
             )
-            return finish(job, state, **kwargs)
+            return finish(job, ended, **kwargs)
 
         with patch.object(self.worker, "finish", side_effect=with_destination):
-            self.connect()
-        read = self.app.http.get(WEBSITE, {**self.base, "github": 1, "directory": 1}).json()
+            return super().connect(**how)
+
+    def both(self):
+        return self.app.http.get(WEBSITE, {**self.base, "github": 1, "directory": 1}).json()
+
+    def press(self, action, status=202, **values):
+        """A press on the Website screen, where GitHub's half is."""
+        body = {**self.base, "version": 1, "requestId": str(uuid4()), "attemptId": None, "action": action,
+                "expectedTargetRevision": self.both()["githubAccess"]["targetRevision"], **values}
+        response = self.app.http.post(WEBSITE + "?github=1&directory=1", body, format="json")
+        self.assertEqual(response.status_code, status, response.content)
+        return response.json()
+
+    def test_checking_again_keeps_the_finished_page(self):
+        """It threw the page away, and made the founder wait for another 40 minutes."""
+        self.connect()
+        self.accept()
+        before, page = self.both(), self.setup["id"]
+        self.press("recheck")
+        job = WebsiteJob.objects.get(state="queued")
+        plan = job.request[CAPABILITY]
+        self.assertEqual((plan["action"], plan["proposal"]["setupId"]), ("recheck", page))
+        self.assertEqual(WebsiteSetup.objects.get().method, self.method)
+        self.connection.refresh_from_db()
+        self.assertEqual(self.both()["githubAccess"]["targetRevision"], before["githubAccess"]["targetRevision"])
+        after = self.connect(again=True, same=True)
+        self.assertEqual((after["revision"], after["review"]["state"]), (before["directoryRevision"], "accepted"))
+
+    def test_checking_again_begins_from_the_start_when_there_is_no_finished_page(self):
+        for how in ({"kind": "unresolved", "blockedStep": "check_selection"}, {}):
+            with self.subTest(how), patch.object(connecting, "start_over", wraps=connecting.start_over) as again:
+                if how:
+                    with patch.object(self.worker, "finish", wraps=self.worker.finish):
+                        Fixture.connect(self, **how)
+                else:
+                    self.connect(again=True)
+                    WebsiteChange.objects.update(state="dropped")
+                again.reset_mock()
+                self.press("recheck")
+                again.assert_called_once()
+
+    def test_both_halves_ask_for_the_same_press_when_there_is_no_page_yet(self):
+        """Apps from before the newer screens show the articles page only after a comparison. They stood at "We need help
+        checking your site" with nothing to press, also where the founder only had to choose a list."""
+        both = [{"id": "news", "title": "News", "url": LIST}, {"id": "blog", "title": "Blog", "url": HOME + "/blog"}]
+
+        def halves():
+            read = self.both()
+            return (read["githubAccess"]["phase"], read["githubAccess"]["action"], read["githubDestination"]["comparison"]["state"],
+                    [each["action"] for each in read["directory"]["actions"]])
+
+        for how, expected in (
+                ({"blockedStep": "check_selection"}, ("attention", "recheck", "unknown", ["recheck"])),
+                ({"blockedStep": "check_selection", "comparison": "unknown"}, ("attention", "recheck", "unknown", ["recheck"])),
+                ({"blockedStep": "select", "candidates": both}, ("prepared", "open_directory", "match", ["select"])),
+                ({"blockedStep": "select", "candidates": both, "comparison": "unknown"}, ("prepared", "open_directory", "unknown", ["select"]))):
+            with self.subTest(how), transaction.atomic():
+                Fixture.connect(self, kind="unresolved", **how)
+                self.assertEqual(halves(), expected)
+                self.assertFalse(self.both()["githubAccess"]["canPublish"])
+                transaction.set_rollback(True)
+        Fixture.connect(self, kind="unresolved", blockedStep="check_selection")
+        self.assertEqual(self.press("recheck")["githubAccess"]["action"], "view_progress")
+        self.assertEqual(self.connect(again=True)["review"]["state"], "awaiting_review")
+
+    def test_a_write_that_nobody_finished_is_for_us_to_look_at(self):
+        """Another preparation is refused there, so no half offers one."""
+        Fixture.connect(self, kind="unresolved", blockedStep="check_selection")
+        WebsiteChange.objects.create(connection=self.connection, number=1, kind="article", article_id=str(self.article.pk), article_version="v1", state="publishing")
+        self.press("recheck", 409)
+        read = self.both()
+        self.assertEqual((read["githubAccess"]["action"], read["directory"]["progress"]["phase"], read["directory"]["actions"]), ("open_directory", "needs_us", []))
+
+    def test_whose_website_it_is_has_to_be_said_only_once(self):
+        """First on the Website screen, then a second look, then twice more: all for the same two pictures."""
+        unsure = self.connect(comparison="unknown", deployment=True)
+        self.assertEqual(unsure["review"]["state"], "destination_pending")
+        self.assertEqual(self.both()["githubAccess"]["action"], "confirm_destination")
+        said = self.press("confirm_destination", directoryRevision=self.both()["githubDestination"]["revision"])
+        self.assertEqual((said["githubAccess"]["action"], said["directory"]["review"]["state"]), ("open_directory", "awaiting_review"))
+        self.accept()
+        self.real()
+        self.send(PUBLISH, self.release("with_article"), 202)
+        job = self.claim("publish")
+        self.assertTrue(job["request"][CAPABILITY]["confirmed"])
+        revisions = {"target_revision": job["request"][CAPABILITY]["targetRevision"], "directory_revision": job["request"][CAPABILITY]["revision"]}
+        self.assertTrue(queue.may_write(queue.held(job["id"], self.worker.name, write=True), **revisions))
+
+    def test_a_comparison_without_a_record_of_their_host_cannot_be_waved_through(self):
+        self.connect(comparison="unknown")
+        self.assertEqual(self.both()["githubAccess"]["action"], "recheck")
+        self.press("confirm_destination", 409, directoryRevision=self.both()["githubDestination"]["revision"])
+
+    def test_every_article_makes_a_new_commit_and_it_is_still_the_same_website(self):
+        self.connect()
+        self.accept()
+        self.real()
+        before = self.both()["githubDestination"]["revision"]
+        self.send(PUBLISH, self.release("with_article"), 202)
+        job = self.claim("publish")
+        revisions = {"target_revision": job["request"][CAPABILITY]["targetRevision"], "directory_revision": job["request"][CAPABILITY]["revision"]}
+        WebsiteSetup.objects.update(prepared_commit="c1")           # Somebody looked at another article meanwhile.
+        self.assertTrue(queue.may_write(queue.held(job["id"], self.worker.name, write=True), **revisions))
+        self.assertEqual(self.worker.finish(job, "done", changes=[
+            {"id": key, "state": "live", "landed": {"commit": "c2", "address": url}} for key, url in ((self.setup["id"], LIST), (self.entry, ARTICLE))],
+            result=shown_to_visitors(job)).status_code, 200)
+        self.assertEqual(self.get()["release"]["state"], "verified")
+        WebsiteSetup.objects.update(prepared_commit="c2")
+        self.assertEqual(self.both()["githubDestination"]["revision"], before)
+        self.assertEqual(self.both()["githubAccess"]["action"], "open_directory")
+        self.assertIn({"action": "preview_article"}, self.get(PUBLISH)["actions"])
+
+    def test_who_has_to_sign_in_again_is_told_so(self):
+        self.connect()
+        self.grant.return_value = False
+        self.assertEqual(self.get()["access"]["blocker"], "disconnected")
+
+    def test_two_distinct_decisions_and_both_revisions_at_the_write_boundary(self):
+        self.connect()
+        read = self.both()
         self.assertEqual(read["directory"]["revision"], read["directoryRevision"])
         self.assertNotEqual(read["githubDestination"]["revision"], read["directoryRevision"])
         self.accept()

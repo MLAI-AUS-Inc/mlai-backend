@@ -137,8 +137,26 @@ def default_frontend_url() -> str:
     )
 
 
+#: GitHub answers this when our own app is set up wrongly. Nobody can sign in then, so asking a person for it helps no one.
+_OURS = ("application_suspended", "incorrect_client_credentials", "redirect_uri_mismatch", "unsupported_grant_type")
+
+
+class SignInEnded(ValueError):
+    """GitHub doesn't renew this sign-in any more. Only the person can give us a new one."""
+
+
 def exchange(code):
     """Exchange a short-lived code once. No credentials are written here."""
+    return _granted(code=code)
+
+
+def renew(refresh_token):
+    """A fresh pair for a sign-in that ended. GitHub ends one after eight hours. Its refresh token works once, for six months, and
+    the old pair stops with it (docs.github.com, "Refreshing user access tokens"). No credentials are written here."""
+    return _granted(grant_type="refresh_token", refresh_token=refresh_token)
+
+
+def _granted(**asked):
     from datetime import timedelta
     from django.utils import timezone
     from integrations import http_client
@@ -147,9 +165,11 @@ def exchange(code):
         "https://github.com/login/oauth/access_token",
         headers={"Accept": "application/json"}, allow_redirects=False,
         data={"client_id": settings.GITHUB_OAUTH_CLIENT_ID, "client_secret": settings.GITHUB_OAUTH_CLIENT_SECRET,
-              "code": code}, timeout=(3, 10))
+              **asked}, timeout=(3, 10))
     response.raise_for_status()
     data = response.json()
+    if "refresh_token" in asked and isinstance(data, dict) and data.get("error") and data["error"] not in _OURS:
+        raise SignInEnded("GitHub wants this person to sign in again")
     if (not isinstance(data, dict) or data.get("error") or not isinstance(data.get("access_token"), str)
             or not data.get("access_token")):
         raise ValueError("GitHub did not authorise access")

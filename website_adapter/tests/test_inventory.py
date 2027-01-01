@@ -1,11 +1,15 @@
 """Synthetic API transcripts for current, complete and incomplete GitHub access."""
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
 
-from integrations.services import github_app
-from .. import back_from_github, inventory, repositories
+from integrations.models import GitHubInstallation
+from integrations.services import github_app, github_connections
+from .. import access, back_from_github, inventory, repositories
+from .support import GitHub, founder
 
 
 def reply(items, status=200, **headers):
@@ -179,3 +183,72 @@ class InventoryTests(SimpleTestCase):
                 repositories.keep(self.user, found, user_token="synthetic")
             orders.append([call.kwargs["installation_id"] for call in save.call_args_list])
         self.assertEqual(orders[0], orders[1])
+
+
+class SignedIn(TestCase):
+    """A sign-in at GitHub lasts eight hours. What renews it works once, for six months."""
+
+    def setUp(self):
+        self.user, self.github = founder(), GitHub()
+        self.github.also_in("124", "work")
+        GitHubInstallation.objects.all().delete()
+        for number, login in (("123", "ada"), ("124", "work")):
+            self.row(number, login)
+
+    def row(self, number, login, name="ada-codes", renew="again-0", **about):
+        return GitHubInstallation.objects.create(
+            user=self.user, installation_id=number, account_login=login, github_user_name=name, github_user_token_encrypted="ended",
+            github_refresh_token_encrypted=renew, github_token_expires_at=timezone.now() - timedelta(hours=1), **about)
+
+    def test_one_sign_in_stands_in_several_rows_and_is_renewed_in_all_of_them(self):
+        other = self.row("125", "elsewhere", name="ada-at-work", renew="of-another-sign-in")
+        with self.github:
+            self.assertEqual(inventory.saved(self.user, expected_login="Ada-Codes").login, "ada-codes")
+            self.assertEqual(inventory.saved(self.user, expected_login="ada-codes").login, "ada-codes")
+        self.assertEqual(self.github.renewals, 1)
+        mine = GitHubInstallation.objects.filter(github_user_name="ada-codes")
+        self.assertEqual({(row.github_user_token_encrypted, row.github_refresh_token_encrypted) for row in mine}, {("of-the-founder", "again-1")})
+        self.assertTrue(all(row.github_token_expires_at > timezone.now() + timedelta(hours=7) for row in mine))
+        other.refresh_from_db()
+        self.assertEqual((other.github_user_token_encrypted, other.github_refresh_token_encrypted), ("ended", "of-another-sign-in"))
+
+    def test_who_comes_second_finds_the_new_one(self):
+        """Two of their tabs ask at once. The second still holds the row from before, and the token in it is spent."""
+        before = GitHubInstallation.objects.get(installation_id="123")
+        with self.github:
+            self.assertEqual(inventory.renewed(before).github_user_token_encrypted, "of-the-founder")
+            self.assertEqual(inventory.renewed(before).github_user_token_encrypted, "of-the-founder")
+        self.assertEqual(self.github.renewals, 1)
+
+    def test_github_decides_that_a_sign_in_is_over(self):
+        self.github.renewals = 5
+        with self.github:
+            self.assertEqual(inventory.saved(self.user).issues, {"sign_in"})
+            asked = len(self.github.asked)
+            self.assertEqual(inventory.saved(self.user).issues, {"sign_in"})
+        self.assertEqual(len(self.github.asked), asked, "it isn't asked again with a token that it refused")
+        self.assertIsNone(inventory.current_grant(self.user, ""))
+
+    def test_an_outage_or_a_fault_of_ours_costs_nobody_their_sign_in(self):
+        self.github.away = True
+        with self.github:
+            self.assertEqual(inventory.saved(self.user).issues, {"unavailable"})
+        for body in ({"error": "incorrect_client_credentials"}, {"access_token": "", "refresh_token": "x"}, []):
+            with self.subTest(body), patch("integrations.http_client.request", return_value=SimpleNamespace(
+                    status_code=200, json=lambda body=body: body, raise_for_status=lambda: None)):
+                with self.assertRaises(access.Unavailable):
+                    inventory.renewed(GitHubInstallation.objects.get(installation_id="123"))
+        self.assertEqual(set(GitHubInstallation.objects.values_list("installation_id", flat=True)), {"123", "124"})
+        self.assertEqual({row.github_refresh_token_encrypted for row in GitHubInstallation.objects.all()}, {"again-0"})
+        self.github.away = False
+        with self.github:
+            self.assertEqual(inventory.saved(self.user).login, "ada-codes")
+
+    def test_it_asks_github_as_its_documents_say(self):
+        answer = SimpleNamespace(status_code=200, raise_for_status=lambda: None,
+                                 json=lambda: {"access_token": "new", "refresh_token": "next", "expires_in": 28800})
+        with patch("integrations.http_client.request", return_value=answer) as asked:
+            self.assertEqual(github_connections.renew("spent")["user_token"], "new")
+        self.assertEqual(asked.call_args.args, ("POST", "https://github.com/login/oauth/access_token"))
+        said = asked.call_args.kwargs["data"]
+        self.assertEqual((said["grant_type"], said["refresh_token"], "code" in said), ("refresh_token", "spent", False))

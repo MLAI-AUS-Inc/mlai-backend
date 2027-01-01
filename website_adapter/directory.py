@@ -14,8 +14,10 @@ from django.utils import timezone
 
 from founder_tools.startup_team import current_publisher
 
-from . import connecting, directory_jobs as jobs, directory_previews as previews, legacy_host, publishing, queue, words
-from .directory_contract import CAPABILITY, PRIVATE, corroborated, digest, exact, public, same_site, usable
+from . import (authority, connecting, destination as github_destination, directory_jobs as jobs, directory_previews as previews, legacy_host, publishing,
+               queue, words)
+from .changes import is_in_their_code
+from .directory_contract import CAPABILITY, PRIVATE, corroborated, digest, exact, public, same_place, same_site, usable
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .state import READY
 
@@ -24,6 +26,8 @@ _CONFLICT = "Another website update is in progress. Check its status before publ
 _UPDATE = "Update MLAI Chat and review this website before publishing."
 _REVIEW = "Open the latest preview and review what will change before publishing."
 _HELP = "We need to check the existing changes before we can prepare this site again."
+_UNFINISHED = "We couldn't finish your articles page. Check again, and we make it once more. Your website stays as it is."
+_LEAVE = "You can leave this page. We'll tell you when it's ready."
 
 
 def _manager(user, company):
@@ -33,10 +37,12 @@ def _manager(user, company):
 def _destination(website, proposal):
     c = website.connection
     source = proposal.get("destination", {})
+    # Most founders never say which folder it is. Then it is the one that the preparation found.
+    chosen = github_destination._chosen_folder(c)
     return {"requested": public(queue.address_of(c, None)), "resolved": public(source.get("resolved")),
             "list": public(source.get("list")), "detailExample": public(source.get("detailExample")),
             "repositoryId": str(c.repository_id or ""), "repository": c.github_repo, "branch": c.branch,
-            "folder": c.app_root or "", "selectionReason": str(source.get("selectionReason") or "")[:600],
+            "folder": (c.app_root or "") if chosen else str(source.get("folder") or ""), "selectionReason": str(source.get("selectionReason") or "")[:600],
             "title": str(source.get("title") or "")[:120]}
 
 
@@ -176,7 +182,7 @@ def read(organization, user, company, *, only=None, website=None, summary=False,
     destination = _destination(website, proposal)
     info = proposal.get("comparison", {})
     confidence = info.get("state", "unknown")
-    confirmed = jobs.confirmed(data, proposal, rev, organization)
+    confirmed = jobs.recognised(c, website.record, proposal, rev)
     comparison = {"state": confidence, "reason": str(info.get("reason") or "")[:600],
                   "checkedAt": info.get("checkedAt"), "confirmed": confirmed}
     if evidence := info.get("evidence"):
@@ -202,14 +208,18 @@ def read(organization, user, company, *, only=None, website=None, summary=False,
     sample = next((item for item in proofs if item["variant"] == "sample" and usable(item)), None)
     empty = next((item for item in proofs if item["variant"] == "empty" and usable(item)), None)
     accepted = data.get("accepted", {})
+    # With something of ours in their code no other page can be chosen: ``decide`` asks the same.
+    ours = is_in_their_code(website.rows) or website.older
+    choosable = bool(candidates) and not ours and proposal.get("blockedStep") in (None, "select")
+    unfinished = bool(proposal) and kind == "unresolved" and not choosable
     if pending:
         status = "preparing"
     elif not proposal or c.state != c.State.CONNECTED:
         status = "superseded"
     elif confidence == "differs":
         status = "destination_pending"
-    elif kind == "unresolved":
-        status = "decision_needed"
+    elif kind == "unresolved":          # Every app shows "Check again" for a page that has to be made once more.
+        status = "superseded" if unfinished else "decision_needed"
     elif not (confidence == "match" or confirmed):
         status = "destination_pending"
     elif not _safe(website, proposal, destination) or not sample:
@@ -222,11 +232,14 @@ def read(organization, user, company, *, only=None, website=None, summary=False,
     if status == "accepted":
         review.update({key: accepted[key] for key in ("acceptedRevision", "previewId", "at")})
     progress = _status(website, job, status, release, comparison)
-    unresolved = bool(proposal.get("blocked") or proposal.get("openProposals") or proposal.get("olderProposals")
-                      or any(row.state == WebsiteChange.PUBLISHING for row in website.rows))
-    if (unresolved and release["state"] in ("none", "verified", "failed")
-            or kind == "unresolved" and proposal.get("blockedStep") not in (None, "select")):
+    # Only a write that nobody finished needs one of us. Older branches of ours at GitHub are reported, and hold nobody up.
+    unresolved = any(row.state == WebsiteChange.PUBLISHING for row in website.rows)
+    if unresolved and release["state"] in ("none", "verified", "failed"):
         progress.update(phase="needs_us", actor="mlai", step="We need to check an existing change before you can continue.")
+    elif status == "superseded" and unfinished and c.state == c.State.CONNECTED:
+        progress["words"] = _UNFINISHED
+    elif pending and progress["actor"] == "mlai" and settings.MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED:       # ``tell`` keeps that promise.
+        progress["words"] = _LEAVE
     if summary:
         return {"version": 1, "revision": rev, "kind": kind, "review": {"state": status},
                 "progress": {"phase": progress["phase"], "actor": progress["actor"]}, "release": {"state": release["state"]},
@@ -266,31 +279,33 @@ def read(organization, user, company, *, only=None, website=None, summary=False,
     available = active and not busy and not pending and not unresolved and not incomplete
     manage = available and access["canManage"]
     publish = available and access["canPublish"]
-    from . import authority, destination as github_destination
-    if authority.protected(c) and (github_destination.blocker(c, website.record) or not github_destination.fresh_grant(c)):
+    signed_in = not authority.protected(c) or github_destination.fresh_grant(c)
+    if not signed_in or authority.protected(c) and github_destination.blocker(c, website.record):
         publish = False
         if not blocker:
-            access["blocker"] = "needs_us"
+            access["blocker"] = "needs_us" if signed_in else "disconnected"
     actions = []
     if manage and confidence == "differs":
         actions.append({"action": "correct_source", "navigationOnly": True})
     if manage and confidence != "differs":
-        if status == "decision_needed" and candidates and proposal.get("blockedStep") in (None, "select"):
+        if status == "decision_needed" and choosable:
             actions.append({"action": "select"})
         elif status == "awaiting_review":
             actions.append({"action": "accept", "previewId": sample["previewId"]})
         elif status in ("superseded", "destination_pending"):
-            if status == "destination_pending" and data.get("rechecked"):
-                if corroborated(info, destination):
-                    actions.append({"action": "confirm_destination"})
-                else:
-                    actions.append({"action": "correct_source", "navigationOnly": True})
+            looked_twice = status == "destination_pending" and data.get("rechecked")
+            if looked_twice and corroborated(info, destination):
+                actions.append({"action": "confirm_destination"})
             else:
-                actions.append({"action": "recheck"})
+                if looked_twice:
+                    actions.append({"action": "correct_source", "navigationOnly": True})
+                actions.append({"action": "recheck"})       # Their website may be another one by now.
         if status in ("awaiting_review", "preview_unavailable", "accepted"):
             actions.append({"action": "retry_preview"})
-            if not any(row.made.get("files") for row in website.on):
+            if not ours:
                 actions.append({"action": "feedback"})
+                if any(not same_place(each["url"], destination["list"]) for each in candidates):
+                    actions.append({"action": "select"})
     if status == "accepted":
         for check in previews.checks(website, rev, only):
             proofs.extend(previews.views(check, rev, real=True, **signing))
@@ -353,6 +368,29 @@ def _remember(record, request, **outcome):
     return outcome
 
 
+def look_again(connection, user):
+    """"Check again" on the Website screen. A finished articles page stays, and only its pictures and the comparison are made anew:
+    that takes minutes and costs nothing (Content Factory's decision 2027-01-01-show-it). False when there is none to keep, or
+    when something else goes on there. Then everything is found out from the start, which takes the better part of an hour."""
+    website = publishing.Website(connection.organization, locked=True)
+    if website.connection != connection or not jobs.protected(website.record):
+        return False
+    _, proposal, rev = jobs.current(website)
+    page = jobs.setup_row(website.rows, proposal)
+    if (proposal.get("kind") not in ("new", "existing") or not page or page.state not in (WebsiteChange.WAITING, WebsiteChange.LIVE)
+            or any(job.kind not in (WebsiteJob.CONNECT, WebsiteJob.CHECK) for job in website.jobs)):
+        return False
+    _once_more(website, user, jobs.envelope(connection, rev, "recheck", proposal=proposal))
+    return True
+
+
+def _once_more(website, user, command):
+    for other in website.jobs:
+        if other.kind == WebsiteJob.CONNECT:
+            queue.stop(other)
+    connecting._ask(website.connection, user, directory_v1=command)
+
+
 @transaction.atomic
 def decide(organization, user, company, body):
     """Save a private manager decision or request read-only verification."""
@@ -411,7 +449,8 @@ def decide(organization, user, company, body):
     else:
         fields = {"proposal": proposal}
         if action == "select":
-            if not any(c["id"] == body.get("candidateId") for c in full["candidates"]):
+            picked = next((each for each in full["candidates"] if each["id"] == body.get("candidateId")), None)
+            if not picked or full["review"]["state"] != "decision_needed" and same_place(picked["url"], full["destination"]["list"]):
                 raise publishing.CantPublish("Choose one of the offered pages.")
             fields["candidateId"] = body["candidateId"]
         if action == "feedback":
@@ -425,10 +464,7 @@ def decide(organization, user, company, body):
                 raise publishing.CantPublish(_HELP)
             connecting.start_over(connection, user, directory_v1=command, note=fields.get("feedback", ""))
         else:
-            for other in website.jobs:
-                if other.kind == WebsiteJob.CONNECT:
-                    queue.stop(other)
-            connecting._ask(connection, user, directory_v1=command)
+            _once_more(website, user, command)
         record.refresh_from_db(fields=["facts"])
         outcome.update(status=202, jobId=jobs.state(record)["pending"])
     return _remember(record, request, **outcome)

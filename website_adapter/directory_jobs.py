@@ -69,6 +69,17 @@ def confirmed(data, proposal, rev, organization):
             and corroborated(info, proposal.get("destination", {})) and current_decision(decision, organization))
 
 
+def recognised(connection, record, proposal, rev):
+    """Whether a manager told us that this is their website, where the pictures alone could not. They are asked once: their
+    answer on the Website screen counts for the design beside it too."""
+    from . import authority, destination
+
+    if confirmed(state(record), proposal, rev, connection.organization):
+        return True
+    return bool(authority.protected(connection) and corroborated(proposal.get("comparison", {}), proposal.get("destination", {}))
+                and destination.review(connection, record)["confirmed"])
+
+
 def save(record, data):
     record.facts = {**record.facts, PRIVATE: data}
     record.save(update_fields=["facts", "updated_at"])
@@ -231,7 +242,7 @@ def allowed(job, connection, record, rows):
     if (not plan.get("reviewed") or data.get("pending") or accepted.get("acceptedRevision") != plan["revision"]
             or not current_decision(accepted, connection.organization)
             or (plan["proposal"].get("comparison", {}).get("state") != "match"
-                and not confirmed(data, plan["proposal"], plan["revision"], connection.organization))
+                and not recognised(connection, record, plan["proposal"], plan["revision"]))
             or plan["revision"] != revision(connection, record, rows, plan["proposal"])):
         return False
     intent, packages, page = plan["intent"], request["articles"], request["setup"]
