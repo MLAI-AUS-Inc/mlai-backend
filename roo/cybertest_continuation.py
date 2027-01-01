@@ -18,7 +18,8 @@ from django.utils import timezone
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 
-from . import cybertest_checkout as checkout, cybertest_entry_views as entry, cybertest_github, cybertest_personal
+from . import (cybertest_checkout as checkout, cybertest_entry_views as entry, cybertest_github,
+               cybertest_notifications as notices, cybertest_personal)
 from .cybertest_entry import OWNER, EntryError
 from .cybertest_personal_scope import personal_binding
 from .cybertest_policy import CheckoutError
@@ -29,20 +30,23 @@ logger = logging.getLogger(__name__)
 CARRY_ON_FOR = timedelta(days=7)
 
 
-def still_open(row, now=None):
-    """Whether this receipt still has work to do on its project.
+def unfinished(row, now=None):
+    """Whether this check still has work to do on its project.
 
     A free check settles when it pauses. With a saved partial report it goes on
     under the same receipt, and its later report does not change that receipt.
-    `end` closes that one.
     """
     paused_free_check = (checkout.is_sponsored(row)
                          and (row.settlement or {}).get('basis') == 'sponsored_not_delivered'
                          and (row.delivery_evidence or {}).get('report', {}).get('persisted') is True)
     return (row.status in ('charged', 'started') and (row.settlement is None or paused_free_check)
             and row.phase_contract.get('phase') == 'basic'
-            and (row.pricing_snapshot or {}).get('continues_alone') is True
             and (now or timezone.now()) < row.expires_at + CARRY_ON_FOR)
+
+
+def still_open(row, now=None):
+    """Whether this check may still work without its founder. `end` closes it for good."""
+    return (row.pricing_snapshot or {}).get('continues_alone') is True and unfinished(row, now)
 
 
 def _payer(row):
@@ -83,11 +87,14 @@ def carry_on(checkout_id, audit_id):
 
 
 @transaction.atomic
-def end(checkout_id, audit_id):
-    """The report is ready, or the founder stopped the check: lend nothing more."""
+def end(checkout_id, audit_id, *, needs_founder=False):
+    """Lend nothing more: the report is ready, the founder stopped the check, or
+    it cannot carry on alone. Then its founder hears once that it needs them."""
     row = checkout._get(checkout_id, lock=True)
     checkout._audit(row, audit_id)
     if (row.pricing_snapshot or {}).get('continues_alone') is True:
+        if needs_founder and unfinished(row):
+            notices.enqueue(row, notices.WAITING_TYPE)
         row.pricing_snapshot = {**row.pricing_snapshot, 'continues_alone': False}
         row.save(update_fields=['pricing_snapshot', 'updated_at'])
     return {'ended': True}
@@ -113,4 +120,5 @@ class EndCarryOnView(ServiceView):
     throttle_classes = [entry.EntryInspectServiceThrottle]
 
     def post(self, request, checkout_id):
-        return Response(end(checkout_id, _body(request, ['audit_id']).get('audit_id')))
+        data = _body(request, ['audit_id', 'needs_founder'])
+        return Response(end(checkout_id, data.get('audit_id'), needs_founder=data.get('needs_founder') is True))

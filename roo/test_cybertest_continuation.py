@@ -169,7 +169,10 @@ class CarryOnTests(SimpleTestCase):
             with self.settings(CYBERTEST_CARRY_ON_ALONE_ENABLED=False):
                 answers = [service.post(url, body, format='json') for _ in range(25)]
             self.assertEqual({(answer.status_code, answer.json()['ended']) for answer in answers}, {(200, True)})
-            end.assert_called_with(self.row.pk, body['audit_id'])
+            end.assert_called_with(self.row.pk, body['audit_id'], needs_founder=False)
+            for said, meant in ((True, True), (False, False), ('yes', False), (None, False)):
+                service.post(url, {**body, 'needs_founder': said}, format='json')
+                end.assert_called_with(self.row.pk, body['audit_id'], needs_founder=meant)
 
 
 class Answer(SimpleNamespace):

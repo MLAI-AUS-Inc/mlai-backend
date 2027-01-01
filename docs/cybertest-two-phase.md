@@ -180,6 +180,13 @@ switch off as well, and can be sent again. A founder can also end the access by
 removing MLAI's app from the project on GitHub. Each loan logs
 `cybertest_project_lent` with the receipt ID.
 
+When the answer above is "wait for the founder", the scan service posts
+`{"audit_id": ..., "needs_founder": true}` to the same address. Chat told the
+founder that they can leave, so they then get one private message that the check
+needs them. It uses the outbox and the switch of the "report is ready" message
+(`CYBERTEST_COMPLETION_NOTICES_ENABLED`), and is dropped if the check has ended
+by the time it is sent. Like that message, it does not reach personal reviews.
+
 The default is off. Turn it on when both Chat and the scan service know the term.
 Turning it off stops every further loan at once.
 

@@ -176,6 +176,10 @@ class PhaseCheckoutTests(TestCase):
                 continuation.carry_on(quote, audit)
         self.assertEqual(closed.exception.code, 'CHECK_CLOSED')
         self.assertEqual(github.call_count, 1)
+        # A check that has its report needs nobody.
+        with patch.object(continuation.notices, 'enqueue') as told:
+            continuation.end(quote, audit, needs_founder=True)
+        told.assert_not_called()
 
     def test_unconfirmed_recovery_rotates_link_without_changing_scope_or_allowing_other_payer(self):
         from roo.test_cybertest_plan import plan
@@ -579,7 +583,9 @@ class FreeRepositoryCheckTests(TestCase):
         self.assertIsNone(CybertestCheckout.objects.get(pk=quote).spend_ledger_id)
         self.assertEqual(checkout.balance(self.user, test_mode=False), 0)
 
+    @override_settings(CYBERTEST_COMPLETION_NOTICES_ENABLED=True)
     def test_a_paused_free_check_borrows_its_project_until_the_scan_service_ends_it(self):
+        from content_factory.models import ContentFactoryCallbackEvent
         from roo import cybertest_continuation as continuation
         from roo.test_cybertest_plan import plan
         alone = {**plan(), 'algorithm': 'basic-source-v3', 'backendAnswer': 'no', 'continuesAlone': True}
@@ -593,6 +599,8 @@ class FreeRepositoryCheckTests(TestCase):
         paused = self.result(audit, basic(), missing_required=True)
         checkout.settle_delivery(quote, audit, paused, None)
         receipt = lambda: CybertestCheckout.objects.get(pk=quote)
+        agreed = receipt().pricing_snapshot
+        self.assertTrue(agreed['continues_alone'])
         self.assertEqual(receipt().settlement['basis'], 'sponsored_not_delivered')
         self.assertTrue(continuation.still_open(receipt()))
         with self.assertRaises(CheckoutError) as other:
@@ -600,9 +608,12 @@ class FreeRepositoryCheckTests(TestCase):
         self.assertEqual(other.exception.code, 'AUDIT_MISMATCH')
         self.assertTrue(continuation.still_open(receipt()))
         for _ in range(2):
-            self.assertEqual(continuation.end(quote, audit), {'ended': True})
+            self.assertEqual(continuation.end(quote, audit, needs_founder=True), {'ended': True})
             self.assertFalse(continuation.still_open(receipt()))
-        self.assertEqual(receipt().pricing_snapshot, {'sponsored': True, 'continues_alone': False})
+        # Its founder was told that they can leave, so they hear once that it needs them.
+        self.assertEqual(list(ContentFactoryCallbackEvent.objects.values_list('event_type', 'event_id')),
+                         [('cybertest_check_waiting', f'security-check-waiting:{audit}')])
+        self.assertEqual(receipt().pricing_snapshot, {**agreed, 'continues_alone': False})
         self.assertEqual(checkout.settle_delivery(quote, audit, paused, None)['settlement'], receipt().settlement)
 
     def test_free_start_failure_refund_writes_no_ledger_row(self):

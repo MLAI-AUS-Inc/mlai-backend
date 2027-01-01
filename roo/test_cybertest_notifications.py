@@ -90,7 +90,7 @@ class CompletionTests(SimpleTestCase):
             self.assertEqual(notices.enqueue(item), {'status': 'disabled'})
             insert.assert_called_once()
         from agent_runtime.native_crypto import signing_key
-        row = SimpleNamespace(event_id=notices.PREFIX+str(AUDIT), job_id='', created_at=timezone.now())
+        row = SimpleNamespace(event_type=notices.EVENT_TYPE, event_id=notices.PREFIX+str(AUDIT), job_id='', created_at=timezone.now())
         with (patch.object(notices, 'recipient', return_value=(COMPANY, (KEY,))),
               patch.object(notices.transport, 'notifier_key', return_value=signing_key('2'*64)) as key,
               patch.object(notices.transport, 'open_dm', return_value=CHANNEL) as open_dm,
@@ -154,9 +154,37 @@ class CompletionTests(SimpleTestCase):
             order_by.return_value.values_list.return_value = []
             self.assertEqual(notices.notice_devices(SimpleNamespace(pk=42)), ())
 
+    def test_a_founder_hears_that_a_check_needs_them_unless_it_has_ended(self):
+        from agent_runtime.native_crypto import signing_key
+        item = receipt()
+        item.__dict__.update(settlement=None, pricing_snapshot={'continues_alone': False}, delivery_evidence=None,
+                             expires_at=timezone.now())
+        with patch.object(notices.ContentFactoryCallbackEvent.objects, 'get_or_create') as insert:
+            self.assertEqual(notices.enqueue(item, notices.WAITING_TYPE), {'status': 'queued'})
+        row = SimpleNamespace(event_type=insert.call_args.kwargs['defaults']['event_type'],
+                              event_id=insert.call_args.kwargs['event_id'], job_id='', created_at=timezone.now())
+        with (patch.object(notices, 'recipient', return_value=(COMPANY, (KEY,))),
+              patch.object(notices.CybertestCheckout.objects, 'filter') as receipts,
+              patch.object(notices.transport, 'notifier_key', return_value=signing_key('2'*64)),
+              patch.object(notices.transport, 'open_dm', return_value=CHANNEL) as open_dm,
+              patch.object(notices.transport, 'post_event') as post):
+            receipts.return_value.first.return_value = item
+            self.assertEqual(notices.send_claimed(row, MagicMock()), 'sent')
+            receipts.assert_called_once_with(audit_id=AUDIT)
+            content = post.call_args.args[0]['content']
+            self.assertIn('paused and needs you', content)
+            self.assertIn(f'/my-startup/security/checks/{AUDIT}?company_id={COMPANY}', content)
+            for ended in ({'settlement': {'basis': 'model_usage_only'}}, {'status': 'refunded'},
+                          {'expires_at': timezone.now() - timedelta(days=7)}):
+                before = dict(item.__dict__)
+                item.__dict__.update(ended)
+                self.assertEqual(notices.send_claimed(row, MagicMock()), 'skipped', ended)
+                item.__dict__.update(before)
+            open_dm.assert_called_once()
+
     def test_private_message_replay_after_lost_ack_and_revoked_device(self):
         from agent_runtime.native_crypto import signing_key
-        row = SimpleNamespace(event_id=notices.PREFIX+str(AUDIT), job_id='', created_at=timezone.now())
+        row = SimpleNamespace(event_type=notices.EVENT_TYPE, event_id=notices.PREFIX+str(AUDIT), job_id='', created_at=timezone.now())
         claim = MagicMock()
         target = (COMPANY, (KEY,))
         with (patch.object(notices, 'recipient', return_value=target) as resolve,
