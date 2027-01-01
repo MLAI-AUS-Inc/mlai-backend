@@ -1,10 +1,11 @@
 """Atomic linked-phase operations. No model calls and no browser authority."""
 import hmac
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from .cybertest_models import CybertestCheckout as Receipt
 from .cybertest_policy import CheckoutError, binding_digest
-from .cybertest_delivery import delivery_settlement
+from .cybertest_delivery import DOUBLE_CHECK_NOT_DELIVERED, delivery_settlement
 
 ACTIVE = ['quoted', 'authorized', 'charged', 'started']
 
@@ -19,6 +20,8 @@ def lock_upgrade_parent(intent, *, test_mode, checkout_id):
             or parent.status != 'started' or parent.test_mode != test_mode
             or not parent.settlement or parent.settlement.get('delivery', {}).get('minimumMet') is not True
             or parent.settlement.get('charge_microroo') != parent.points*1_000_000
+            # An AI cost that reached the price is still a check without its double-check.
+            or parent.settlement.get('basis') == DOUBLE_CHECK_NOT_DELIVERED
             or parent.user_id is None or str(parent.user_id) != intent.get('mlai_user_id')):
         raise CheckoutError('UPGRADE_UNAVAILABLE', 'A delivered basic scan from this payer is required.')
     original = {k: v for k, v in parent.binding.items() if k != 'purchase'}
@@ -43,9 +46,12 @@ def settle_delivery(checkout_id, audit_id, evidence, costs):
     if not row.phase_contract or row.dispatched_at is None or row.status not in ('started', 'refunded'):
         raise CheckoutError('SETTLEMENT_REVIEW_REQUIRED', 'A dispatched phased scan is required.')
     result = delivery_settlement(row.phase_contract, evidence, str(row.audit_id),
-                                 row.pricing_snapshot, costs, existing=row.settlement, points=row.points)
+                                 row.pricing_snapshot, costs, existing=row.settlement, points=row.points,
+                                 charge_needs_double_check=getattr(
+                                     settings, 'CYBERTEST_CHARGE_NEEDS_DOUBLE_CHECK_ENABLED', False))
     if row.settlement is not None:
         return checkout.receipt_status(row)
+    double_check_missing = result['basis'] == DOUBLE_CHECK_NOT_DELIVERED
     if result['basis'] == 'sponsored_not_delivered' and not evidence['report']['persisted']:
         # A saved partial report can continue under this same purchase.
         checkout._restore_arcade_pass(row)
@@ -54,7 +60,8 @@ def settle_delivery(checkout_id, audit_id, evidence, costs):
             raise CheckoutError('SETTLEMENT_REVIEW_REQUIRED', 'The payer account is unavailable.')
         row.refund_ledger, _ = checkout.PointsService.refund(
             user=row.user, delta=row.points, source='TOOLS',
-            description='Vibe Security phase did not meet its delivery minimum',
+            description='Vibe Security basic scan ended without its double-check' if double_check_missing
+            else 'Vibe Security phase did not meet its delivery minimum',
             created_by_slack_id=row.user.slack_id or '',
             idempotency_key=f'cybertest:delivery:refund:{row.id}',
             original_spend_key=f'cybertest:charge:{row.id}',
@@ -62,7 +69,8 @@ def settle_delivery(checkout_id, audit_id, evidence, costs):
         if result['charge_microroo']:
             retained, _ = checkout.PointsService.spend_microroo(
                 user=row.user, delta_microroo=result['charge_microroo'], source='TOOLS',
-                description='Vibe Security basic scan: actual model usage only',
+                description='Vibe Security basic scan without its double-check: AI cost only' if double_check_missing
+                else 'Vibe Security basic scan: actual model usage only',
                 created_by_slack_id=row.user.slack_id or '',
                 idempotency_key=f'cybertest:delivery:retained:{row.id}',
                 reference_type='CYBERTEST_AUDIT', reference_id=str(row.audit_id))
@@ -70,7 +78,8 @@ def settle_delivery(checkout_id, audit_id, evidence, costs):
     row.settlement = result
     row.delivery_evidence = evidence
     row.settled_at = timezone.now()
-    row.failure_code = '' if result['delivery']['minimumMet'] else 'DELIVERY_MINIMUM_NOT_MET'
+    row.failure_code = ('DOUBLE_CHECK_NOT_DELIVERED' if double_check_missing
+                        else '' if result['delivery']['minimumMet'] else 'DELIVERY_MINIMUM_NOT_MET')
     if result['charge_microroo'] == 0 and result['basis'] != 'sponsored_not_delivered':
         row.status = 'refunded'
     if result['delivery']['status'] == 'full':

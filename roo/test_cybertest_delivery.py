@@ -158,5 +158,74 @@ class DeliveryPolicyTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 binding({**intent, 'purchase': {**purchase, **change}})
 
+def no_double_check(status='error'):
+    """Every required part was read and saved, but the double-check never finished."""
+    value = evidence()
+    value['checks'][2]['status'] = status
+    return value
+
+
+class DoubleCheckChargeTests(unittest.TestCase):
+    """A paid basic check without its double-check costs the AI cost only."""
+    def settle(self, value, costs=None, *, contract=None, pricing=PRICING, on=True, **options):
+        return delivery_settlement(contract or basic(), value, AUDIT, pricing, costs,
+                                   charge_needs_double_check=on, **options)
+
+    def test_a_missing_double_check_costs_only_the_ai_cost(self):
+        for status in ('error', 'incomplete', 'skipped'):
+            with self.subTest(status=status):
+                result = self.settle(no_double_check(status), usage(2))
+                self.assertEqual(result['basis'], 'double_check_not_delivered')
+                self.assertEqual((result['charge_microroo'], result['refund_microroo']), (2_000_000, 8_000_000))
+                self.assertTrue(result['delivery']['minimumMet'])
+        unseen = no_double_check()
+        del unseen['checks'][2]
+        self.assertEqual(self.settle(unseen, usage(2))['basis'], 'double_check_not_delivered')
+
+    def test_the_charge_uses_the_price_on_the_receipt_and_never_passes_it(self):
+        half = self.settle(no_double_check(), usage(2), points=20)
+        self.assertEqual((half['charge_microroo'], half['refund_microroo']), (2_000_000, 18_000_000))
+        capped = self.settle(no_double_check(), usage(99), points=20)
+        self.assertEqual((capped['charge_microroo'], capped['refund_microroo']), (20_000_000, 0))
+        self.assertEqual(capped['basis'], 'double_check_not_delivered')
+
+    def test_calls_without_a_price_do_not_hold_the_points(self):
+        costs = {**usage(None), 'status': 'incomplete', 'unpricedCalls': 2, 'knownModelCostUsd': 2}
+        self.assertEqual(self.settle(no_double_check(), costs)['charge_microroo'], 2_000_000)
+        for change in [{'pendingCalls': 1}, {'storageFailed': True}, {'auditId': PARENT}]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.settle(no_double_check(), {**costs, **change})
+        with self.assertRaises(ValueError):
+            self.settle(no_double_check(), None)
+
+    def test_a_finished_double_check_still_costs_the_full_price(self):
+        result = self.settle(evidence())
+        self.assertEqual((result['basis'], result['charge_microroo']), ('phase_delivered', 10_000_000))
+        plan = {**basic(), 'checks': basic()['checks'][:2]}
+        without = {**evidence(), 'checks': evidence()['checks'][:2]}
+        self.assertEqual(self.settle(without, contract=plan)['basis'], 'phase_delivered')
+
+    def test_free_checks_and_deeper_checks_keep_their_rule(self):
+        free = self.settle(no_double_check(), pricing={**PRICING, 'sponsored': True})
+        self.assertEqual(free['basis'], 'phase_delivered')
+        value = {**evidence(), 'checks': [{'id': 'upgrade:target:referrals', 'status': 'completed'},
+                                          {'id': 'upgrade:review', 'status': 'error'}]}
+        self.assertEqual(self.settle(value, contract=upgrade())['basis'], 'phase_delivered')
+
+    def test_missing_required_work_keeps_its_own_basis(self):
+        value = no_double_check(); value['checks'][0]['status'] = 'incomplete'
+        self.assertEqual(self.settle(value, usage(2))['basis'], 'model_usage_only')
+
+    def test_a_settled_check_keeps_the_rule_it_was_settled_under(self):
+        before = self.settle(no_double_check(), on=False)
+        self.assertEqual((before['basis'], before['charge_microroo']), ('phase_delivered', 10_000_000))
+        self.assertEqual(self.settle(no_double_check(), usage(2), existing=before), before)
+        after = self.settle(no_double_check(), usage(2))
+        self.assertEqual(self.settle(no_double_check(), usage(2), on=False, existing=after), after)
+        for value, costs in [(evidence(), usage(2)), (no_double_check(), usage(3))]:
+            with self.assertRaises(ValueError):
+                self.settle(value, costs, existing=after)
+
+
 if __name__ == '__main__':
     unittest.main()

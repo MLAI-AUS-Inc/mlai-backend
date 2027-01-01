@@ -123,26 +123,50 @@ def assess_delivery(contract, evidence, expected_audit_id):
             'incompleteCheckIds': incomplete, 'evidenceSha256': digest}
 
 
-def delivery_settlement(contract, evidence, expected_audit_id, pricing, costs, *, existing=None, points=None):
+DOUBLE_CHECK_NOT_DELIVERED = 'double_check_not_delivered'
+
+
+def _model_usage_amounts(expected_audit_id, points, pricing, costs):
+    if not isinstance(costs, dict) or costs.get('auditId') != expected_audit_id:
+        raise CheckoutError('SETTLEMENT_REVIEW_REQUIRED', 'Actual usage for this audit is required.')
+    return failure_settlement(points, pricing, costs)
+
+
+def _double_check_missing(contract, delivery):
+    """Whether this basic check planned a double-check that never finished."""
+    incomplete = delivery['incompleteCheckIds']
+    return contract['phase'] == 'basic' and any(
+        check['kind'] == 'evidence_review' and check['id'] in incomplete for check in contract['checks'])
+
+
+def delivery_settlement(contract, evidence, expected_audit_id, pricing, costs, *, existing=None, points=None,
+                        charge_needs_double_check=False):
     """Settle one phase. `points` is the price on the receipt, so a check bought
-    before a price change settles at the price the founder agreed to."""
+    before a price change settles at the price the founder agreed to.
+
+    With `charge_needs_double_check`, a paid basic check whose double-check did
+    not finish keeps only its AI cost. A receipt that is already settled is
+    replayed under the rule it was settled with, whatever the switch says now."""
     delivery = assess_delivery(contract, evidence, expected_audit_id)
     if points is None:
         points = phase_price(contract)['duePoints']
-    if delivery['minimumMet']:
+    sponsored = isinstance(pricing, dict) and pricing.get('sponsored') is True
+    if isinstance(existing, dict):
+        charge_needs_double_check = existing.get('basis') == DOUBLE_CHECK_NOT_DELIVERED
+    if delivery['minimumMet'] and charge_needs_double_check and not sponsored and _double_check_missing(contract, delivery):
+        amounts = {**_model_usage_amounts(expected_audit_id, points, pricing, costs), 'basis': DOUBLE_CHECK_NOT_DELIVERED}
+    elif delivery['minimumMet']:
         amounts = {'basis': 'phase_delivered', 'charge_microroo': points*1_000_000, 'refund_microroo': 0}
     elif contract['phase'] == 'upgrade':
         # The original basic receipt remains untouched. Provider costs are the
         # operator's responsibility if the purchased upgrade was not delivered.
         amounts = {'basis': 'upgrade_not_delivered', 'charge_microroo': 0, 'refund_microroo': points*1_000_000}
-    elif isinstance(pricing, dict) and pricing.get('sponsored') is True and (
+    elif sponsored and (
             existing is None or isinstance(existing, dict) and existing.get('basis') == 'sponsored_not_delivered'):
         # No customer points were spent. Usage can still be incomplete for the operator.
         amounts = {'basis': 'sponsored_not_delivered', 'charge_microroo': 0, 'refund_microroo': 0}
     else:
-        if not isinstance(costs, dict) or costs.get('auditId') != expected_audit_id:
-            raise CheckoutError('SETTLEMENT_REVIEW_REQUIRED', 'Actual usage for this audit is required.')
-        amounts = failure_settlement(points, pricing, costs)
+        amounts = _model_usage_amounts(expected_audit_id, points, pricing, costs)
     result = {**amounts, 'version': 1, 'phase': contract['phase'], 'audit_id': expected_audit_id,
               'plan_id': contract['planId'], 'delivery': delivery}
     if existing is not None:

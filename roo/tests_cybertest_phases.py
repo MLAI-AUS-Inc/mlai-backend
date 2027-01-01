@@ -119,15 +119,19 @@ class PhaseCheckoutTests(TestCase):
         self.assertEqual(checkout.recover_quote(self.intent, token, backend_answer='no')['checkout_id'], str(new))
         checkout.confirm(new, token, self.user, expected_points=20)
         audit = uuid.uuid4()
-        for status in ('authorized', 'charged', 'started'):
+        for status in ('authorized', 'charged'):
             if status == 'charged':
                 checkout.charge(new, audit, intent)
-            elif status == 'started':
-                checkout.start_dispatch(new, audit)
             with self.assertRaises(CheckoutError) as error:
                 checkout.recover_quote(self.intent, token, backend_answer='yes')
             self.assertEqual(error.exception.code, 'BACKEND_ANSWER_LOCKED')
             self.assertEqual(CybertestCheckout.objects.get(pk=new).status, status)
+        # A started check can pause for days. It is found again, with its own answer.
+        checkout.start_dispatch(new, audit)
+        started = checkout.recover_quote(self.intent, token, backend_answer='yes')
+        self.assertEqual((started['checkout_id'], started['status'], started['audit_id']),
+                         (str(new), 'started', str(audit)))
+        self.assertEqual(started['execution_plan']['backendAnswer'], 'no')
         self.assertEqual(CybertestCheckout.objects.count(), 2)
 
     def test_unconfirmed_recovery_rotates_link_without_changing_scope_or_allowing_other_payer(self):
@@ -178,6 +182,30 @@ class PhaseCheckoutTests(TestCase):
         checkout.settle_delivery(quote, audit, self.result(audit, basic()), None)
         checkout.create_quote(uuid.uuid4(), secrets.token_urlsafe(32), intent, execution_plan=plan())
         self.assertEqual(CybertestCheckout.objects.count(), 2)
+
+    def test_an_interrupted_check_with_unpriced_calls_returns_points_and_frees_the_project(self):
+        """A call that was cut off has no price. It used to leave the payment open for good."""
+        from roo.test_cybertest_plan import plan
+        quote, token, audit = uuid.uuid4(), secrets.token_urlsafe(32), uuid.uuid4()
+        intent = self.purchase(basic())
+        checkout.create_quote(quote, token, intent, execution_plan=plan())
+        checkout.confirm(quote, token, self.user, expected_points=20)
+        checkout.charge(quote, audit, intent)
+        checkout.start_dispatch(quote, audit)
+        evidence = self.result(audit, basic(), missing_required=True)
+        costs = {'auditId': str(audit), 'status': 'incomplete', 'modelCostUsd': None, 'knownModelCostUsd': 2,
+                 'pendingCalls': 1, 'unpricedCalls': 1, 'storageFailed': False}
+        with self.assertRaises(CheckoutError) as caught:
+            checkout.settle_delivery(quote, audit, evidence, costs)
+        self.assertEqual(caught.exception.code, 'SETTLEMENT_REVIEW_REQUIRED')
+        self.assertEqual(len(checkout.pending_refunds()['receipts']), 1)
+        costs['pendingCalls'] = 0
+        settled = checkout.settle_delivery(quote, audit, evidence, costs)
+        self.assertEqual(checkout.settle_delivery(quote, audit, evidence, costs), settled)
+        self.assertEqual(settled['settlement']['unpriced_calls'], 1)
+        self.assertEqual(checkout.balance(self.user, test_mode=True), 998)
+        self.assertEqual(checkout.pending_refunds()['receipts'], [])
+        checkout.create_quote(uuid.uuid4(), secrets.token_urlsafe(32), intent, execution_plan=plan())
 
     def test_expired_uncharged_basic_quote_and_other_company_do_not_block_new_purchase(self):
         from roo.test_cybertest_plan import plan
@@ -368,6 +396,60 @@ class PhaseSyntheticLedgerTests(TestCase):
 
 
 
+    def without_double_check(self, audit):
+        evidence = self.result(audit, basic())
+        evidence['checks'][-1]['status'] = 'error'
+        return evidence, {'auditId': str(audit), 'status': 'complete', 'modelCostUsd': 2.5,
+                          'pendingCalls': 0, 'unpricedCalls': 0}
+
+    @override_settings(CYBERTEST_CHARGE_NEEDS_DOUBLE_CHECK_ENABLED=True)
+    def test_a_check_without_its_double_check_keeps_only_the_ai_cost_once_and_offers_no_deeper_check(self):
+        quote, audit, _ = self.start(basic(), 20)
+        evidence, costs = self.without_double_check(audit)
+        first = checkout.settle_delivery(quote, audit, evidence, costs)
+        with override_settings(CYBERTEST_CHARGE_NEEDS_DOUBLE_CHECK_ENABLED=False):
+            self.assertEqual(checkout.settle_delivery(quote, audit, evidence, costs), first)
+        row = CybertestCheckout.objects.get(pk=quote)
+        self.assertEqual((row.settlement['basis'], row.failure_code, row.status),
+                         ('double_check_not_delivered', 'DOUBLE_CHECK_NOT_DELIVERED', 'started'))
+        self.account.refresh_from_db()
+        self.assertEqual(self.account.digital_balance_microroo, 27_500_000)
+        self.assertEqual(self.account.purchased_topup_balance_microroo, 150_000_000)
+        self.assertEqual(self.account.earned_balance_microroo, 820_000_000)
+        self.assertEqual(Ledger.objects.filter(user=self.user, kind='REFUND').count(), 1)
+        self.assertEqual(Ledger.objects.filter(user=self.user, kind='SPEND').count(), 2)
+        with self.assertRaises(CheckoutError) as caught:
+            self.start({**upgrade(), 'parentCheckoutId': str(quote)}, 48)
+        self.assertEqual(caught.exception.code, 'UPGRADE_UNAVAILABLE')
+
+    def test_a_charge_made_before_the_double_check_rule_keeps_its_amount(self):
+        quote, audit, _ = self.start(basic(), 20)
+        evidence, costs = self.without_double_check(audit)
+        before = checkout.settle_delivery(quote, audit, evidence, None)
+        self.assertEqual(before['settlement']['charge_microroo'], 20_000_000)
+        with override_settings(CYBERTEST_CHARGE_NEEDS_DOUBLE_CHECK_ENABLED=True):
+            self.assertEqual(checkout.settle_delivery(quote, audit, evidence, costs), before)
+            self.start({**upgrade(), 'parentCheckoutId': str(quote)}, 48)
+        self.assertFalse(Ledger.objects.filter(user=self.user, kind='REFUND').exists())
+
+    def test_staff_hear_only_about_live_phased_payments_open_for_eight_days(self):
+        from roo.cybertest_open_payments import open_payments
+        now = timezone.now()
+        stuck, _, _ = self.start(basic(), 20)
+        settled, audit, _ = self.start(basic(), 20)
+        checkout.settle_delivery(settled, audit, self.result(audit, basic()), None)
+        recent, _, _ = self.start(basic(), 20)
+        practice, _, _ = self.start(basic(), 20)
+        flat_price, _, _ = self.start(basic(), 20)
+        everything = CybertestCheckout.objects.all()
+        everything.update(created_at=now - timedelta(days=8, minutes=1))
+        everything.filter(pk=recent).update(created_at=now - timedelta(days=7, hours=23))
+        everything.filter(pk=practice).update(test_mode=True)
+        everything.filter(pk=flat_price).update(phase_contract={})
+        self.assertEqual([row.pk for row in open_payments(now)], [stuck])
+
+
+
 FREE_REPOSITORY = '1319031949'
 
 
@@ -425,6 +507,20 @@ class FreeRepositoryCheckTests(TestCase):
         self.assertIsNotNone(queued.get().processed_at)
         self.assertEqual(checkout.status(quote)['settlement'], previous)
         self.assertFalse(Ledger.objects.exists())
+
+    def test_a_notice_reaches_the_eight_devices_used_most_recently(self):
+        from community_chat.models import CommunityChatDevice, DeviceBindingStatus
+        from roo.cybertest_notifications import notice_devices
+        now = timezone.now()
+        for number in range(1, 11):
+            CommunityChatDevice.objects.create(
+                user=self.user, public_key=f'{number:064x}', status=DeviceBindingStatus.VERIFIED, verified_at=now,
+                last_seen_at=None if number == 10 else now - timedelta(days=10 - number))
+        CommunityChatDevice.objects.create(user=self.user, public_key='f'*64, status=DeviceBindingStatus.VERIFIED,
+                                           verified_at=now, last_seen_at=now, revoked_at=now)
+        CommunityChatDevice.objects.create(user=self.other, public_key='e'*64, status=DeviceBindingStatus.VERIFIED,
+                                           verified_at=now, last_seen_at=now)
+        self.assertEqual(notice_devices(self.user), tuple(f'{number:064x}' for number in range(2, 10)))
 
     def test_free_basic_and_upgrade_cost_nothing_and_settle_without_ledger_rows(self):
         quote, audit, _ = self.start(basic(), 20)
