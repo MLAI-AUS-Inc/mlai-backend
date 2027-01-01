@@ -910,6 +910,13 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "CYBERTEST_CHARGE_NEEDS_DOUBLE_CHECK_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31",
+      "reason": "A paid basic security review whose double-check never finished costs its AI cost only. Off until the matching scanner is live; delete the switch once it is on."
+    },
+    {
       "name": "CYBERTEST_COMPLETION_NOTICES_ENABLED",
       "default": "false",
       "owner": "platform",

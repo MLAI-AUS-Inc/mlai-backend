@@ -1,16 +1,19 @@
 """Private report notification boundaries, using synthetic evidence and transport."""
+from contextlib import nullcontext
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from uuid import UUID
 
+from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from . import cybertest_notifications as notices
+from . import cybertest_notifications as notices, cybertest_open_payments as open_payments
+from .cybertest_models import CybertestCheckout
 from .cybertest_policy import CheckoutError
-from .test_cybertest_delivery import basic
+from .test_cybertest_delivery import basic, upgrade
 
 
 AUDIT = UUID('00000000-0000-4000-8000-000000000002')
@@ -190,3 +193,69 @@ class CompletionTests(SimpleTestCase):
     def test_disabled_worker_and_test_receipts_send_nothing(self):
         self.assertEqual(notices.drain(), {'status': 'disabled'})
         self.assertEqual(notices.enqueue(receipt()), {'status': 'disabled'})
+
+
+@override_settings(CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID='C0TESTOPS1',
+                   CACHES={'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+                                       'LOCATION': 'cybertest-open-payments'}})
+class OpenPaymentAlertTests(SimpleTestCase):
+    """Staff hear about a payment that nobody could settle, once a week, without founder details."""
+    def setUp(self):
+        cache.clear()
+        self.now = timezone.now()
+        self.row = CybertestCheckout(
+            id=CHECKOUT, points=20, status='started', audit_id=AUDIT, test_mode=False,
+            created_at=self.now - timedelta(days=9), phase_contract=basic(), pricing_snapshot={},
+            binding={'repository': 'synthetic/private-project', 'mlai_user_id': '42', 'mlai_company_id': COMPANY})
+        self.rows = self.enterContext(patch.object(open_payments, 'open_payments'))
+        self.rows.return_value = [self.row]
+        self.send = self.enterContext(patch('integrations.services.slack.SlackService.send_message',
+                                            return_value=(True, '1.1')))
+
+    def report(self, *, after=timedelta(0), logged=True):
+        with self.assertLogs(open_payments.logger, 'ERROR') if logged else nullcontext():
+            return open_payments.report(self.now + after)
+
+    def test_one_stuck_payment_is_reported_once_a_week(self):
+        self.assertEqual(self.report(), {'status': 'completed', 'open': 1, 'told': 1})
+        self.assertEqual(self.report(after=timedelta(minutes=1), logged=False), {'status': 'completed', 'open': 1, 'told': 0})
+        self.assertEqual(self.send.call_count, 1)
+        with patch.object(cache, 'add', return_value=True) as add:
+            self.report(after=timedelta(days=7))
+        self.assertEqual(add.call_args.args[2], 7 * 86400)
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_the_message_names_the_receipt_and_never_the_founder(self):
+        self.report()
+        channel, text = self.send.call_args.args
+        self.assertEqual(channel, 'C0TESTOPS1')
+        self.assertIn(str(CHECKOUT), text)
+        self.assertIn('open for 9 days. It holds 20 Roo points and blocks a new check of that project.', text)
+        for private in ('synthetic', 'private-project', COMPANY, WORKSPACE):
+            self.assertNotIn(private, text)
+        self.row.pricing_snapshot = {'sponsored': True}
+        self.row.phase_contract = upgrade()
+        self.assertIn('It holds no points and blocks another deeper check.', open_payments._text(self.row, 9))
+
+    def test_a_failed_post_is_tried_again_within_the_hour(self):
+        self.send.return_value = (False, None)
+        with patch.object(cache, 'set', wraps=cache.set) as saved:
+            self.assertEqual(self.report()['told'], 0)
+        self.assertEqual(saved.call_args.args[2], 3600)
+        self.send.side_effect = RuntimeError('synthetic outage')
+        cache.clear()
+        self.assertEqual(self.report()['told'], 0)
+
+    @override_settings(CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID='')
+    def test_without_an_ops_channel_it_is_logged_once_a_week(self):
+        self.assertEqual(self.report(), {'status': 'completed', 'open': 1, 'told': 0})
+        self.report(after=timedelta(minutes=1), logged=False)
+        self.send.assert_not_called()
+
+    def test_nothing_open_says_nothing_and_the_scheduler_runs_it(self):
+        from core.management.commands import run_scheduled_discovery as scheduler
+        from core.scheduling import run_runners
+        self.rows.return_value = []
+        results, failures = run_runners([('security_open_payments', scheduler.report_open_security_payments)])
+        self.assertEqual((results['security_open_payments'], failures), ({'status': 'completed', 'open': 0, 'told': 0}, []))
+        self.send.assert_not_called()

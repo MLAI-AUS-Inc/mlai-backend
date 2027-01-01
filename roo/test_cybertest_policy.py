@@ -61,6 +61,40 @@ class FailedSettlementPolicyTests(unittest.TestCase):
             with self.subTest(change=change),self.assertRaises(CheckoutError):failure_settlement(10,{'usd_per_aud':'0.5','aud_per_point':'2'},{**usage,**change})
         with self.assertRaises(CheckoutError):failure_settlement(10,{},usage)
 
+    def test_calls_without_a_price_charge_only_the_known_cost(self):
+        """A call that was cut off never gets a price, so waiting would keep the founder's points for good."""
+        from roo.cybertest_policy import failure_settlement
+        pricing={'usd_per_aud':'0.5','aud_per_point':'2'}
+        usage={'status':'incomplete','pendingCalls':0,'unpricedCalls':3,'storageFailed':False,
+               'modelCostUsd':None,'knownModelCostUsd':2,'auditId':'audit'}
+        result=failure_settlement(10,pricing,usage)
+        self.assertEqual((result['charge_microroo'],result['refund_microroo']),(2_000_000,8_000_000))
+        self.assertEqual((result['basis'],result['model_cost_usd'],result['unpriced_calls']),('model_usage_only','2',3))
+        self.assertEqual(failure_settlement(10,pricing,{**usage,'knownModelCostUsd':0})['charge_microroo'],0)
+        self.assertEqual(failure_settlement(10,pricing,{**usage,'knownModelCostUsd':20})['charge_microroo'],10_000_000)
+        self.assertEqual(failure_settlement(10,pricing,usage,existing=result),result)
+        with self.assertRaises(CheckoutError):failure_settlement(10,pricing,{**usage,'unpricedCalls':4},existing=result)
+
+    def test_a_running_call_or_an_unreadable_cost_file_still_waits(self):
+        from roo.cybertest_policy import failure_settlement
+        usage={'status':'incomplete','pendingCalls':0,'unpricedCalls':3,'storageFailed':False,
+               'modelCostUsd':None,'knownModelCostUsd':2,'auditId':'audit'}
+        for change in [{'pendingCalls':1},{'pendingCalls':None},{'storageFailed':True},{'unpricedCalls':0},{'unpricedCalls':-1},
+                       {'unpricedCalls':True},{'unpricedCalls':'3'},{'unpricedCalls':None},{'knownModelCostUsd':None},
+                       {'knownModelCostUsd':True},{'knownModelCostUsd':-1},{'knownModelCostUsd':float('nan')},
+                       {'status':'complete'},{'status':'unavailable'}]:
+            with self.subTest(change=change),self.assertRaises(CheckoutError) as raised:
+                failure_settlement(10,{'usd_per_aud':'0.5','aud_per_point':'2'},{**usage,**change})
+            self.assertEqual(raised.exception.code,'SETTLEMENT_REVIEW_REQUIRED')
+
+    def test_complete_usage_keeps_its_saved_shape_and_digest(self):
+        """Settlements saved before calls without a price were accepted must still replay."""
+        from roo.cybertest_policy import failure_settlement
+        result=failure_settlement(10,{'usd_per_aud':'0.5','aud_per_point':'2'},
+            {'status':'complete','pendingCalls':0,'unpricedCalls':0,'modelCostUsd':2,'knownModelCostUsd':2,'auditId':'audit'})
+        self.assertEqual(result,{'audit_id':'audit','model_cost_usd':'2','usd_per_aud':'0.5','aud_per_point':'2',
+            'basis':'model_usage_only','usage_sha256':'cec96f3d54462fd2e75e18719585ec143cd7ecdedc02bacb6b56885bfb50e05e','charge_microroo':2_000_000,'refund_microroo':8_000_000})
+
     def test_same_settlement_is_idempotent_but_changed_usage_conflicts(self):
         from roo.cybertest_policy import failure_settlement
         usage={'status':'complete','modelCostUsd':2,'pendingCalls':0,'unpricedCalls':0,'auditId':'audit'}
