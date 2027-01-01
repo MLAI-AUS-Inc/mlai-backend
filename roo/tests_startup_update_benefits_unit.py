@@ -35,6 +35,7 @@ class BoostBenefitCalendarTests(SimpleTestCase):
                     patch.object(BoostPostAdmission.objects,"select_for_update") as admissions,
                     patch.object(PointsAccount.objects,"select_for_update") as accounts,
                     patch.object(CoworkingService,"_has_ready_monthly_update",side_effect=lambda member,day: day==business_date) as eligibility,
+                    patch.object(PointsService,"available_for_account",return_value=20_000_000),
                     patch.object(PointsService,"spend",return_value=(SimpleNamespace(pk=44),True)) as spend,
                     # No native MLAI Chat origin: the Slack root pays as usual.
                     patch.object(BoostPostAdmissionService,"_approve_native_origin",return_value=False),
