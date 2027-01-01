@@ -134,6 +134,49 @@ class PhaseCheckoutTests(TestCase):
         self.assertEqual(started['execution_plan']['backendAnswer'], 'no')
         self.assertEqual(CybertestCheckout.objects.count(), 2)
 
+    def test_only_a_founder_who_was_shown_the_term_lets_a_check_carry_on_alone(self):
+        from roo.test_cybertest_plan import plan
+        alone = {**plan(), 'algorithm': 'basic-source-v3', 'backendAnswer': 'no', 'continuesAlone': True}
+
+        def terms(snapshot, **consent):
+            self.intent['repository_id'] = str(int(self.intent['repository_id']) + 1)
+            quote, token = uuid.uuid4(), secrets.token_urlsafe(32)
+            offer = checkout.create_quote(quote, token, self.purchase(basic()), execution_plan=snapshot)
+            agreed = checkout.confirm(quote, token, self.user, expected_points=20, **consent)
+            self.assertEqual(checkout.status(quote)['pricing_snapshot'], agreed['pricing_snapshot'])
+            return [receipt['pricing_snapshot'].get('continues_alone') for receipt in (offer, agreed)]
+
+        self.assertEqual(terms(alone, continues_alone=True), [None, None])
+        with self.settings(CYBERTEST_CARRY_ON_ALONE_ENABLED=True):
+            self.assertEqual(terms(alone, continues_alone=True), [True, True])
+            self.assertEqual(terms(alone), [True, False])
+            self.assertEqual(terms({**alone, 'continuesAlone': False}, continues_alone=True), [None, None])
+            self.assertEqual(terms(plan(), continues_alone=True), [None, None])
+
+    def test_a_check_that_carries_on_alone_borrows_its_project_until_it_settles(self):
+        from roo import cybertest_continuation as continuation
+        from roo.test_cybertest_plan import plan
+        alone = {**plan(), 'algorithm': 'basic-source-v3', 'backendAnswer': 'no', 'continuesAlone': True}
+        quote, audit, token = uuid.uuid4(), uuid.uuid4(), secrets.token_urlsafe(32)
+        intent = self.purchase(basic())
+        identity = {'user_id': str(self.user.pk), 'company_id': self.intent['mlai_company_id'],
+                    'workspace_id': self.intent['workspace_id'], 'company_name': 'Test team'}
+        with (self.settings(CYBERTEST_CARRY_ON_ALONE_ENABLED=True),
+              patch.object(continuation.entry, '_check_company_rollout'),
+              patch.object(continuation.entry, 'company_identity', return_value=identity),
+              patch.object(continuation.cybertest_github, 'carry_on', return_value={'token': 'read-only'}) as github):
+            checkout.create_quote(quote, token, intent, execution_plan=alone)
+            checkout.confirm(quote, token, self.user, expected_points=20, continues_alone=True)
+            checkout.charge(quote, audit, intent)
+            checkout.start_dispatch(quote, audit)
+            self.assertEqual(continuation.carry_on(quote, audit), {'identity': identity, 'token': 'read-only'})
+            self.assertEqual(github.call_args.args[0], checkout.status(quote)['binding'])
+            checkout.settle_delivery(quote, audit, self.result(audit, basic()), None)
+            with self.assertRaises(CheckoutError) as closed:
+                continuation.carry_on(quote, audit)
+        self.assertEqual(closed.exception.code, 'CHECK_CLOSED')
+        self.assertEqual(github.call_count, 1)
+
     def test_unconfirmed_recovery_rotates_link_without_changing_scope_or_allowing_other_payer(self):
         from roo.test_cybertest_plan import plan
         quote, old_token, new_token = uuid.uuid4(), secrets.token_urlsafe(32), secrets.token_urlsafe(32)
@@ -535,6 +578,32 @@ class FreeRepositoryCheckTests(TestCase):
         self.assertFalse(Ledger.objects.filter(user=self.user).exists())
         self.assertIsNone(CybertestCheckout.objects.get(pk=quote).spend_ledger_id)
         self.assertEqual(checkout.balance(self.user, test_mode=False), 0)
+
+    def test_a_paused_free_check_borrows_its_project_until_the_scan_service_ends_it(self):
+        from roo import cybertest_continuation as continuation
+        from roo.test_cybertest_plan import plan
+        alone = {**plan(), 'algorithm': 'basic-source-v3', 'backendAnswer': 'no', 'continuesAlone': True}
+        quote, audit, token = uuid.uuid4(), uuid.uuid4(), secrets.token_urlsafe(32)
+        intent = self.purchase(basic())
+        with self.settings(CYBERTEST_CARRY_ON_ALONE_ENABLED=True):
+            checkout.create_quote(quote, token, intent, execution_plan=alone)
+            checkout.confirm(quote, token, self.user, expected_points=20, continues_alone=True)
+        checkout.charge(quote, audit, intent)
+        checkout.start_dispatch(quote, audit)
+        paused = self.result(audit, basic(), missing_required=True)
+        checkout.settle_delivery(quote, audit, paused, None)
+        receipt = lambda: CybertestCheckout.objects.get(pk=quote)
+        self.assertEqual(receipt().settlement['basis'], 'sponsored_not_delivered')
+        self.assertTrue(continuation.still_open(receipt()))
+        with self.assertRaises(CheckoutError) as other:
+            continuation.end(quote, uuid.uuid4())
+        self.assertEqual(other.exception.code, 'AUDIT_MISMATCH')
+        self.assertTrue(continuation.still_open(receipt()))
+        for _ in range(2):
+            self.assertEqual(continuation.end(quote, audit), {'ended': True})
+            self.assertFalse(continuation.still_open(receipt()))
+        self.assertEqual(receipt().pricing_snapshot, {'sponsored': True, 'continues_alone': False})
+        self.assertEqual(checkout.settle_delivery(quote, audit, paused, None)['settlement'], receipt().settlement)
 
     def test_free_start_failure_refund_writes_no_ledger_row(self):
         quote, audit, token = uuid.uuid4(), uuid.uuid4(), secrets.token_urlsafe(32)

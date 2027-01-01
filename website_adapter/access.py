@@ -132,6 +132,28 @@ def forget(installation: str) -> None:
     cache.delete(f"website_adapter:allowed:{installation}")
 
 
+def installation_of(repository: str, repository_id: int) -> str:
+    """The installation that opens this project to our app now, asked as the app itself. After a rename or a move GitHub
+    answers 301, and the project's number still finds it. Nobody's own sign-in is part of this answer, so the caller has
+    to know who they ask for, and ``may_read`` says whether that person still sees the project."""
+    answer = _as_app("GET", f"repos/{repository}/installation")
+    if answer.status_code == 301:
+        answer = _as_app("GET", f"repositories/{repository_id}/installation")
+    if answer.status_code in (403, 404):
+        raise NoAccess("The app doesn't reach this project any more")
+    if answer.status_code != 200:
+        raise Unavailable("Could not find the installation of this project")
+    found = _read(answer)
+    allowed = found.get("permissions")
+    if type(found.get("id")) is not int or found["id"] < 1 or not isinstance(allowed, dict):
+        raise Unavailable("Could not verify the installation of this project")
+    if found.get("suspended_at"):
+        raise NoAccess("The installation is suspended")
+    if allowed.get("contents") not in ("read", "write"):
+        raise NoAccess("The installation may not read this project", ["contents"])
+    return str(found["id"])
+
+
 def list_key(installation: str) -> str:
     """A key that says which repositories an account let our app see. It opens none of them."""
     answer = _ask("POST", f"{installation}/access_tokens", json={"permissions": {"metadata": "read"}})
@@ -215,14 +237,34 @@ def may_change(token: str, repository: str, login: str) -> bool:
     return answer.status_code == 200 and _read(answer).get("permission") in ("admin", "write")
 
 
+def may_read(token: str, repository: str, person: str, *, budget: ReadBudget) -> str:
+    """The login of the GitHub account with this number, if it may read ``repository`` now. A login can pass to somebody
+    else, so the number has to match in both answers."""
+    account = _read(as_user(token, f"user/{person}", budget=budget))
+    login = account.get("login")
+    if str(account.get("id")) != person or not isinstance(login, str) or not login:
+        raise NoAccess("GitHub doesn't know this person any more")
+    found = _read(as_user(token, f"repos/{repository}/collaborators/{quote(login, safe='')}/permission", budget=budget))
+    asked = found.get("user")
+    if (not isinstance(asked, dict) or str(asked.get("id")) != person
+            or found.get("permission") not in ("admin", "write", "read")):
+        raise NoAccess("This person can't read the project any more")
+    return login
+
+
 def _as(token: str) -> Dict[str, str]:
     return {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
 
 
 def _ask(method: str, path: str, **request: Any) -> Any:
+    """Ask as the app itself about one installation."""
+    return _as_app(method, f"app/installations/{path}", **request)
+
+
+def _as_app(method: str, path: str, **request: Any) -> Any:
     """Ask as the app itself. What is left is an answer about this founder: anything else is our side or GitHub's."""
     try:
-        answer = _send(method, f"app/installations/{path}", github_app_jwt_headers(), **request)
+        answer = _send(method, path, github_app_jwt_headers(), **request)
     except GitHubAppTokenError as failed:
         raise Unavailable(type(failed).__name__) from failed
     if answer.status_code == 401:

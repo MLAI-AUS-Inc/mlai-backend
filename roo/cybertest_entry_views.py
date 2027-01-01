@@ -181,14 +181,19 @@ def authorize(session_id, company_id, *, provision=True):
     if not _valid_session(session, timezone.now()):
         raise EntryError('ACCESS_REVOKED', 'Your MLAI session expired. Sign in again.', 401)
     _validate_device_owner(session)
-    require_community_access(session.user)
-    company, role = company_access(session.user, company_id)
-    if not company or (company.organization_id and not user_may_use_organization(session.user, company.organization)):
+    return company_identity(session.user, company_id, provision=provision)
+
+
+def company_identity(user, company_id, *, provision=True):
+    """What this person may do in one startup's checks now. The caller knows who they are."""
+    require_community_access(user)
+    company, role = company_access(user, company_id)
+    if not company or (company.organization_id and not user_may_use_organization(user, company.organization)):
         raise EntryError('COMPANY_UNAVAILABLE', 'This company is unavailable.', 403)
     # Only an owner's visit may set up a workspace. A teammate reads what is there.
     provision = provision and role == OWNER
     workspace_id = workspace_for_company(company, provision=provision)
-    result = dict(user_id=str(session.user_id), company_id=str(company.pk),
+    result = dict(user_id=str(user.pk), company_id=str(company.pk),
                   workspace_id=workspace_id, company_name=company.name)
     if provision and general_access(): result['workspace_provisioning'] = True
     if teammates_may_read(): result['role'] = role

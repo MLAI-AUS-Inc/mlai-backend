@@ -239,7 +239,9 @@ class CheckoutHttpTests(TestCase):
         forged=self.client.post(url,{**consent,'user_id':self.user.pk},
             format='json',HTTP_ORIGIN='https://chat.mlai.au')
         self.assertEqual(forged.status_code,400)
-        response=self.client.post(url,consent,format='json',HTTP_ORIGIN='https://chat.mlai.au')
+        with patch.object(checkout,'confirm',wraps=checkout.confirm) as confirm:
+            response=self.client.post(url,{**consent,'continues_alone':True},format='json',HTTP_ORIGIN='https://chat.mlai.au')
+        self.assertIs(confirm.call_args.kwargs['continues_alone'],True)
         self.assertEqual(response.status_code,200)
         self.assertEqual(response.json()['status'],'authorized')
         self.assertEqual(response.json()['return_url'],f'https://audit.example.invalid/?billing_return={self.id}')

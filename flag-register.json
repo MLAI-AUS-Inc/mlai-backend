@@ -910,6 +910,13 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "CYBERTEST_CARRY_ON_ALONE_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Stops the scanner from reading a founder's project after they have left. It stays as the way to switch that access off at once."
+    },
+    {
       "name": "CYBERTEST_CHARGE_NEEDS_DOUBLE_CHECK_ENABLED",
       "default": "false",
       "owner": "platform",

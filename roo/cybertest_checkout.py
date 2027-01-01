@@ -121,6 +121,11 @@ def _quote_price(contract, payer, *, sponsored, test_mode):
     return points, snapshot
 
 
+def carries_on_alone():
+    """Off, every paused check waits for its founder to come back."""
+    return getattr(settings, 'CYBERTEST_CARRY_ON_ALONE_ENABLED', False) is True
+
+
 def _unexpired(row):
     if row.expires_at<=timezone.now():
         raise CheckoutError('QUOTE_EXPIRED','The price confirmation expired. Request a new quote.')
@@ -238,7 +243,10 @@ def create_quote(checkout_id, token, intent, *, execution_plan=None):
         'points':points,
         'phase_contract':{**contract,**({'executionPlan':stored_plan} if stored_plan else {})},'parent_checkout':parent,
         'pricing_snapshot':{'usd_per_aud':str(getattr(settings,'CYBERTEST_USD_PER_AUD','0.697')), 'aud_per_point':str(getattr(settings,'CYBERTEST_AUD_PER_POINT','1.2798')),
-            **price_snapshot},
+            **price_snapshot,
+            # Part of the offer that the founder reads and confirms. Without it on
+            # the receipt, the check gets no access to the project after they leave.
+            **({'continues_alone': True} if carries_on_alone() and (stored_plan or {}).get('continuesAlone') is True else {})},
         'test_mode':test_mode,'expires_at':timezone.now()+timedelta(minutes=30)})
     if not hmac.compare_digest(row.binding_sha256,digest) or not hmac.compare_digest(row.handoff_hash,secret_hash) or row.test_mode!=test_mode:
         raise CheckoutError('CHECKOUT_CONFLICT','This checkout ID is already bound to another request.')
@@ -258,7 +266,7 @@ def preview(checkout_id, token, user, *, native_scope=None):
 
 
 @transaction.atomic
-def confirm(checkout_id, token, user, *, expected_points, native_scope=None):
+def confirm(checkout_id, token, user, *, expected_points, native_scope=None, continues_alone=False):
     from .cybertest_native_session import require_native_receipt
     row=_get(checkout_id,lock=True);_current_mode(row);_handoff(row,token);_payer(row,user)
     require_native_receipt(native_scope, row.binding)
@@ -271,7 +279,11 @@ def confirm(checkout_id, token, user, *, expected_points, native_scope=None):
     _require_arcade_pass(row, user)
     if not is_sponsored(row) and balance(user,test_mode=row.test_mode)<row.points:
         raise CheckoutError('INSUFFICIENT_ROO_POINTS','There are not enough Roo points.',402)
-    row.user=user;row.status='authorized';row.save(update_fields=['user','status','updated_at'])
+    # A page that shows this term says so. A page opened before the term existed
+    # does not, and then the check waits for its founder.
+    if row.pricing_snapshot.get('continues_alone') is True and continues_alone is not True:
+        row.pricing_snapshot={**row.pricing_snapshot,'continues_alone':False}
+    row.user=user;row.status='authorized';row.save(update_fields=['user','status','pricing_snapshot','updated_at'])
     return receipt_status(row)
 
 
