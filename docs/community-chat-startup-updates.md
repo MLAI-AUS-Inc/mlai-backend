@@ -77,7 +77,7 @@ All paths are under `/api/v1/community-chat/startups/`. Except the signed browse
 
 | Path | Method | Contract |
 | --- | --- | --- |
-| `bootstrap/` | GET | Account public ID, relay URL, founder profile/companies and capabilities |
+| `bootstrap/` | GET | Account public ID, relay URL, founder profile/companies and capabilities. `capabilities.passiveJourney` says that reading the founder journey creates nothing, so Home may read it to say what waits |
 | `companies/` | GET/POST | Reuse company creation/upsert and organisation mapping |
 | `active-company/` | POST | Select an explicitly owned company |
 | `settings/` | GET/POST | Reporting timezone, currency and existing health configuration |

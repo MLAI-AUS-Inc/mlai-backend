@@ -160,6 +160,8 @@ class DashboardTests(SimpleTestCase):
         reader.assert_called_once_with(self.user)
         writer.assert_not_called()
         self.assertEqual(data["accountId"], str(self.user.community_chat_profile_id))
+        # Home reads the founder journey only where the server says that the read creates nothing.
+        self.assertIs(data["capabilities"]["passiveJourney"], True)
 
     def test_dashboard_summary_does_not_initialise_marketing_or_return_draft_text(self):
         from community_chat.my_startup_views import BootstrapView
