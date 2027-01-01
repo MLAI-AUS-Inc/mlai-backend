@@ -256,7 +256,10 @@ def press(connection, user, *, folder: Optional[str] = None, branch: str = "", a
         connection.save(update_fields=["app_root", "branch", "site_url", "capabilities", "updated_at"])
         start_over(connection, user, **changed)
     elif recheck:
-        start_over(connection, user)
+        from . import directory
+
+        if not directory.look_again(connection, user):
+            start_over(connection, user)
     else:
         _carry_on(connection, user)
 
