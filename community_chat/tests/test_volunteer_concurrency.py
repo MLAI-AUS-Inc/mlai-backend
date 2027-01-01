@@ -416,7 +416,7 @@ class VolunteerConcurrencyTests(TransactionTestCase):
         self.assertEqual(sum(PointsService.get_available_microroo(actor) for actor in actors), microroo("20"))
         self.assertEqual(sum(rounds_for(actor).filter(source__trigger="pulse").count() for actor in actors), 1)
 
-    def test_two_startups_are_paid_once_each_but_share_monthly_ranking_cap(self):
+    def test_two_startups_earn_level_credit_for_both_payments_with_one_recognition(self):
         outcomes = self.race_startup_approvals(same_business=False)
         self.assertEqual(sum(outcomes), 2)
         self.assertEqual(
@@ -428,7 +428,7 @@ class VolunteerConcurrencyTests(TransactionTestCase):
             ).count(),
             1,
         )
-        self.assertEqual(contribution_total(self.member), microroo("20"))
+        self.assertEqual(contribution_total(self.member), microroo("40"))
         self.assertEqual(
             PointsService.get_available_microroo(self.member), microroo("40")
         )
