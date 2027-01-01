@@ -183,6 +183,9 @@ jobs:
     - name: Check community Luma account isolation
       run: python scripts/test_without_database.py integrations.tests_luma_accounts
 
+    - name: Check private Luma event setup and provider boundaries
+      run: python scripts/test_without_database.py tests.test_luma_event_writer_unit tests.test_luma_event_art_unit tests.test_luma_event_setup_unit
+
     - name: Check CRM messaging rules without database access
       run: python scripts/test_without_database.py crm.tests.test_messaging_unit
 
