@@ -319,7 +319,7 @@ class VolunteerTests(TestCase):
         self.assertIsNone(result["current_level"])
         self.assertEqual(result["wallet_balance"], "8")
 
-    def test_purchase_spending_and_bonus_do_not_advance_rank(self):
+    def test_purchase_and_spending_do_not_advance_rank(self):
         self.receipt()
         PointsService.credit_purchased_topup(
             self.member, 20, "Test topup", "test-topup"
@@ -964,7 +964,7 @@ class VolunteerTests(TestCase):
             return StartupUpdateRewardService.award_monthly_update_completion(
                 self.member, company, month, draft, newly_approved=created, strict=True)
 
-    def test_each_startup_gets_twenty_with_one_shared_personal_ranking_slot(self):
+    def test_each_approved_startup_award_counts_once_toward_level(self):
         from community_chat.volunteer.policy import MELBOURNE
 
         month = timezone.now().astimezone(MELBOURNE).date().replace(day=1)
@@ -981,15 +981,16 @@ class VolunteerTests(TestCase):
         self.assertEqual(
             Ledger.objects.filter(user=self.member, source="STARTUP_UPDATE").count(), 2
         )
-        self.assertEqual(contribution_total(self.member), microroo("20"))
+        self.assertEqual(contribution_total(self.member), microroo("40"))
         self.assertEqual(
             PointsService.get_available_microroo(self.member), microroo("40")
         )
         from community_chat.arcade import rounds_for
         rounds = rounds_for(self.member)
         self.assertEqual(rounds.filter(source__trigger="pulse").count(), 2)
-        self.assertEqual(list(rounds.filter(source__trigger="level").values_list("source", flat=True)),
-                         [{"trigger": "level", "level": 1}])
+        self.assertCountEqual(
+            rounds.filter(source__trigger="level").values_list("source__level", flat=True), [1, 2, 3],
+        )
 
     def test_second_registration_for_same_company_cannot_earn_another_credit_or_round(self):
         from community_chat.volunteer.policy import MELBOURNE

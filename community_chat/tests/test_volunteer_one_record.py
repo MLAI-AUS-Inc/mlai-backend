@@ -14,7 +14,6 @@ from community_chat.volunteer.access import community_id
 from community_chat.volunteer.credits import (
     COUNTS,
     NOT_LEVEL,
-    UNLABELLED,
     classify,
     record_wallet_credit,
 )
@@ -60,9 +59,9 @@ class CreditLabelTests(SimpleTestCase):
                 COUNTS,
                 "first_channel_post",
             ),
-            ("MANUAL", "MENTOR_SESSION", ""): (NOT_LEVEL, "mentor_payout"),
-            ("STARTUP_UPDATE", "MONTHLY_UPDATE_DRAFT", ""): (NOT_LEVEL, "startup_update"),
-            ("MANUAL", "VOLUNTEER_LEVEL_BONUS", ""): (NOT_LEVEL, "level_bonus"),
+            ("MANUAL", "MENTOR_SESSION", ""): (COUNTS, "mentor_payout"),
+            ("STARTUP_UPDATE", "MONTHLY_UPDATE_DRAFT", ""): (COUNTS, "startup_update"),
+            ("MANUAL", "VOLUNTEER_LEVEL_BONUS", ""): (COUNTS, "level_bonus"),
             ("purchased_topup", "POINTS_PURCHASE", ""): (NOT_LEVEL, "purchase"),
         }
         for (source, reference, description), expected in cases.items():
@@ -81,7 +80,7 @@ class CreditLabelTests(SimpleTestCase):
     def test_rows_without_a_reference_type_use_source_then_description(self):
         self.assertEqual(
             classify(row(source="EVENT", description="link-love")),
-            (NOT_LEVEL, "reaction"),
+            (COUNTS, "reaction"),
         )
         self.assertEqual(
             classify(row(source="COMMUNITY", description="First post in channel C1")),
@@ -91,7 +90,7 @@ class CreditLabelTests(SimpleTestCase):
             classify(
                 row(source="MANUAL", description="Weekly committee points remuneration")
             ),
-            (NOT_LEVEL, "committee_pay"),
+            (COUNTS, "committee_pay"),
         )
         self.assertEqual(
             classify(row(source="purchased_topup", reference_type="ANYTHING")),
@@ -102,7 +101,7 @@ class CreditLabelTests(SimpleTestCase):
             row(source="MANUAL", reference_type="SOMETHING_NEW"),
         ):
             with self.subTest(description=unknown.description):
-                self.assertEqual(classify(unknown)[0], UNLABELLED)
+                self.assertEqual(classify(unknown)[0], COUNTS)
 
 
 @override_settings(**ONE_RECORD)
@@ -136,10 +135,10 @@ class OneRecordTotalTests(TestCase):
             **fields,
         )
 
-    def test_flag_off_keeps_todays_being_checked_state(self):
+    def test_awards_count_with_record_writes_disabled(self):
         self.award(6, "TASK", "task:1", reference_type="TASK_ASSIGNMENT")
         with override_settings(COMMUNITY_CHAT_VOLUNTEER_ONE_RECORD_ENABLED=False):
-            self.assertIsNone(contribution_total(self.user, self.state))
+            self.assertEqual(contribution_total(self.user, self.state), microroo("6"))
             self.assertIsNone(record_wallet_credit(Ledger.objects.get()))
         self.assertFalse(VolunteerRecognition.objects.exists())
 
@@ -155,22 +154,67 @@ class OneRecordTotalTests(TestCase):
         )
         self.assertEqual(contribution_total(self.user, self.state), microroo("6"))
 
-    def test_reactions_startup_updates_and_mentor_payouts_add_nothing(self):
+    def test_reactions_startup_updates_and_mentor_payouts_count(self):
         self.award(2, "EVENT", "link_love:1", description="link-love")
         self.award(20, "STARTUP_UPDATE", "monthly_update_reward:1")
         self.award(30, "MANUAL", "mentor_payout:1", reference_type="MENTOR_SESSION")
-        self.assertEqual(contribution_total(self.user, self.state), 0)
-        self.assertFalse(VolunteerSourceReceipt.objects.exists())
+        self.assertEqual(contribution_total(self.user, self.state), microroo("52"))
+        with override_settings(COMMUNITY_CHAT_VOLUNTEER_ONE_RECORD_ENABLED=False):
+            self.assertEqual(contribution_total(self.user, self.state), microroo("52"))
+
+    def test_only_earned_credits_count_even_with_mirrors_and_fractional_amounts(self):
+        from community_chat.volunteer.point_history import contribution_rows, wallet_page
+
+        def ledger(reference, *, kind="EARN", amount=2_000_000):
+            return Ledger.objects.create(
+                user=self.user, kind=kind, source="MANUAL", delta_microroo=amount,
+                reference_type=reference,
+            )
+
+        for source in ("APPLE_IAP", "PLAY_IAP", "ACCOUNT_MERGE", "VOLUNTEER_CORRECTION"):
+            ledger(source)
+        ledger("COWORKING_REFUND", kind="REFUND")
+        ledger("MEETING_ROOM_REFUND", kind=None)
+        ledger("TOOLS", kind="SPEND", amount=-2_000_000)
+        ledger("MANUAL_ADJUSTMENT", kind="ADJUST")
+        ledger("CHAT_THEME_ACCEPTED")
+        ledger("CHAT_THEME_ADOPTED")
+        ledger("BADGE_REVEAL")
+        ledger("MLAI_ARCADE")
+        ledger("NEW_REWARD", kind=None, amount=7)
+        purchase, _ = PointsService.credit_purchased_topup(self.user, 50, "Test top up", "topup")
+        update = self.award(20, "STARTUP_UPDATE", "monthly", reference_type="MONTHLY_UPDATE_DRAFT")
+        for key, award in (("purchase", purchase), ("monthly_startup_update", update)):
+            VolunteerRecognition.objects.create(
+                community=community_id(), user=self.user, outcome_key=key, action_key=key,
+                occurred_at=timezone.now(), status="approved", ledger=award,
+                reward_microroo=award.delta_microroo, level_microroo=0,
+            )
+        self.assertEqual(contribution_total(self.user, self.state), 28_000_007)
+        self.assertEqual(contribution_rows(self.user)[0], "28.000007")
+        self.assertEqual(wallet_page(self.user, 0, 20)[0], "28.000007")
+
+    def test_first_community_award_counts_without_a_known_label(self):
+        member = User.objects.create_user(email="new-activity@example.test")
+        PointsService.award(member, 2, "EVENT", "New activity", "system", "event:1")
+        self.assertEqual(contribution_total(member), microroo("2"))
+
+    def test_wallet_only_credit_does_not_create_a_protected_member_state(self):
+        member = User.objects.create_user(email="wallet-only@example.test")
+        PointsService.award(member, 20, "MANUAL", "Unclassified credit", "system", "standalone")
+        self.assertFalse(VolunteerMemberState.objects.filter(user=member).exists())
+        self.assertFalse(VolunteerSourceReceipt.objects.filter(actor=member).exists())
+        member.delete()
 
     def test_unlabelled_credit_alerts_once_instead_of_hiding_the_level(self):
         self.award(4, "MANUAL", "points_request:1", reference_type="POINTS_REQUEST")
         self.award(3, "EVENT", "quest:1", description="Completed quest: Something new")
-        self.assertEqual(contribution_total(self.user, self.state), microroo("4"))
+        self.assertEqual(contribution_total(self.user, self.state), microroo("7"))
         with self.assertLogs("community_chat.volunteer.credits", "ERROR") as logs:
             result = journey(self.user)
             journey(self.user)
         self.assertEqual(len(logs.output), 1)
-        self.assertEqual(result["contribution_roo"], "4")
+        self.assertEqual(result["contribution_roo"], "7")
         alert = VolunteerSourceReceipt.objects.get()
         self.assertEqual((alert.kind, alert.status), ("unlabelled_credit", "alert"))
 
@@ -211,7 +255,7 @@ class OneRecordTotalTests(TestCase):
         record("ordinary", "helpful_answer", "2")
         record("boost", "boost_startup", "2")
         record("update", "monthly_startup_update", "20")
-        self.assertEqual(contribution_total(self.user, self.state), microroo("14"))
+        self.assertEqual(contribution_total(self.user, self.state), microroo("36"))
 
     def test_wallet_credits_never_pay_level_bonuses(self):
         self.entry(60, "linear:issue-1")
@@ -308,7 +352,7 @@ class EarningPathTests(APITestCase):
         )
         self.assertEqual(contribution_total(self.member), microroo("12"))
 
-    def test_a_first_credit_counts_but_earlier_history_stays_being_checked(self):
+    def test_a_first_credit_initialises_history_across_reward_sources(self):
         newcomer = User.objects.create_user(email="new@example.test")
         first, _ = PointsService.award(
             user=newcomer, delta=6, source="TASK", description="Synthetic task",
@@ -327,4 +371,4 @@ class EarningPathTests(APITestCase):
             reference_type="TASK_ASSIGNMENT",
         )
         record_wallet_credit(later)
-        self.assertIsNone(contribution_total(self.member))
+        self.assertEqual(contribution_total(self.member), microroo("8"))

@@ -16,11 +16,11 @@ Roo wallet credits come in three kinds, and Wrapped keeps them apart:
 - **Paid** points are remuneration for a role or a service, not a
   contribution: the committee's weekly points remuneration and mentors'
   session payouts (``PAID_POINTS_KINDS``). They never appear on the sheet.
-- **Purchased** top-ups (Stripe or Apple) are bought with money. They are
+- **Purchased** top-ups (Stripe, Apple or Google Play) are bought with money. They are
   excluded before this module sees a credit, as in every contribution report.
 
-Volunteer hours: a member's volunteering is the subset of earned points that
-counts toward their volunteer level. Where the member logged real minutes
+Volunteer hours: estimate only time spent on volunteering, independently
+of which earned points count toward the member's level. Where the member logged real minutes
 (manual-time points requests, recorded from 2026-11-21) those minutes are used;
 otherwise each volunteering point is taken as 10 minutes, MLAI's standing rate
 (1 Roo is usually 10 minutes of volunteering). The column is therefore labelled
@@ -38,7 +38,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from types import SimpleNamespace
 
-from .volunteer.credits import COUNTS, NON_LEVEL_ACTIONS, classify
+from .volunteer.credits import classify
 from .volunteer.ladder import PENDING_RANK_NAMES
 from .volunteer.policy import MICROROO
 
@@ -47,6 +47,12 @@ PAID = "paid"
 PURCHASED = "purchased"
 # Remuneration, not contribution. ``classify`` names these kinds.
 PAID_POINTS_KINDS = frozenset({"committee_pay", "mentor_payout"})
+# Rewards such as Arcade prizes, badges and founder updates advance levels
+# without representing time spent volunteering.
+VOLUNTEERING_KINDS = frozenset({
+    "rate_card_task", "manual_award", "points_request", "volunteer_recognition",
+    "first_channel_post", "first_post",
+})
 MINUTES_PER_VOLUNTEER_POINT = 10
 
 MAX_STAT_COLUMNS = 30
@@ -85,7 +91,7 @@ def points_bucket(row, recognition_action=None):
     ``description``. ``recognition_action`` is the approved Volunteer record's
     action key when one holds this credit.
     """
-    label, kind = classify(SimpleNamespace(
+    _, kind = classify(SimpleNamespace(
         source=row.get("source"), reference_type=row.get("reference_type"),
         description=row.get("description") or "",
     ))
@@ -93,7 +99,7 @@ def points_bucket(row, recognition_action=None):
         return PAID, False
     if kind == "purchase":
         return PURCHASED, False
-    return EARNED, label == COUNTS and recognition_action not in NON_LEVEL_ACTIONS
+    return EARNED, kind in VOLUNTEERING_KINDS and recognition_action not in ("boost_startup", "monthly_startup_update")
 
 
 def is_monthly_update(row):

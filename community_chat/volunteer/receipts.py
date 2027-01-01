@@ -28,7 +28,6 @@ from .models import VolunteerAttendance, VolunteerRecognition, VolunteerSourceRe
 from .policy import ACTIONS_VERSION, MELBOURNE, microroo, roo
 from .services import (
     active_policy,
-    after_contribution,
     decision,
     enforce_cap,
     enforce_source_classification,
@@ -491,8 +490,7 @@ def _mirror_monthly_receipt(receipt, user):
             ],
         ),
     )
-    new_contribution = created or record.ledger_id != ledger.pk
-    if not created and new_contribution:
+    if not created and record.ledger_id != ledger.pk:
         if record.ledger_id is not None or record.status in ("approved", "reversed"):
             raise VolunteerError("monthly_award_conflict", 409)
         # A pending learning request and a verified startup update share one
@@ -523,7 +521,8 @@ def _mirror_monthly_receipt(receipt, user):
         record.save()
     receipt.recognition, receipt.status, receipt.error = record, "processed", ""
     receipt.save(update_fields=("recognition", "status", "error", "updated_at"))
-    after_contribution(user, record, new_contribution=new_contribution)
+    # The original wallet credit already advanced the level. A mirror
+    # must not create a retrospective play when an old receipt is retried.
     return receipt
 
 
@@ -532,7 +531,8 @@ def award_startup_update(user, company, month_bucket, draft=None, *, idempotency
     """Credit a qualifying monthly update while capping recognition per member.
 
     The caller owns eligibility, amount and the organisation and ABN locks.
-    Distinct eligible businesses may share a founder's ranking slot.
+    Each business's earned credit counts toward level even if only one
+    Volunteer receipt can be mirrored this month.
     """
     user = lock_member(user)
     state_for(user)
@@ -550,7 +550,7 @@ def award_startup_update(user, company, month_bucket, draft=None, *, idempotency
         except VolunteerError as exc:
             if exc.code != "cap_reached":
                 raise
-            # The personal ranking slot must not suppress another startup's
+            # The personal recognition cap must not suppress another startup's
             # independent monthly completion payment.
             recognition_capped = True
     amount = reward_amount if reward_amount is not None else int(getattr(settings, "ROO_POINTS_MONTHLY_UPDATE_REWARD", 20))
@@ -593,7 +593,7 @@ def award_startup_update(user, company, month_bucket, draft=None, *, idempotency
         if exc.code != "monthly_award_conflict":
             raise
         # Historical credits may predate receipts. Keep their paid ledger and
-        # record the personal ranking cap on reconciliation, too.
+        # record the personal recognition cap on reconciliation, too.
         receipt.status, receipt.error = "recorded", "monthly_recognition_cap"
         receipt.save(update_fields=("status", "error", "updated_at"))
     return created
@@ -650,9 +650,8 @@ def award_legacy_intro(user, slack_user_id, channel_id):
         native.review_history = [*native.review_history, review]
         native.version += 1
         native.save(update_fields=("status", "reward_microroo", "ledger", "review_history", "version", "updated_at"))
-        record = native
     else:
-        record = VolunteerRecognition.objects.create(
+        VolunteerRecognition.objects.create(
             community=community_id(),
             user=user,
             action_key="introduce_yourself",
@@ -666,8 +665,6 @@ def award_legacy_intro(user, slack_user_id, channel_id):
             note="Existing introduction award",
             review_history=[review],
         )
-    from .credits import one_record_enabled
-    after_contribution(user, record, new_contribution=not one_record_enabled())
     return awarded, PointsService.get_balance(user)["balance"]
 
 

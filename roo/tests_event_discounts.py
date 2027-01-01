@@ -164,7 +164,7 @@ class EventDiscountIntegrationTests(TestCase):
         self.assertEqual(EventDiscountQuote.objects.count(), 1)
         self.assertFalse(EventDiscountRedemption.objects.exists())
 
-    def test_reserve_creates_general_point_hold_and_opaque_code(self):
+    def test_reserve_creates_shared_wallet_hold_and_opaque_code(self):
         row = self.reserve()
         self.assertEqual(row.status, EventDiscountRedemption.Status.PROCESSING)
         self.assertEqual(row.reserved_microroo, 10_000_000)
@@ -177,22 +177,19 @@ class EventDiscountIntegrationTests(TestCase):
         self.assertEqual(self.reward.stock_remaining, 2)
         self.gateway.create_coupon.assert_not_called()
 
-    def test_insufficient_general_balance_cannot_spend_digital_credits(self):
+    def test_store_purchases_can_fund_an_event_discount(self):
         self.account.balance_microroo = self.account.earned_balance_microroo = 5_000_000
         self.account.purchased_topup_balance_microroo = 0
         self.account.digital_balance_microroo = 100_000_000
         PointsService._sync_legacy_account(self.account)
         self.account.save()
-        try:
-            quote = self.quote()
-            with self.assertRaises((EventDiscountError, InsufficientBalanceError)):
-                self.reserve(quote)
-        except (EventDiscountError, InsufficientBalanceError):
-            pass
-        self.assertFalse(EventDiscountRedemption.objects.exists())
-        self.assertFalse(Ledger.objects.exists())
+        row = self.reserve()
+        self.assertEqual(PointsService.get_available_microroo(self.user), 95_000_000)
+        completed = self.process(row)
+        self.assertEqual(completed.ledger_entry.digital_delta_microroo, -10_000_000)
         self.account.refresh_from_db()
-        self.assertEqual(self.account.digital_balance_microroo, 100_000_000)
+        self.assertEqual(self.account.digital_balance_microroo, 90_000_000)
+        self.assertEqual(self.account.earned_balance_microroo, 5_000_000)
 
     def test_confirmation_replay_returns_same_redemption_and_stock_once(self):
         quote = self.quote()
@@ -426,7 +423,7 @@ class EventDiscountIntegrationTests(TestCase):
         self.assertEqual(completed.status, EventDiscountRedemption.Status.FULFILLED)
         self.gateway.create_coupon.assert_called_once()
 
-    def test_reserved_points_are_unavailable_to_other_general_spends(self):
+    def test_reserved_points_are_unavailable_to_other_spends(self):
         self.reserve()
         with self.assertRaises(InsufficientBalanceError):
             PointsService.spend(
@@ -434,7 +431,7 @@ class EventDiscountIntegrationTests(TestCase):
                 created_by_slack_id=self.user.slack_id, idempotency_key="synthetic-general",
             )
 
-    def test_digital_service_uses_digital_credits_but_cannot_consume_event_hold(self):
+    def test_tool_uses_store_credit_but_cannot_consume_event_hold(self):
         self.account.digital_balance_microroo = 2_000_000
         self.account.save()
         self.reserve()
@@ -465,7 +462,7 @@ class EventDiscountIntegrationTests(TestCase):
         self.account.save()
         self.reserve()
         wallet = PointsService.wallet_summary(self.user)
-        self.assertEqual(wallet["perks_available_microroo"], 15_000_000)
+        self.assertEqual(wallet["perks_available_microroo"], 17_000_000)
         self.assertEqual(wallet["tools_available_microroo"], 17_000_000)
         ensure_pricing()
         session, _ = create_account_session(self.user)
@@ -478,13 +475,12 @@ class EventDiscountIntegrationTests(TestCase):
         wallet = PointsService.wallet_summary(self.user)
         self.assertEqual(wallet["perks_available_microroo"], 0)
         self.assertEqual(wallet["tools_available_microroo"], 0)
-        # The digital part of Coding's reservation cannot block settlement of
-        # the general points that were separately held for this event.
+        # The event can use its own hold without consuming the coding reservation.
         completed = self.process(EventDiscountRedemption.objects.get(user=self.user))
         self.assertEqual(completed.status, EventDiscountRedemption.Status.FULFILLED)
         self.account.refresh_from_db()
-        self.assertEqual(self.account.balance_microroo, 15_000_000)
-        self.assertEqual(self.account.digital_balance_microroo, 2_000_000)
+        self.assertEqual(self.account.balance_microroo, 17_000_000)
+        self.assertEqual(self.account.digital_balance_microroo, 0)
 
     def test_generic_reward_redemption_cannot_bypass_coupon_workflow(self):
         with self.assertRaises((EventDiscountError, ValueError)):

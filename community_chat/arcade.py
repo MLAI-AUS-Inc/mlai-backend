@@ -74,24 +74,33 @@ def earn_level_rounds(user, after, gained, *, action=None, recognition=None, led
 
 def earn_ledger_levels(user, ledger):
     """Observe contributions that can move the profile ladder before recognition."""
-    from .volunteer.credits import COUNTS, classify, ledger_amount, one_record_enabled
+    from .volunteer.credits import COUNTS, UNKNOWN_KINDS, classify, ledger_amount, store_level
     from .volunteer.services import contribution_total, state_for
 
-    if one_record_enabled():
-        # Count at original issuance. Mirroring an old wallet row into the
-        # contribution history does not move the ladder a second time.
-        if classify(ledger)[0] != COUNTS:
+    # Observe the original credit in either mode. Mirroring it later adds
+    # neither points nor a second play for the same crossing.
+    label, kind = classify(ledger)
+    if label != COUNTS:
+        return
+    if kind in UNKNOWN_KINDS and ledger.source in ("MANUAL", "LEGACY"):
+        # A standalone, unclassified credit cannot establish a reviewed
+        # opening for a wallet-only account. With an opening, it counts just
+        # like any other earned entry. PointsService holds the user lock.
+        from .volunteer.models import VolunteerMemberState
+
+        state = VolunteerMemberState.objects.filter(community=community_id(), user=user).first()
+        if state is None:
             return
     else:
-        # Under the legacy calculation verified startup-support ledgers count
-        # even before a VolunteerRecognition is available.
-        if ledger.description != "link-love":
-            return
-        from roo.system_rewards import legacy_boost_ledgers
-        if not legacy_boost_ledgers(user).filter(pk=ledger.pk).exists():
-            return
-    state = state_for(user, before_ledger=ledger)
-    earn_level_rounds(user, contribution_total(user, state), ledger_amount(ledger), ledger=ledger)
+        state = state_for(user, before_ledger=ledger)
+    total = contribution_total(user, state)
+    action = {
+        "first_channel_post": "introduce_yourself",
+        "reaction": "boost_startup",
+        "startup_update": "monthly_startup_update",
+    }.get(kind)
+    earn_level_rounds(user, total, ledger_amount(ledger), action=action, ledger=ledger)
+    store_level(state, total)
 
 
 def rounds_for(user):
@@ -197,7 +206,7 @@ def spin(user, round_id, *, passes=False):
                 result.update(stock)
         if prize == "roo_points":
             from .volunteer.services import state_for
-            # Establish a fresh member's opening before this wallet-only credit.
+            # Establish the member's opening before awarding points.
             state_for(member)
             ledger, _ = PointsService.award(
                 user=member, delta=points, source="EVENT", description="MLAI Arcade prize",

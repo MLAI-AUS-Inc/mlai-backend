@@ -420,21 +420,19 @@ class EventDiscountService:
         if parse_datetime(row.quote.snapshot["valid_end_at"]) <= timezone.now():
             raise EventDiscountError("offer_expired", "The event discount expired before it could be issued.")
         cost = row.quote.snapshot["points_cost"]
-        account = PointsAccount.objects.select_for_update().get(user=row.user)
-        PointsService._ensure_microroo_account(account)
+        PointsAccount.objects.select_for_update().get(user=row.user)
         if parse_datetime(row.quote.snapshot["valid_end_at"]) <= timezone.now():
             raise EventDiscountError("offer_expired", "The event discount expired before it could be issued.")
-        purchased = min(account.purchased_topup_balance_microroo, row.reserved_microroo)
         ledger, _ = PointsService.spend(
             user=row.user, delta=cost, source="EVENT",
             description=f"Event discount: {row.quote.snapshot['name']}",
             created_by_slack_id=row.user.slack_id or "", idempotency_key=f"event_discount_spend:{row.pk}",
             reference_type="EVENT_DISCOUNT", reference_id=str(row.pk),
-            purchased_delta_microroo=purchased, allow_event_redemption_id=row.pk,
+            allow_event_redemption_id=row.pk,
         )
         # The append-only ledger records this exact allocation when created.
         row.status, row.reserved_microroo = "fulfilled", 0
-        row.purchased_microroo, row.ledger_entry = purchased, ledger
+        row.purchased_microroo, row.ledger_entry = -ledger.purchased_delta_microroo, ledger
         row.luma_coupon_id = str(coupon["id"])
         row.fulfilled_at = timezone.now()
         row.lease_token = row.lease_until = row.next_attempt_at = None

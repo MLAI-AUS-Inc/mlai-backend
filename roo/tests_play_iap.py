@@ -18,6 +18,7 @@ from rest_framework.test import APIClient
 from community_chat.tests.test_account_profiles import credentials_for
 from roo.models import GooglePlayPurchase, Ledger, PointsAccount
 from roo.play_purchases import catalogue, grant, reverse
+from roo.services import PointsService
 from roo.play_verification import (
     InvalidPurchase, Receipt, Unavailable, binding, configured, consume, digest, verify, voided_tokens,
 )
@@ -161,14 +162,27 @@ class PlayTests(TestCase):
         grant(self.user, self.receipt)
         account = PointsAccount.objects.get(user=self.user)
         self.assertEqual((account.digital_balance_microroo, account.balance_microroo), (10_000_000, 0))
-        account.digital_balance_microroo = 3_000_000
-        account.save()
+        charge, _ = PointsService.spend(
+            user=self.user, delta=7, source="MERCH", description="T-shirt",
+            created_by_slack_id="", idempotency_key="shirt",
+        )
+        self.assertEqual(PointsService.get_available_microroo(self.user), 3_000_000)
+        self.assertEqual(PointsService.wallet_summary(self.user)["lifetime_earned"], 0)
         self.assertTrue(reverse(self.receipt.fingerprint))
         self.assertFalse(reverse(self.receipt.fingerprint))
         self.assertTrue(grant(self.user, self.receipt).refunded_at)
         account.refresh_from_db()
         self.assertEqual(account.digital_balance_microroo, 0)
         self.assertEqual(account.digital_refund_debt_microroo, 7_000_000)
+        PointsService.refund(
+            user=self.user, delta=7, source="MERCH", description="Return",
+            created_by_slack_id="", idempotency_key="return", original_spend_id=charge.pk,
+            reverse_lifetime_spent=True,
+        )
+        self.assertEqual(PointsService.get_available_microroo(self.user), 0)
+        account.refresh_from_db()
+        self.assertEqual(account.digital_refund_debt_microroo, 0)
+        self.assertEqual(account.lifetime_earned_microroo, 0)
         self.assertEqual(Ledger.objects.filter(reference_type="PLAY_IAP").count(), 2)
 
     def test_reject_wrong_account_environment_or_preconsumed(self):

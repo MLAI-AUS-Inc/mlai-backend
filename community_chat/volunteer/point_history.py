@@ -1,11 +1,11 @@
 """Read-only, member-scoped history for Profile and Roo Points."""
 
-from django.db.models import Q, Sum
+from django.db.models import Sum
 
 from roo.models import Ledger
-from roo.wallet_activity import PURCHASE, TRANSFER, with_wallet_amount
 
 from .access import community_id
+from .credits import earned as earned_wallet_credits
 from .credits import one_record_enabled, opening_entries, rank_activity
 from .ladder import level_for
 from .models import VolunteerMemberState
@@ -89,15 +89,6 @@ def contribution_rows(user):
             row["level"] = level
         results.append(row)
     return roo(max(0, total)), list(reversed(results))
-
-
-def earned_wallet_credits(queryset):
-    """Filter positive earned wallet credits across both ledger formats."""
-    return (
-        with_wallet_amount(queryset.filter(Q(kind="EARN") | Q(kind__isnull=True)))
-        .exclude(PURCHASE | TRANSFER)
-        .filter(amount__gt=0)
-    )
 
 
 def wallet_page(user, offset, limit):

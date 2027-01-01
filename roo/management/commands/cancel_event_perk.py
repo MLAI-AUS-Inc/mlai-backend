@@ -59,6 +59,7 @@ class Command(BaseCommand):
             if locked.status != "fulfilled":
                 raise CommandError("The redemption changed while cancelling. Nothing was refunded.")
             PointsService.refund(
+                original_spend_id=locked.ledger_entry_id,
                 user=locked.user, delta=locked.quote.snapshot["points_cost"], source="EVENT",
                 description=f"Event discount cancelled: {locked.quote.snapshot['name']}",
                 created_by_slack_id="", idempotency_key=f"event_discount_refund:{locked.pk}",

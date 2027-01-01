@@ -138,7 +138,9 @@ class BoostPostAdmissionAPITests(APITestCase):
     def test_roo_confirmation_queues_one_mirror_delete_without_slack_callback(self):
         from integrations.services.community_bridge.store import ingest_slack_event
 
-        PointsAccount.objects.filter(user=self.user).update(balance=7, earned_balance=7)
+        PointsAccount.objects.filter(user=self.user).update(
+            balance=7, earned_balance=7, balance_microroo=7_000_000, earned_balance_microroo=7_000_000,
+        )
         decision = self.client.post(self.url, self.payload, format="json")
         self.assertEqual(decision.status_code, status.HTTP_402_PAYMENT_REQUIRED)
         mapping = CommunityBridgeChannel.objects.create(

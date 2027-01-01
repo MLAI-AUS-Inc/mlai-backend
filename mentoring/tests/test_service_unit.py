@@ -55,11 +55,9 @@ class Base(unittest.TestCase):
         self.passes.redeem.return_value = False
         self.points.refund.return_value = ('refund-ledger', True)
         self.points.award.return_value = ('payout-ledger', True)
-        self.points.spend.return_value = ('charge-ledger', True)
+        self.charge = SimpleNamespace(purchased_delta_microroo=-15_000_000)
+        self.points.spend.return_value = (self.charge, True)
         self.points.get_available_microroo.return_value = 100_000_000
-        self.account = SimpleNamespace(purchased_topup_balance_microroo=15_000_000)
-        self.account_cls = MagicMock()
-        self.account_cls.objects.select_for_update.return_value.filter.return_value.first.return_value = self.account
         self.points.roo_to_microroo.side_effect = lambda n: n * 1_000_000
         self.clock = NOW
         self.txn = MagicMock()
@@ -76,7 +74,6 @@ class Base(unittest.TestCase):
             patch.object(service, '_lock_users'),
             patch.object(service, '_reserve_session'),
             patch.object(service, '_release_reservations'),
-            patch.object(service, 'PointsAccount', self.account_cls),
             patch.object(service.timezone, 'now', side_effect=lambda: self.clock),
         ):
             p.start()
@@ -145,9 +142,8 @@ class TransitionTests(Base):
         self.assertEqual(kw['user'], s.founder)
         self.assertEqual(kw['source'], 'MANUAL')
         self.assertEqual(kw['reference_type'], 'MENTOR_SESSION')
-        self.assertEqual(kw['purchased_delta_microroo'], 15_000_000)
         self.assertEqual(s.purchased_points_cost_microroo, 15_000_000)
-        self.assertEqual(s.charge_ledger_entry, 'charge-ledger')
+        self.assertEqual(s.charge_ledger_entry, self.charge)
         self.points.refund.assert_not_called()
         self.points.award.assert_not_called()
 
@@ -480,15 +476,11 @@ class RequestTests(Base):
             location_type='video', busy_calendar_email='', space_notes='', brief_questions=[],
         )
         self.slot = START
-        account = SimpleNamespace(purchased_topup_balance_microroo=15_000_000)
         profile_cls = MagicMock()
         profile_cls.objects.select_for_update.return_value.select_related.return_value.get.return_value = self.profile
-        acct_cls = MagicMock()
-        acct_cls.objects.select_for_update.return_value.filter.return_value.first.return_value = account
         for p in (
             patch.object(service, 'MentorSession', FakeSession),
             patch.object(service, 'MentorProfile', profile_cls),
-            patch.object(service, 'PointsAccount', acct_cls),
             patch.object(MentoringService, '_get_active_mentor', return_value=self.profile),
             patch.object(MentoringService, 'sweep'),
             patch.object(MentoringService, '_free_slots', side_effect=lambda *a, **k: ([self.slot], 'ok')),
