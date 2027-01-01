@@ -73,6 +73,24 @@ def _suggestion(ctx):
     return {"initialIdea": topic["title"], "reviewTitle": topic["title"], "selection": selection}
 
 
+def _usual_reader(ctx, config, briefs):
+    """Who this author writes for when no saved audience is approved, so nobody describes them twice.
+
+    The reader of their newest brief, else the customer that their first article
+    card names. Only a starting value for a private brief: nothing is approved.
+    """
+    from content_factory import content_first_article as cards
+
+    last = next((brief["reader"] for brief in briefs if brief["reader"]), None)
+    if last:
+        description = last["description"]
+    else:
+        facts = cards.profile_facts(ctx.company, ctx.organization, config)
+        description = (cards.audience_for(ctx.organization, config, facts) or {}).get("description")
+    description = " ".join((description or "").split())
+    return {"mode": "article_only", "description": description} if 3 <= len(description) <= 280 else None
+
+
 class ReviewedWorkspaceView(_ResearchAccess):
     """Restore just this author's work alongside the startup's accessible library."""
 
@@ -108,7 +126,7 @@ class ReviewedWorkspaceView(_ResearchAccess):
                 if 3 <= len(description) <= 280:
                     readers.append({"mode": "approved", "id": audience["id"], "version": audience["version"],
                                     "description": description})
-            one_off = session.can_use_one_off
+            one_off, config = session.can_use_one_off, session._config
             ctx = session._context
             founder = ctx.role == "owner"
         from content_factory.service_capabilities import reviewed_start_enabled
@@ -123,6 +141,8 @@ class ReviewedWorkspaceView(_ResearchAccess):
         # opaque brief id in this version only. Never infer a job from a title.
         receipts = life.receipts(ctx, user)
         briefs = self.service().list()
+        if one_off and not readers and (usual := _usual_reader(ctx, config, briefs)):
+            defaults["reader"] = usual
         first = _suggestion(ctx) if article_enabled and founder and not briefs and not receipts else None
         extra = {}
         hint = f"4 ideas · {cost}"

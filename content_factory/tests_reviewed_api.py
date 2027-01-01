@@ -55,6 +55,38 @@ class ReviewedApiTests(TestCase):
         self.assertEqual(workspace["briefs"][0]["id"], self.brief["id"])
         self.assertNotIn("points", workspace["researchHint"])
 
+    def test_the_next_article_starts_with_the_same_reader(self):
+        self.assertEqual(self.open()["defaults"]["reader"], ONCE)
+        named = {"mode": "article_only", "description": "Balcony gardeners"}
+        self.call("patch", self.path, body={"version": 1, "expectedRevision": 1, "changes": {"reader": named}},
+                  contract="ArticleBriefResponseV1")
+        self.assertEqual(self.open()["defaults"]["reader"], named)
+
+    def test_a_first_article_starts_with_the_customer_in_the_profile(self):
+        from .models import PrivateArticleBrief
+        from startup_updates.models import StartupProfile
+        other = make_new_journey_org()
+        query = f"company_id={other.company.pk}"
+        StartupProfile.objects.filter(organization=other.organization).delete()
+        nobody = self.call("get", "article-workspace/", actor=other.owner, query=query, contract="ReviewedWorkspaceV1")
+        self.assertNotIn("reader", nobody["defaults"])
+        StartupProfile.objects.create(organization=other.organization, target_audience="Renters with a balcony")
+        known = self.call("get", "article-workspace/", actor=other.owner, query=query, contract="ReviewedWorkspaceV1")
+        self.assertEqual(known["defaults"]["reader"],
+                         {"mode": "article_only", "description": "Renters with a balcony"})
+        self.assertEqual(known["readers"], [])
+        self.assertFalse(PrivateArticleBrief.objects.filter(owner=other.owner).exists())
+
+    def test_an_approved_reader_stays_the_choice(self):
+        from .tests_editorial_catalog_unit import approved_catalog
+        config = self.built.config
+        config.refresh_from_db()
+        config.pillar_strategy = {**config.pillar_strategy, **approved_catalog()}
+        config.save(update_fields=["pillar_strategy"])
+        workspace = self.open()
+        self.assertTrue(workspace["readers"])
+        self.assertNotEqual(workspace["defaults"].get("reader"), ONCE)
+
     def test_snapshot_filters_old_site_and_requires_review_before_reuse(self):
         from .reviewed_inputs import _profile
         org = self.company.organization
@@ -179,6 +211,7 @@ class ReviewedApiTests(TestCase):
             self.assertFalse(visible["firstDraftFree"])
             self.assertFalse(visible["canResearch"])
             self.assertFalse(visible["canUseOneOff"])
+            self.assertNotIn("reader", visible["defaults"])
             self.assertIsNone(visible["firstSuggestion"])
         self.call("get", self.path, actor=other, status=404)
         with override_settings(MY_STARTUP_ARTICLE_BRIEFS_ENABLED=False):
