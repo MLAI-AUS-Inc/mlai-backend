@@ -243,8 +243,10 @@ in native history.
 New Basic plans use `basic-source-v2` and store one `backendAnswer` of
 `yes`, `no` or `unsure`. Version 1 plans retain their original schema.
 Basic recovery accepts an optional `backend_answer`. A changed answer cancels
-only an unaccepted quote. A previously approved or dispatched check returns
-409 `BACKEND_ANSWER_LOCKED` and keeps its original scope.
+only an unaccepted quote. An approved check that has not started returns 409
+`BACKEND_ANSWER_LOCKED` and keeps its original scope. A started check is
+returned with its original answer and scope, so its founder can reach it, also
+while it is paused.
 
 A full, persisted report queues one private MLAI Chat message for the original
 payer when `CYBERTEST_COMPLETION_NOTICES_ENABLED=true` on the web service and

@@ -119,15 +119,19 @@ class PhaseCheckoutTests(TestCase):
         self.assertEqual(checkout.recover_quote(self.intent, token, backend_answer='no')['checkout_id'], str(new))
         checkout.confirm(new, token, self.user, expected_points=20)
         audit = uuid.uuid4()
-        for status in ('authorized', 'charged', 'started'):
+        for status in ('authorized', 'charged'):
             if status == 'charged':
                 checkout.charge(new, audit, intent)
-            elif status == 'started':
-                checkout.start_dispatch(new, audit)
             with self.assertRaises(CheckoutError) as error:
                 checkout.recover_quote(self.intent, token, backend_answer='yes')
             self.assertEqual(error.exception.code, 'BACKEND_ANSWER_LOCKED')
             self.assertEqual(CybertestCheckout.objects.get(pk=new).status, status)
+        # A started check can pause for days. It is found again, with its own answer.
+        checkout.start_dispatch(new, audit)
+        started = checkout.recover_quote(self.intent, token, backend_answer='yes')
+        self.assertEqual((started['checkout_id'], started['status'], started['audit_id']),
+                         (str(new), 'started', str(audit)))
+        self.assertEqual(started['execution_plan']['backendAnswer'], 'no')
         self.assertEqual(CybertestCheckout.objects.count(), 2)
 
     def test_unconfirmed_recovery_rotates_link_without_changing_scope_or_allowing_other_payer(self):

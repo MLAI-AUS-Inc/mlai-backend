@@ -254,6 +254,29 @@ class PhaseQuotePricingTests(SimpleTestCase):
         self.assertEqual(row.status, 'cancelled')
         self.assertFalse(self.wallet.mock_calls)
 
+    def test_a_started_check_is_found_again_whatever_is_answered_this_time(self):
+        """A paused check stays open for days. Its founder has to reach it, not an error."""
+        row = CybertestCheckout(id=self.checkout_id, phase_contract={'executionPlan': {'backendAnswer': 'no'}})
+        selection = {key: value for key, value in self.intent.items() if key != 'purchase'}
+
+        def recover(answer):
+            return checkout.recover_quote.__wrapped__(selection, self.token, backend_answer=answer)
+
+        with patch.object(checkout, '_pending_basic') as pending, patch.object(row, 'save') as save, \
+                patch.object(checkout, 'receipt_status', return_value={'status': 'started'}) as found:
+            pending.return_value.select_for_update.return_value.order_by.return_value.first.return_value = row
+            # Agreed to, but not running yet: the plan and the price stay the ones agreed to.
+            for row.status in ('authorized', 'charged'):
+                with self.assertRaises(CheckoutError) as error:
+                    recover('yes')
+                self.assertEqual(error.exception.code, 'BACKEND_ANSWER_LOCKED')
+            found.assert_not_called()
+            row.status = 'started'
+            for answer in ('yes', 'no', 'unsure'):
+                self.assertEqual(recover(answer), {'status': 'started'})
+                found.assert_called_with(row, include_plan=True)
+            save.assert_not_called()
+
     def test_failed_delivery_without_report_restores_prize_once(self):
         row = self._arcade_checkout()
         checkout.charge.__wrapped__(self.checkout_id, self.audit, self.intent)
