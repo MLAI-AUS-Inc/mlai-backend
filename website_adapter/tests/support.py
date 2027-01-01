@@ -88,7 +88,7 @@ class GitHub:
     def __init__(self, login="ada-codes", installation="123"):
         self.login, self.installation, self.repositories, self.may, self.asked = login, installation, [], dict(self.MAY), []
         self.accounts, self.suspended = {installation: {"login": "ada", "type": "User"}}, set()
-        self.signed_in, self.away = True, False
+        self.signed_in, self.away, self.renewals = True, False, 0
 
     def also_in(self, installation, login):
         """An organisation that let our app in too."""
@@ -114,11 +114,11 @@ class GitHub:
     def __exit__(self, *failed):
         return self.open.__exit__(*failed)
 
-    def request(self, method, address, *, json=None, headers=None, params=None, **_):
+    def request(self, method, address, *, json=None, data=None, headers=None, params=None, **_):
         self.asked.append((method, address))
         path = unquote(urlsplit(address).path).strip("/")
         key = (headers or {}).get("Authorization", "").rpartition(" ")[2]
-        status, body = (502, {}) if self.away else self._answer(method, path, json or {}, key, (params or {}).get("page", 1))
+        status, body = (502, {}) if self.away else self._answer(method, path, json or data or {}, key, (params or {}).get("page", 1))
         answer = http_client.requests.Response()
         answer.status_code, answer._content = status, body.encode() if isinstance(body, str) else _json(body)
         return answer
@@ -130,8 +130,12 @@ class GitHub:
 
     def _answer(self, method, path, asked, key, page):
         if path == "login/oauth/access_token":
+            if asked.get("grant_type") == "refresh_token":
+                if asked["refresh_token"] != f"again-{self.renewals}":
+                    return 200, {"error": "bad_refresh_token"}          # It works once. GitHub refuses with a 200.
+                self.renewals += 1
             self.signed_in = True
-            return 200, {"access_token": "of-the-founder", "refresh_token": "again", "expires_in": 28800}
+            return 200, {"access_token": "of-the-founder", "refresh_token": f"again-{self.renewals}", "expires_in": 28800}
         if path == "installation/token":
             return 204, ""
         if path == "installation/repositories":
