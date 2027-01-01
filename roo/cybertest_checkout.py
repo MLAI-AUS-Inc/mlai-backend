@@ -9,6 +9,7 @@ from django.db.models import Sum, Q
 from django.utils import timezone
 from community_chat import arcade_passes
 from startup_updates.benefits import has_monthly_update_discount
+from .cybertest_access import require_owner
 from .cybertest_personal_scope import personal_binding, workspace_id as personal_workspace_id
 from .cybertest_models import CybertestCheckout as Receipt
 from .cybertest_policy import CheckoutError, binding, binding_digest, price_points, token_digest, failure_settlement
@@ -204,6 +205,7 @@ def create_quote(checkout_id, token, intent, *, execution_plan=None):
         if existing.phase_contract.get('executionPlan')!=stored_plan:
             raise CheckoutError('CHECKOUT_CONFLICT','The stored execution plan cannot be replaced.')
         return receipt_status(existing,include_plan=True)
+    require_owner(normalized)
     contract = normalized.get('purchase') or {}
     parent = None
     payer = None

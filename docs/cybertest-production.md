@@ -32,8 +32,34 @@ first visit after all account/company checks creates one verified binding using
 the existing table. Its UUID is stable across visits and unique per company.
 Verification here is MLAI company ownership; it does not grant GitHub access.
 An existing inactive/pending binding is never reactivated or replaced.
-Ownership remains owner-scoped; this does not add team-sharing permissions.
 Production rejects test billing and mixed entry flags.
+
+### Who may open a startup's checks
+
+By default only the owner may: the person whose profile holds the startup's
+record. With `CYBERTEST_MEMBER_READ_ENABLED=true`, every active member of the
+startup may open Security as well (`founder_tools.membership.companies_for_user`,
+the rule that the rest of My startup uses). The identity from
+`entry/exchange/` and `entry/inspect/` then carries a `role`:
+
+| Role | May |
+| --- | --- |
+| `owner` | Do everything, as before |
+| `reader` | Read past checks and reports, mark items and ask Roo. Never start, carry on, stop or pay for a check |
+
+- A reader's visit never creates a workspace, and their identity never carries
+  `workspace_provisioning`. Their menu shows Security once the owner has opened
+  it for the first time.
+- `entry/github/` refuses a reader with `OWNER_REQUIRED`, and so does a new
+  quote whose payer does not own the startup. The scanner has to hide these
+  actions from a reader; the backend does not rely on it.
+- Each `entry/inspect/` reads the membership again. Someone who was removed from
+  the startup is refused on their next request. A change of role ends the
+  session with `ACCESS_CHANGED`, and the next sign-in has the new one.
+
+The switch is off by default. Turn it on after the scanner and the Chat release
+that know the role are live: a scanner that ignores `role` would treat a reader
+as an owner. Without the switch the identity has no `role`.
 
 Settings return `entry_mode=production` and `local_test=false` to Chat. Login
 uses the existing short-lived PKCE handoff and grant revalidation. GitHub access

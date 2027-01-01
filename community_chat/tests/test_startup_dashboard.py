@@ -90,6 +90,32 @@ class DashboardTests(SimpleTestCase):
             self.assertFalse(entry.dashboard_security_companies(self.user, cases))
         binding.get_or_create.assert_not_called()
 
+    @override_settings(CYBERTEST_PERSISTENT_BINDINGS_ENABLED=True, CYBERTEST_MEMBER_READ_ENABLED=True)
+    def test_teammate_sees_security_once_there_is_a_workspace_to_read(self):
+        shared, foreign = (Obj(profile_id=9, profile=Obj(user_id=47), pk=uuid4()) for _ in range(2))
+        binding = self.enterContext(patch.object(entry.CybertestCompanyBinding, "objects"))
+        self.enterContext(patch.object(entry, "_check_company_rollout"))
+        self.enterContext(patch.object(entry, "general_access", return_value=True))
+        members = self.enterContext(patch("founder_tools.membership.companies_for_user")).return_value.filter
+        members.return_value.values_list.return_value = [shared.pk]
+        rows = binding.filter.return_value.values_list
+        rows.return_value = []
+        cases = [self.company, shared, foreign]
+        self.assertEqual(entry.dashboard_security_companies(self.user, cases), {self.company.pk})
+        members.assert_called_once_with(pk__in=[shared.pk, foreign.pk])
+        rows.return_value = [(shared.pk, True, timezone.now())]
+        self.assertEqual(entry.dashboard_security_companies(self.user, cases), {self.company.pk, shared.pk})
+        rows.return_value = [(shared.pk, False, timezone.now())]
+        self.assertEqual(entry.dashboard_security_companies(self.user, cases), {self.company.pk})
+        binding.get_or_create.assert_not_called()
+        members.reset_mock()
+        rows.return_value = []
+        self.assertEqual(entry.dashboard_security_companies(self.user, [self.company]), {self.company.pk})
+        with self.settings(CYBERTEST_MEMBER_READ_ENABLED=False):
+            self.assertEqual(entry.dashboard_security_companies(self.user, cases), {self.company.pk})
+        binding.filter.assert_called_with(company_id__in={self.company.pk})
+        members.assert_not_called()
+
     @override_settings(MY_STARTUP_TEAM_ENABLED=False)
     def test_shared_pending_count_excludes_expired_inactive_and_decided_requests(self):
         self.company.membership_policy = self.company.SHARED_ACCESS

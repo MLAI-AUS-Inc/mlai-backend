@@ -948,6 +948,13 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "CYBERTEST_MEMBER_READ_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31",
+      "reason": "Active members of a startup may read its security checks, while starting and paying stay with the owner. Off until the scanner and Chat that understand the role are live; delete the switch once it is on."
+    },
+    {
       "name": "CYBERTEST_PERSISTENT_BINDINGS_ENABLED",
       "default": "(unset)",
       "owner": "platform",

@@ -7,6 +7,9 @@ import secrets
 import time
 from uuid import UUID
 
+# What a person may do in a startup's checks. Without a role they are its owner.
+OWNER, READER = 'owner', 'reader'
+
 
 class EntryError(ValueError):
     def __init__(self, code, message, status=400):
@@ -29,6 +32,9 @@ def _identity(value):
         result = dict(user_id=str(value['user_id']), company_id=str(UUID(value['company_id'])),
                     workspace_id=str(UUID(value['workspace_id'])), company_name=str(value['company_name'])[:120])
         if value.get('workspace_provisioning') is True: result['workspace_provisioning'] = True
+        if value.get('role') is not None:
+            if value['role'] not in (OWNER, READER): raise ValueError('Unknown role.')
+            result['role'] = value['role']
         return result
     except (KeyError, TypeError, ValueError) as exc:
         raise EntryError('ENTRY_UNAVAILABLE', 'Company access is unavailable.', 503) from exc
@@ -69,7 +75,8 @@ class EntryAuthority:
         if not row or row['expires'] <= self.clock():
             raise EntryError('ENTRY_EXPIRED', 'Sign in again from MLAI.', 401)
         identity = _identity(self.authorize(row['session_id'], row['identity']['company_id']))
-        if any(identity[k] != row['identity'][k] for k in ('user_id','company_id','workspace_id')):
+        if (any(identity[k] != row['identity'][k] for k in ('user_id','company_id','workspace_id'))
+                or identity.get('role', OWNER) != row['identity'].get('role', OWNER)):
             raise EntryError('ACCESS_CHANGED', 'Company access changed. Sign in again.', 403)
         return row, identity
 

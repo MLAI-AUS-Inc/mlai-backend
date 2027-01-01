@@ -41,6 +41,10 @@ checkout. The purchase contract's version 1 price fields remain part of the
 canonical binding and cannot be used to display the payable price. Basic
 execution plans may be up to 1.5 MB.
 
+With `CYBERTEST_MEMBER_READ_ENABLED=true`, a new company quote is refused with
+403 `OWNER_REQUIRED` when its payer does not own the startup. A teammate only
+reads; see [who may open a startup's checks](cybertest-production.md#who-may-open-a-startups-checks).
+
 Checks of a repository in `CYBERTEST_FREE_REPOSITORY_IDS` (GitHub repository
 IDs; by default MLAI's mlai-au, mlai-backend, mlai-chat, content-factory and
 valley-backend) are free for company workspaces. The sponsored quote records
