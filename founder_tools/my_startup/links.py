@@ -23,6 +23,9 @@ PAGE_ROUTES = {
     "/founder-tools/marketing/github-connect": "/my-startup/github-connect",
     "/founder-tools/marketing/island-research": "/my-startup/island-research",
 }
+# The person who opens an invitation isn't in the startup yet, and every app
+# accepts the link only as it was made. Nothing is ever added to it.
+INVITE_PATH = "/my-startup/join"
 URL_FIELDS = frozenset(
     {
         "href",
@@ -113,6 +116,7 @@ def rewrite_url(value, *, company_id=""):
     if (
         company_id
         and path.startswith("/my-startup")
+        and path.rstrip("/") != INVITE_PATH
         and not any(k in {"company_id", "companyId"} for k, _ in query)
     ):
         query.append(("company_id", str(company_id)))

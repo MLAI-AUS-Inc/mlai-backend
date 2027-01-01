@@ -161,6 +161,8 @@ class FounderToolsCompanyView(APIView):
     def _uses_intake(self, request):
         """Only the original founder endpoint understands unversioned research saves."""
         data = request.data
+        if getattr(self, "supports_intake", False) and startup_intake.plain_edit(data):
+            return False
         if getattr(self, "supports_intake", False) or "intakeVersion" in data or "expectedWebsiteRevision" in data:
             return startup_intake.requested(data)
         from content_factory.website_research import enabled
@@ -326,7 +328,10 @@ class FounderToolsCompanyView(APIView):
                     company.refresh_from_db()
                     return Response(FounderCompanySerializer(company).data, status=status.HTTP_200_OK)
                 if not intake_edit:
-                    research.check_edit(company, request.data)
+                    from content_factory import intake_review
+                    # Chat shows every startup's number through the shared review.
+                    (intake_review if getattr(self, "supports_intake", False) else research).check_edit(
+                        company, request.data)
                 previous_domain = company.domain
                 first_save = is_research_workspace(company)
             elif create_new:

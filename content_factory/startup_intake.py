@@ -18,6 +18,10 @@ from .models import OrganizationContentConfig
 
 OPTIONAL = {"targetAudience", "problemSolved", "companyContext", "seedKeywords", "competitors"}
 REVIEW_FIELDS = OPTIONAL | {"name", "shortDescription"}
+# Everything a founder can type on Website details. The address is beside it.
+DETAIL_FIELDS = REVIEW_FIELDS | {
+    "abn", "acn", "registered", "location", "companyLinkedInUrl", "brandName", "notes", "stage",
+    "organizationKind", "hasRevenue", "founderNames", "founderProfiles", "defaultTimezone"}
 EDIT_FIELDS = {"intakeVersion", "companyId", "name", "createNew",
                "expectedProfileRevision", "expectedWebsiteRevision"}
 
@@ -202,6 +206,11 @@ def begin(company, *, user, created=False, research=False, refresh=False):
         transaction.on_commit(lambda: jobs.wake(company.pk, lookup["id"]), robust=True)
 
 
+def _details_only(data):
+    """A founder's own edits, without a confirmation, a decision or a new address."""
+    return not {"confirmProfile", "researchReview", "domain", "publicUrl"} & set(data)
+
+
 def _receipt(request, company):
     key = str(request.headers.get("Idempotency-Key", "")).strip()
     if not key or len(key) > 200:
@@ -232,7 +241,11 @@ def _decisions(data, state):
 def check_save(request, company):
     """Called under the existing company lock, before mutation. A replay is scope checked too."""
     from founder_tools.serializers import FounderCompanySerializer
-    if not _owner(request.user, company):
+    data = request.data
+    details = _details_only(data)
+    # Everyone with access to a shared startup may edit its details, as in
+    # every released app. Only its owner confirms them or moves the website.
+    if not details and not _owner(request.user, company):
         return _error("owner_required", "Only the startup owner can confirm these details.", 403)
     config = first._locked_config(company.organization)
     company.refresh_from_db()
@@ -248,18 +261,24 @@ def check_save(request, company):
     if not capabilities():
         return _error("not_enabled", "Reload your details before saving.")
     row = _snapshot(company, config)
-    data = request.data
     if type(data.get("expectedWebsiteRevision")) is not int or data["expectedWebsiteRevision"] != row["websiteRevision"]:
         return _error("stale_website", "The website changed. Reload your details.")
     if data.get("expectedProfileRevision") != row["profileRevision"]:
         return _error("stale_profile", "Your details have changed. Review them before saving.")
     # A correction and an acceptance refer to different website revisions.
     # Restrict this surface to the fields on each screen, including on replay
-    # after an older client has changed the profile in Settings.
+    # after an older client has changed the profile in Settings. Website
+    # details is one form with one button: it may move the website and carry
+    # the founder's own edits in the same save.
     confirm = data.get("confirmProfile") is True
-    allowed = (REVIEW_FIELDS | {"abn", "researchReview", "confirmProfile"}) if confirm else {"domain", "publicUrl"}
+    if confirm:
+        allowed = REVIEW_FIELDS | {"abn", "researchReview", "confirmProfile"}
+    elif details:
+        allowed = DETAIL_FIELDS
+    else:
+        allowed = DETAIL_FIELDS | {"domain", "publicUrl"}
     if (set(data) - EDIT_FIELDS - allowed or data.get("createNew", False) is not False
-            or (not confirm and (not data.get("publicUrl") or data.get("name") != row["fields"]["name"]))):
+            or (not confirm and not details and not data.get("publicUrl"))):
         return _error("invalid_review", "Save the website and profile changes separately.", 400)
     if confirm:
         for field, count, width in (("seedKeywords", 24, 120), ("competitors", 16, 160)):
@@ -284,7 +303,10 @@ def saved(request, company):
     def update(state):
         receipts = [row for row in state.get("saveReceipts", []) if parse_datetime(row["at"]) >= now - timedelta(days=1)]
         state["saveReceipts"] = [*receipts[-31:], {**receipt, "at": now.isoformat()}]
-        state["saveVersion"] = int(state.get("saveVersion", 0)) + 1
+        # Saved values already move both profile numbers. Counting a location or
+        # a logo line here would put an approved review out of date for nothing.
+        if not _details_only(data):
+            state["saveVersion"] = int(state.get("saveVersion", 0)) + 1
         choices = state.get("lookup", {}).get("review", {})
         accepted = state.setdefault("acceptedOrigins", {})
         for field in touched:

@@ -85,6 +85,14 @@ class ValidationTests(SimpleTestCase):
                     data=data, query_params={}, headers={"Idempotency-Key": key}))
 
 
+    def test_every_field_of_website_details_belongs_to_its_save(self):
+        from content_factory.startup_intake import DETAIL_FIELDS
+        from .serializers import FounderCompanyUpsertSerializer
+
+        elsewhere = {"companyId", "createNew", "confirmDomainChange", "confirmProfile", "domain", "audienceVisibility"}
+        self.assertEqual(set(FounderCompanyUpsertSerializer().fields) - elsewhere, DETAIL_FIELDS)
+
+
 def _client(user):
     client = APIClient()
     client.force_authenticate(user)
@@ -316,6 +324,40 @@ class IntakeTests(IntakeCases, TestCase):
         response = self.post(self.edit(company, publicUrl="https://new.studio/test"), "blocked", 409)
         self.assertFalse(response["canConfirm"])
         self.assertEqual(self.read(company)["publicUrl"], "https://new.studio/Path")
+
+    def test_website_details_saves_what_was_typed_alone_or_with_a_new_address(self):
+        company = self.company()
+        before = self.read(company)
+        typed = self.edit(company, location="Ballarat", stage="Seed", targetAudience="Home gardeners",
+                          founderProfiles=[{"name": "Ada"}])
+        self.assertEqual(self.post(typed, "typed", 200)["location"], "Ballarat")
+        after = self.read(company)
+        self.assertEqual(after["fields"]["targetAudience"], "Home gardeners")
+        self.assertEqual((after["publicUrl"], after["websiteRevision"], after["confirmed"]),
+                         (before["publicUrl"], before["websiteRevision"], False))
+        self.assertEqual(self.post({**typed, "location": "Bendigo"}, "typed", 409)["reason"], "idempotency_conflict")
+        self.assertEqual(self.post({**typed, "location": "Bendigo"}, "late", 409)["reason"], "stale_profile")
+        self.post(typed, "typed", 200)
+        both = self.edit(company, domain="banksia.studio", publicUrl="https://www.banksia.studio/Shop", location="Bendigo")
+        self.assertEqual(self.post(both, "both", 200)["location"], "Bendigo")
+        moved = self.read(company)
+        self.assertEqual((moved["publicUrl"], moved["websiteRevision"]), ("https://www.banksia.studio/Shop", 2))
+        for key, value in (("audienceVisibility", ["just_me"]), ("researchReview", {"acceptedFields": ["name"]}),
+                           ("domain", "banksia.studio"), ("surprise", "x")):
+            with self.subTest(key=key):
+                refused = self.post(self.edit(company, location="Geelong", **{key: value}), key, 400)
+                self.assertEqual(refused["reason"], "invalid_review")
+        self.assertEqual(self.read(company), moved)
+
+    def test_a_teammate_saves_details_and_only_the_owner_moves_the_website_or_confirms(self):
+        company = self.company()
+        startup_team._admit_shared(company, self.person, source="request", actor=self.owner, now=timezone.now())
+        self.assertEqual(self.post(self.edit(company, location="Ballarat"), "mate", 200, via=self.other)["location"],
+                         "Ballarat")
+        for key, value in (("publicUrl", "https://www.banksia.studio/Shop"), ("confirmProfile", True)):
+            with self.subTest(key=key):
+                refused = self.post(self.edit(company, **{key: value}), key, 403, via=self.other)
+                self.assertEqual(refused["reason"], "owner_required")
 
     def test_candidates_access_rechecked_after_removal(self):
         company = self.company()

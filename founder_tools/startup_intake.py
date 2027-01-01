@@ -31,6 +31,17 @@ def requested(data):
                                        "expectedProfileRevision", "researchReview"))
 
 
+def plain_edit(data):
+    """A founder's own edit on Website details, typed beside the website review.
+
+    It names that review's integer number so a save never lands on newer details.
+    The intake's number is a string, so an intake command can't look like this.
+    """
+    return (type(data.get("expectedProfileRevision")) is int and bool(data.get("companyId"))
+            and not any(key in data for key in ("intakeVersion", "createNew", "firstProfile", "confirmProfile", "domain",
+                                                "publicUrl", "expectedWebsiteRevision", "researchReview")))
+
+
 def validate_request(request):
     """Validate version, shape and scope before performing any work."""
     data = request.data

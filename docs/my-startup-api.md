@@ -133,6 +133,11 @@ Use `POST founder-tools/companies/` with a separate key per save. Send
   `researchReview` may include the current `lookupId` and lists of
   `acceptedFields` and `dismissedFields`. Supply values for accepted fields.
   An edited suggestion is founder input. Omitted fields keep their values.
+- The founder's own edits from Website details, such as `location`, `stage`,
+  `targetAudience` or `founderProfiles`, alone or with a corrected `publicUrl`.
+  They confirm nothing. Without an address, anyone with access to a shared
+  startup may send them. An approved review stays approved unless one of the
+  fields it covers changed.
 
 Keep edits on HTTP 409 `stale_profile` or `stale_website`. Re-read the
 record, resolve conflicts and start a new save. An `assisted_change`
@@ -213,6 +218,14 @@ company save carries `companyId`, `name` and one of these changes.
 - A separate basics check carries `confirmProfile: true`, `shortDescription`
   and `expectedProfileRevision`. An Add client keeps its original basics
   request and string revision, as documented above.
+
+Website details on web and Mac saves the founder's own edits without
+`researchVersion` and `intakeVersion`. It names the numeric profile revision
+this review showed, for example
+`{"companyId":"b62863ba-2530-4b4e-8199-8c67e5507a01","name":"Sunroom","location":"Ballarat","expectedProfileRevision":12}`.
+The number works for every startup, also for one that never had a review. An
+older number returns HTTP 409 and saves nothing. An address, a confirmation or
+a string revision in the same body is refused with HTTP 400.
 
 Only explicit `retry` or `refresh` commands offered in `allowedActions` can
 request another lookup via `POST vibe-marketing/autofill/`. Saving suggestions

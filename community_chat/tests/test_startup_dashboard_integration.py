@@ -397,6 +397,49 @@ class CombinedDashboardTests(IntakeCases, TestCase):
         with self.assertRaises(website_research.Conflict):
             website_research.dispatch_snapshot(company.organization)
 
+    def test_website_details_saves_with_the_number_its_review_shows(self):
+        """Web and Mac name the review's number: a startup added lately, an older one, one with the first research."""
+        profile = VibeRaisingProfile.objects.create(user=self.owner, role="founder")
+        org = Organization.objects.create(name="Quince", domain="quince.studio")
+        older = VibeRaisingCompany.objects.create(profile=profile, organization=org, domain=org.domain, name="Quince")
+        OrganizationContentConfig.objects.create(organization=org, pillar_strategy={})
+        researched = self.company({**MANUAL, "name": "Third"}, "third")
+        self.post({"companyId": str(researched.pk), "name": "Third", "researchVersion": 1, "siteRevision": 0,
+                   "publicUrl": "https://third.studio", "expectedProfileRevision": self.review(researched)["profileRevision"]},
+                  "attach", 200)
+        config = OrganizationContentConfig.objects.get(organization=researched.organization)
+        for company in self.company(), older, researched:
+            with self.subTest(company=company.name):
+                view = self.review(company)
+                typed = {"companyId": str(company.pk), "name": company.name, "targetAudience": "Schools",
+                         "location": "Ballarat", "expectedProfileRevision": view["profileRevision"]}
+                self.assertEqual(self.post(typed, "", 200)["location"], "Ballarat")
+                saved = self.review(company)
+                self.assertEqual(saved["savedValues"]["targetAudience"], "Schools")
+                self.assertEqual((saved["publicUrl"], saved["siteRevision"]), (view["publicUrl"], view["siteRevision"]))
+                # Somebody who still sees the earlier details is told, and nothing of theirs lands on top.
+                self.post({**typed, "targetAudience": "Nobody"}, "", 409)
+                again = {**typed, "targetAudience": "Schools and parks", "expectedProfileRevision": saved["profileRevision"]}
+                self.post(again, "", 200)
+                for wrong in ({"expectedProfileRevision": "1"}, {"expectedProfileRevision": True},
+                              {"publicUrl": "https://elsewhere.studio"}, {"expectedWebsiteRevision": 1}):
+                    self.post({**again, "targetAudience": "Nobody", **wrong}, "key", 400)
+                self.assertEqual(self.review(company)["savedValues"]["targetAudience"], "Schools and parks")
+
+    def test_an_approved_review_outlives_details_it_does_not_cover(self):
+        company = self.company()
+        self.post(self.edit(company, shortDescription="We plant native gardens.", confirmProfile=True), "basics", 200)
+        self.finish(company)
+        self.post(self.decisions(company, self.review(company)), "choose", 200)
+        approved = self.review(company)
+        self.assertEqual(approved["review"], "saved")
+        self.post(self.edit(company, location="Ballarat"), "phone", 200)
+        self.post({"companyId": str(company.pk), "name": company.name, "stage": "Seed",
+                   "expectedProfileRevision": approved["profileRevision"]}, "", 200)
+        self.assertEqual(self.review(company), approved)
+        self.post(self.edit(company, targetAudience="Parks"), "facts", 200)
+        self.assertEqual(self.review(company)["review"], "outdated")
+
     def test_path_only_edit_supersedes_old_callback_date_evidence_and_save(self):
         company = self.company()
         self.post(self.edit(company, shortDescription="We plant native gardens.", confirmProfile=True), "basics", 200)
