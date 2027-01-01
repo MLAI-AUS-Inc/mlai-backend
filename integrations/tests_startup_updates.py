@@ -2224,8 +2224,8 @@ class StartupUpdateSlackLineagePostgresTests(TransactionTestCase):
             extraction_status=ArtifactProcessingStatus.PENDING,
         )
         message_id = gmail_thread.source_message_ids[0]
-        start, _ = startup_api_views._get_run_window_bounds(self.run)
-        stamp = str(int((start + timedelta(hours=1)).timestamp() * 1000))
+        start, end = startup_api_views._get_run_window_bounds(self.run)
+        stamp = str(int((start + (end - start) / 2).timestamp() * 1000))
         client = APIClient()
         with (
             patch("integrations.services.gmail.get_thread_message_index", return_value={
@@ -2682,7 +2682,12 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
             binding=self.binding,
             window_months=6,
         )
-        message_timestamp = timezone.now() - timedelta(minutes=5)
+        # The run's window opens at the start of this month, so a message
+        # from five minutes ago is outside it during a month's first minutes.
+        message_timestamp = max(
+            timezone.now() - timedelta(minutes=5),
+            datetime.fromisoformat(self.run.run_request["narrative_period"]["start"]),
+        )
         self.message = GmailMessageArtifact.objects.create(
             organization=self.organization,
             google_connection=self.google_connection,
@@ -3103,8 +3108,8 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
         from startup_updates.gmail_collection import GmailCollection
         self.assertEqual(self.run.run_request["source_receipt_storage_version"], 2)
         self.assertEqual(self.run.run_request["gmail_message_storage_version"], 1)
-        start, _ = _get_run_window_bounds(self.run)
-        stamp = str(int((start + timedelta(hours=1)).timestamp() * 1000))
+        start, end = _get_run_window_bounds(self.run)
+        stamp = str(int((start + (end - start) / 2).timestamp() * 1000))
         thread_id = self.thread.gmail_thread_id
         message_id = self.message.gmail_message_id
         raw = b"customer result" * 2000
@@ -3152,9 +3157,9 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
         snapshot_queue.enqueue_response(self.run)
         queued = snapshot_queue._jobs().get(run=self.run)
         generation = queued.output["generation"]
-        start, _ = _get_run_window_bounds(self.run)
-        stamp = str(int((start + timedelta(hours=2)).timestamp() * 1000))
-        self.message.internal_date = start + timedelta(hours=2)
+        start, end = _get_run_window_bounds(self.run)
+        stamp = str(int((start + (end - start) / 2).timestamp() * 1000))
+        self.message.internal_date = start + (end - start) / 2
         self.message.save(update_fields=["internal_date"])
         thread_id = self.thread.gmail_thread_id
         _, other = self._create_secondary_connection()
@@ -3219,15 +3224,15 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
         from startup_updates.api_views import _get_run_window_bounds
         self.assertEqual(self.run.run_request["source_receipt_storage_version"], 2)
         self.assertEqual(self.run.run_request["gmail_message_storage_version"], 1)
-        start, _ = _get_run_window_bounds(self.run)
-        at = str(int((start + timedelta(hours=1)).timestamp() * 1000))
+        start, end = _get_run_window_bounds(self.run)
+        at = str(int((start + (end - start) / 2).timestamp() * 1000))
         thread_id = self.thread.gmail_thread_id
         messages = {f"m{i}": f"Message {i}. " + "x" * (35000 if i == 0 else 8000) for i in range(12)}
         def fetch(_, mid):
             data = base64.urlsafe_b64encode(messages[mid].encode()).decode()
             return {"id": mid, "threadId": thread_id, "internalDate": at,
                 "payload": {"mimeType": "text/plain", "body": {"data": data}}}
-        self.message.internal_date = start + timedelta(hours=1)
+        self.message.internal_date = start + (end - start) / 2
         self.message.save(update_fields=["internal_date"])
         def request(name, data=None):
             url = reverse("startup_updates_" + name, args=[self.run.run_id])
