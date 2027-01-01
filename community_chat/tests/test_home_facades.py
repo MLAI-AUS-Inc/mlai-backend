@@ -151,6 +151,7 @@ class CommunityChatHomeFacadeTests(TestCase):
             response.data["points"],
             {
                 "balance": 17,
+                "available_microroo": 17_000_000,
                 "perks_available_microroo": 17_000_000,
                 "tools_available_microroo": 17_000_000,
                 "tools_paused": False,

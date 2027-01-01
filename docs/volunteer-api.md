@@ -132,8 +132,10 @@ written. `amount` is an optional signed decimal string with a `roo` or `contribu
 with the original spend's `title`, `amount`, `occurred_at`, and `occurred_on`.
 The refund link appears only for a verifiable debit owned by this member.
 
-Purchases, refunds, and balance adjustments appear under All activity. Spending
-and refunds have no effect on the contribution rank. The timeline uses dated
+Every earned Roo Point counts once toward level. Members can spend earned and
+purchased Roo Points from the same balance. Purchases, refunds, transfers and
+spending leave level progress unchanged. A reversed award removes its original
+level credit. Purchases, refunds and adjustments appear under All activity. The timeline uses dated
 ceremony records for visible levels and verified check-ins for attendance.
 Revealed badge awards use their award dates. Untimed opening balances stay out
 of the activity list. A source read failure returns the available items and the
@@ -239,7 +241,8 @@ awards are enabled. Both flag states use the same
 [Pulse reward rules](shared-update-benefits.md). At most one substantive
 current-month update per verified ABN and organisation earns a wallet credit
 and Arcade round each Melbourne month. Distinct verified businesses may earn
-separately while Volunteer recognition retains its personal monthly cap.
+separately. Each award advances the member's level, even when the personal
+monthly cap permits only one linked Volunteer recognition.
 
 `sync_volunteer_attendance --event-id ...` uses the existing Luma client and
 requires attendance enablement. It maps verified account emails and linked
@@ -321,7 +324,7 @@ invalid qualifying contribution from rank while retaining audit history.
 
 ### Seven-level wallet bonuses retired (November 2026)
 
-The seven-level (v5) ladder and its wallet-only level bonuses are retired:
+The seven-level (v5) ladder and its automatic level bonuses are retired.
 level-ups never pay Roo. `COMMUNITY_CHAT_VOLUNTEER_BONUSES_ENABLED`, the
 `backfill_volunteer_bonuses` and `preview_volunteer_ladder` commands and the
 historical bonus back-fill are removed. `PointsService.credit_volunteer`
@@ -330,8 +333,8 @@ refuses `reference_type="VOLUNTEER_LEVEL_BONUS"` (`level_bonus_retired`).
 Existing `VOLUNTEER_LEVEL_BONUS` ledger rows and `VolunteerMilestone` rows
 (`level_1` to `level_6`, `LEGACY_LEVEL_BONUS_KEYS`) are read-only financial
 history. They still appear as private level-bonus receipts in
-`contributions/` and the wallet history, never count toward level, and are
-never written again. The `volunteer:bonus:{community}:{user}:{level_key}`
+`contributions/` and the wallet history. Paid bonuses count once like other
+earned Roo. No new level bonuses are issued. The `volunteer:bonus:{community}:{user}:{level_key}`
 idempotency keys stay reserved; any future level reward needs a new key space.
 Recognitions keep the `mlai-volunteer-v5` action-policy label in their
 `policy_snapshot` (`ACTIONS_VERSION`); levels use `mlai-volunteer-v6`.
@@ -392,26 +395,31 @@ Flags, all off by default:
 Set the gates and relay-progress flags as production deployment variables.
 Use the preview flag only in staging.
 
-## One record per contribution (build step 2, November 2026)
+## Earned Roo and level progress
 
-`COMMUNITY_CHAT_VOLUNTEER_ONE_RECORD_ENABLED` (default false) switches the level
-calculation to one record per contribution. Migration
-`community_chat 0017_volunteer_one_record` adds the columns and table it uses;
-with the flag off nothing reads them and behaviour is unchanged.
+The same earning rule applies with either setting of
+`COMMUNITY_CHAT_VOLUNTEER_ONE_RECORD_ENABLED`. The level calculation starts
+with the reviewed opening and counts earned credits after its ledger cutoff.
+The review still covers all earlier history, so past contributions are never
+counted twice. Unreconciled members keep a pending level. A standalone
+unclassified manual or legacy credit cannot establish a reviewed opening
+for an account without one. Such credits count after a known opening.
 
-- **Credit labels.** `community_chat/volunteer/credits.py` labels every earned
-  wallet credit by reference type, then source and description, following the
-  back-fill plan's ledger table. Rate-card tasks, manual awards, points
-  requests, volunteer recognitions and first posts count toward level.
-  Reaction rewards (`link-love`), startup updates, mentor payouts, level
-  bonuses, corrections, merges, purchases and committee pay don't. Their Roo
-  still pays as before.
+This includes reaction rewards, startup updates, mentor payouts, committee
+awards, theme rewards, Arcade prizes and badge reveals. An earned ledger entry
+and its linked Volunteer recognition represent a single award. Even a top-up
+recorded as `EARN` is excluded by purchase source or reference type.
+
+`COMMUNITY_CHAT_VOLUNTEER_ONE_RECORD_ENABLED` (default false) additionally
+enables the following features using the existing
+`community_chat 0017_volunteer_one_record` columns and table.
+
 - **One record.** Rate-card task approvals, manual awards and points requests
   each write one approved `VolunteerRecognition` linked to their ledger row,
   inside the same transaction. A replay finds the existing record.
-- **Level points apart from Roo.** `VolunteerRecognition.level_microroo` holds
-  the points toward level when they differ from the Roo paid; empty means the
-  same. Reaction and startup-update recognitions count 0 toward level.
+- **Rank-only recognition.** Reviewed recognition without a wallet entry can
+  still carry level credit in `VolunteerRecognition.level_microroo`. It does
+  not add spendable Roo.
 - **Opening entries.** `VolunteerOpeningEntry` holds a member's opening
   balance, one row per piece of evidence, with a unique source key per
   community, paid or unpaid, evidence class, who added it, and reversal fields.
@@ -419,10 +427,9 @@ with the flag off nothing reads them and behaviour is unchanged.
   old single opening, and stays "being checked" if that is empty. The level
   sum and the journey read the same opening, and the reconcile endpoint
   answers `use_opening_entries`.
-- **Unlabelled credits.** A credit after the member's cut-off that no label
-  covers is left out of the level, logged once at error level and kept as a
+- **Unlabelled credits.** An earned credit with an unfamiliar label still
+  counts. The system alerts administrators once and keeps a
   `VolunteerSourceReceipt` with kind `unlabelled_credit` and status `alert`.
-  The member's level stays visible.
 - **Stored level.** `VolunteerMemberState.level`, `highest_level` and
   `level_policy` hold the v6 level (`mlai-volunteer-v6`). They are written when
   the journey loads and after each new contribution. `highest_level` restarts
@@ -708,7 +715,7 @@ before the flip. All off by default.
   catalogue `reveal_band` once (starter 2, bronze 5, silver 15, gold 40,
   legend 100 Roo; a tiered badge's later tiers step up one band, automatic
   badges no higher than gold) as a `BADGE_REVEAL` wallet credit keyed by the
-  receipt, which never counts toward level. A revoked badge keeps its Roo.
+  receipt. These awards count toward level. A revoked badge keeps its Roo.
 - 404 `badge_reveal_disabled` while the switch is off.
 
 **Confirm-badge nominations.** The eight Confirm badges (`event.lead`,
@@ -996,8 +1003,9 @@ Roo points are split as `community_chat/wrapped_stats.py` defines:
 - Paid points (committee weekly remuneration and mentor session payouts) and
   purchased top-ups are excluded and never appear on the sheet.
 
-**Volunteer hours (est.)** counts only earned credits that count toward a
-member's volunteer level. It uses logged manual-time minutes where they exist
+**Volunteer hours (est.)** includes only volunteering activities. Prizes and
+founder updates advance the level without adding hours. The estimate uses
+logged manual-time minutes where they exist
 (from 2026-11-21) and otherwise 10 minutes per Roo point. Events attended are
 distinct Luma events with a CRM check-in, joined by account or account email.
 **Monthly updates shipped** counts approved monthly startup updates, so a

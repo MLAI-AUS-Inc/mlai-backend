@@ -122,7 +122,7 @@ def _content_factory_balance_for_user(user) -> int:
 
     balance_data = PointsService.get_balance(user)
     try:
-        return int(balance_data.get("digital_service_balance_microroo") or 0) // 1_000_000
+        return int(balance_data.get("available_microroo") or 0) // 1_000_000
     except (TypeError, ValueError):
         return 0
 

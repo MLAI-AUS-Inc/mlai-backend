@@ -168,8 +168,7 @@ def balance(user, *, test_mode):
         rows=Receipt.objects.filter(user=user,test_mode=True,status__in=['charged','started'])
         used=sum(row.settlement['charge_microroo'] if row.settlement else row.points*1_000_000 for row in rows if not is_sponsored(row))
         return max(0,initial*1_000_000-used)//1_000_000
-    total=PointsService.get_balance(user)['digital_service_balance_microroo']
-    return max(0,total-PointsService._reserved_microroo(user))//1_000_000
+    return PointsService.microroo_to_legacy_whole(PointsService.get_available_microroo(user))
 
 
 def _pending_basic(selection, *, test_mode):

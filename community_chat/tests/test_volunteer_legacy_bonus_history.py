@@ -212,18 +212,18 @@ class LegacyBonusHistoryTests(TestCase):
         self.assertEqual(len(seen), 11)
         self.assertEqual(len(set(seen)), 11)
 
-    def test_historical_bonus_is_excluded_from_contribution_total(self):
+    def test_paid_historical_bonus_counts_once_without_issuing_new_bonuses(self):
         self.paid_bonus("level_1")
         self.paid_bonus("level_2")
-        self.assertEqual(contribution_total(self.user, self.state), microroo("100"))
+        self.assertEqual(contribution_total(self.user, self.state), microroo("105"))
         with override_settings(COMMUNITY_CHAT_VOLUNTEER_ONE_RECORD_ENABLED=True):
             self.assertEqual(
-                contribution_total(self.user, self.state), microroo("100")
+                contribution_total(self.user, self.state), microroo("105")
             )
         result = journey(self.user)
-        # 100 Roo is Level 6 on the 200-level ladder; the 5 bonus Roo never count.
-        self.assertEqual(result["contribution_roo"], "100")
-        self.assertEqual(result["profile_rank"]["level"], 6)
+        # 105 Roo is Level 7 on the 200-level ladder.
+        self.assertEqual(result["contribution_roo"], "105")
+        self.assertEqual(result["profile_rank"]["level"], 7)
 
     def test_a_new_contribution_never_writes_another_milestone(self):
         self.paid_bonus("level_1")
@@ -239,7 +239,7 @@ class LegacyBonusHistoryTests(TestCase):
             occurred_at=timezone.now(),
         )
         after_contribution(self.user, record)
-        self.assertEqual(contribution_total(self.user, self.state), microroo("300"))
+        self.assertEqual(contribution_total(self.user, self.state), microroo("302"))
         self.assertEqual(
             list(VolunteerMilestone.objects.values_list("level_key", flat=True)),
             ["level_1"],
@@ -269,10 +269,10 @@ class LegacyBonusHistoryTests(TestCase):
         self.assertEqual(report["members"], 3)
         self.assertEqual(report["unreconciled"], 1)
         self.assertEqual(report["unknown_members"], 1)
-        # 100 Roo is Level 6; a member with no history is Level 0.
-        self.assertEqual(report["levels"], {"0": 1, "6": 1})
+        # 105 Roo is Level 7; a member with no history is Level 0.
+        self.assertEqual(report["levels"], {"0": 1, "7": 1})
         self.assertEqual(
-            report["ranks"], {"MLAI Curious": 1, "Artificial General Intern": 1}
+            report["ranks"], {"MLAI Curious": 1, "Copy-Paste Cadet": 1}
         )
         self.assertEqual(report["frames"], {"none": 1, "creek": 1})
         self.assertEqual(

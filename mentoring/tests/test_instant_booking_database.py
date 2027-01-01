@@ -275,32 +275,32 @@ class InstantBookingDatabaseTests(TransactionTestCase):
         self.assertNotIn('synthetic-calendar',str(response))
         self.assertIn('calendar_fingerprint',terms)
 
-    def test_in_person_session_accepts_purchased_topups_and_preserves_tool_credits(self):
+    def test_in_person_session_restores_both_purchase_sources_on_cancel(self):
         from roo.models import PointsAccount
         account = PointsAccount.objects.get(user=self.founder)
         account.balance_microroo = account.purchased_topup_balance_microroo = 40_000_000
         account.earned_balance_microroo = 0
-        account.digital_balance_microroo = 50_000_000
+        account.digital_balance_microroo = 15_000_000
         PointsService._sync_legacy_account(account)
         account.save()
 
         attempt = self.book()
         self.assertEqual(attempt.session.location_type, "mlai_space")
-        self.assertEqual(attempt.session.purchased_points_cost_microroo, 40_000_000)
+        self.assertEqual(attempt.session.purchased_points_cost_microroo, 25_000_000)
         wallet = PointsService.wallet_summary(self.founder)
-        self.assertEqual(wallet["perks_available_microroo"], 0)
-        self.assertEqual(wallet["tools_available_microroo"], 50_000_000)
+        self.assertEqual(wallet["available_microroo"], 15_000_000)
+        self.assertEqual(wallet["tools_available_microroo"], 15_000_000)
         instant.cancel_attempt(attempt.pk, self.founder)
         account.refresh_from_db()
         self.assertEqual(account.purchased_topup_balance_microroo, 40_000_000)
         self.assertEqual(account.earned_balance_microroo, 0)
-        self.assertEqual(account.digital_balance_microroo, 50_000_000)
+        self.assertEqual(account.digital_balance_microroo, 15_000_000)
 
-    def test_in_person_session_cannot_use_tool_credits_to_cover_a_shortfall(self):
+    def test_in_person_session_rejects_combined_balance_one_microroo_short(self):
         from roo.models import PointsAccount
         account = PointsAccount.objects.get(user=self.founder)
         account.balance_microroo = account.earned_balance_microroo = 39_000_000
-        account.digital_balance_microroo = 50_000_000
+        account.digital_balance_microroo = 999_999
         PointsService._sync_legacy_account(account)
         account.save()
         with self.assertRaises(MentoringError) as caught:
@@ -309,7 +309,7 @@ class InstantBookingDatabaseTests(TransactionTestCase):
         self.assertFalse(MentorSession.objects.filter(founder=self.founder).exists())
         account.refresh_from_db()
         self.assertEqual(account.balance_microroo, 39_000_000)
-        self.assertEqual(account.digital_balance_microroo, 50_000_000)
+        self.assertEqual(account.digital_balance_microroo, 999_999)
 
     def test_refund_restores_exact_purchased_and_earned_split(self):
         from roo.models import PointsAccount
@@ -327,7 +327,14 @@ class InstantBookingDatabaseTests(TransactionTestCase):
         self.assertEqual(account.lifetime_spent_microroo,0)
 
     def test_booking_and_another_product_cannot_overspend_same_wallet(self):
+        from roo.models import PointsAccount
         from roo.permissions import InsufficientBalanceError
+        # Both purchases require store points. The booking and tool together
+        # exceed the wallet, so only one can commit.
+        PointsAccount.objects.filter(user=self.founder).update(
+            balance=10, earned_balance=10, balance_microroo=10_000_000,
+            earned_balance_microroo=10_000_000, digital_balance_microroo=90_000_000,
+        )
         quote=self.quote();barrier=Barrier(2)
         def spend(kind):
             connections.close_all()
@@ -337,7 +344,7 @@ class InstantBookingDatabaseTests(TransactionTestCase):
                 if kind=='booking':
                     self.book(founder=user,quote=quote)
                 else:
-                    PointsService.spend(user=user,delta=70,source='MANUAL',description='Synthetic other product',
+                    PointsService.spend(user=user,delta=70,source='TOOLS',description='Synthetic other product',
                         created_by_slack_id='UTEST',idempotency_key='instant-test-other-spend')
                 return 'ok'
             except (MentoringError,InsufficientBalanceError):

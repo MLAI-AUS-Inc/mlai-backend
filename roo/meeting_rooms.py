@@ -767,17 +767,6 @@ class MeetingRoomService:
                 if room.slug == CONFERENCE_ROOM_SLUG:
                     # Recheck under the same account lock used for the debit.
                     cls._assert_conference_access(account)
-                if account is not None:
-                    PointsService._ensure_microroo_account(account)
-                purchased_points_cost_microroo = min(
-                    account.purchased_topup_balance_microroo if account else 0,
-                    PointsService.roo_to_microroo(points_cost),
-                )
-                purchased_points_cost = (
-                    PointsService.microroo_to_legacy_whole(
-                        purchased_points_cost_microroo
-                    )
-                )
                 ledger, _ = PointsService.spend(
                     user=user,
                     delta=points_cost,
@@ -791,6 +780,7 @@ class MeetingRoomService:
                     reference_type='MEETING_ROOM_BOOKING',
                     reference_id=str(request_id),
                 )
+                purchased_points_cost_microroo = -ledger.purchased_delta_microroo
                 booking = MeetingRoomBooking.objects.create(
                     room=room,
                     user=user,
@@ -798,7 +788,7 @@ class MeetingRoomService:
                     ends_at=ends_at,
                     status='booked',
                     points_cost=points_cost,
-                    purchased_points_cost=purchased_points_cost,
+                    purchased_points_cost=PointsService.microroo_to_legacy_whole(purchased_points_cost_microroo),
                     purchased_points_cost_microroo=(
                         purchased_points_cost_microroo
                     ),
@@ -899,6 +889,7 @@ class MeetingRoomService:
             idempotency_key=f'meeting_room_refund:{booking.id}',
             reference_type='MEETING_ROOM_REFUND',
             reference_id=str(booking.id),
+            original_spend_id=charge_ledger.pk,
             purchased_delta_microroo=purchased_points_cost_microroo,
             reverse_lifetime_spent=True,
         )

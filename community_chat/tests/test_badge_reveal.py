@@ -56,8 +56,8 @@ class RevealBandTests(SimpleTestCase):
         self.assertEqual(reveal_roo("hello.intro"), 5)
         self.assertEqual(reveal_roo("no.such.badge"), 0)
 
-    def test_reveal_credit_never_counts_toward_level(self):
-        self.assertEqual(credits.REFERENCE_LABELS["BADGE_REVEAL"][0], credits.NOT_LEVEL)
+    def test_reveal_credit_counts_toward_level(self):
+        self.assertEqual(credits.REFERENCE_LABELS["BADGE_REVEAL"][0], credits.COUNTS)
 
     def test_switch_needs_a_valid_aware_start(self):
         with override_settings(**{**FLAGS, "COMMUNITY_CHAT_BADGE_REVEAL_FROM": ""}):

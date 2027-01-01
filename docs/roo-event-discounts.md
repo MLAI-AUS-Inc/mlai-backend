@@ -4,7 +4,7 @@ Members open **Member perks** on an upcoming event in web, desktop or mobile,
 choose a half-price ticket for **16 Roo Points** or a free ticket for **32 Roo
 Points**, review a ten-minute quote and explicitly confirm the points cost.
 The existing private Public Roo conversation remains supported. The backend reserves
-general Roo points, creates one event/ticket-specific Luma coupon, records one
+Roo Points, creates one event/ticket-specific Luma coupon, records one
 `EVENT` ledger spend, then returns the pre-applied booking link. The canonical
 MLAI member account owns the receipt across devices.
 
@@ -55,9 +55,10 @@ the pilot. Title discovery uses the existing public calendar feed (cached 60
 seconds), filters to configured offers, and revalidates the selected event live.
 Canonical event IDs avoid ambiguity; the Chat event card supplies that ID.
 
-Only general earned/top-up points are eligible. Apple digital-only points stay
-restricted to digital services. Coding reservations are projected into the
-correct general/digital buckets; event holds are visible to all spending paths.
+Members can use any earned or purchased Roo Points. Coding and event holds
+both reduce the [shared available balance](roo-chat-only-points.md#mobile-roo-points-wallet).
+An event can settle its own hold once. A cancellation restores the sources
+recorded on the original charge.
 
 ## Interfaces and authority
 
@@ -65,7 +66,7 @@ The first-party member modal uses
 `/api/v1/community-chat/event-discounts/events/<event_id>/`:
 
 - `GET` checks the configured offer, live event/ticket eligibility and the
-  caller's spendable general points. It returns both server-priced tiers and
+  caller's available points. It returns both server-priced tiers and
   affordability without creating a quote, reserving stock or spending points.
   Missing, expired or ineligible offers return an empty options list and an
   availability message; the selected-ticket limit remains strictly below A$100.
@@ -192,7 +193,7 @@ prerequisites only to newly created disposable local test databases. See
 [the exact proposal](roo-event-discount-migration-proposal.md). This is not
 production migration, deployment, enablement, real points or live coupon approval.
 
-The source adds an unconditional event-hold query to general points accounting.
+The source adds an unconditional event-hold query to wallet accounting.
 Apply the specifically approved production schema before switching web/workers
 to this source. The deployment's existing reviewed migration-plan gate remains
 in force; a disabled issuance flag does not make an old schema compatible.

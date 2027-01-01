@@ -7,7 +7,7 @@ from django.core.cache import cache
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
-from roo.models import CodingTurn, Ledger
+from roo.models import CodingTurn, Ledger, PointsAccount
 from roo.services import PointsService
 from roo.tests_coding import create_account_session, ensure_pricing
 
@@ -74,6 +74,50 @@ class WalletActivityTests(APITestCase):
         self.assertEqual(balance["reserved_roo"], "0.125000")
         self.assertEqual(balance["balance_roo"], "1.875000")
         self.assertEqual([row["category"] for row in self.page()["results"]], ["earned"])
+
+    def test_one_fractional_wallet_for_quotes_bookings_and_levels(self):
+        from community_chat.volunteer.services import contribution_total
+        from content_factory.vibe_marketing_views import _roo_points_balance_for_user
+        from integrations.services.article_generation import _content_factory_balance_for_user
+        from roo.apple_purchases import deliver_purchase
+        from roo.tests_apple_iap import purchase_for
+
+        PointsService.award(self.member, 3, "TASK", "Award", "test", "wallet-task")
+        PointsService.credit_purchased_topup(self.member, 2, "Pack", "wallet-pack")
+        deliver_purchase(user=self.member, purchase=purchase_for(self.member))
+        session, _ = create_account_session(self.member)
+        CodingTurn.objects.create(
+            user=self.member, account_session=session, device_id=uuid4(), local_session_id=uuid4(),
+            idempotency_key=uuid4(), pricing_version=ensure_pricing(), reserved_microroo=1_349_025,
+        )
+        home = PointsService.wallet_summary(self.member)
+        self.assertEqual(home["available_microroo"], 13_650_975)
+        self.assertEqual(home["lifetime_earned"], 3)
+        self.assertEqual(PointsService.get_balance(self.member)["digital_service_balance_microroo"],
+                         home["available_microroo"])
+        self.assertEqual(_roo_points_balance_for_user(self.member), 13)
+        self.assertEqual(_content_factory_balance_for_user(self.member), 13)
+        balance = self.client.get("/api/v1/my-startup/points/me/balance/").data
+        self.assertEqual(balance["balance_roo"], "13.650975")
+        self.assertEqual(balance["total_balance_roo"], "15.000000")
+        self.assertEqual(contribution_total(self.member), 3_000_000)
+
+        spend = dict(user=self.member, source="COWORKING", delta=13,
+                     description="Booking", created_by_slack_id="test")
+        debit, created = PointsService.spend(**spend, idempotency_key="mixed")
+        self.assertTrue(created)
+        self.assertFalse(PointsService.spend(**spend, idempotency_key="mixed")[1])
+        self.assertEqual(PointsService.get_available_microroo(self.member), 650_975)
+        self.assertEqual(contribution_total(self.member), 3_000_000)
+        refund = dict(**spend, idempotency_key="cancel", original_spend_id=debit.pk,
+                      reverse_lifetime_spent=True)
+        self.assertTrue(PointsService.refund(**refund)[1])
+        self.assertFalse(PointsService.refund(**refund)[1])
+        account = PointsAccount.objects.get(user=self.member)
+        self.assertEqual((account.digital_balance_microroo, account.purchased_topup_balance_microroo,
+                          account.earned_balance_microroo), (10_000_000, 2_000_000, 3_000_000))
+        self.assertEqual(PointsService.wallet_summary(self.member), home)
+        self.assertEqual(contribution_total(self.member), 3_000_000)
 
     def test_categories_and_filters_across_all_history(self):
         reward = self.entry(2000000, "EARN", reference_type="VOLUNTEER_LEVEL_BONUS")

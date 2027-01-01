@@ -7,7 +7,7 @@ from django.utils.dateparse import parse_datetime
 
 from roo.models import Ledger
 
-from .credits import COUNTS, classify, earned, ledger_amount, one_record_enabled, recognition_level_microroo
+from .credits import earned, one_record_enabled, recognition_level_microroo
 from .models import VolunteerMemberState, VolunteerOpeningEntry, VolunteerRecognition
 from .services import contribution_total
 
@@ -96,8 +96,7 @@ def report_ranks(user_ids, scope, start_at, end_at):
     if not states:
         return {}
     if not one_record_enabled():
-        # The older policy has its own admission and caps. Reuse it for current
-        # rank. A comparable historical projection is unavailable for it.
+        # Without opening entries a comparable historical projection is unavailable.
         return {
             user_id: (contribution_total(state.user, state), None)
             for user_id, state in states.items()
@@ -125,6 +124,5 @@ def report_ranks(user_ids, scope, start_at, end_at):
     for ledger in ledger_rows.iterator():
         if ledger.pk in known_ledgers or ledger.pk <= states[ledger.user_id].historical_ledger_cutoff:
             continue
-        if classify(ledger)[0] == COUNTS:
-            evidence[ledger.user_id].apply(ledger_amount(ledger), ledger.created_at)
+        evidence[ledger.user_id].apply(ledger.amount, ledger.created_at)
     return {user_id: rows.result() for user_id, rows in evidence.items()}

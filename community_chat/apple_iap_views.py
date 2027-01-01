@@ -35,7 +35,7 @@ def _products(user):
 
 
 class AppleIapView(APIView):
-    """Return the account token and digital-only balance; Apple supplies prices."""
+    """Return the account token and store receipt totals. Apple supplies prices."""
 
     authentication_classes = (CommunityChatAccountAuthentication,)
     permission_classes = (IsAuthenticated,)

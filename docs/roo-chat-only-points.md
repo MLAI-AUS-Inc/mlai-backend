@@ -245,27 +245,35 @@ root or tells Roo to wait for an outstanding bridge link.
 ## Mobile Roo Points wallet
 
 `GET /api/v1/community-chat/home/` returns one member's wallet in `points`.
-Home, profile and the Roo Points page share the same response. The two limits
-overlap. For example, a member with 80 general Roo and 20 Apple credits
-can use up to 100 on tools or up to 80 on perks. The total is 100.
+Home, Profile, My Startup, tools, bookings and rewards share one spendable
+balance. A member with 80 earned points and 20 store points can spend 100
+points anywhere they meet the reward's usual access requirements. A pending
+10-point event booking leaves 90 available for any other use.
 
 | Field | Meaning |
 | --- | --- |
-| `balance` | Whole Roo available for community perks, retained for existing clients |
-| `perks_available_microroo` | Exact community limit for bookings, events and other rewards |
-| `tools_available_microroo` | Exact limit for eligible digital tools, including usable general points |
-| `tools_paused` | An outstanding refund pauses digital use and leaves community spending available |
+| `available_microroo` | Exact available points in millionths of a Roo Point |
+| `balance` | Whole points available now, rounded down |
+| `perks_available_microroo`, `tools_available_microroo` | Compatibility aliases of `available_microroo`. Never add these together. |
+| `tools_paused` | Always false, retained for installed clients |
+| `lifetime_earned`, `lifetime_spent` | Whole-point activity totals |
 
-The available total is the larger of the two limits. Each exact limit uses
-1,000,000 units per Roo. Both include the effect of pending holds. Coding
-reserves digital credits first and event discounts reserve general points.
-Keep `can_afford` and community bookings tied to `balance`. The transaction
-service rechecks funds at payment and restores the original funding sources
-on refund. Lifetime earnings and spending describe activity only.
+The service combines earned and web top-up funds with store purchases, nets
+outstanding store refund debt once, and subtracts coding and event holds.
+A settlement may release only its own hold. A spend rechecks that amount under
+lock, then records the store, web and earned portions so cancellation can
+restore the original funding. Older bookings use their saved allocation when
+the ledger lacks one. A reversed purchase never grants lifetime earnings.
+All earned points count towards the member's level. Purchases, spending,
+refunds and transfers do not advance it. See [level history](volunteer-api.md)
+for reviewed openings and corrections.
 
-Deploy this additive response before rolling out the mobile wallet. Earlier
-responses only supply the whole community balance. The mobile client never
-adds a separate store catalogue balance to the Home response.
+Install the backend before clients that advertise universal spending. Existing
+wallets require no data conversion. Store catalogue responses still expose
+purchase accounting fields for receipt synchronisation. Never add them to
+Home. Review [Apple's payment rules](https://developer.apple.com/app-store/review/guidelines/#business)
+and [Google Play's payments policy](https://support.google.com/googleplay/android-developer/answer/9858738)
+before enabling store-funded redemptions for physical goods or services.
 
 ## Personal wallet activity in My Startup
 
@@ -295,7 +303,7 @@ A null cursor ends the list. An invalid filter or cursor returns HTTP 400.
 ```
 
 The optional signed digital amount is already included in the row total.
-Only the general portion affects the regular balance. The all filter also
+The full amount affects the shared balance. The all filter also
 shows purchased, refunded, adjusted and transfer rows. Holds are visible
 separately as `reserved_roo` on the balance endpoint. The history excludes
 pending purchases and changes that moved no points.

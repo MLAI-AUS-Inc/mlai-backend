@@ -4,7 +4,9 @@ The first [rewarded Pulse update](shared-update-benefits.md) per verified ABN
 and organisation each Melbourne month earns its publisher one pull. A saved draft, a republished edit or a teammate viewing
 the same update does not earn another pull. Each newly crossed level on the
 member-facing Roo ladder earns another pull, including when one contribution
-crosses several thresholds. Wallet prizes do not count toward this ladder.
+crosses several thresholds. Roo Point prizes count toward level. Crossing a
+threshold grants a play that the member can choose to use later. A prize
+never triggers an automatic spin.
 
 ## Account API
 
@@ -106,7 +108,9 @@ The queue includes previously earned level and Pulse plays.
 Current clients display `displayLevel` and open `pendingCelebration`. The
 remaining plays shown in Profile use `playable` and `nextEligiblePlay`, which
 skip level rounds awaiting their ceremony. `earnedLevel` reflects qualifying
-contributions immediately. A correction caps display at the earned level and
+earned Roo immediately. Existing credits that now qualify can increase
+the displayed level without creating retrospective plays. A pending ceremony
+still needs a claim. A correction caps display at the earned level and
 a re-crossing restores already confirmed levels.
 
 The legacy celebration groups unseen crossings at or below the member's current

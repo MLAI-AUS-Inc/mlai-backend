@@ -10,8 +10,8 @@ each other member are separate events.
 | Acceptance | 12 Roo Points | Once per released theme after another verified MLAI administrator accepts it |
 | Adoption | 1 Roo Point | Once per theme per other eligible member account, across all devices |
 
-These are whole earned wallet credits. They do not increase Volunteer level or
-record time. The defaults match the published newsletter contribution and the
+These whole Roo Points advance the creator's level without adding volunteer
+hours. The defaults match the published newsletter contribution and the
 first useful post in the [volunteer catalogue](../community_chat/volunteer/policy.py).
 Each reviewed entry can set positive whole `acceptance_points` and
 `adoption_points`. Rate changes apply to future credits. Keep published reward

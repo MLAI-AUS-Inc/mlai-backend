@@ -10,10 +10,11 @@ import json
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand
 from django.db import connection, transaction
-from django.db.models import Q, Sum
+from django.db.models import Sum
 
 from community_chat.models import CommunityChatDevice
 from community_chat.volunteer import ladder
+from community_chat.volunteer.credits import earned
 from community_chat.volunteer.access import community_id
 from community_chat.volunteer.models import VolunteerMemberState, VolunteerMilestone
 from community_chat.volunteer.policy import roo
@@ -29,12 +30,7 @@ def read_only_total(user):
     if state is not None:
         return contribution_total(user, state)
     account = PointsAccount.objects.filter(user=user).first()
-    has_earnings = (
-        Ledger.objects.filter(user=user)
-        .exclude(source="purchased_topup")
-        .filter(Q(kind="EARN") | Q(kind__isnull=True, delta__gt=0))
-        .exists()
-    )
+    has_earnings = earned(Ledger.objects.filter(user=user)).exists()
     if has_earnings or (
         account and (account.lifetime_earned or account.lifetime_earned_microroo)
     ):

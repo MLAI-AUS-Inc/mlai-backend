@@ -25,7 +25,10 @@ class AdminRankHistoryTests(SimpleTestCase):
             reward_microroo=12_000_000,
             level_microroo=12_000_000,
             ledger_id=ledger_id,
-            ledger=SimpleNamespace(created_at=at(7)) if ledger_id else None,
+            ledger=SimpleNamespace(
+                created_at=at(7), kind="EARN", source="TASK", reference_type="TASK_ASSIGNMENT",
+                delta_microroo=12_000_000, points_delta_microroo=None, refund_of_id=None,
+            ) if ledger_id else None,
             status=status,
             review_history=[
                 {"decision": decision, "at": when.isoformat()} for decision, when in decisions

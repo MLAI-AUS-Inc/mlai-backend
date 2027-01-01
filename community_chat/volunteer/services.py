@@ -6,7 +6,7 @@ import json
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
-from django.db.models import Max, Q, Sum
+from django.db.models import Max, Q
 from django.utils import timezone
 
 from core.actor_ids import actor_ids_for_user, preferred_actor_id_for_user
@@ -26,9 +26,10 @@ from .access import (
 )
 from .credits import (
     alert_unlabelled_credits,
+    earned,
+    earned_total,
     ledger_amount,
     one_record_enabled,
-    one_record_total,
     store_level,
 )
 from .models import (
@@ -101,11 +102,7 @@ def state_for(user, *, before_ledger=None):
             ledger = ledger.filter(pk__lt=before_ledger.pk)
         maximum = ledger.aggregate(value=Max("pk"))["value"] or 0
         account = PointsAccount.objects.filter(user=user).first()
-        has_history = (
-            ledger.exclude(source="purchased_topup")
-            .filter(Q(kind="EARN") | Q(kind__isnull=True, delta__gt=0))
-            .exists()
-        )
+        has_history = earned(ledger).exists()
         if before_ledger is None:
             lifetime = bool(
                 account
@@ -132,65 +129,7 @@ def state_for(user, *, before_ledger=None):
 def contribution_total(user, state=None):
     """Return a reconciled contribution total, or None instead of a false rank."""
     state = state or state_for(user)
-    if one_record_enabled():
-        return one_record_total(user, state)
-    if state.historical_microroo is None:
-        return None
-    known_ledger = VolunteerRecognition.objects.filter(
-        community=community_id(), user=user, ledger__isnull=False
-    ).values("ledger_id")
-    from roo.system_rewards import legacy_boost_ledgers
-    legacy_boost = legacy_boost_ledgers(user).filter(pk__gt=state.historical_ledger_cutoff).exclude(pk__in=known_ledger)
-    # A second startup can receive its monthly payment after this member uses
-    # the single ranking slot. The durable cap receipt classifies that ledger
-    # without turning it into a second contribution.
-    capped_monthly_ledger_ids = [
-        ledger_id
-        for ledger_id in VolunteerSourceReceipt.objects.filter(
-            community=community_id(),
-            actor=user,
-            origin="startup_updates",
-            kind="monthly_update",
-            status="recorded",
-            error="monthly_recognition_cap",
-            source_key__startswith="startup_updates:monthly_update_reward:",
-        ).values_list("metadata__ledger_id", flat=True)
-        if type(ledger_id) is int
-    ]
-    unknown = (
-        Ledger.objects.filter(user=user, pk__gt=state.historical_ledger_cutoff)
-        .exclude(source="purchased_topup")
-        .exclude(reference_type__in=("VOLUNTEER_LEVEL_BONUS", "VOLUNTEER_CORRECTION", "MLAI_ARCADE", "BADGE_REVEAL"))
-        .exclude(pk__in=known_ledger)
-        .exclude(pk__in=legacy_boost.values("pk"))
-        .exclude(pk__in=capped_monthly_ledger_ids, source="STARTUP_UPDATE", kind="EARN")
-        .filter(Q(kind="EARN") | Q(kind__isnull=True, delta__gt=0))
-    )
-    if unknown.exists():
-        return None
-    # An audited opening covers all transactions through its cutoff. Later
-    # mirrored receipts contribute only when their original ledger is newer.
-    total = (
-        VolunteerRecognition.objects.filter(
-            community=community_id(), user=user, status="approved"
-        )
-        .filter(
-            Q(ledger_id__gt=state.historical_ledger_cutoff) | Q(ledger__isnull=True)
-        )
-        .aggregate(value=Sum("reward_microroo"))["value"]
-        or 0
-    )
-    reversed_opening = (
-        VolunteerRecognition.objects.filter(
-            community=community_id(),
-            user=user,
-            status="reversed",
-            ledger_id__lte=state.historical_ledger_cutoff,
-        ).aggregate(value=Sum("reward_microroo"))["value"]
-        or 0
-    )
-    legacy_total = legacy_boost.aggregate(value=Sum("delta_microroo"))["value"] or 0
-    return max(0, state.historical_microroo + total + legacy_total - reversed_opening)
+    return earned_total(user, state)
 
 
 def legacy_intro_completed(user):
@@ -696,21 +635,15 @@ def request_recognition(user, payload, *, actor=None, trusted_receipt=None):
     return record, "created"
 
 
-def after_contribution(user, recognition=None, *, new_contribution=True):
+def after_contribution(user, recognition):
     """Grant ladder arcade rounds and store the v6 level after a new contribution.
 
     Level-ups never pay Roo: the retired seven-level wallet bonuses are not
     issued any more, and their old milestones stay as read-only history.
     """
-    if recognition is None or not new_contribution:
-        return
     from .credits import recognition_level_microroo
 
-    gained = (
-        recognition_level_microroo(recognition)
-        if one_record_enabled()
-        else recognition.reward_microroo
-    )
+    gained = recognition_level_microroo(recognition)
     if not gained:
         return
     state = state_for(user)
@@ -882,7 +815,9 @@ def decision(record, actor, payload, *, automatic=False, existing_ledger=None):
     ]
     record.version += 1
     record.save()
-    if record.status == "approved":
+    # Existing credits and startup boosts go through PointsService.award,
+    # which already observed the original earning and any level crossing.
+    if record.status == "approved" and existing_ledger is None and record.action_key != "boost_startup":
         after_contribution(user, record)
     if record.status == "approved" and not automatic:
         from .badges.approval_links import approval_grants_enabled, link_grant
