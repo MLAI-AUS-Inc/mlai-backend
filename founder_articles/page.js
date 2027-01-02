@@ -1297,7 +1297,7 @@
       button{appearance:none;border:0;background:transparent;color:inherit;min-width:36px;height:36px;padding:0 9px;border-radius:6px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none}
       button:hover{background:#3a3a38}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid #fefc22;outline-offset:1px}
       button[aria-pressed=true],button[aria-expanded=true]{background:#f5f0e6;color:#1a1a1a}button:disabled{cursor:default}button:disabled:not([data-busy]){opacity:.35}
-      i{width:1px;height:22px;background:#55554f;flex:none;margin:0 3px}b{padding:0 9px;white-space:nowrap}.b{font-weight:800}.it{font-style:italic;font-family:Georgia,serif}
+      i{width:1px;height:22px;background:#55554f;flex:none;margin:0 3px}b{padding:0 9px;white-space:nowrap}.b{font-weight:800}.it{font-style:italic;font-family:Georgia,serif}.rest{display:none}
       .panel{position:absolute;background:#1a1a1a;color:#f5f0e6;padding:8px;border-radius:9px;box-shadow:0 6px 22px rgba(0,0,0,.28);display:flex;flex-direction:column;gap:6px;width:min(340px,calc(100vw - 16px))}
       .panel.menu{width:auto;min-width:180px;gap:0;padding:4px}.panel.menu button{justify-content:flex-start;height:38px}
       label{display:flex;flex-direction:column;gap:5px;font-weight:600}small{font-weight:400;font-size:13px;line-height:1.4;color:#cfc9bd}
@@ -1308,9 +1308,17 @@
       .say{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;background:#1a1a1a;color:#f5f0e6;padding:10px 14px;border-radius:9px;max-width:min(520px,calc(100vw - 24px));font-weight:500;line-height:1.4;box-shadow:0 6px 22px rgba(0,0,0,.28)}
       :host([data-appearance=kindness]) .bar,:host([data-appearance=kindness]) .panel,:host([data-appearance=kindness]) .say,:host([data-appearance=kindness]) button,:host([data-appearance=kindness]) input,:host([data-appearance=kindness]) textarea{border-radius:0}
       @media (max-width:699px){.bar{position:fixed;left:0;right:0;max-width:none;border-radius:0;overflow-x:auto;padding:6px max(6px,env(safe-area-inset-left)) calc(6px + env(safe-area-inset-bottom));scrollbar-width:none}
+        .bar::after{content:"";flex:none;width:54px}.bar[data-more] .rest{display:inline-flex;position:sticky;right:-6px;width:54px;margin-left:-56px;justify-content:flex-end;padding-right:12px;font-size:20px;border-radius:0}.bar .rest,.bar .rest:hover{background:linear-gradient(90deg,transparent,#1a1a1a 60%)}
         button{min-width:44px;height:44px}.panel{position:fixed;left:8px;right:8px;width:auto}}`;
     const strip = document.createElement("div"), panel = document.createElement("div"), note = document.createElement("div");
     strip.className = "bar"; strip.setAttribute("role", "toolbar");
+    // On a phone not every tool fits. An arrow leads to the rest. The last one is Delete, so it stops short of where the arrow was.
+    const rest = document.createElement("button");
+    rest.type = "button"; rest.className = "rest"; rest.textContent = "\u203a"; rest.tabIndex = -1; rest.setAttribute("aria-hidden", "true");
+    for (const name of ["pointerdown", "mousedown"]) rest.addEventListener(name, (event) => event.preventDefault());
+    rest.addEventListener("click", () => strip.scrollBy({ left: strip.clientWidth, behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "instant" : "smooth" }));
+    const more = () => strip.toggleAttribute("data-more", rest.previousSibling?.getBoundingClientRect().right > strip.getBoundingClientRect().right);
+    strip.addEventListener("scroll", more, { passive: true });
     panel.className = "panel"; note.className = "say"; note.setAttribute("role", "status");
     const picker = document.createElement("input");
     picker.type = "file"; picker.accept = "image/*";
@@ -1495,7 +1503,7 @@
     }
     function lay(parts) {
       const held = strip.contains(root.activeElement) ? root.activeElement.title : "";
-      strip.replaceChildren(...parts);
+      strip.replaceChildren(...parts, rest);
       strip.setAttribute("aria-label", group.length ? "Change these parts" : "Change this part");
       strip.hidden = false;
       if (held) parts.find((tool) => tool.title === held)?.focus();
@@ -1509,6 +1517,7 @@
       if (strip.hidden) return;
       if (innerWidth < 700) {
         const low = covered();
+        more();
         strip.style.cssText = `top:auto;bottom:${low}px`;
         panel.style.cssText = `top:auto;bottom:${low + strip.offsetHeight + 8}px`;
         return;
@@ -1540,7 +1549,7 @@
     const floor = () => (strip.hidden ? innerHeight - covered() : strip.getBoundingClientRect().top);
     /* While someone types, the tools don't cover the line above. They come back when the pointer moves or words are selected. */
     function aside(yes) { strip.toggleAttribute("data-aside", yes && !opened && innerWidth >= 700); }
-    const tools = () => [...strip.querySelectorAll("button:not(:disabled)")];
+    const tools = () => [...strip.querySelectorAll("button:not(:disabled):not(.rest)")];
     function focus() { aside(false); kept = selected(); tools()[0]?.focus(); }
     function hush() { note.hidden = true; }
     function say(text) { note.textContent = text; note.hidden = false; putNote(); clearTimeout(quiet); quiet = setTimeout(hush, 7000); }
