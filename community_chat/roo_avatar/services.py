@@ -13,6 +13,7 @@ from rest_framework.exceptions import AuthenticationFailed
 from community_chat.models import CommunityChatAccountSession
 from community_chat.onboarding import require_community_access
 from community_chat.volunteer.access import community_id
+from community_chat.volunteer.models import VolunteerMemberState
 from community_chat.volunteer.policy import MICROROO
 from community_chat.volunteer.profile_progression import public_position
 from community_chat.volunteer.services import contribution_total
@@ -35,18 +36,14 @@ from .policy import (
 )
 
 
-def _locked_account(authenticated_session):
-    """Keep the existing user-before-session lock and revocation contracts."""
-    user = (
-        get_user_model()
-        .objects.select_for_update()
-        .get(pk=authenticated_session.user_id)
-    )
-    session = (
-        CommunityChatAccountSession.objects.select_for_update()
-        .filter(pk=authenticated_session.pk, user=user)
-        .first()
-    )
+def _current_account(authenticated_session, *, lock):
+    """Keep the existing user-before-session order and revocation contracts."""
+    users = get_user_model().objects
+    sessions = CommunityChatAccountSession.objects
+    if lock:
+        users, sessions = users.select_for_update(), sessions.select_for_update()
+    user = users.get(pk=authenticated_session.user_id)
+    session = sessions.filter(pk=authenticated_session.pk, user=user).first()
     now = timezone.now()
     if (
         session is None
@@ -72,8 +69,8 @@ def _scope():
     return scope, relay_url
 
 
-def _rank(user):
-    return public_position(contribution_total(user))
+def _rank(user, state=None):
+    return public_position(contribution_total(user, state))
 
 
 def _owned(row):
@@ -118,12 +115,17 @@ def _snapshot(user, scope, relay_url, row, rank):
     }
 
 
-@transaction.atomic
 def read_avatar(*, authenticated_session):
-    """Read only this account's saved outfit and current verified eligibility."""
-    user = _locked_account(authenticated_session)
+    """Read only this account's saved outfit and current verified eligibility.
+
+    Every page of MLAI Chat asks for this. It takes no lock, because signing in
+    can hold the member's record for several seconds and the picture would wait.
+    """
+    user = _current_account(authenticated_session, lock=False)
     scope, relay_url = _scope()
-    rank = _rank(user)
+    # Only a member without a saved history still takes the lock, to start one.
+    state = VolunteerMemberState.objects.filter(community=scope, user=user).first()
+    rank = _rank(user, state)
     row = CommunityRooAvatar.objects.filter(user=user, community=scope).first()
     return _snapshot(user, scope, relay_url, row, rank)
 
@@ -138,7 +140,7 @@ def update_avatar(*, authenticated_session, values):
         raise RooAvatarError("invalid_roo_avatar")
     version, outfit = validate_update(payload)
     with transaction.atomic():
-        user = _locked_account(authenticated_session)
+        user = _current_account(authenticated_session, lock=True)
         scope, relay_url = _scope()
         row = (
             CommunityRooAvatar.objects.select_for_update()
