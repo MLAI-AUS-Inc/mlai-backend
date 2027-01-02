@@ -18,7 +18,7 @@ from .dispatch_models import ContentFactoryDispatchOutbox
 from .founder_article_controls import article_controls
 from .founder_journey import is_hidden_run, writing_facts
 from .research_delivery import DELIVERY_KEY
-from .research_history import DELIVERED
+from .research_history import DELIVERED, shown_delivery
 from .reviewed_library import library
 from .service_capabilities import reviewed_start_enabled
 from .reviewed_settlement import (
@@ -128,17 +128,13 @@ def _payment(row, run, state, user, snapshot):
         return "free"
     rows = snapshot.grants if snapshot else grants._rows(row.organization_id)
     if meta["product"] == "research":
-        for grant in (rows.topics, rows.topics_retry):
-            if (grant and str(grant.pk) == request.get("roo_points_ledger_id")
-                    and grant.reference_id == grants._reference(row.client_request_id)):
-                if grant == rows.topics and rows.topics_released:
-                    if rows.topics_retry is not None:
-                        return "exhausted"
-                    return "rerun_available" if grants.topic_batch_free(row.organization, user) else "released"
-                if grant == rows.topics_retry and row.state == "failed":
-                    return "exhausted"
-                return decision if decision in ("consumed", "exhausted", "release_pending") else "reserved"
-        return "pending"
+        number, grant = rows.search_for(reference=grants._reference(row.client_request_id),
+                                        ledger_id=request.get("roo_points_ledger_id"))
+        if grant is None:
+            return "pending"
+        if number in rows.searches_released:
+            return "rerun_available" if grants.topic_batch_free(row.organization, user) else "released"
+        return decision if decision in ("consumed", "exhausted", "release_pending") else "reserved"
     number, attempt = grants._matching_attempt(rows, request)
     if attempt is None or attempt.reference_id != grants._reference(row.client_request_id):
         return "pending"
@@ -237,7 +233,8 @@ def _receipt(context, user, row, config, *, snapshot=None):
         article = (snapshot.articles.get(run.pk) if snapshot else
                    publishing.of(context.organization).defer(None).filter(run_id=run.pk).first())
     result = (run.result or {}) if run else {}
-    delivery = (result.get(DELIVERY_KEY) or {}).get("delivery") or {}
+    snapshot_of_ideas = result.get(DELIVERY_KEY)
+    delivery = shown_delivery(snapshot_of_ideas) if snapshot_of_ideas else {}
     issues = []
     state = _state(row, run, article, delivery, issues)
     settlement = _payment(row, run, state, user, snapshot)
@@ -265,6 +262,9 @@ def _receipt(context, user, row, config, *, snapshot=None):
     }
     if run and article_order and not article:
         response.update(_writing(context, user, config, run, state, controls=not command))
+    elif run and not article_order and state in ("queued", "working"):
+        from .idea_search import receipt_fields
+        response.update(receipt_fields(run, now=timezone.now()))
     return response
 
 

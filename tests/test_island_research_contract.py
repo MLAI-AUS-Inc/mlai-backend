@@ -311,7 +311,7 @@ class TopicResearchThatFailsTests(ContentIslandBootstrapTestCase):
     def test_slack_never_gets_the_worker_s_own_words(self):
         said = self.message(self.start(), requested_by_slack_user_id="U123", error_code="INTERNAL_ERROR", error="list index out of range")
         self.assertIn("Something went wrong on our side", said)
-        self.assertIn("Your 4 Roo points were refunded automatically", said)
+        self.assertIn("Your 4 points are back.", said)
         self.assertNotIn("list index", said)
 
     def test_research_of_a_daily_automation_keeps_its_own_rules(self):

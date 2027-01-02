@@ -40,6 +40,40 @@ Do not include an owner, organisation, payment, consent or startup in a body.
 | PATCH `article-briefs/<uuid>/` | Send `expectedRevision` and sparse `changes`. The response contains the acknowledged revision. A no-op preserves it. |
 | DELETE `article-briefs/<uuid>/` | Send `expectedRevision`. Discard erases text and the body digest. A tombstone prevents a delayed save or creation retry restoring the brief (410). Existing orders remain intact. |
 | GET `article-research/<run_id>/` | Reads a single accessible discovery run, including older runs, with no refresh, charge, feedback or schedule change. Retired runs expose no options. |
+| GET `article-research/<run_id>/search/` | The page of one search, by its run: state, heading, sentence, and its lines or ideas. |
+| GET `article-requests/<key>/search/` | The same page by the founder’s own order, from the moment it is accepted. |
+| GET `article-ideas/` | The ideas of all searches that can still be picked, each only once, newest search first. |
+
+## The words of a search
+
+`content_factory/idea_search.py` holds every heading, sentence, line and button
+label of a search for ideas. The web, the Mac, the phone and the messages show
+them as they come, and choose only layout and icons by `state`. Change a word
+there and nowhere else.
+
+A client that understands these fields sends
+`Accept: application/vnd.mlai.article-ideas+json`. The workspace then also has
+`searches` (searches under way, or the newest finished one that still waits)
+and `ideaOffer` (the price for each number of ideas, and what is missing).
+Older clients check the workspace strictly and don’t get them.
+
+A line is ticked only when its work is done, and a number stands on it only
+when the search reported it. The worker reports in `result.idea_search`, while
+it runs and again with its result:
+
+```json
+{"version": 1, "stage": "articles|searches|used|ideas", "articles": 74, "found": 196, "used": 79,
+ "phrases": [{"text": "herbs for shade", "searches": 480, "fate": "found|out|best"}],
+ "covered": [{"query": "shade loving herbs", "searches": 480}]}
+```
+
+Leave out what isn’t known. When a run fails, the worker reports that first and
+its reason a moment later. The search counts as running until the reason is
+there, for 30 seconds at most, so nobody sees the wrong ending.
+
+`POST /api/seo/topics/used-up/` answers which topics of a search are used up, by
+the same rule that the page applies to its results. An earlier skip doesn’t block
+a topic in a search that a founder started.
 
 ## Privacy and editing
 
@@ -105,7 +139,7 @@ no month range. Missing or inconsistent delivery stays unresolved.
 | --- | --- |
 | One or more qualifying results, even a partial batch | Keep the quoted price or consume the free attempt. |
 | Zero qualifying results on a paid manual search | Return `refund_pending` for the full charge. |
-| Zero on a first or second free attempt | Allow the existing single rerun, then mark the offer exhausted. |
+| Zero on a free attempt | Give the free search back. It stays free until one finds something new, up to three tries per account in 30 days. |
 | Unresolved delivery or invalid receipt | Wait for authoritative evidence. |
 
 The classifier makes no ledger or grant changes. The settlement handler
@@ -124,6 +158,7 @@ exact submitted key and body after an ambiguous reply.
 | GET `article-workspace/` | Returns private briefs, the first library page, recent and open receipts, available readers and approved defaults. The guided suggestion keeps its original candidate ID and result revision where applicable. Opening this view does not save or order it. |
 | POST `article-library/` | Supply `query` and a one-based `page`. Saved drafts, historical articles and permitted research are joined before pagination. A partial response means a source could not be read. |
 | POST `article-briefs/<uuid>/quote/` | Supply `expectedRevision`, `product` and `scope`. Article scope is null. Research requires a market, source and count. Quotes expire after ten minutes. A balance belonging to another payer stays hidden. |
+| The same, for a covered topic | 409 `topic_covered` names the `article` that covers it, and `atWork` says whether it is being written now. `writeAnyway: true` in the quote and in its order is the founder’s own choice to write it all the same. It doesn’t apply while that article is being written. |
 | POST `article-briefs/<uuid>/order/` | Add the quote ID and command key. Access is checked before a replay returns the original order. A new order rechecks billing, site eligibility and the accepted inputs, then reserves a debit or grant and a durable dispatch in one transaction. |
 | GET `article-requests/<key>/` | Recover the original receipt after a lost answer. Only an accessible saved article ID and revision enable opening a draft. |
 | POST `article-requests/<key>/control/` | Use a fresh command key and either `stop` with null replacement or `switch` with the confirmed replacement title. Check the latest receipt first. A successful stop must be confirmed before a replacement can dispatch. |

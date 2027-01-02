@@ -299,7 +299,7 @@ class BootstrapView(MyStartupAccess, marketing.VibeMarketingBootstrapView):
     def get(self, request):
         if request.query_params.get("view") == "dashboard":
             from .startup_dashboard import task_summary
-            return Response(task_summary(self.company))
+            return Response(task_summary(self.company, request.user))
         return super().get(request)
 
 

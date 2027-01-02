@@ -1,6 +1,7 @@
 from django.urls import path
 
 from . import seo_views as views
+from .used_topics import SEOUsedTopicsView
 
 urlpatterns = [
     path('keywords/', views.SEOKeywordListView.as_view(), name='seo_keyword_list'),
@@ -10,6 +11,7 @@ urlpatterns = [
     path('topic-feedback/<uuid:pk>/restore/', views.SEOTopicFeedbackRestoreView.as_view(), name='seo_topic_feedback_restore'),
     path('keywords/<uuid:pk>/', views.SEOKeywordDetailView.as_view(), name='seo_keyword_detail'),
     path('keywords/<uuid:pk>/status/', views.SEOKeywordStatusUpdateView.as_view(), name='seo_keyword_status_update'),
+    path('topics/used-up/', SEOUsedTopicsView.as_view(), name='seo_used_topics'),
     path('clusters/', views.SEOClusterListView.as_view(), name='seo_cluster_list'),
     path('clusters/bulk/', views.SEOClusterBulkUpsertView.as_view(), name='seo_cluster_bulk_upsert'),
     path('islands/', views.SEOContentIslandListView.as_view(), name='seo_content_island_list'),

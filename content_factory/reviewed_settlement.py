@@ -71,13 +71,9 @@ def _attempt(row):
     request, meta = row.payload["request"], row.payload[ORDER]
     if not grants.entitled_request(request) or meta["quote"]["price"] != 0:
         return None
-    rows = grants._rows(row.organization_id)
-    for number, grant in enumerate((rows.topics, rows.topics_retry), 1):
-        if (grant and str(grant.pk) == str(request.get("roo_points_ledger_id"))
-                and grant.reference_id == grants._reference(row.client_request_id)
-                and grant.user_id == meta["user_id"]):
-            return number
-    return None
+    number, grant = grants._rows(row.organization_id).search_for(
+        reference=grants._reference(row.client_request_id), ledger_id=request.get("roo_points_ledger_id"))
+    return number if grant is not None and grant.user_id == meta["user_id"] else None
 
 
 def _bound(row, run):
@@ -122,9 +118,8 @@ def _decision(row, run):
         attempt = _attempt(row)
         if not attempt:
             return "pending"
-        if failed:
-            return "release_pending" if attempt == 1 else "exhausted"
-        decision = settlement_action(snapshot["delivery"], free_attempt=attempt)
+        # A founder keeps their free search until one found something new, however often it takes.
+        decision = "rerun_available" if failed else settlement_action(snapshot["delivery"], free_attempt=attempt)
         return "release_pending" if decision == "rerun_available" else decision
     if row.payload[ORDER]["quote"]["price"] == 0 and request.get("roo_points_billing_status") == "free":
         return "free"
@@ -136,9 +131,9 @@ def _decision(row, run):
 def _return(row, run, decision):
     from integrations.services.article_generation import refund_content_factory_topic_generation_for_user
 
-    if decision == "release_pending" and _attempt(row) == 1:
+    if decision == "release_pending" and (attempt := _attempt(row)):
         grants.release_topic_batch(client_request_id=row.client_request_id, organization=row.organization_id)
-        if grants._rows(row.organization_id).topics_released:
+        if attempt in grants._rows(row.organization_id).searches_released:
             return "rerun_available"
     elif decision == "refund_pending":
         spend = original_spend(row)

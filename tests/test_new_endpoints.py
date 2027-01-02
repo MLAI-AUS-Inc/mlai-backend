@@ -131,8 +131,8 @@ class ContentFactoryCallbackTests(TestCase):
         job = ContentFactoryJob.objects.get(job_id="research-1")
         self.assertEqual((job.status, job.selected_keyword, job.selection_reason, job.selection_data),
                          ("awaiting_confirmation", "top pick", "Most people ask for it", topics))
-        self.assertEqual(self.said(), "Your article topics for *mlai.au* are ready. "
-                         "<https://chat.example.test/my-startup/articles|Choose one in MLAI Chat> and we'll write it.")
+        self.assertEqual(self.said(), "Your article ideas for *mlai.au* are ready. "
+                         "<https://chat.example.test/my-startup/articles|Pick one in MLAI Chat>. Nothing is written until you do.")
 
         # One topic is a choice too. Somebody who doesn't use Slack reads about it in MLAI Chat only.
         self.tell("topic_selection", "research-2", slack_user_id="mlai_user:7", selection={"selected_keyword": "only one"})
@@ -152,13 +152,12 @@ class ContentFactoryCallbackTests(TestCase):
                    "competitor_relevance_rejected_count": 7, "remaining_opportunity_count": 0}
         for code, error, more, words in (
                 ("NO_OPPORTUNITIES", "No relevant keywords found after filtering.", {"diagnostics": counted},
-                 "⚠️ *Research for mlai.au didn't find viable topics yet*\n\nNo relevant keywords found after filtering.\n\n"
-                 "Checked 20 seed keywords and 5 competitors.\nFound 0 seed-derived candidates and 7 competitor candidates.\n"
-                 "Filtered out 7 candidates as irrelevant.\n0 viable topics remained."),
+                 "*Roo found no new ideas for mlai.au this time.* "
+                 "<https://chat.example.test/my-startup/articles|See what you can do in MLAI Chat>."),
                 ("VALIDATION_ERROR", "Add a few topics that your customers search for.", {},
-                 "❌ *Research failed for mlai.au*\n\nAdd a few topics that your customers search for."),
+                 "*Roo couldn't find ideas for mlai.au this time.* Add a few topics that your customers search for."),
                 ("INTERNAL_ERROR", "list index out of range", {},
-                 "❌ *Research failed for mlai.au*\n\nSomething went wrong on our side. You can start the research again.")):
+                 "*Roo couldn't find ideas for mlai.au this time.* Something went wrong on our side. You can try it again.")):
             with self.subTest(code=code):
                 self.tell("generation_failed", f"research-{code}", run_id=f"research-{code}", workflow="auto_discovery",
                           error_code=code, error=error, **more)

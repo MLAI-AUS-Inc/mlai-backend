@@ -183,6 +183,34 @@ def topic_metric_payload(mapping):
     }
 
 
+# A handful of searches more or fewer a month is chance, not a trend.
+_ENOUGH_SEARCHES = 10
+
+
+def growth_words(metrics):
+    """How the searches for a topic moved, as a founder reads it: {"direction", "text"}, or None without a history."""
+    months = [row["search_volume"] for row in metrics["monthlySearches"] if "search_volume" in row]
+    state, percent, half = metrics["trendStatus"], metrics["trendPercent"], len(months) // 2
+    if state == "unknown":
+        return None
+    if half and abs(sum(months[-half:]) - sum(months[:half])) < _ENOUGH_SEARCHES * half:
+        state = "stable"
+    if state == "breakout":
+        times = None if not percent else "Doubled" if percent < 200 else "Tripled" if percent < 300 else "More than tripled"
+        return {"direction": "up", "text": times + (" in six months" if len(months) == 6 else "") if times
+                else "Just taking off"}
+    return {"direction": {"rising": "up", "declining": "down"}.get(state, "level"),
+            "text": {"rising": "Growing", "declining": "Falling"}.get(state, "Steady")}
+
+
+def competition_words(difficulty):
+    """How many strong pages are there already, in three steps: {"level", "text"}, or None when it wasn't measured."""
+    if type(difficulty) is not int:
+        return None
+    level = 1 if difficulty < 30 else 2 if difficulty < 60 else 3
+    return {"level": level, "text": ("Little competition", "Some competition", "A lot of competition")[level - 1]}
+
+
 def keyword_measurement_defaults(mapping):
     """Build sparse update defaults so failed lookups cannot erase evidence."""
     defaults = {}

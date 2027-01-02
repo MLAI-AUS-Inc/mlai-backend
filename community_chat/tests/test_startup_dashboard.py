@@ -167,7 +167,7 @@ class DashboardTests(SimpleTestCase):
         from community_chat.my_startup_views import BootstrapView
         view = BootstrapView()
         view.company = self.company
-        request = Obj(query_params={"view": "dashboard"})
+        request = Obj(query_params={"view": "dashboard"}, user=None)
         configs = self.enterContext(patch.object(dashboard.OrganizationContentConfig, "objects"))
         baseline = self.enterContext(patch("content_factory.vibe_marketing_views._latest_baseline_snapshot"))
         choices = self.enterContext(patch("content_factory.discovery_handoff.pending_selection"))

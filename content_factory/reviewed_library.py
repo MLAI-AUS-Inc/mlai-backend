@@ -43,6 +43,22 @@ def _legacy(org):
         }, (row["primary_keyword"],)
 
 
+def articles_behind(org, records):
+    """The library's own entry for the article that each of these topics is taken by, in their order.
+
+    An article that can't be opened here any more still has its title, and ``kind`` and ``id`` are None. Without an
+    article, as for a topic whose row only says that it was written, the whole entry is None.
+    """
+    runs = {record.run_id for record in records if record.run_id}
+    rows = {record.article.pk for record in records if record.article}
+    saved = {run_id: {"kind": "article", "id": str(pk), "title": title} for pk, run_id, title in of(org).filter(
+        run__run_id__in=runs).annotate(title=KT("document__title")).values_list("pk", "run__run_id", "title")} if runs else {}
+    shown = {pk: {"kind": "legacy", "id": str(pk), "title": title} for pk, title in shown_articles(org).filter(
+        pk__in=rows).values_list("pk", "title")} if rows else {}
+    return [saved.get(record.run_id) or (record.article and shown.get(record.article.pk)
+            or record.article and {"kind": None, "id": None, "title": record.article.title}) or None for record in records]
+
+
 def _research(org):
     config = research_config(org)
     if research_paused(config):

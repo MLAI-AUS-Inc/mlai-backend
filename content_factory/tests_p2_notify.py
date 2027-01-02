@@ -45,16 +45,17 @@ class TopicHandoffNoticeTests(SimpleTestCase):
         from . import vibe_marketing_views as views
         from workflow_runs.models import ContentFactoryRun
         cfg = SimpleNamespace(organization_id=3, organization=SimpleNamespace(domain="example.test"), pillar_strategy={})
-        row = SimpleNamespace(run_id="original", organization_id=3, workflow="auto_discovery",
-            status="awaiting_confirmation", run_request={}, result={})
+        row = SimpleNamespace(run_id="original", organization_id=3, workflow="auto_discovery", created_at=timezone.now(),
+            status="awaiting_confirmation", run_request={}, result={"options": [{"keyword": "herbs"}, {"keyword": "mint"}]})
+        herbs, mint = ({"sourceRunId": "original", "id": "topic:run:original:" + word} for word in ("herbs", "mint"))
         query = self.enterContext(patch.object(ContentFactoryRun.objects, "filter"))
         source = query.return_value.order_by.return_value.first
         source.return_value = row
         child = query.return_value.filter.return_value.exists
         child.return_value = False
         choices = self.enterContext(patch.object(views, "_topic_selection_candidates_for_source",
-            return_value=[{"sourceRunId": "other"}, {"sourceRunId": "original", "id": "topic"}]))
-        self.assertEqual(discovery_handoff.pending_selection(cfg), (row, [{"sourceRunId": "original", "id": "topic"}]))
+            return_value=[{"sourceRunId": "other", "id": herbs["id"]}, mint, herbs]))
+        self.assertEqual(discovery_handoff.pending_selection(cfg), (row, [herbs, mint]), "in the order of the page")
         query.assert_any_call(organization_id=3, workflow="auto_discovery")
         query.return_value.order_by.assert_called_with("-created_at", "-pk")
         query.assert_any_call(organization_id=3, workflow__in=("article_generation", "direct_generate", "confirmed_topic"))
@@ -197,37 +198,52 @@ class TransitionEmailRenderingTests(SimpleTestCase):
         self.checkpoint.assert_not_called()
         self.post_email.assert_called_once_with(expected, self.notice["key"])
 
-    def _topics(self):
-        return [{"rank": index + 1, "title": f"Topic {index + 1}", "keyword": f"keyword {index + 1}",
-                 "pick_url": self.link + f"&topic=topic%3A{index}", "volume_label": "1.2k searches a month",
-                 "trend_status": "rising", "trend_percent": 42.0, "trend_period": "Jun 2026 – Nov 2026",
-                 "trend_source": "Google searches", "history": [10, 20, 30, 40, 50, 60],
-                 "history_labels": ["Jun", "Jul", "Aug", "Sep", "Oct", "Nov"], "difficulty": 22,
-                 "why": "<Few> good answers exist.", "chart_url": ""} for index in range(3)]
+    def _ideas(self, **more):
+        """A notice with four ideas, of which a message shows the first three."""
+        self.notice.update({"ideas": 4, "asked": "herbs <in> shade", "all": "https://chat.example.test/my-startup/articles/ideas?runId=worker-1",
+                            "topics": [{"rank": index + 1, "title": f"Idea {index + 1}", "keyword": f"<keyword> {index + 1}",
+                                        "pick_url": self.link + f"&topic=topic%3A{index}", "volume_label": "1,240 searches a month",
+                                        "growth": "Growing", "direction": "up", "competition": "Little competition",
+                                        "trend_period": "Jun 2026 – Nov 2026", "trend_source": "Google searches",
+                                        "history": [10, 20, 30, 40, 50, 60], "chart_url": "",
+                                        "history_labels": ["Jun", "Jul", "Aug", "Sep", "Oct", "Nov"]} for index in range(3)], **more})
 
-    def test_topic_notice_email_lists_three_topics_with_trends_and_pick_links(self):
-        self.notice.update(subject="Your article topics are ready", topics=self._topics())
+    def test_an_email_lists_three_ideas_with_their_numbers_and_their_links(self):
+        self._ideas()
         self.assertEqual(transitions._deliver(self.row, self.config, self.notice, now=timezone.now()), "sent")
         payload = self.notice["payload"]
-        self.assertEqual(payload["subject"], "Pick your next article")
+        self.assertEqual(payload["subject"], "Your 4 ideas are ready")
         self.assertEqual(payload["html"].count("Write this one"), 3)
         for index in range(3):
             self.assertIn(escape(self.link + f"&topic=topic%3A{index}"), payload["html"])
-            self.assertIn(f"Pick {index + 1}: {self.link}&topic=topic%3A{index}", payload["text"])
-        self.assertIn("Rising ↑ +42%", payload["html"])
-        self.assertIn("1.2k searches a month", payload["text"])
-        self.assertIn("Easy to rank (22/100)", payload["html"])
-        self.assertIn("&lt;Few&gt; good answers exist.", payload["html"])
-        self.assertIn("▁▂▄▅▇█ Rising", payload["text"])
-        self.assertIn("We only start writing once you pick a topic.", payload["text"])
+            self.assertIn(f"Write this one: {self.link}&topic=topic%3A{index}", payload["text"])
+        self.assertTrue(payload["text"].startswith("You asked about “herbs <in> shade”.\n\n1. Idea 1\n"
+                                                   "Roo’s pick. 1,240 searches a month. Growing. Little competition."))
+        self.assertTrue(payload["text"].endswith("Nothing is written until you pick one.\n\nSee all 4 ideas: " + self.notice["all"]))
+        self.assertIn("You asked about “herbs &lt;in&gt; shade”.", payload["html"])
+        self.assertIn("&lt;keyword&gt; 1", payload["html"])
 
-    def test_topic_notice_chat_message_lists_topics_as_markdown(self):
-        self.notice.update(channel="dm", topics=self._topics())
+    def test_the_message_in_mlai_chat_says_the_same(self):
+        self._ideas(channel="dm")
         text = transitions._chat_text(self.notice)
-        self.assertTrue(text.startswith("**Pick your next article.**"))
+        self.assertTrue(text.startswith("**Your 4 ideas are ready.** You asked about “herbs <in> shade”."))
         self.assertEqual(text.count("[Write this one]("), 3)
-        self.assertIn("**1. Topic 1**", text)
-        self.assertIn(f"[See all your topics]({self.link})", text)
+        self.assertIn("**1. Idea 1**", text)
+        self.assertTrue(text.endswith(f"[See all 4 ideas]({self.notice['all']})"))
+
+    def test_a_reminder_and_a_single_idea_have_their_own_words(self):
+        self._ideas(event="your_turn_reminder_1")
+        self.assertTrue(transitions._chat_text(self.notice).startswith("**Your 4 ideas are waiting for you.**"))
+        self._ideas(event="your_turn", ideas=1, asked=None, topics=self.notice["topics"][:1])
+        text = transitions._chat_text(self.notice)
+        self.assertTrue(text.startswith("**Your idea is ready.** It fits your startup, and you haven’t written about it yet."))
+        self.assertNotIn("Roo’s pick", text)
+        self.assertTrue(text.endswith(f"[See your idea]({self.notice['all']})"))
+
+    def test_a_notice_saved_before_this_change_is_still_sent(self):
+        self.notice.update(topics=[{"rank": 1, "title": "Topic 1", "keyword": "", "pick_url": self.link, "trend_status": "rising",
+                                    "volume_label": "320 searches a month", "difficulty": 22, "why": "Few good answers."}])
+        self.assertIn("**1. Topic 1**\n320 searches a month.", transitions._chat_text(self.notice))
 
 
 @override_settings(**FLAGS)

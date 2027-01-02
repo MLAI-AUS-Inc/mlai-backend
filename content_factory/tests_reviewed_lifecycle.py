@@ -133,16 +133,30 @@ class ReviewedLifecycleTests(TransactionTestCase):
         self.assertEqual(library(self.context, self.user, "Shade herbs", 1)["items"][0]["id"], run.run_id)
         self.assertFalse(Ledger.objects.filter(kind="REFUND").exists())
 
-    def test_empty_free_batches_release_one_rerun_never_a_third(self):
-        for key, decision in (("first", "rerun_available"), ("second", "exhausted")):
+    def test_a_free_search_stays_free_until_one_finds_something(self):
+        for key, decision in (("first", "rerun_available"), ("second", "rerun_available"), ("third", "released")):
             row, run = self.order(free=True, key=key)
-            self.deliver(run, [])
+            self.deliver(run, [], state="failed" if key == "second" else "completed")
             self.deliver(run, [])
             self.assertEqual(self.check(row)["settlement"], decision)
+        # Three tries in thirty days is the account's limit. After that a search costs points again.
+        self.assertIsNone(grants.grant_topic_batch(organization=self.org, user=self.user, client_request_id="fourth",
+                                                  requested_topic_count=4))
+        self.assertEqual(sorted(key.partition(f"org:{self.org.pk}:")[2] for key in Ledger.objects.filter(
+            reference_type=grants.REFERENCE_TYPE).values_list("idempotency_key", flat=True)),
+            ["topics", "topics:3", "topics:3:released", "topics:released", "topics:retry", "topics:retry:released"])
+        self.assertFalse(Ledger.objects.filter(kind__in=("SPEND", "REFUND")).exists())
+
+    def test_a_free_search_that_finds_something_uses_the_free_one_up(self):
+        row, run = self.order(free=True, key="first")
+        self.deliver(run, [])
+        row, run = self.order(free=True, key="second")
+        self.deliver(run, [{"keyword": "shade herbs", "suggested_title": "Shade herbs", "search_volume_evidence": {
+            "country": "AU", "language": "en", "query": "shade herbs", "volume": 90, "source": "dataforseo_labs",
+            "unit": "searches_per_month", "checked_at": timezone.now().isoformat(), "monthly_searches": []}}])
+        self.assertEqual(self.check(row)["settlement"], "consumed")
         self.assertIsNone(grants.grant_topic_batch(organization=self.org, user=self.user, client_request_id="third",
                                                   requested_topic_count=4))
-        self.assertEqual(Ledger.objects.filter(reference_type=grants.REFERENCE_TYPE).count(), 3)
-        self.assertFalse(Ledger.objects.filter(kind__in=("SPEND", "REFUND")).exists())
 
     def test_unconfirmed_dispatch_unmatched_stamp_and_cancellation_never_refund(self):
         row, run = self.order()

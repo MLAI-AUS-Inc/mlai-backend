@@ -53,7 +53,9 @@ def destination(organization, company_id, *, run_id=None, ask=None, item=None):
     if ask == "choose_research_topic" and run_id:
         return origin + "/my-startup/runs/" + quote(str(run_id), safe="") + "?" + urlencode(
             {"company_id": str(company_id), "topic_selection": "1"})
-    elif ask == "approve_join_request" or str(item or "").startswith("team:"):
+    if run_id and str(item or "").startswith("research:"):
+        return origin + "/my-startup/articles/ideas?" + urlencode({"company_id": str(company_id), "runId": str(run_id)})
+    if ask == "approve_join_request" or str(item or "").startswith("team:"):
         path = "team"
     elif (ask in {"authorize_github", "waiting_github_owner_approval", "choose_repository"}
           or str(item or "").startswith(("website:", "github-owner:"))):
@@ -101,7 +103,7 @@ def line(copy_id, *, run=None, outcome=None):
     shared = {"copyId": copy_id, "runId": run_id, "supportCode": None}
     if copy_id == "stopped":
         free = _still_free(run, outcome or {})
-        kind, label = ("write_first_article", "Write my first article · free") if free else ("write_article", "Try another topic")
+        kind, label = ("write_first_article", "Write my first article · free") if free else ("write_article", "Try another idea")
         return {**shared, "stage": "done", "state": "done", "headline": "We couldn't write this one",
                 "body": "Your free article is still waiting for you." if free else _points_line(outcome or {}),
                 # With a run, "write an article" means that one again (founder_articles.unwritten). Here it is about another topic.

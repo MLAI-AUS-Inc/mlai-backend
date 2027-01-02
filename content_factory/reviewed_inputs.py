@@ -134,9 +134,28 @@ def brief_defaults(session, *, profile=None):
     return result
 
 
-def _article_fields(session, review, profile, *, check_coverage=True):
+def _require_open_topic(org, fields, *, anyway):
+    """Refuse a topic that an article of this startup covers, and name that article.
+
+    An old skip doesn't count: whoever reviews a draft asks for it. ``anyway`` is the founder's own "Write it anyway"
+    under the article they were shown. Only the same article being written right now still stands in its way.
+    """
+    from .topic_coverage import AT_WORK, match_at_work, match_covered_topic
+    topic = {"keyword": fields["target_keyword"], "title": fields["topic"]}
+    match = (match_at_work(org, **topic) if anyway
+             else match_covered_topic(organization=org, **topic, order="", skips=False))
+    if match is None:
+        return
+    from .reviewed_library import articles_behind
+    at_work = match.reason == AT_WORK
+    raise BriefError(
+        409, "topic_covered",
+        "An article about this is being written now." if at_work else "One of your articles already covers this.",
+        atWork=at_work, article=None if at_work else articles_behind(org, [match.record])[0])
+
+
+def _article_fields(session, review, profile, *, check_coverage=True, anyway=False):
     from .portable_drafts import PORTABLE_CONSENT
-    from .topic_coverage import match_covered_topic
     author = next((item for item in _authors(session) if review["author"] == _author_ref(item)), None)
     if not author:
         raise BriefError(409, "author_changed", "Choose a current byline before ordering.")
@@ -153,9 +172,8 @@ def _article_fields(session, review, profile, *, check_coverage=True):
         distinct_contribution=f'Practical guidance from {session.company_name} on {review["reviewTitle"]}',
         acceptance_criteria=list(ACCEPTANCE_CRITERIA),
     )
-    if check_coverage and match_covered_topic(organization=session._context.organization,
-                                             keyword=fields["target_keyword"], title=fields["topic"], order=""):
-        raise BriefError(409, "topic_covered", "Choose another topic. This one is already covered or in progress.")
+    if check_coverage:
+        _require_open_topic(session._context.organization, fields, anyway=anyway)
     fields.update(PORTABLE_CONSENT, context=profile["companyContext"], github_repo="",
                   default_author_profile=author_profile_for_renderer(author))
     if voice_profile:
@@ -221,6 +239,17 @@ def _research_fields(session, review, profile, scope):
     return {**fields, "settlement_policy": POLICY}
 
 
+def can_suggest(profile):
+    """Whether a search without a topic has something to start from, by the rule that the order is checked against."""
+    try:
+        fields = reviewed_discovery_inputs(
+            {"kind": "general", "requestedTopicCount": 1, "market": {"country": "AU", "language": "en"}}, profile=profile)
+        _validate_lists(fields["reviewed_research"])
+    except (BriefError, KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
 def validate_scope(product, scope):
     """Refuse extra controls, wrong types, out-of-range counts and conflicting scopes."""
     if product == "article" and scope is None:
@@ -239,7 +268,7 @@ def validate_scope(product, scope):
     raise BriefError(400, "invalid_scope", "Choose one action and a valid search scope.")
 
 
-def resolve_inputs(session, brief_id, revision, product, scope):
+def resolve_inputs(session, brief_id, revision, product, scope, *, anyway=False):
     """Resolve an exact private revision, never sending the stored draft to the worker."""
     from contextlib import nullcontext
     validate_scope(product, scope)
@@ -257,7 +286,7 @@ def resolve_inputs(session, brief_id, revision, product, scope):
     if profile.get("blocked"):
         raise BriefError(409, "site_changed", "Review your website details before continuing.")
     if product == "article":
-        fields = _article_fields(session, review, profile)
+        fields = _article_fields(session, review, profile, anyway=anyway)
     else:
         fields = _research_fields(session, review, profile, scope)
     verified = {key: profile[key] for key in ("acceptedProfileRevision", "siteRevision")}
