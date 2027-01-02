@@ -1,4 +1,4 @@
-"""Durable, private Chat notifications: a security report is ready, or its check needs its founder."""
+"""Durable, private Chat notifications about a security check: its report is ready, it needs its founder, or it ended early."""
 import hashlib
 import logging
 import time
@@ -26,10 +26,13 @@ logger = logging.getLogger(__name__)
 EVENT_TYPE = 'cybertest_report_ready'
 PREFIX = 'security-report-ready:'
 WAITING_TYPE = 'cybertest_check_waiting'
+ENDED_TYPE = 'cybertest_check_ended'
 NOTICES = {
     EVENT_TYPE: (PREFIX, 'Your security review is ready.', 'Open your report'),
     WAITING_TYPE: ('security-check-waiting:', 'Your security check is paused and needs you. It could not carry on by itself.',
                    'Open the check'),
+    ENDED_TYPE: ('security-check-ended:', 'Your security check ended before it was finished. '
+                 'Any unused points come back by themselves.', 'See how far it got'),
 }
 LEASE = timedelta(minutes=10)
 RETRY_WINDOW = timedelta(days=2)

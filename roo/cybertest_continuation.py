@@ -87,14 +87,17 @@ def carry_on(checkout_id, audit_id):
 
 
 @transaction.atomic
-def end(checkout_id, audit_id, *, needs_founder=False):
-    """Lend nothing more: the report is ready, the founder stopped the check, or
-    it cannot carry on alone. Then its founder hears once that it needs them."""
+def end(checkout_id, audit_id, *, needs_founder=False, ended_early=False):
+    """Lend nothing more: the report is ready, the founder stopped the check, it
+    cannot carry on alone, or it ended before it was finished. In the last two
+    cases its founder, who was told that they can leave, hears of it once."""
     row = checkout._get(checkout_id, lock=True)
     checkout._audit(row, audit_id)
     if (row.pricing_snapshot or {}).get('continues_alone') is True:
         if needs_founder and unfinished(row):
             notices.enqueue(row, notices.WAITING_TYPE)
+        elif ended_early and ((row.settlement or {}).get('delivery') or {}).get('status') != 'full':
+            notices.enqueue(row, notices.ENDED_TYPE)
         row.pricing_snapshot = {**row.pricing_snapshot, 'continues_alone': False}
         row.save(update_fields=['pricing_snapshot', 'updated_at'])
     return {'ended': True}
@@ -120,5 +123,6 @@ class EndCarryOnView(ServiceView):
     throttle_classes = [entry.EntryInspectServiceThrottle]
 
     def post(self, request, checkout_id):
-        data = _body(request, ['audit_id', 'needs_founder'])
-        return Response(end(checkout_id, data.get('audit_id'), needs_founder=data.get('needs_founder') is True))
+        data = _body(request, ['audit_id', 'needs_founder', 'ended_early'])
+        return Response(end(checkout_id, data.get('audit_id'), needs_founder=data.get('needs_founder') is True,
+                            ended_early=data.get('ended_early') is True))

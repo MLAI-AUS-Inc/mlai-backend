@@ -1,7 +1,7 @@
 """A paid check that carries on after its founder has left (no database, no network)."""
 from datetime import datetime, timedelta, timezone as dt_timezone
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from django.core.cache import cache
@@ -169,10 +169,43 @@ class CarryOnTests(SimpleTestCase):
             with self.settings(CYBERTEST_CARRY_ON_ALONE_ENABLED=False):
                 answers = [service.post(url, body, format='json') for _ in range(25)]
             self.assertEqual({(answer.status_code, answer.json()['ended']) for answer in answers}, {(200, True)})
-            end.assert_called_with(self.row.pk, body['audit_id'], needs_founder=False)
-            for said, meant in ((True, True), (False, False), ('yes', False), (None, False)):
-                service.post(url, {**body, 'needs_founder': said}, format='json')
-                end.assert_called_with(self.row.pk, body['audit_id'], needs_founder=meant)
+            nothing = {'needs_founder': False, 'ended_early': False}
+            end.assert_called_with(self.row.pk, body['audit_id'], **nothing)
+            for reason in nothing:
+                for said, meant in ((True, True), (False, False), ('yes', False), (None, False)):
+                    service.post(url, {**body, reason: said}, format='json')
+                    end.assert_called_with(self.row.pk, body['audit_id'], **{**nothing, reason: meant})
+
+
+class EndTests(SimpleTestCase):
+    """What a founder who was told that they can leave hears in the end."""
+
+    def told(self, *, row=None, **said):
+        row = row or receipt()
+        row.save = Mock()
+        with (patch.object(continuation.checkout, '_get', return_value=row),
+              patch.object(continuation.timezone, 'now', return_value=NOW),
+              patch.object(continuation.notices, 'enqueue') as enqueue):
+            for _ in range(2):
+                self.assertEqual(continuation.end.__wrapped__(row.pk, row.audit_id, **said), {'ended': True})
+        self.assertIs(row.pricing_snapshot['continues_alone'], False)
+        row.save.assert_called_once_with(update_fields=['pricing_snapshot', 'updated_at'])
+        return [call.args for call in enqueue.call_args_list]
+
+    def test_one_message_at_most(self):
+        self.assertEqual(self.told(), [])
+        for reason, kind in (('needs_founder', continuation.notices.WAITING_TYPE),
+                             ('ended_early', continuation.notices.ENDED_TYPE)):
+            row = receipt()
+            self.assertEqual(self.told(row=row, **{reason: True}), [(row, kind)])
+
+    def test_the_receipt_decides_what_is_still_true(self):
+        def settled(basis, status):
+            return receipt(settlement={'basis': basis, 'delivery': {'status': status}})
+        self.assertEqual(self.told(row=settled('model_usage_only', 'partial'), needs_founder=True), [])
+        for basis in ('model_usage_only', 'double_check_not_delivered', 'sponsored_not_delivered'):
+            self.assertEqual(len(self.told(row=settled(basis, 'partial'), ended_early=True)), 1, basis)
+        self.assertEqual(self.told(row=settled('phase_delivered', 'full'), ended_early=True), [])
 
 
 class Answer(SimpleNamespace):

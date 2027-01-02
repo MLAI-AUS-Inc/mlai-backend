@@ -187,6 +187,12 @@ needs them. It uses the outbox and the switch of the "report is ready" message
 (`CYBERTEST_COMPLETION_NOTICES_ENABLED`), and is dropped if the check has ended
 by the time it is sent. Like that message, it does not reach personal reviews.
 
+A check can also end before it is finished, for example after the seven days or
+when its AI budget is used up. The scan service then posts
+`{"audit_id": ..., "ended_early": true}`, and the founder gets one message that
+says so, unless the receipt shows a full report. So a founder who was told that
+they can leave hears exactly once how it went, unless they stop the check.
+
 The default is off. Turn it on when both Chat and the scan service know the term.
 Turning it off stops every further loan at once.
 
