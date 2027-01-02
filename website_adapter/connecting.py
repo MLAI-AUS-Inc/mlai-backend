@@ -18,8 +18,8 @@ from content_factory.models import OrganizationContentConfig
 from content_factory.website_contract import WebsiteAuthorityError, safe_repository_path
 from content_factory.website_models import WebsiteConnection
 
-from . import authority, directory_jobs, ending, is_leaving, on_new_path, older, queue
-from .changes import is_in_their_code
+from . import authority, directory_jobs, ending, is_leaving, legacy_host, on_new_path, older, queue
+from .changes import is_in_their_code, what_is_on
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .words import CHOOSE
 
@@ -129,8 +129,8 @@ def start_over(connection, user, **said: Any) -> None:
     if any(job.kind == WebsiteJob.DISCONNECT for job in jobs):
         raise CantConnect(_LEAVING)
     record = WebsiteSetup.objects.filter(pk=connection.pk).only("facts").first()
-    if directory_jobs.protected(record) and any(job.kind == WebsiteJob.PUBLISH for job in jobs):
-        raise CantConnect("Resolve the pending publication before changing this website.")
+    if directory_jobs.protected(record) and not _all_delivered(connection, jobs):
+        raise CantConnect("An earlier change is still on its way into your website's code. Wait for that one first, then try again.")
     ensure_idle(connection)
     connection.configuration_version += 1
     authority.remember(connection)
@@ -144,6 +144,25 @@ def start_over(connection, user, **said: Any) -> None:
     WebsiteSetup.objects.update_or_create(connection=connection, defaults={
         "facts": directory_jobs.restart(record, connection), "method": {}, "method_version": 0, "look": None, "notes": "", "prepared_commit": "", "prepared_at": None})
     _ask(connection, user, **said)
+
+
+def _all_delivered(connection, jobs: Iterable[WebsiteJob]) -> bool:
+    """Whether everything that is being published is in the founder's branch already, so that no job has anything left to write. What is
+    left is looking whether visitors see it, and that may take for ever where the host doesn't follow their code. It is no reason to
+    refuse them: the list of changes keeps what went in, and the work that begins now finds it there."""
+    publishing = [job for job in jobs if job.kind == WebsiteJob.PUBLISH]
+    if not publishing:
+        return True
+    rows = what_is_on(WebsiteChange.objects.filter(connection=connection).defer("contents", "checked"))
+    there = {queue.of_setup(row.pk) if row.kind == WebsiteChange.SETUP else queue.of_article(row.article_id, row.article_version)
+             for row in rows if row.landed.get("commit")}
+    return all((job.state != WebsiteJob.WORKING or _only_looks(job)) and job.result.get("merged") is True
+               and bool(job.about) and there.issuperset(job.about) for job in publishing)
+
+
+def _only_looks(job: WebsiteJob) -> bool:
+    """A worker that was sent to open a page never writes, so nobody has to wait for it."""
+    return job.kind == WebsiteJob.PUBLISH and legacy_host.MARK in job.request
 
 
 def _clear(jobs: Iterable[WebsiteJob], connection) -> None:
@@ -192,7 +211,7 @@ def ensure_idle(connection, *, replacing=False):
             raise CantConnect(_LEAVING)
         if job.kind == WebsiteJob.REMOVE and replacing:
             raise CantConnect("Finish removing the existing website changes before switching.")
-        if job.kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE, WebsiteJob.DISCONNECT) and job.state == WebsiteJob.WORKING:
+        if job.kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE, WebsiteJob.DISCONNECT) and job.state == WebsiteJob.WORKING and not _only_looks(job):
             raise CantConnect("A website change is still in progress. Check again once it finishes.")
     if WebsiteChange.objects.filter(connection=connection, state=WebsiteChange.PUBLISHING).exists():
         raise CantConnect("We need to check an earlier website change before continuing.")

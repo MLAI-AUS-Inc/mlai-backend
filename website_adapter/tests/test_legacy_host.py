@@ -3,10 +3,11 @@ from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from django.db import transaction
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from .. import directory, legacy_host, queue
+from .. import connecting, directory, legacy_host, queue
 from ..models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .support import KEY, change, later
 from .test_publishing import _Startup
@@ -102,6 +103,46 @@ class LegacyHostTests(_Startup, TestCase):
                            changes=[{**self.sighting(), "state": "taken_back"}])
         self.waiting("publish_it_yourself")
         self.assertEqual(self.row.state, "live")
+
+    def reconnect(self):
+        """As after GitHub's sign-in with another grant for the same repository."""
+        connecting.linked_again(self.website, self.founder, branch="main", changed=True)
+
+    def test_a_host_that_never_shows_the_page_does_not_keep_the_founder_from_reconnecting(self):
+        WebsiteJob.objects.filter(pk=self.item.pk).update(problem="publish_it_yourself")
+        self.reconnect()
+        self.item.refresh_from_db()
+        self.row.refresh_from_db()
+        self.assertEqual(self.item.state, "cancelled")
+        self.assertEqual((self.row.state, self.row.landed["commit"]), ("live", "c123"), "what is in their code stays on the list")
+        self.assertEqual([job.state for job in self.jobs("connect")], ["queued"])
+        with patch("website_adapter.destination.fresh_grant", return_value=True):
+            job = self.worker.post("claim/", kinds=["connect"], capabilities=["directory_v1", "github_v1"]).json()["job"]
+        self.assertEqual([each["id"] for each in job["changes"]], [self.key], "the new look at their website begins with it")
+
+    def test_nobody_waits_for_a_worker_that_only_opens_the_page(self):
+        job = self.claim()
+        self.reconnect()
+        self.assertFalse(self.worker.beat(job).json()["go_on"])
+        self.worker.finish(job, "done", result={**self.result, "opened": True}, changes=[self.sighting()])
+        self.item.refresh_from_db()
+        self.row.refresh_from_db()
+        self.assertEqual((self.item.state, self.row.state), ("cancelled", "live"))
+        self.assertNotIn("seen_live_at", self.row.landed)
+        self.assertEqual([job.state for job in self.jobs("connect")], ["queued"])
+
+    def test_what_is_not_in_their_code_yet_still_comes_first(self):
+        jobs, rows = WebsiteJob.objects.filter(pk=self.item.pk), WebsiteChange.objects.filter(pk=self.key)
+        for name, records, values in (("an open proposal", jobs, {"result": {**self.result, "merged": False}}),
+                                      ("a worker that may write", jobs, {"state": "working"}),
+                                      ("a second page", jobs, {"about": [*self.item.about, "article-2:v1"]}),
+                                      ("no commit", rows, {"landed": {}}), ("not in yet", rows, {"state": "publishing"})):
+            with self.subTest(name), transaction.atomic():
+                records.update(**values)
+                with self.assertRaises(connecting.CantConnect), transaction.atomic():
+                    self.reconnect()
+                self.assertEqual(self.jobs("connect"), [])
+                transaction.set_rollback(True)
 
     def test_new_target_cannot_inherit_an_earlier_visit(self):
         job = self.claim()
