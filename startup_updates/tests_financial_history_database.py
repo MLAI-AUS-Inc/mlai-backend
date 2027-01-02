@@ -1,5 +1,6 @@
 """Immutable publication integration; run only with exact migration approval."""
 import copy
+import json
 from datetime import date
 from types import SimpleNamespace
 
@@ -239,6 +240,45 @@ class FinancialHistoryPublicationTests(TestCase):
         self.assertEqual(counts["evidenceSnapshots"], 1)
         self.assertFalse(MonthlyEvidenceFragment.objects.filter(snapshot_id=snapshot.pk).exists())
         self.assertTrue(MonthlyEvidenceSnapshot.objects.filter(pk=self.snapshot.pk).exists())
+
+    def test_the_list_shows_the_same_update_without_its_raw_sources(self):
+        from startup_updates.evidence_outline import attach_evidence_outlines
+        from startup_updates.monthly_snapshot_archive import freeze
+
+        documents = [{"id": 22, "text": "Private upload " * 4000}]
+        header = evidence_payload()
+        header.update(source_providers=["gmail", "xero"], metric_history={"revenue": [1, 2]},
+            events=[{"id": 4, "summary": "A dated fact"}],
+            manual_sources={"summary": "Founder notes", "warnings": ["Check the date"], "documents": documents},
+            metrics=[{"key": "revenue", "label": "Revenue", "display_value": "AUD 600", "quality": "reported",
+                      "metadata": {"report_hash": "a" * 64, "report_payload": {"rows": list(range(4000))}}}])
+        sources = {"gmail:1": {"text": "Synthetic dated source. " * 8000}}
+        inline = self.make_snapshot({**header, "source_evidence": sources})
+        archived = freeze(self.organization, self.month, {**header, "amended_at": "later"},
+            receipts=iter(sources.items()), documents=iter(documents), events=iter(header["events"]))
+        for snapshot in (inline, archived):
+            with self.subTest(archived=snapshot is archived):
+                self.save(snapshot=snapshot, selection={"enabled": True, "shareAmounts": False})
+                self.draft.refresh_from_db()
+                full = update_payload(self.draft)
+                self.assertEqual(full["evidenceSnapshot"]["source_evidence"], sources)
+                row = MonthlyUpdateDraft.objects.select_related("current_revision").get(pk=self.draft.pk)
+                # Archived uploads are read in pages; the last page is empty.
+                with self.assertNumQueries(3 if snapshot is archived else 1):
+                    attach_evidence_outlines([row])
+                listed = update_payload(row)
+                evidence = listed.pop("evidenceSnapshot")
+                full.pop("evidenceSnapshot")
+                self.assertEqual(listed, full)
+                self.assertEqual(listed["manualDocumentIds"], ["22"])
+                self.assertLess(len(json.dumps(evidence)), 1500)
+                self.assertEqual(evidence["period"], header["period"])
+                self.assertEqual(evidence["source_providers"], ["gmail", "xero"])
+                self.assertEqual(evidence["metrics"], [{**header["metrics"][0], "metadata": {"report_hash": "a" * 64}}])
+                self.assertEqual(evidence["manual_sources"],
+                    {"summary": "Founder notes", "warnings": ["Check the date"], "documents": [{"id": 22}]})
+        snapshot.refresh_from_db()
+        self.assertIn("charts", snapshot.payload)
 
     def test_legacy_posts_remain_without_history_until_reviewed_opt_in(self):
         first = self.save()

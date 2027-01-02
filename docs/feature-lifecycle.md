@@ -26,7 +26,7 @@ has not been measured. No row in this register authorises data deletion.
 | Roo Quests | roo, data_access | Retired. The five `/api/v1/points/quests/` routes, progress admin and `quest_progress` resource are removed. Introduction points still use `activity/first-post-award/`. | Migration `roo.0054_retire_quest_progress` removes only Django model state. Preserve any historical tables and ledger entries. |
 | Office Manager | roo | Removed: runtime retired 12 October 2026, remaining code removed 29 November 2026. Historical bookings, ledger rows and migrations stay; cancelling an old booking returns 409 `historical_booking`. The six tables stay read-only until an operator runs `archive_office_manager_history` in production and records the artefact's SHA-256 on the approved table-removal migration | Archive, then drop the tables (separate migration approval) |
 | Contacts store and event email | crm | Added 23 October 2026: Luma guest sync runner (off by default), backfill and CSV import commands; holds contact PII and consent evidence; retention undecided | Approve the initial migration; decide retention and erasure handling before the API phase |
-| MLAI Wrapped | community_chat | Retired in source. No member or admin endpoints, public pages, worker or Media Intel client remain. Migration `0032_retire_wrapped` removes only Django model state. All tables and rows remain. | Complete the [retirement checks](#seasonal-video-retirement) on the outgoing release before deploying. |
+| MLAI Wrapped self-serve | community_chat | Added 23 December 2026, off by default (`COMMUNITY_CHAT_WRAPPED_ENABLED`), committee and volunteer pilot first. Entry points: member and admin APIs under `/api/v1/community-chat/wrapped/` and `admin/wrapped/`, public `/wrapped/<code>` share page, `wrapped-worker` (`process_wrapped`). Data: a member's photo (deleted when the video is ready and at most 24 hours after upload), consent evidence, a stats and badge snapshot, the video and poster. Withdrawal and account deletion remove the media; retention of ready videos and of withdrawn request rows is undecided. Added 28 December 2026, off by default (`COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED`): media-intel makes new videos instead of an operator, so the photo and the show live in media-intel until the video is copied back or withdrawn. Contract: `docs/community-chat-wrapped.md` | Approve applying migrations `community_chat.0029` and `community_chat.0031` to shared databases; legal check of the consent wording before opening to all members; decide how long ready videos are kept |
 | Committee weekly remuneration | roo | Automatic payout service/command retired; committee authorization remains | Preserve historical ledger entries |
 
 For each new feature, its change should identify the owning package, product
@@ -43,22 +43,3 @@ accounted for. A table with no recent writes is not automatically safe to drop.
 At the next review, assign named owners, resolve the oldest CI omissions,
 record actual usage evidence where authorised, and turn each approved retirement
 into a bounded change with its own migration proposal.
-
-## Seasonal video retirement
-
-The outgoing release is the last one with the tools to withdraw media. A
-successful deployment removes the old worker container.
-
-1. Close new requests on the outgoing release. Keep the worker running while
-   outstanding jobs and cleanup retries finish. Use `process_wrapped --status`
-   to check pending work, including `cleanup_pending` and `people_in_progress`.
-2. Check the outgoing `wrapped_people_report` for `cuts_to_delete` privately.
-   Review remaining videos, photo uploads, tags and public links with the
-   storage provider. An empty queue does not establish that external copies
-   were removed. Preserve original event albums and consent evidence.
-3. Resolve outstanding withdrawals and review account erasure before rollout.
-   The archived request and event tables retain foreign keys to users.
-   Django no longer sees those references, so a user deletion can be blocked
-   by the database and Chat profile erasure will no longer cover archived
-   rows. Arrange handling of those records and external media before release.
-   Retire unused credentials after cleanup and rollback checks.

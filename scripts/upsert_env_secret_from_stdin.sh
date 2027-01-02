@@ -28,6 +28,7 @@ case "$key" in
   SYSTEM_EMAIL_RESEND_API_KEY|\
   SYSTEM_EMAIL_RESEND_WEBHOOK_SECRET|\
   KINDNESS_CREDITS_ENCODED|\
+  MEDIA_INTEL_ACCESS_TOKEN|\
   SHOP_STRIPE_KEY|SHOP_STRIPE_WEBHOOK_SECRET|LISTMONK_API_TOKEN) ;;
   *)
     echo "Unsupported production secret key" >&2
@@ -66,6 +67,10 @@ fi
 if [[ "$key" == "RESEND_READ_API_KEY" ]] && ! [[ "$secret" =~ ^re_[A-Za-z0-9_]+$ ]]; then
   echo "Invalid secret payload for ${key}: expected only the re_... key, with no label, quotes or spaces" >&2
   exit 1
+fi
+if [[ "$key" == "MEDIA_INTEL_ACCESS_TOKEN" ]]; then
+  # Only an mi_pat_ token installs; the validator never echoes it.
+  printf '%s' "$secret" | python3 scripts/validate_wrapped_deploy_config.py --stdin "$key" || exit 1
 fi
 if [[ "$key" == "KINDNESS_CREDITS_ENCODED" ]] && ! [[ "$secret" =~ ^[A-Za-z0-9_-]+={0,2}$ ]]; then
   echo "Invalid secret payload for ${key}" >&2

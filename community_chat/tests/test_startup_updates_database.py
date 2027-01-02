@@ -125,6 +125,30 @@ class ChatStartupJourneyTests(TestCase):
         self.assertNotEqual(edited['revisionId'], update['revisionId'])
         self.assertNotIn('customerInterviews', edited['metrics'])
 
+    def test_list_leaves_raw_sources_to_the_update_itself(self):
+        from startup_updates.evidence_contract import content_hash
+        from startup_updates.models import MonthlyEvidenceSnapshot
+        from startup_updates.revisions import save_revision
+        for month in ('August', 'September'):
+            initial = self.save(month=month)
+            draft = MonthlyUpdateDraft.objects.get(pk=initial['id'])
+            payload = {'period': {'month': draft.month.isoformat()}, 'source_providers': ['gmail'],
+                'metrics': [{'key': 'revenue', 'label': 'Revenue', 'display_value': 'AUD 600', 'quality': 'reported'}],
+                'source_evidence': {'gmail:1': {'text': 'PRIVATE MAIL'}}, 'events': [{'id': 1}]}
+            snapshot = MonthlyEvidenceSnapshot.objects.create(organization=draft.organization, month=draft.month,
+                payload=payload, content_hash=content_hash(payload))
+            save_revision(draft, {'summary': 'We launched.'}, snapshot=snapshot,
+                expected_revision=initial['revisionId'], validation={'groundedness_status': 'founder_asserted'})
+        listed = self.client.get(BASE + 'updates/', {'company_id': self.company, 'offset': 0})
+        self.assertNotIn('PRIVATE MAIL', listed.content.decode())
+        self.assertEqual([item['isoMonth'] for item in listed.data['updates']], ['2026-09-01', '2026-08-01'])
+        for item in listed.data['updates']:
+            self.assertEqual(item['evidenceSnapshot'], {'period': {'month': item['isoMonth']},
+                'source_providers': ['gmail'], 'metrics': payload['metrics']})
+            self.assertEqual(item['inputSources'], ['gmail'])
+        detail = self.client.get(BASE + f'updates/{draft.pk}/', {'company_id': self.company})
+        self.assertEqual(detail.data['update']['evidenceSnapshot'], payload)
+
     def test_financial_history_save_preview_opt_in_and_cached_refresh_round_trip(self):
         from startup_updates.evidence_contract import content_hash
         from startup_updates.models import MonthlyEvidenceSnapshot

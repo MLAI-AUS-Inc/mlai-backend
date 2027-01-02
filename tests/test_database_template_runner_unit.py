@@ -525,22 +525,3 @@ class SchemaFingerprintTests(TestCase):
         configs = test_runner.apps.get_app_configs()
         with patch.object(test_runner, "apps", SimpleNamespace(get_app_configs=lambda: configs[::-1])):
             self.assertEqual(test_runner._schema_fingerprint(), baseline)
-
-
-class ArchivedTableFlushTests(TestCase):
-    def test_postgres_flush_includes_only_existing_archives_once(self):
-        from django.core.management.color import no_style
-        from tests.postgres.base import TestDatabaseOperations
-
-        existing = ["core_user", "community_chat_wrappedrequest", "community_chat_wrappedevent", "other"]
-        connection = SimpleNamespace(introspection=SimpleNamespace(table_names=lambda **kwargs: existing))
-        ops = TestDatabaseOperations(connection)
-        for tables in (existing[:1], existing[:3]):
-            sql, = ops.sql_flush(no_style(), tables, reset_sequences=True)
-            self.assertEqual(sql.count('"community_chat_wrappedrequest"'), 1)
-            self.assertEqual(sql.count('"community_chat_wrappedevent"'), 1)
-            self.assertNotIn("wrappedcleanup", sql)
-            self.assertNotIn("other", sql)
-            self.assertNotIn("CASCADE", sql)
-            self.assertIn("RESTART IDENTITY", sql)
-        self.assertEqual(ops.sql_flush(no_style(), ["other"]), ['TRUNCATE "other";'])

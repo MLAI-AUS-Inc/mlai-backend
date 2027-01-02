@@ -91,7 +91,24 @@ for articles_setting in $ARTICLES_DEPLOY_SETTINGS; do
     export "$articles_setting"
 done
 python3 scripts/validate_articles_deploy_config.py
+# MLAI Wrapped: the master, live-capture, photo-upload and automatic-show
+# switches (each set on its own), the audience, and the media-intel connection
+# and Australian pins shows use.
+# Empty values keep the host's own, so a release never switches Wrapped on or
+# off, or clears a working connection, by omission.
+WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS="COMMUNITY_CHAT_WRAPPED_ENABLED COMMUNITY_CHAT_WRAPPED_LIVE_CAPTURE_ENABLED COMMUNITY_CHAT_WRAPPED_PHOTO_UPLOAD_ENABLED COMMUNITY_CHAT_WRAPPED_AUDIENCE COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ENABLED MEDIA_INTEL_BASE_URL MEDIA_INTEL_WORKSPACE_ID COMMUNITY_CHAT_WRAPPED_AU_WORKSPACE COMMUNITY_CHAT_WRAPPED_AU_ORIGINS COMMUNITY_CHAT_WRAPPED_AU_BUCKET"
+# The host's backend origin, which the first Wrapped Australian origin must name.
 DEFAULT_BACKEND_URL="https://api.mlai.au"
+export DEFAULT_BACKEND_URL
+for wrapped_setting in $WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS; do
+    printf -v "$wrapped_setting" '%s' "${!wrapped_setting:-}"
+    export "$wrapped_setting"
+done
+MEDIA_INTEL_ACCESS_TOKEN="${MEDIA_INTEL_ACCESS_TOKEN:-}"
+export MEDIA_INTEL_ACCESS_TOKEN
+# Each value's own form now; the pins are checked against the host's selected
+# connection before rsync.
+python3 scripts/validate_wrapped_deploy_config.py --values-only
 MLAI_MCP_NATIVE_AGENTS_ENABLED="${MLAI_MCP_NATIVE_AGENTS_ENABLED:-false}"
 AGENT_RUNTIME_ENABLED="${AGENT_RUNTIME_ENABLED:-false}"
 AGENT_RUNTIME_NATIVE_ENABLED="${AGENT_RUNTIME_NATIVE_ENABLED:-false}"
@@ -448,6 +465,31 @@ close_deploy_ssh_master() {
 # This durable host marker blocks queued and manual deployments before rsync.
 ssh "$DEPLOY_SSH_TARGET" 'test ! -e /etc/mlai/postgres/cutover-in-progress || { echo "Database cutover hold is active" >&2; exit 1; }'
 
+# Wrapped uses the dedicated COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_* connection
+# instead of the shared one whenever any of its fields is set on the host, and
+# a release never writes those fields. Check this release's pins against the
+# connection the backend will select before rsync or any .env write. Only the
+# dedicated origin and workspace leave the host; the token is reported only as
+# present (1) or absent (0).
+wrapped_host_connection=$(ssh "$DEPLOY_SSH_TARGET" "bash -s $PROJECT_DIR" <<'WRAPPED_HOST_CONNECTION'
+set -eu
+env_file="$1/.env"
+host_value() { if [ -f "$env_file" ]; then sed -n "s/^$1=//p" "$env_file" | tail -n 1; fi; }
+printf '%s\n' "$(host_value COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_BASE_URL)" "$(host_value COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_WORKSPACE_ID)"
+case "$(host_value COMMUNITY_CHAT_WRAPPED_MEDIA_INTEL_ACCESS_TOKEN | tr -d "[:space:]\"'")" in
+    '') echo 0 ;;
+    *) echo 1 ;;
+esac
+WRAPPED_HOST_CONNECTION
+)
+{
+    IFS= read -r WRAPPED_HOST_DEDICATED_BASE_URL || true
+    IFS= read -r WRAPPED_HOST_DEDICATED_WORKSPACE_ID || true
+    IFS= read -r WRAPPED_HOST_DEDICATED_TOKEN_SET || true
+} <<< "$wrapped_host_connection"
+export WRAPPED_HOST_DEDICATED_BASE_URL WRAPPED_HOST_DEDICATED_WORKSPACE_ID WRAPPED_HOST_DEDICATED_TOKEN_SET
+python3 scripts/validate_wrapped_deploy_config.py
+
 # 1. Sync files to the server
 echo "📦 Syncing files..."
 rsync -avz -e "ssh $DEPLOY_SSH_OPTIONS" --delete --exclude-from scripts/deploy-excludes.txt . "$DEPLOY_SSH_TARGET:$PROJECT_DIR"
@@ -508,6 +550,10 @@ for crm_seed_secret in CRM_SEED_GMAIL_PASSWORD CRM_SEED_YAHOO_PASSWORD CRM_SEED_
     fi
     install_remote_env_secret "$crm_seed_secret" "$crm_seed_value"
 done
+if [ -n "$MEDIA_INTEL_ACCESS_TOKEN" ]; then
+    echo "🔐 Updating media-intel credential (value redacted)..."
+    install_remote_env_secret MEDIA_INTEL_ACCESS_TOKEN "$MEDIA_INTEL_ACCESS_TOKEN"
+fi
 if [ -n "${KINDNESS_CREDITS_ENCODED:-}" ]; then
     echo "🔐 Updating Kindness participant credits (value redacted)..."
     install_remote_env_secret KINDNESS_CREDITS_ENCODED "$KINDNESS_CREDITS_ENCODED"
@@ -597,6 +643,11 @@ done
 for articles_setting in $ARTICLES_DEPLOY_SETTINGS; do
     if [ -n "${!articles_setting}" ]; then
         install_remote_env_value "$articles_setting" "${!articles_setting}"
+    fi
+done
+for wrapped_setting in $WRAPPED_MEDIA_INTEL_DEPLOY_SETTINGS; do
+    if [ -n "${!wrapped_setting}" ]; then
+        install_remote_env_value "$wrapped_setting" "${!wrapped_setting}"
     fi
 done
 if [ -n "$VALLEY_MCP_DOMAIN_VERIFICATION_TOKEN" ]; then
@@ -1141,8 +1192,18 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
     fi
     unset health_hack_key roo_sim_key roo_api_key internal_api_key
 
+    # A removed Compose service may still exist from an older deployment.
+    # Stop only the retired payout service before any schema/write transition.
+    retired_committee_container_ids=\$(docker ps --all --quiet \
+        --filter label=com.docker.compose.project=mlai-backend \
+        --filter label=com.docker.compose.service=committee-remuneration)
+    if [ -n "\$retired_committee_container_ids" ]; then
+        docker stop \$retired_committee_container_ids
+        docker rm \$retired_committee_container_ids
+    fi
+    unset retired_committee_container_ids
+
     source scripts/runtime-services.sh
-    remove_retired_service committee-remuneration
     runtime_services+=("\${mentor_intro_runtime_services[@]}")
     if [ "\$(read_env_value MANAGED_CHANNEL_WORKER_ENABLED)" = "true" ]; then
         runtime_services+=("\${managed_channel_runtime_services[@]}")
@@ -1156,6 +1217,14 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
     else
         docker compose stop shop-worker || true
         docker compose rm -f shop-worker || true
+    fi
+    # Hiding the Wrapped card never stops the worker that deletes members'
+    # photos and empties storage. Allow a separate drain after switching it off.
+    if printf '%s\n' "\$(read_env_value COMMUNITY_CHAT_WRAPPED_ENABLED)" "\$(read_env_value COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED)" | grep -Ei '^[[:space:]]*(true|yes|on|1)[[:space:]]*$' >/dev/null; then
+        runtime_services+=("\${wrapped_runtime_services[@]}")
+    else
+        docker compose stop wrapped-worker || true
+        docker compose rm -f wrapped-worker || true
     fi
     # The reconciler remains independent from issuance so uncertain coupon
     # writes continue to drain when new quotes are switched off.
@@ -1788,8 +1857,6 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
         verify_current_main_release_on_host
         echo "⏸️ Pausing all runtime writers before DB migrations..."
         pause_runtime_writers_for_migration
-        # Older releases may still have a writer outside the new Compose file.
-        remove_retired_service wrapped-worker
         echo "🗄️ Running migrations..."
         # From this point a failed migrate may still have committed earlier
         # append-only migrations. Never restore either binary until the complete
@@ -2287,11 +2354,6 @@ if slugs != expected:
         rm -f "\$writer_pause_sentinel"
     fi
     trap - ERR EXIT
-    # Keep the previous worker available for code-only rollback until the
-    # new release passes its checks. Schema releases stopped it at the pause.
-    if [ "\$migrations_pending" != "1" ]; then
-        remove_retired_service wrapped-worker
-    fi
     if [ "\$web_candidate_started" = "1" ]; then
         if wait_for_nginx_workers_to_drain "\$web_candidate_drain_workers"; then
             if docker compose stop web-candidate; then
