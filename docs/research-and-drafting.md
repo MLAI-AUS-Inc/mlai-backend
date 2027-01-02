@@ -67,9 +67,13 @@ it runs and again with its result:
  "covered": [{"query": "shade loving herbs", "searches": 480}]}
 ```
 
-Leave out what isn’t known. `POST /api/seo/topics/used-up/` answers which topics
-of a search are used up, by the same rule that the page applies to its results.
-An earlier skip doesn’t block a topic in a search that a founder started.
+Leave out what isn’t known. When a run fails, the worker reports that first and
+its reason a moment later. The search counts as running until the reason is
+there, for 30 seconds at most, so nobody sees the wrong ending.
+
+`POST /api/seo/topics/used-up/` answers which topics of a search are used up, by
+the same rule that the page applies to its results. An earlier skip doesn’t block
+a topic in a search that a founder started.
 
 ## Privacy and editing
 

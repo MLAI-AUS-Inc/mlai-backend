@@ -114,6 +114,9 @@ class LookingTests(SearchCase):
                                            {"text": "basil", "searches": None, "fate": "found"}])
         self.assertEqual((page["requestId"], page["runId"], page["briefId"]), ("one", "worker-1", self.brief["id"]))
         self.assertEqual((page["ideas"], page["covered"], page["cost"], page["foundAt"]), ([], [], None, None))
+        for found_, used, number in ((0, 0, "none"), (1, 0, "none"), (1, 1, "1 of 1"), (40, 0, "none of them")):
+            self.at(run, "research_sources", {"stage": "ideas", "articles": 0, "found": found_, "used": used})
+            self.assertEqual([line["count"] for line in self.page()["lines"]][::2], ["none yet", number])
 
     def test_a_long_search_says_that_it_goes_on(self):
         row = self.start()
@@ -254,12 +257,16 @@ class NothingToPickTests(SearchCase):
             ({"found": 12, "used": 12, "covered": [{"query": "shade loving herbs", "searches": 480}]},
              ("covered", "You’ve already written about this")),
             ({"found": 12, "used": 0, "covered": []}, ("nothing", "Nothing that fits this time")),
+            ({"found": 1, "used": 0, "covered": []}, ("nothing", "Nothing that fits this time")),
         ):
             with self.subTest(expected[0]):
                 self.done(run, None, status="failed", report=report, error_code="NO_OPPORTUNITIES")
                 page = self.page()
                 self.assertEqual((page["state"], page["title"], page["cost"]), (*expected, "Your 4 points are back."))
-        self.assertIn("Roo found 12 searches, but none of them fits", page["text"])
+                if expected[0] == "nothing":
+                    one = report["found"] == 1
+                    self.assertEqual(page["text"], f"Roo found {'1 search, but it doesn’t fit' if one else '12 searches, but none of them fits'} "
+                                                   "your readers. Try other words.")
 
     def test_only_the_founders_own_words_without_a_number_is_not_an_idea(self):
         """The search falls back on the words it was given. They say nothing about what people search for."""
@@ -278,6 +285,20 @@ class NothingToPickTests(SearchCase):
                 self.assertEqual((page["state"], page["title"], page["text"], page["cost"]), (
                     "failed", "We couldn’t find ideas this time", f"{why} Your 4 points are back. Your idea is saved.", None))
         self.assertEqual(Ledger.objects.filter(kind="REFUND").count(), 1)
+
+    def test_it_isnt_over_before_the_reason_is_there(self):
+        """The worker reports the end and then the reason. Whoever reads in between would see the wrong one for good."""
+        self.written("Herbs in the shade of a tree", "shade loving herbs")
+        run = self.handed_over(self.start())
+        report = {"found": 12, "used": 12, "covered": [{"query": "shade loving herbs", "searches": 480}]}
+        self.done(run, None, status="failed", report=report)
+        page = self.page()
+        self.assertEqual((page["state"], len(page["lines"]), page["cost"]), ("looking", 4, None))
+        self.done(run, None, status="failed", report=report, error_code="NO_OPPORTUNITIES")
+        self.assertEqual(self.page()["state"], "covered")
+        self.done(run, None, status="failed")  # Sometimes none comes.
+        ContentFactoryRun.objects.filter(pk=run.pk).update(updated_at=timezone.now() - timedelta(minutes=1))
+        self.assertEqual(self.page()["text"], "Something went wrong on our side. Your 4 points are back. Your idea is saved.")
 
     def test_nobody_else_opens_it(self):
         self.done(self.handed_over(self.start()), IDEAS)
@@ -475,9 +496,11 @@ class MessageTests(SearchCase):
         WrittenArticle.objects.create(organization=self.company.organization, title="Herbs in the shade of a tree",
                                       slug="shade", category="garden", primary_keyword="shade loving herbs")
         run = self.handed_over(self.start())
+        report = {"found": 12, "used": 12, "covered": [{"query": "shade loving herbs", "searches": 480}]}
         self.assertEqual(self.told(), [])
-        self.done(run, None, status="failed", error_code="NO_OPPORTUNITIES", report={
-            "found": 12, "used": 12, "covered": [{"query": "shade loving herbs", "searches": 480}]})
+        self.done(run, None, status="failed", report=report)
+        self.assertEqual(self.told(), [], "the reason isn't there yet")
+        self.done(run, None, status="failed", error_code="NO_OPPORTUNITIES", report=report)
         notice, = self.told()
         self.assertEqual(transitions._chat_text(notice), (
             "**No new ideas about “shade herbs” this time.** People do search for this, and your article “Herbs in the shade "

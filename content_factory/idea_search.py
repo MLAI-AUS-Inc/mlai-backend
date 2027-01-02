@@ -49,6 +49,8 @@ _NEWEST, _ENOUGH, _LATELY, _HOUR, _HELD_FOR_HOURS = 20, 5, timedelta(days=60), 3
 _USUAL = (60, 180)
 _LONGER = timedelta(minutes=4)
 _NEVER_READABLE = timedelta(minutes=30)
+# The worker says that a search failed, and a moment later why. Only then is it over.
+_WHY_FOLLOWS = timedelta(seconds=30)
 # How long a finished search is offered on the Dashboard and above the articles, and how long one without ideas is.
 _OFFERED, _TOLD = timedelta(days=7), timedelta(days=1)
 _TEXT, _MOST_PHRASES, _MOST_COVERED, _MOST_IDEAS = 200, 12, 3, 12
@@ -127,7 +129,8 @@ def _counts(report):
         "articles": None if articles is None else "none yet" if not articles else "the one you have" if articles == 1
         else f"all {articles:,}",
         "searches": None if found is None else f"{_many(found, 'search', 'searches')} found",
-        "used": None if used is None or found is None else "none of them" if not used else f"{used:,} of {found:,}",
+        "used": None if used is None or found is None else f"{used:,} of {found:,}" if used
+        else "none of them" if found > 1 else "none",
         "ideas": None,
     }
 
@@ -276,8 +279,8 @@ def _title_and_text(state, *, asked, own, place, ideas, covered, run, receipt, w
                 "Try it with an idea of your own.")
     if state == "nothing":
         found = _number(_report(run).get("found"))
-        return ("Nothing that fits this time", f"Roo found {_many(found, 'search', 'searches') if found else 'searches'}, "
-                "but none of them fits your readers. Try other words.")
+        return ("Nothing that fits this time", f"Roo found {_many(found, 'search', 'searches') if found else 'searches'}, but "
+                f"{'it doesn’t fit' if found == 1 else 'none of them fits'} your readers. Try other words.")
     if state == "closed":
         return "This search is closed", "It was made for an earlier version of your website details. Start a new one."
     if state == "stopped":
@@ -300,9 +303,9 @@ def _state(run, receipt, opened, ideas, covered):
         return "looking"
     if opened["state"] == "unresolved":
         return "looking" if timezone.now() - run.updated_at < _NEVER_READABLE else "failed"
-    nothing = run_stop_code(run.result) in _FOUND_NOTHING
-    if run.status not in DELIVERED and not opened["delivery"] and not nothing:
-        return "failed"
+    why = run_stop_code(run.result)
+    if run.status not in DELIVERED and not opened["delivery"] and why not in _FOUND_NOTHING:
+        return "failed" if why or timezone.now() - run.updated_at > _WHY_FOLLOWS else "looking"
     rows = {row["candidateId"]: row for row in opened["results"]}
     real = [idea for idea in ideas if _found(rows[idea["candidateId"]])]
     if any(idea["selectableNow"] for idea in real):
