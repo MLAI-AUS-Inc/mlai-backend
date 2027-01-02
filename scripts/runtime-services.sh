@@ -8,7 +8,6 @@ native_agent_runtime_services=(native-agent-worker)
 community_agent_runtime_services=(community-agent-worker)
 event_discount_runtime_services=(event-discount-worker)
 shop_runtime_services=(shop-worker)
-wrapped_runtime_services=(wrapped-worker)
 roo_points_runtime_services=(roo-points-worker)
 managed_channel_runtime_services=(managed-channel-worker)
 mentor_intro_runtime_services=(mentor-intro-worker)
@@ -23,9 +22,21 @@ all_runtime_writer_services=(
     "${community_agent_runtime_services[@]}"
     "${event_discount_runtime_services[@]}"
     "${shop_runtime_services[@]}"
-    "${wrapped_runtime_services[@]}"
     "${roo_points_runtime_services[@]}"
     "${managed_channel_runtime_services[@]}"
     "${mentor_intro_runtime_services[@]}"
 )
 runtime_services=("${required_runtime_services[@]}")
+
+# Removed services can outlive their Compose definitions. Target only the
+# retired service in this project, leaving other containers and volumes alone.
+remove_retired_service() {
+    local ids
+    ids=$(docker ps --all --quiet \
+        --filter label=com.docker.compose.project=mlai-backend \
+        --filter "label=com.docker.compose.service=$1") || return 1
+    if [ -n "$ids" ]; then
+        docker stop $ids || return 1
+        docker rm $ids || return 1
+    fi
+}
