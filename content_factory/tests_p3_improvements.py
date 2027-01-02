@@ -33,7 +33,7 @@ class ImprovementTests(TransactionTestCase):
         before = config.updated_at
         with patch.object(improvements, "has_first_draft", return_value=True):
             first = improvements.summary(self.org, user=self.owner)
-        self.assertEqual(first, {"available": True, "completed": ["founders"], "canEdit": True, "websiteCheckFree": False})
+        self.assertEqual(first, {"available": True, "completed": ["founders"], "canEdit": True, "pictures": False, "websiteCheckFree": False})
         OrganizationContentConfig.objects.filter(pk=config.pk).update(authors=[])
         with patch.object(improvements, "has_first_draft", return_value=False):
             again = improvements.summary(self.org, user=self.owner)

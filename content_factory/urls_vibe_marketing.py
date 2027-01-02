@@ -1,5 +1,6 @@
 from django.urls import include, path
 
+from .article_pictures_views import ArticlePicturesView
 from .article_voice_reshape_views import ArticleVoiceAgentView
 from .company_billing import CompanyBillingView
 from .custom_island_views import ContentIslandRemoveView, CustomContentIslandView
@@ -36,6 +37,8 @@ from .vibe_marketing_views import (
 )
 
 urlpatterns = [
+    path("article-pictures/", ArticlePicturesView.as_view(), name="article-pictures"),
+    path("article-pictures", ArticlePicturesView.as_view()),
     path("article-voice-agent/", ArticleVoiceAgentView.as_view(), name="article-voice-agent"),
     path("article-voice-agent", ArticleVoiceAgentView.as_view()),
     path("company-billing", CompanyBillingView.as_view()),

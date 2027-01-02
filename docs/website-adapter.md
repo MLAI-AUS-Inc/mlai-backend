@@ -242,6 +242,11 @@ A check that nobody pressed for is about `look_back`, `look` or `preview` (`queu
 on when the day's money is spent, and the founder gets no letter about them. The same workers do them that publish and remove, so
 one about `preview` is asked to stop as soon as a founder pressed a button on any website, and is done afterwards.
 
+A check about `pictures` sees what the pictures on their website have in common (`own_pictures.py`). It costs about 10 cents, so it
+waits when the day's money is spent. Only a worker that says `pictures_v1` gets one. Everything else goes first, also other work on
+the same website that arrives while it runs. When it comes to nothing it ends `cancelled`: no founder and nobody of our staff hears of it.
+
+
 ## Publishing
 
 `/api/v1/my-startup/publishing`, for the web app, the desktop app and the phone. `GET` says where the articles of a startup
@@ -463,6 +468,23 @@ After each turn of a job `registry.follow` makes these rows say the same as the 
   (`article_publish_status.apply_pull_request_state`), and here the list of changes decides.
 - Nothing in this app reads that table. When writing there fails, the founder's article is live all the same, and the minute
   sweep `tell.sweep` tries once more when the job is done.
+
+## How the pictures in articles look
+
+Content Factory orders every picture. `GET org/config/` gives it `article_pictures`: the `plan` of this startup's look, or null for
+the standard one, and what the last ten main pictures showed (`earlier`), so that the next one shows something else
+(content-factory's `docs/decisions.md`, 2027-01-02-picture-plan). Null instead of both keeps the older orders.
+
+The plan comes from `facts.pictures` of the website: `found` is `style`, `too_few`, `too_different` or `not_seen`. A founder can also
+take the standard look, or say or show how their pictures should look. That choice is kept in `pillar_strategy.article_pictures`, wins
+over the website, and stays when they connect another one. Articles that are written keep their pictures.
+
+`GET`, `PUT` and `POST vibe-marketing/article-pictures/` are the screen "Make the pictures look like us"
+(`content_factory/article_pictures.py`). All its words come from here. Looks and examples are made by Content Factory
+(`POST /api/article-changes`, kind `look`), at most ten a day for each startup, and cost the founder nothing.
+
+`ARTICLES_OWN_PICTURES_ORGANIZATIONS` says for whom: organisation ids, `automatic` for everybody, or `disabled`. It is only for the
+rollout and goes by 31 March 2027. Install Content Factory's side first, or the jobs wait for a worker that can do them.
 
 ## When a job needs us
 

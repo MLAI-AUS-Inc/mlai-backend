@@ -63,6 +63,13 @@ PREVIEW = "preview"
 THERE_AGAIN = "there_again"
 #: Nobody pressed anything for these, and looking costs nothing.
 BY_ITSELF = (LOOK_BACK, LOOK, PREVIEW, THERE_AGAIN)
+#: And a check that only sees what the pictures on their website have in common (``own_pictures.py``). It costs about 10 cents. Nothing
+#: waits for it, so everything else goes first, and nobody has to hear when it comes to nothing.
+PICTURES = "pictures"
+#: What a worker has to be able to do for it.
+CAN_SEE_PICTURES = "pictures_v1"
+#: No founder and nobody of our staff waits for these.
+UNASKED = (*BY_ITSELF, PICTURES)
 _LARGE = ("saved", "request", "result")
 _SETUP = ("facts", "method", "look", "notes", "prepared_commit", "prepared_at")
 _MOST_LOOK = 8 * 1024 * 1024
@@ -253,6 +260,8 @@ def claim(worker: str, kinds: Sequence[str], *, capabilities: Sequence[str] = ()
     may = Q(kind__in=list(kinds))
     if CAPABILITY not in capabilities:
         may &= ~Q(request__has_key=CAPABILITY)
+    if CAN_SEE_PICTURES not in capabilities:
+        may &= ~Q(about__contains=[PICTURES])
     if money_is_spent():
         may &= ~Q(kind__in=WAITS_FOR_MONEY) | reduce(or_, (Q(about__contains=[name]) for name in BY_ITSELF))
     # A worker that can't carry an article leaves its lease, attempts and queue
@@ -441,7 +450,7 @@ def money_is_spent() -> bool:
 def begins_tomorrow(job: WebsiteJob) -> str:
     """In about how much time somebody begins with a job that waits because today's money is spent, in words. Empty when it
     doesn't wait for that."""
-    waits = job.state == WebsiteJob.QUEUED and job.kind in WAITS_FOR_MONEY and set(BY_ITSELF).isdisjoint(job.about)
+    waits = job.state == WebsiteJob.QUEUED and job.kind in WAITS_FOR_MONEY and set(UNASKED).isdisjoint(job.about)
     if not waits or not settings.WEBSITE_ADAPTER_DAILY_USD or not money_is_spent():     # With nothing to spend, tomorrow is no better.
         return ""
     now = timezone.now()
@@ -460,8 +469,8 @@ def minutes_in_line(job: WebsiteJob) -> int:
     at_work = same.filter(Q(state=WebsiteJob.WORKING, lease_until__gte=now) | just_ended).exclude(worker="")
     workers = at_work.values("worker").distinct().count()
     first = same.filter(_due(now)).annotate(since=Coalesce("not_before", "created_at")).filter(since__lt=job.created_at)
-    for name in BY_ITSELF:
-        first = first.exclude(about__contains=[name])           # Looking takes seconds.
+    for name in UNASKED:
+        first = first.exclude(about__contains=[name])           # Looking takes seconds, or goes last.
     return 5 * ceil((first.count() + 1) * each / workers / 5) if workers else 0
 
 
@@ -497,11 +506,11 @@ def nobody_came(minutes: int):
     too few."""
     since = timezone.now() - timedelta(minutes=minutes)
     lately = WebsiteJob.objects.filter(connection=OuterRef("connection"), updated_at__gt=since)
-    return WebsiteJob.objects.filter(_due(since), ~Exists(lately))
+    return WebsiteJob.objects.filter(_due(since), ~Exists(lately)).exclude(about__contains=[PICTURES])
 
 
 def _next(may: Q) -> Optional[WebsiteJob]:
-    first = Case(*(When(kind=kind, then=Value(place)) for kind, place in _ORDER.items()), output_field=IntegerField())
+    first = Case(When(about__contains=[PICTURES], then=Value(len(_ORDER))), *(When(kind=kind, then=Value(place)) for kind, place in _ORDER.items()), output_field=IntegerField())
     return _to_be_done(may).select_for_update(skip_locked=True).order_by(first, Coalesce("not_before", "created_at"), "created_at").first()
 
 
@@ -616,7 +625,7 @@ def beat(job_id, worker: str, *, step: str = "", saved: Optional[Mapping[str, An
     if saved is not None:
         job.saved = dict(saved)
         fields.append("saved")
-    if PREVIEW in job.about and not job.stop and _to_be_done(_PRESSED).exists():
+    if not job.stop and _gives_way(job):
         job.stop = _MAKE_WAY                # Somebody pressed a button on another website, and may wait for this very worker.
         fields.append("stop")
     job.save(update_fields=fields)
@@ -635,6 +644,13 @@ def beat(job_id, worker: str, *, step: str = "", saved: Optional[Mapping[str, An
         if any((change.get("landed") or {}).get("seen_live_at") == "" for change in changes):
             _what_came_back(job.connection_id)
     return not job.stop
+
+
+def _gives_way(job: WebsiteJob) -> bool:
+    if PREVIEW not in job.about and PICTURES not in job.about:
+        return False
+    behind = WebsiteJob.objects.filter(_due(timezone.now()), connection=job.connection_id).exclude(pk=job.pk)
+    return _to_be_done(_PRESSED).exists() or PICTURES in job.about and behind.exists()
 
 
 @transaction.atomic
@@ -708,6 +724,8 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
         job.state, job.not_before, job.problem, job.problem_words, job.link = WebsiteJob.QUEUED, None, "", "", ""
     elif job.stop == _CANCEL and (job.state != WebsiteJob.DONE or KEEP in job.about):
         job.state = WebsiteJob.CANCELLED        # Whoever kept the articles, and then wanted them out after all, gets that.
+    if PICTURES in job.about and job.state in _WAITS_FOR_A_PERSON:
+        job.state = WebsiteJob.CANCELLED        # Nobody has to do anything about it. Somebody looks again another day.
     if job.state in ENDED:
         _end(job, job.state)
     _save(job)
@@ -722,6 +740,10 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
         if THERE_AGAIN not in job.about:
             _what_came_back(website)            # Nobody else waited for that as long as this job was about it.
     if job.state == WebsiteJob.DONE:
+        if kind == WebsiteJob.CONNECT:
+            from content_factory import article_pictures
+
+            transaction.on_commit(partial(article_pictures.website_connected, website), robust=True)
         if kind == WebsiteJob.CONNECT and (plan := job.request.get(destination.CAPABILITY)) and plan.get("githubV1"):
             from .connection_events import record
             from .directory_page import stamp
@@ -828,7 +850,9 @@ def _failed(job: WebsiteJob, words: str, again_in: Optional[float] = None) -> No
     """Our own side failed. It is tried again, with longer and longer pauses, and then a person looks at it. GitHub may say
     how long to wait (``again_in``), and it wants that to grow as well when it says so again."""
     job.problem_words = words[:4000]
-    if job.attempts >= MOST_FAILURES:
+    if job.attempts >= MOST_FAILURES and PICTURES in job.about:
+        _end(job, WebsiteJob.CANCELLED)
+    elif job.attempts >= MOST_FAILURES:
         job.state, job.problem, job.link, job.not_before = WebsiteJob.NEEDS_US, "our_machine", "", None
     else:
         pause = max(PAUSES[min(max(job.attempts, 1), len(PAUSES)) - 1], _seconds(again_in or 0))

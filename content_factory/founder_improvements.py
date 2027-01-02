@@ -6,9 +6,10 @@ import importlib
 from django.conf import settings
 from django.db import transaction
 
+from . import article_pictures
 from .models import OrganizationContentConfig, WebsiteBaselineSnapshot
 
-STEPS = ("voice", "founders", "audience", "website_check")
+STEPS = ("voice", "pictures", "founders", "audience", "website_check")
 KEY = "article_improvements_v1"
 
 
@@ -33,6 +34,7 @@ def _current_steps(config):
     from .editorial_catalog import catalog_payload
     result = set()
     if article_voice_payload(config.pillar_strategy):result.add("voice")
+    if article_pictures.chosen(config.pillar_strategy):result.add("pictures")
     if any(isinstance(row, dict) and str(row.get("name") or "").strip() for row in config.authors or []):result.add("founders")
     try:
         catalog = catalog_payload(config.pillar_strategy)
@@ -65,6 +67,13 @@ def summary(organization, *, user=None):
         receipt = {"version": 1, "available": available, "completed": [step for step in STEPS if step in completed]}
         if available and receipt != prior:
             OrganizationContentConfig.objects.filter(pk=config.pk).update(pillar_strategy={**strategy, "self_heal": {**heal, KEY: receipt}})
+    from .billing import free_setup_actions
+    return {"available": available, "completed": receipt["completed"], "canEdit": may_edit(user, organization),
+            "pictures": article_pictures.on(organization), "websiteCheckFree": "website_baseline" in free_setup_actions()}
+
+
+def may_edit(user, organization):
+    """Whether somebody may change how this startup's articles are made."""
     from founder_tools.services import user_may_use_organization
     can_edit = bool(user and user.is_active and user_may_use_organization(user, organization))
     if can_edit and getattr(settings, "MY_STARTUP_TEAM_ENABLED", False):
@@ -73,6 +82,4 @@ def summary(organization, *, user=None):
             can_edit = bool(member_may_publish(user, organization))
         except (ImportError, AttributeError):
             pass
-    from .billing import free_setup_actions
-    return {"available": available, "completed": receipt["completed"], "canEdit": can_edit,
-            "websiteCheckFree": "website_baseline" in free_setup_actions()}
+    return can_edit
