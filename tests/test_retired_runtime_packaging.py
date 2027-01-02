@@ -1,3 +1,4 @@
+from importlib import import_module
 from pathlib import Path
 import runpy
 import shlex
@@ -6,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from django.db import migrations
 from django.urls import Resolver404, resolve
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +56,28 @@ class RetiredRuntimePackagingTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(Resolver404):
                 resolve(path)
         self.assertIsNotNone(resolve("/api/v1/points/meeting-rooms/rooms/"))
+
+    def test_seasonal_video_retirement_preserves_all_database_objects(self):
+        migration = import_module("community_chat.migrations.0032_retire_wrapped").Migration
+        self.assertEqual(len(migration.operations), 1)
+        operation = migration.operations[0]
+        self.assertIsInstance(operation, migrations.SeparateDatabaseAndState)
+        self.assertEqual(operation.database_operations, [])
+        self.assertEqual(
+            {op.name for op in operation.state_operations if isinstance(op, migrations.DeleteModel)},
+            {"WrappedRequest", "WrappedEvent", "WrappedCleanup"},
+        )
+
+    def test_seasonal_video_routes_are_retired_without_affecting_signup_or_home(self):
+        chat = "/api/v1/community-chat/"
+        for path in (chat + "wrapped/", chat + "wrapped/camera/step/", chat + "wrapped/upload/",
+                     chat + "admin/wrapped/", chat + "admin/wrapped-stats/media-intel/",
+                     "/wrapped/0123456789abcdef", "/wrapped/media/example/video.mp4"):
+            with self.subTest(path=path), self.assertRaises(Resolver404):
+                resolve(path)
+        self.assertEqual(resolve(chat + "auth/email-code/face/").url_name, "chat_face_page")
+        self.assertEqual(resolve(chat + "home/").url_name, "community_chat_home")
+        self.assertEqual(resolve(chat + "admin/member-progress/").url_name, "community_chat_admin_member_progress")
 
     def test_firebase_import_is_lazy_and_storage_initializes_once(self):
         import firebase_admin
