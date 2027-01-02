@@ -16,7 +16,8 @@ def _github(user, organization, configured, website):
     if organization and (installations := user_github_installations(user)):
         from django.utils import timezone
         signed_in = next((row for row in installations if row.github_user_name and row.github_user_token_encrypted
-                          and (not row.github_token_expires_at or row.github_token_expires_at > timezone.now())), None)
+                          and (not row.github_token_expires_at or row.github_token_expires_at > timezone.now()
+                               or row.github_refresh_token_encrypted)), None)            # Renewed with the next thing we ask GitHub.
         if signed_in:
             return "needs_action", signed_in.github_user_name, "Signed in to GitHub. Choose your website project."
         return "needs_action", None, "Sign in to GitHub again to check access."

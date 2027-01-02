@@ -2,6 +2,10 @@
 
 Only the server may record a manager's confirmation. Worker results are observations,
 never decisions. Connection revisions and directory revisions are deliberately distinct.
+
+A comparison is about a website and its project, not about one commit. Every article that we
+publish makes a new commit, and it is still the same website. The worker looks again at what can
+have changed before each write (Content Factory's decision 2027-01-01-what-visitors-see).
 """
 from __future__ import annotations
 
@@ -14,6 +18,7 @@ from django.utils.dateparse import parse_datetime
 from content_factory.website_models import WebsiteConnection
 
 from . import authority, presentation
+from .directory_contract import same_site
 from .models import WebsiteJob, WebsiteSetup
 
 CAPABILITY = "directory_v1"
@@ -39,7 +44,8 @@ def _safe_url(value):
 
 
 def _same(first, second):
-    return bool(_safe_url(first) and _safe_url(second) and first.rstrip("/") == second.rstrip("/"))
+    """An ordinary www makes no other website, as for the worker and for the articles page."""
+    return bool(_safe_url(first) and _safe_url(second) and same_site(first, second))
 
 
 def _record(value):
@@ -47,11 +53,11 @@ def _record(value):
 
 
 def revision(connection, setup, target):
-    """No expiring links in the review identity."""
+    """No expiring links in the review identity, and not the commit that an article check saw last."""
     facts = setup.facts
     comparison = _record(facts.get("comparison"))
     return presentation.method_digest({
-        "target": target, "commit": setup.prepared_commit, "method": setup.method,
+        "target": target, "method": setup.method,
         "version": setup.method_version, "destination": facts.get("destination"),
         "page": facts.get(PAGE_PROOF),
         "comparison": {k: comparison.get(k) for k in ("state", "checked_at", "reason", "target_revision", "deployment")},
@@ -77,14 +83,14 @@ def _consistent(facts, site):
             and site.get("base_path") == (build.get("home") or "/") == (urlsplit(requested).path.rstrip("/") or "/")
             and site.get("folder") == site.get("build_folder") == str(build.get("folder") or "").strip("/")
             and site.get("online_branch") in ("", site.get("branch"))
-            and site.get("host") == facts.get("host") and site.get("host") not in (None, "", "unknown", "emergent")
+            and isinstance(site.get("host"), str) and site["host"] in ("", "unknown", facts.get("host")) and site["host"] != "emergent"
             and site.get("repositoryId") == site.get("repository_id"))
 
 
 def _mapped(check, site):
     proof = _record(check.get("deployment"))
     return (proof.get("verified") is True and proof.get("source") == "github_deployment"
-            and check.get("reason") in ("short_page", "weak_overlap") and _fresh(check.get("checked_at"))
+            and check.get("reason") in ("short_page", "weak_overlap")
             and all(site.get(key) is not None and proof.get(key) == site[key] for key in ("repositoryId", "branch", "folder"))
             and _same(proof.get("url"), site.get("resolved")))
 
@@ -97,7 +103,7 @@ def review(connection, setup, target=None):
     moved = authority.address_changed(connection)
     current = bool(not moved and setup and setup.method_version and setup.prepared_commit
                    and target == site.get("target_revision") == check.get("target_revision")
-                   and site.get("commit") == setup.prepared_commit
+                   and site.get("commit")
                    and str(site.get("repository_id")) == str(connection.repository_id)
                    and site.get("repository") == connection.github_repo and site.get("branch") == connection.branch
                    and _same(site.get("requested"), _requested(connection))
@@ -113,15 +119,16 @@ def review(connection, setup, target=None):
         status = "unknown"
     stamp = revision(connection, setup, target) if setup else ""
     decision = _record(facts.get(PRIVATE))
-    eligible = bool(consistent and status == "unknown" and _mapped(check, site))
-    confirmed = bool(eligible and decision.get("revision") == stamp and decision.get("by"))
+    mapped = bool(consistent and status == "unknown" and _mapped(check, site))
+    confirmed = bool(mapped and decision.get("revision") == stamp and decision.get("by"))
     return {"version": 1, "revision": stamp,
             "comparison": {"state": status, "checkedAt": check.get("checked_at") if current else None,
                            "reason": str(check.get("reason") or "")[:80] if current else ("address_changed" if moved else "recheck_required")},
             "destination": {"requested": _requested(connection), "resolved": _safe_url(site.get("resolved")) if current else "",
                             "repository": connection.github_repo, "repositoryId": str(connection.repository_id or ""),
                             "branch": connection.branch, "folder": site.get("folder") if current else (connection.app_root if _chosen_folder(connection) else None)},
-            "canConfirm": eligible and not confirmed, "confirmed": confirmed,
+            # Only what we saw today can be confirmed. Once it is, it holds until the website goes elsewhere.
+            "canConfirm": mapped and not confirmed and _fresh(check.get("checked_at")), "confirmed": confirmed,
             "review": {"state": "awaiting_review" if confirmed or status == "match" else "destination_pending"}}
 
 

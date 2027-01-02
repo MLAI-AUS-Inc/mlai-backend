@@ -248,12 +248,15 @@ class GitHubEntryTests(SimpleTestCase):
                                      github_token_expires_at=timezone.now() - timedelta(minutes=1))
         current = GitHubInstallation(github_user_name="founder", github_user_token_encrypted="test-only",
                                      github_token_expires_at=timezone.now() + timedelta(minutes=5))
+        renewable = GitHubInstallation(github_user_name="founder", github_user_token_encrypted="test-only", github_refresh_token_encrypted="test-only",
+                                       github_token_expires_at=timezone.now() - timedelta(minutes=1))
         for website in (None, self.website("DISCONNECTED")):
             self.assertEqual(self.entry(website=website), ("not_connected", None, False, True))
             for rows in ([installed], [expired], [installed, expired]):
                 self.assertEqual(self.entry(website=website, installations=rows), ("needs_action", None, True, True))
-            self.assertEqual(self.entry(website=website, installations=[expired, current]),
-                             ("needs_action", "founder", True, True))
+            for signed_in in (current, renewable):
+                self.assertEqual(self.entry(website=website, installations=[expired, signed_in]),
+                                 ("needs_action", "founder", True, True))
 
     def test_what_can_not_be_connected_yet_says_why(self):
         self.assertEqual(self.entry(configured=False), ("unavailable", None, True, False))

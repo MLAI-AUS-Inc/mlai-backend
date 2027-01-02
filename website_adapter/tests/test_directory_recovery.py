@@ -96,7 +96,7 @@ class Recovery(Fixture, TestCase):
         self.connect(comparison="unknown")
         self.send(DECIDE, self.say("recheck"), 202)
         current = self.connect(comparison="unknown", again=True)
-        self.assertEqual(current["actions"], [{"action": "correct_source", "navigationOnly": True}])
+        self.assertEqual(current["actions"], [{"action": "correct_source", "navigationOnly": True}, {"action": "recheck"}])
         self.send(DECIDE, self.say("confirm_destination"), 409)
         self.assertFalse(WebsiteJob.objects.filter(kind="publish").exists())
 

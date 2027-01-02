@@ -116,6 +116,12 @@ of the metrics selected for sharing. Community and public projections never
 include the snapshot. Refreshing historical reporting evidence creates a separate
 private approved update, preserving shared revisions and approval receipts.
 
+The archive (`GET updates/`) leaves out the raw sources of each month:
+`source_evidence`, `events`, `charts`, `metric_history`, each metric's
+`metadata.report_payload`, and the text of uploads (their ids stay). The
+Dashboard and Pulse read the archive on every visit, and one startup's year of
+sources was 15 MB. `GET updates/<id>/` still returns the complete snapshot.
+
 ## Written by and the team — 10 December 2026
 
 Signed-in MLAI Chat reads of shared updates (`community/`, `community/<id>/`,

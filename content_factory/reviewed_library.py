@@ -9,7 +9,7 @@ from django.db.models.fields.json import KT, KeyTextTransform
 from founder_articles.publishing import of
 
 from .article_briefs import BriefError
-from .article_briefs_store import locked_briefs
+from .article_briefs_store import open_briefs
 from .article_placements import shown_articles
 from .research_delivery import DELIVERY_KEY, POLICY
 from .research_history import _options, delivered_runs
@@ -86,7 +86,7 @@ def library(context, user, query, page):
     """Return a stable page. A failed source affects neither access checks nor the other sources."""
     if not isinstance(query, str) or len(query) > 512 or type(page) is not int or page < 1:
         raise BriefError(400, "invalid_search", "Check the search and page number.")
-    with locked_briefs(context, user) as scope:
+    with open_briefs(context, user) as scope:
         current = scope._context
         sources = [_saved, _legacy]
         if current.role == "owner":

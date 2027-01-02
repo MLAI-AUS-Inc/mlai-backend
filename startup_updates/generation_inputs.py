@@ -10,25 +10,39 @@ from django.shortcuts import get_object_or_404
 from startup_updates.models import MonthlyEvidenceSnapshot
 
 
-def generation_inputs(organization, snapshot_id, *, page_documents=False):
-    """Project the writer's input while keeping the full snapshot for factual review."""
-    drop = ["source_evidence", "charts", "metric_history", "source_evidence_archive"]
+def projected_payload(drop, *, documents=True):
+    """The frozen payload without these fields and without the raw report behind each metric."""
     if connection.vendor == "postgresql":
         # Preserve order, hashes, and the remaining provenance for every metric.
-        # Strip only raw reports the writer removes before prompting its model.
-        expr = RawSQL("""
+        source = "payload - %s::text[]" if documents else "(payload - %s::text[]) #- '{manual_sources,documents}'"
+        return RawSQL(f"""
             SELECT CASE WHEN jsonb_typeof(projected->'metrics') = 'array' THEN
-                jsonb_set(projected, '{metrics}', COALESCE((
+                jsonb_set(projected, '{{metrics}}', COALESCE((
                     SELECT jsonb_agg(
                         CASE WHEN jsonb_typeof(m->'metadata') = 'object'
-                             THEN m #- '{metadata,report_payload}' ELSE m END ORDER BY ordinal
+                             THEN m #- '{{metadata,report_payload}}' ELSE m END ORDER BY ordinal
                     ) FROM jsonb_array_elements(projected->'metrics') WITH ORDINALITY AS metric(m, ordinal)
                 ), '[]'::jsonb))
             ELSE projected END
-            FROM (SELECT payload - %s::text[] AS projected OFFSET 0) AS generation
+            FROM (SELECT {source} AS projected OFFSET 0) AS generation
         """, (drop,), output_field=JSONField())
-    else:
-        expr = RawSQL("json_remove(payload, %s, %s, %s, %s)", tuple(f"$.{key}" for key in drop), output_field=JSONField())
+    paths = [f"$.{key}" for key in drop] + ([] if documents else ["$.manual_sources.documents"])
+    return RawSQL(f"json_remove(payload, {', '.join(['%s'] * len(paths))})", tuple(paths), output_field=JSONField())
+
+
+def drop_raw_reports(payload):
+    """SQLite's half of ``projected_payload``: PostgreSQL has removed the raw reports already."""
+    if connection.vendor != "postgresql":
+        for metric in payload.get("metrics") or []:
+            if isinstance(metric, dict) and isinstance(metric.get("metadata"), dict):
+                metric["metadata"].pop("report_payload", None)
+    return payload
+
+
+def generation_inputs(organization, snapshot_id, *, page_documents=False):
+    """Project the writer's input while keeping the full snapshot for factual review."""
+    # Strip only raw reports the writer removes before prompting its model.
+    expr = projected_payload(["source_evidence", "charts", "metric_history", "source_evidence_archive"])
     row = get_object_or_404(
         MonthlyEvidenceSnapshot.objects.annotate(writer_input=expr, archive=F("payload__source_evidence_archive")).values("month", "writer_input", "archive"),
         organization=organization, pk=snapshot_id,
@@ -48,8 +62,4 @@ def generation_inputs(organization, snapshot_id, *, page_documents=False):
         elif marker["documents"]:
             from startup_updates.monthly_snapshot_archive import logical_documents
             payload["manual_sources"]["documents"] = list(logical_documents(snapshot))
-    if connection.vendor != "postgresql":
-        for metric in payload.get("metrics") or []:
-            if isinstance(metric, dict) and isinstance(metric.get("metadata"), dict):
-                metric["metadata"].pop("report_payload", None)
-    return SimpleNamespace(month=row["month"], payload=payload)
+    return SimpleNamespace(month=row["month"], payload=drop_raw_reports(payload))

@@ -103,21 +103,23 @@ def links(kept: Iterable[Mapping[str, str]], site: Mapping[str, str], *, user, c
     return sorted(found, key=lambda page: [*_ABOUT].index(page["name"]))
 
 
-def _address(about: Mapping[str, Any], user, company_id) -> str:
-    def signed() -> str:
-        token = signing.dumps({**about, "user": user.pk, "company": str(company_id)}, salt=SALT, compress=True)
+def _address(about: Mapping[str, Any], user, company_id, moment: Optional[int] = None) -> str:
+    grant = {**about, "user": user.pk, "company": str(company_id)}
+
+    def to(token: str) -> str:
         return f"/api/v1/my-startup/built-page/{quote(token, safe='')}/"
-    if "directory" in about:
-        return signed()
-    return cache.get_or_set(f"founder_articles:built:{user.pk}:{company_id}:{about['file']}", signed, _SAME)
+    if "directory" in about:                    # These carry the decision they belong to, so they are never one of those kept below.
+        from website_adapter.directory_previews import moment_of, sign
+
+        return to(sign(grant, SALT, moment or moment_of(about["directory"], user, company_id)))
+    return cache.get_or_set(f"founder_articles:built:{user.pk}:{company_id}:{about['file']}",
+                            lambda: to(signing.dumps(grant, salt=SALT, compress=True)), _SAME)
 
 
-def directory_link(snapshot, key, width, home, places, user, company_id):
-    """Issue a fresh, revision-scoped page link independently of the legacy page cache."""
-    token = signing.dumps({"file": snapshot, "directory": key, "user": user.pk, "company": str(company_id),
-                           "width": "computer" if width == _COMPUTER else "phone", "home": home,
-                           "places": places}, salt=SALT, compress=True)
-    return f"/api/v1/my-startup/built-page/{quote(token, safe='')}/"
+def directory_link(snapshot, key, width, home, places, user, company_id, moment):
+    """The address of a page of a directory's preview, good for two hours from ``moment``."""
+    return _address({"file": snapshot, "directory": key, "width": "computer" if width == _COMPUTER else "phone",
+                     "home": home, "places": places}, user, company_id, moment)
 
 
 def redeem(token: str, nonce: str) -> Optional[str]:

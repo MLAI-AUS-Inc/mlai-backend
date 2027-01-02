@@ -189,12 +189,49 @@ class ConnectionJourney(_Founder):
     def test_expired_saved_grant_requires_new_sign_in_before_releasing(self):
         page = self.prepared()
         revision = self.read()["pageStatus"]["revision"]
-        GitHubInstallation.objects.filter(user=self.user).update(github_token_expires_at=timezone.now())
+        GitHubInstallation.objects.filter(user=self.user).update(github_token_expires_at=timezone.now(), github_refresh_token_encrypted=None)
         access = self.read()["githubAccess"]
         self.assertEqual(access["action"], "reconnect_github")
         self.assertFalse(access["canPublish"] or access["canRefresh"])
         self.assertEqual(self.app.press(page=page, directoryRevision=revision).status_code, 409)
         self.assertFalse(WebsiteJob.objects.filter(kind="publish").exists())
+
+    def test_a_sign_in_that_ended_renews_itself_and_nobody_has_to_reconnect(self):
+        """GitHub ends one after eight hours. The founder who came back the next day had to reconnect, and their page was made from
+        the start each time."""
+        page = self.prepared()
+        revision = self.read()["pageStatus"]["revision"]
+        GitHubInstallation.objects.filter(user=self.user).update(github_token_expires_at=timezone.now())
+        access = self.read()["githubAccess"]
+        self.assertEqual((access["action"], access["canPublish"]), ("open_directory", True))
+        self.assertEqual(self.app.press(page=page, directoryRevision=revision).status_code, 202)
+        job = self.claim("publish")
+        revisions = {"target_revision": access["targetRevision"], "directory_revision": revision}
+        with self.github:
+            for _ in range(2):
+                self.assertIn("token", self.worker.post(f"{job['id']}/token/", write=True, **revisions).json())
+        self.assertEqual(self.github.renewals, 1, "once is enough for another eight hours")
+        row = GitHubInstallation.objects.get(user=self.user)
+        self.assertEqual((row.github_user_token_encrypted, row.github_refresh_token_encrypted), ("of-the-founder", "again-1"))
+        self.assertGreater(row.github_token_expires_at, timezone.now() + timedelta(hours=7))
+
+    def test_when_github_does_not_renew_it_the_founder_signs_in_again(self):
+        page = self.prepared()
+        revision = self.read()["pageStatus"]["revision"]
+        rows = GitHubInstallation.objects.filter(user=self.user)
+        rows.update(github_token_expires_at=timezone.now())
+        self.assertEqual(self.app.press(page=page, directoryRevision=revision).status_code, 202)
+        job = self.claim("publish")
+        revisions = {"target_revision": self.read()["githubAccess"]["targetRevision"], "directory_revision": revision}
+        with self.github:
+            self.github.away = True
+            self.assertNotEqual(self.worker.post(f"{job['id']}/token/", write=True, **revisions).status_code, 200, "GitHub is away: later")
+            self.assertEqual(rows.get().github_refresh_token_encrypted, "again-0")
+            self.github.away, self.github.renewals = False, 1                   # Somebody else used this one up.
+            answer = self.worker.post(f"{job['id']}/token/", write=True, **revisions).json()
+        self.assertEqual(answer["problem"], "reconnect_github")
+        self.assertIsNone(rows.get().github_refresh_token_encrypted)
+        self.assertEqual(self.read()["githubAccess"]["action"], "reconnect_github")
 
     def _release_article(self, *, existing):
         from founder_articles.models import Article
@@ -343,7 +380,7 @@ class ConnectionJourney(_Founder):
         setup = self.setup
         setup.prepared_commit = "c1"
         setup.save()
-        self.assertEqual(self.read()["githubAccess"]["action"], "recheck")
+        self.assertEqual(self.read()["githubAccess"]["action"], "open_directory", "an article of theirs makes a new commit, and it is still their website")
 
     def test_correct_target_needed_at_press_claim_and_each_write(self):
         page = self.prepared()

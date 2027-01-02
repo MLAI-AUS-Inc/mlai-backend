@@ -5,7 +5,7 @@ from content_factory.website_models import WebsiteConnection
 from integrations.services.github_installations import user_github_installations
 from integrations.services.github_owner_requests import owner_link
 
-from . import authority, destination, directory_page, files, publishing, trips
+from . import authority, destination, directory, directory_page, files, publishing, trips
 from .models import WebsiteJob
 from .state import last_connect
 
@@ -90,6 +90,19 @@ def _images(setup, job):
     return result
 
 
+def _without_a_page(organization, user, website, evidence):
+    """``phase`` and ``action`` after a preparation that ended without an articles page. Nothing of ours is there to compare yet, and
+    an app opens the page only after a comparison: it stood at "We need help checking your site" with nothing to press. So this half
+    asks for the same press as the articles page, or passes on how far that one got, for a founder who has to choose a list."""
+    page = directory.read(organization, user, None, website=website, summary=True)
+    if page and page["progress"]["phase"] != "needs_us":
+        if page["review"]["state"] == "superseded":
+            return "attention", "recheck"
+        if page["comparison"]["state"] == "match":
+            evidence["comparison"].update(state="match", reason="matching_content")
+    return "prepared", "open_directory"
+
+
 def extend(screen, organization, user, company_id, *, website=None, article=None):
     website = website or publishing.Website(organization, older=True)
     site = website.connection
@@ -120,6 +133,8 @@ def extend(screen, organization, user, company_id, *, website=None, article=None
             and not destination.fresh_grant(site)):
         problem = "reconnect_github"
     access, phase, actor, action = _next(screen, trip, site, evidence, installed, problem)
+    if action == "open_directory" and not setup.method_version:
+        phase, action = _without_a_page(organization, user, website, evidence)
     if not trips.can_refresh(trip) and action == "refresh_access":
         action = "sign_in"
     if may and not public and (not active or action == "correct"):

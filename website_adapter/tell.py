@@ -25,6 +25,20 @@ _TOO_LATE = timedelta(days=2)           # Older news is no news.
 _NOBODY_CAME = 20                       # Minutes, before our staff hears that work is left waiting.
 _NOT_YET = {WebsiteJob.PUBLISH: "Your article isn't on your website yet", WebsiteJob.CONNECT: "Your website isn't ready for articles yet",
             WebsiteJob.DISCONNECT: "Your website isn't disconnected yet"}
+#: How preparing an articles page ended, by where it stands now (``directory.read``). What isn't here is no news.
+_PAGE = {
+    "awaiting_review": ("Your articles page is ready to check", "We made a private preview of it. Have a look, and save it when you like it. Your website stays as it "
+                        "is until you publish an article.", "See my articles page"),
+    "decision_needed": ("Choose where your articles go", "Your website has more than one page for articles. Choose the one for yours, and we make a preview of it.",
+                        "Choose the page"),
+    "destination_pending": ("Check that this is your website", "We couldn't tell whether visitors see the website that you connected. Have a look at both pictures. "
+                            "Your website stays as it is.", "Check my website"),
+    "superseded": ("Your articles page isn't ready yet", "We couldn't finish it. Check again in MLAI, and we make it once more. Your website stays as it is.",
+                   "Open MLAI"),
+    "preview_unavailable": ("Your articles page isn't ready yet", "We couldn't show you a preview of it. Make a new one in MLAI. Your website stays as it is.",
+                            "Open MLAI"),
+}
+_STUCK = {"superseded": "articles_page_unfinished", "preview_unavailable": "articles_page_unfinished", "destination_pending": "articles_page_uncertain"}
 #: A founder pressed a button and may have left. They hear that it isn't done, also when only we can do something.
 _PRESSED = (WebsiteJob.CONNECT, WebsiteJob.PUBLISH, WebsiteJob.REMOVE, WebsiteJob.DISCONNECT)
 
@@ -39,7 +53,7 @@ def sweep(now: Optional[datetime] = None) -> Dict[str, Any]:
     ended = leaving.sweep(now)["ended"]        # They need nobody, so nobody has to hear that no worker came.
     pressed = Q(kind__in=_PRESSED, ended_at__gte=now - _TOO_LATE)
     waits = Q(state__in=(WebsiteJob.NEEDS_FOUNDER, WebsiteJob.NEEDS_US)) & ~Q(told=F("problem"))
-    only_the_address = Q(kind=WebsiteJob.CONNECT, problem="") & ~Q(result__has_key="articles_at")
+    only_the_address = Q(kind=WebsiteJob.CONNECT, problem="") & ~Q(result__has_any_keys=["articles_at", "directory"])
     went_well = pressed & Q(state=WebsiteJob.DONE) & ~only_the_address & ~Q(told=_DONE)
     came_to_nothing = pressed & Q(state=WebsiteJob.CANCELLED, result__has_any_keys=list(ENDED)) & ~Q(told=_CANCELLED)
     told, jobs = 0, WebsiteJob.objects.filter(created_at__gte=alerts_since()).select_related("connection__organization", "asked_by").defer("saved")
@@ -50,6 +64,11 @@ def sweep(now: Optional[datetime] = None) -> Dict[str, Any]:
             record = WebsiteSetup.objects.filter(pk=job.connection_id).only("facts").first()
             release = state(record).get("release", {})
             if job.kind == WebsiteJob.CONNECT or release.get("job") != str(job.pk) or not verified_here(record, job.connection):
+                try:
+                    told += bool(job.kind == WebsiteJob.CONNECT and state(record).get("job") == str(job.pk) and _tell_page(job, news))
+                except Exception:
+                    logger.exception("website_work_not_told job=%s news=%s", job.pk, news)
+                    continue
                 WebsiteJob.objects.filter(pk=job.pk).update(told=news)
                 continue
         if news == _DONE:
@@ -110,6 +129,23 @@ def _tell_founder(job: WebsiteJob, news: str) -> None:
         body, button, link = words, "Open MLAI", ""
     about = "article" if job.kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE) else "website"        # Decides who on a team may hear it.
     notify_website_work(job.connection.organization, f"{about}:{job.pk}:{news}", subject=subject, body=body, button=button, link=link, user=job.asked_by)
+
+
+def _tell_page(job: WebsiteJob, news: str) -> bool:
+    """A founder pressed, and waited for the better part of an hour. They hear that there is something to look at, and that there
+    isn't. In that case one of us hears it too: a page that we can't finish is our fault, and the next founder's as well."""
+    from content_factory.founder_transitions import notify_website_work
+    from . import directory
+
+    page = directory.read(job.connection.organization, None, None, summary=True)
+    state = page["review"]["state"] if page else ""
+    if state not in _PAGE:
+        return False
+    if state in _STUCK and page["comparison"]["state"] != "differs":
+        _tell_staff(job, _STUCK[state])
+    subject, body, button = _PAGE[state]
+    notify_website_work(job.connection.organization, f"website:{job.pk}:{news}", subject=subject, body=body, button=button, user=job.asked_by)
+    return True
 
 
 def _is_ready(job: WebsiteJob) -> Tuple[str, str, str, str]:

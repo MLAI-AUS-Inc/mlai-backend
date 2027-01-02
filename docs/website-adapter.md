@@ -84,13 +84,21 @@ An example of a correction follows.
 | `stop_waiting` | Requires the current attempt. Cancels the local wait only. |
 | `select` | Re-resolves the viewer's `candidateId`. Optional `folder`, `branch`, `publicUrl` and `note`. A null folder is unknown and an empty string explicitly selects the root. |
 | `correct` | At least one of the same correction fields. A profile change requires an explicit review of the address. Existing tracked changes cannot be silently moved. |
-| `recheck` | Starts a new private check of the same reviewed site. |
-| `confirm_destination` | Requires `directoryRevision` and fresh independent deployment evidence for an inconclusive comparison. It grants no design or publication approval. |
+| `recheck` | Checks the same reviewed site again. A finished articles page is kept and only looked at once more, which takes minutes. A new preparation starts when there is none. |
+| `confirm_destination` | Requires `directoryRevision` and fresh independent deployment evidence for an inconclusive comparison. It grants no design or publication approval. It counts for the articles page as well, so nobody is asked twice. |
 
 The public profile address can include a path. Editing the publishing address alone never transfers company
 ownership. The server owns the revision, request receipt and scoped confirmation. Recheck role and target after
 provider calls and while taking the binding lock. A manual pause survives loss and recovery of GitHub access.
 Switching off enrolment leaves previously protected jobs on hold and preserves withdrawal and inspection.
+
+A comparison, and a confirmation by a manager, belong to the project, branch, folder, host and public address. Every
+article makes a new commit, and that alone ends neither of them. A later check that finds another website does.
+`olderProposals` counts branches that an older app left behind. It is information and holds nobody up.
+
+GitHub ends a sign-in after eight hours. `inventory.saved` renews it with the stored refresh token before it asks GitHub
+anything. That token works once, so the rows are locked and every row of the same sign-in gets the new pair. Only when
+GitHub refuses does the founder sign in again. An outage keeps the sign-in and counts as `unavailable`.
 
 ### Reviewing and releasing a page
 
@@ -439,7 +447,9 @@ A worker names a problem by its code. `words.py` has the one sentence and the on
 those. They use the same plain words as the apps, which have a list of the ones a founder never reads
 (`desktop/scripts/check-founder-copy.mjs` in MLAI Chat). `tell.sweep` (one of the founder journey's minute sweeps) tells
 people once: the founder when their website is ready, when an article is live, when they have to do something and when what
-they pressed isn't done yet, and our staff when it is ours to do.
+they pressed isn't done yet, and our staff when it is ours to do. Under the directory review (below) the founder hears when
+their articles page is ready to check, when they have to choose its place, when we couldn't tell whether it is their website
+and when we couldn't finish it. For the last two the alert names `articles_page_uncertain` or `articles_page_unfinished`.
 
 ## What the rest of MLAI goes by
 
@@ -588,6 +598,8 @@ The server checks the accepting manager, the manager who confirmed an
 uncertain destination, and the current publisher before authorising new
 writes. If a manager leaves, another current manager can review the same
 private evidence. Reconnects and transfers require a fresh destination check.
+A reconnect may replace a publication that is already merged and only waits
+for its host to show the page. One that is not in the branch yet comes first.
 Existing drafts and the branch ledger stay intact. Withdrawal of the reviewed
 page or article retires that release. Historical observations alone cannot
 promote the current destination to verified.
@@ -633,6 +645,20 @@ version. Use these fields to explain missing actions. Only `actions` can
 offer an operation. A missing action alone never proves a lack of permission.
 When `progress.phase=needs_founder`, show the website question and available
 choices even if the design is still being prepared.
+`disconnected` also covers a GitHub sign-in that ended and that GitHub doesn't
+renew. Offer the sign-in then. Nobody at MLAI can help.
+Show `progress.words` when it is there. It is one sentence for the founder.
+
+A page that the worker couldn't finish reads as `review.state=superseded` with
+`recheck` and its sentence in `progress.words`. With two or more lists to choose
+from it reads as `decision_needed` with `select`. `githubAccess` says the same:
+its action is `recheck` for an unfinished page, and for a choice
+`githubDestination.comparison` passes on a match of the two websites. Apps from
+before the sentence open the articles page only after a comparison, and would
+have nothing to press. `select` can also be offered
+beside a finished page, for a founder who wants another of their lists. It is
+absent while an article of ours is in their code, because that one would stay
+at its older address. Every state has an action, except while MLAI works.
 The unsigned journey summary includes no role flags, preview links or titles.
 
 Use the server's offered action. `correct_source` is navigation only.
@@ -640,8 +666,12 @@ Use the server's offered action. `correct_source` is navigation only.
 `current`, `sample`, `empty` and `real` variants each have their own
 `previewId`, `revision`, `expiresAt` and per-target views at 390 and 1280.
 Each available view can supply a signed image `url`, a built `page`, or
-both. A new read renews the two-hour links. An expired, revoked or
-superseded link returns 410. Use only a real preview for the saved version
+both. A link is good for two hours. For the first hour every read gives the
+same links and the same `expiresAt`, so a screen that reads again keeps the
+page that it shows and the place where its reader is. The next read renews
+them, and those from before stay good for another hour. To load a page again
+after it failed, mount it anew with the link that it has. An expired, revoked
+or superseded link returns 410. Use only a real preview for the saved version
 and date when publishing an article.
 
 The private viewer sends `{source: "mlai-built", v: 1, ready: true}` to
@@ -713,6 +743,9 @@ decision. Worker submissions and claims exclude it. The queue binds
 server design revision. Any changed authority, scope or unsupported lease
 fails closed. The worker returns `result.directory` on connect and check,
 and `result.directory.release` with visitor observations on publication.
+A `recheck` or `retry_preview` with a saved page carries its
+`proposal.setupId`. The worker then makes its pictures once more, without a
+model, and prepares from the start only when that page no longer fits.
 The release carries its exact intent and target evidence. The server
 checks both ordinary and cache-bypassed views, the list, the article
 version or empty state, and promised navigation and discovery before

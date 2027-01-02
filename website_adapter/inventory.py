@@ -7,12 +7,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import timedelta
+import logging
 import re
 
+from django.db import transaction
 from django.utils import timezone
 
 from integrations.services.github_installations import user_github_installations
 from . import access
+
+logger = logging.getLogger(__name__)
 
 _LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
 _NAME = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}")
@@ -145,20 +149,64 @@ def resolve(token, *, expected_id="", expected_login="", installation_id="", rea
     return result
 
 
+def _ended(row):
+    """GitHub ends a sign-in after eight hours. A minute earlier, so that it lasts for what we are about to ask."""
+    return bool(row.github_token_expires_at and row.github_token_expires_at <= timezone.now() + timedelta(minutes=1))
+
+
 def current_grant(user, expected_login):
-    """Inspect the locally stored credential without contacting GitHub."""
+    """Inspect the locally stored credential without contacting GitHub. One that ended counts for as long as we can renew it:
+    ``saved`` does that before it asks GitHub anything, and when GitHub refuses, the person has to sign in again."""
     accounts = sorted(user_github_installations(user), key=lambda row: (row.last_used_at or row.created_at, row.pk), reverse=True)
     row = next((each for each in accounts if each.github_user_token_encrypted and (
         not expected_login or each.github_user_name.casefold() == expected_login.casefold())), None)
-    if row is None or not row.github_user_name or (
-            row.github_token_expires_at and row.github_token_expires_at <= timezone.now() + timedelta(minutes=1)):
+    if row is None or not row.github_user_name or _ended(row) and not row.github_refresh_token_encrypted:
         return None
     return row
+
+
+@transaction.atomic
+def renewed(row):
+    """The same sign-in, good for another eight hours. None when GitHub wants this person to sign in again.
+
+    A refresh token works once. Whoever comes second waits for the first, and finds the new one. One sign-in may stand in
+    several rows, one for each account where our app is. They are locked in the order of ``repositories.keep``."""
+    from integrations.models import GitHubInstallation
+    from integrations.services.github_connections import SignInEnded, renew
+
+    rows = list(GitHubInstallation.objects.select_for_update().filter(
+        user=row.user_id, github_user_name__iexact=row.github_user_name).order_by("installation_id"))
+    row = next((each for each in rows if each.pk == row.pk), None)
+    if row is None or not _ended(row):
+        return row
+    spent = row.github_refresh_token_encrypted
+    if not spent:
+        return None
+    try:
+        fresh = renew(spent)
+    except SignInEnded:
+        fresh = None
+        logger.info("github_sign_in_ended user=%s", row.user_id)
+    except Exception as why:
+        raise access.Unavailable("GitHub could not renew this sign-in now") from why
+    for each in rows:
+        if each.github_refresh_token_encrypted != spent:
+            continue
+        each.github_refresh_token_encrypted = fresh["refresh_token"] if fresh else None
+        if fresh:
+            each.github_user_token_encrypted, each.github_token_expires_at = fresh["user_token"], fresh["token_expires_at"]
+        each.save(update_fields=["github_refresh_token_encrypted", "github_user_token_encrypted", "github_token_expires_at", "updated_at"])
+    return row if fresh else None
 
 
 def saved(user, *, expected_id="", expected_login="", read_only=False):
     """Pick one saved grant. An expired or unidentified grant cannot unlock another account."""
     row = current_grant(user, expected_login)
+    if row is not None and _ended(row):
+        try:
+            row = renewed(row)
+        except access.Unavailable:
+            return Inventory().incomplete("unavailable")
     if row is None:
         return Inventory().incomplete("sign_in")
     result = resolve(row.github_user_token_encrypted, expected_id=expected_id,
@@ -179,8 +227,7 @@ def same_grant(user, grant, login, *, lock=False):
     if lock:
         rows = rows.select_for_update()
     row = rows.only("github_token_expires_at", "github_user_token_encrypted").first()
-    return bool(row and row.github_user_token_encrypted and (
-        not row.github_token_expires_at or row.github_token_expires_at > timezone.now() + timedelta(minutes=1)))
+    return bool(row and row.github_user_token_encrypted and not _ended(row))
 
 
 def revalidate(connection) -> bool:
