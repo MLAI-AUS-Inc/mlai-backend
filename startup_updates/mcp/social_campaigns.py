@@ -129,6 +129,10 @@ def _row(principal, accounts, item, campaign, sources, thumbnails):
     request_id = str(UUID(calendar._sign("campaign-row", campaign, identity)[:32], version=4))
     data = {key: item[k] for k, key in socials._FIELDS.items() if k in item}
     data["request_id"] = request_id
+    automatic = data.get("scheduled_for") == "next_available"
+    emergency = data.get("emergency", False)
+    if automatic and emergency:
+        raise ValidationError("Choose an exact publication time for an explicitly authorised emergency.")
     info = None
     if "fileIndex" in item:
         source = sources[item["fileIndex"]]
@@ -146,10 +150,16 @@ def _row(principal, accounts, item, campaign, sources, thumbnails):
         else:
             data.update(calendar.reuse_media(accounts, ref))
     client = account.client()
+    if automatic:
+        # Only the concrete instant enters the approved plan. A conflict at
+        # write time must fail the row instead of moving it to another day.
+        data["scheduled_for"] = calendar._iso(calendar.next_slot(account, client=client))
     mentions = _mentions(client, account, data)
-    target, content, media_pair, options, _ = calendar.prepare(account, data, preview=True)
+    target, content, media_pair, options, marker = calendar.prepare(account, data, preview=True)
+    if not automatic and not emergency:
+        calendar.check_day(account, client, target, marker=marker)
     review = {**_identity(account), "content": content, "scheduledFor": calendar._iso(target),
-              "melbourneTime": target.astimezone(calendar.MELBOURNE).isoformat()}
+              "melbourneTime": target.astimezone(calendar.MELBOURNE).isoformat(), "emergency": emergency}
     if mentions:
         review["linkedinMentions"] = mentions
     if account.platform == "youtube" and info and info["durationSeconds"] > 900:
@@ -216,6 +226,7 @@ def _preview(principal, args, accounts, stack, recheck):
             "posts": [r["review"] for r in rows], "scheduled": False,
             "approval": "Review every destination, caption, attachment, time and option. View the original video "
                         "in the host. Edit by preparing a new preview."
+                        + (" Explicitly approve each emergency override." if any(r["review"]["emergency"] for r in rows) else "")
                         + (" Attached files will be public on Zernio." if sources else ""),
             "_images": list(thumbnails.values())}
 

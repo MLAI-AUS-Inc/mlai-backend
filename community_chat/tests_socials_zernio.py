@@ -53,7 +53,7 @@ class ZernioTransportTests(unittest.TestCase):
         self.assertEqual(self.client.get_account("account-1"), account)
         self.assertEqual(self.client.get_post("job-1"), post)
         self.assertEqual(self.request(0).path_url, "/v2/accounts/account-1?include=metadata")
-        self.assertEqual(self.request().path_url, "/v2/posts/job-1?include=platformOptions")
+        self.assertEqual(self.request().path_url, "/v2/posts/job-1?include=platformOptions%2Cmetadata")
 
     def test_default_destination_is_unique_across_pages(self):
         target = {"kind": "organization", "isDefault": True, "urn": "urn:li:organization:12"}
@@ -77,7 +77,7 @@ class ZernioTransportTests(unittest.TestCase):
             self.assertEqual(url.path, "/v2/posts")
             expected = {
                 "accountId": ["account-1"], "fromDate": [start], "toDate": [end],
-                "limit": ["100"], "include": ["platformOptions"],
+                "limit": ["100"], "include": ["platformOptions,metadata"],
             }
             if cursor:
                 expected["cursor"] = [cursor]

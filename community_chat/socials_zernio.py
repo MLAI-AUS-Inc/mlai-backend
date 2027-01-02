@@ -173,7 +173,7 @@ class ZernioClient:
         """Read the provider's current job and destination-specific settings."""
         return self._request(
             "GET", f"/posts/{_resource_id(post_id)}",
-            params={"include": "platformOptions"}, expected_id=post_id,
+            params={"include": "platformOptions,metadata"}, expected_id=post_id,
         )
 
     def list_posts(self, account_id: str, from_date: str, to_date: str) -> list[dict]:
@@ -228,7 +228,7 @@ class ZernioClient:
     def _post_pages(self, account_id, **filters):
         params = {
             "accountId": _resource_id(account_id), "limit": 100,
-            "include": "platformOptions", **filters,
+            "include": "platformOptions,metadata", **filters,
         }
         return self._pages("/posts", params)
 
@@ -264,7 +264,7 @@ class ZernioClient:
         video_url: str | None = None, duration_seconds: float | None = None,
         youtube_title: str | None = None, photo_description: str | None = None,
         first_comment: str | None = None, user_tags: list[dict] | None = None,
-        collaborators: list[str] | None = None, reshare_url: str | None = None,
+        collaborators: list[str] | None = None, reshare_url: str | None = None, emergency: bool = False,
     ) -> dict:
         """Create one scheduled single-destination post."""
         if (platform not in ("linkedin", "instagram", "facebook", "tiktok", "twitter", "youtube")
@@ -290,12 +290,15 @@ class ZernioClient:
         if platform == "tiktok":
             if consent is not True or not audience or not isinstance(own_brand, bool):
                 raise ZernioError("invalid")
-            if video_url:
-                audiences, maximum = self.video_limits(account_id)
-                if type(duration_seconds) not in (int, float) or not 0 < duration_seconds <= maximum:
-                    raise ZernioError("invalid")
-            else:
-                audiences = self.photo_audiences(account_id)
+            try:
+                _, audiences, maximum = self.creator_limits(account_id, video=bool(video_url))
+            except ZernioError as exc:
+                if exc.code in ("unauthorized", "rate_limited", "invalid"):
+                    raise
+                # The posting-limits GET failed before any POST. No ambiguous write.
+                raise ZernioError("limits_unavailable") from None
+            if video_url and (type(duration_seconds) not in (int, float) or not 0 < duration_seconds <= maximum):
+                raise ZernioError("invalid")
             if audience not in audiences:
                 raise ZernioError("invalid")
             target["platformOptions"] = tiktok_options(content, audience, own_brand, video=bool(video_url),
@@ -316,6 +319,8 @@ class ZernioClient:
             "platforms": [target], "externalId": external_id,
             "scheduledFor": _future(scheduled_for), "timezone": "Australia/Melbourne",
         }
+        if emergency is True:
+            body["metadata"] = {"mlaiEmergency": True}
         if content or not reshare_url:
             body["content"] = content
         if image_url:
@@ -327,11 +332,14 @@ class ZernioClient:
             raise ZernioError("incomplete")
         return post
 
-    def reschedule_post(self, post_id: str, scheduled_for: str) -> dict:
+    def reschedule_post(self, post_id: str, scheduled_for: str, *, metadata: dict | None = None) -> dict:
         """Move an existing job without replacing its destinations or content."""
+        body = {"scheduledFor": _future(scheduled_for)}
+        if metadata is not None:
+            body["metadata"] = metadata
         return self._request(
             "PATCH", f"/posts/{_resource_id(post_id)}",
-            body={"scheduledFor": _future(scheduled_for)}, expected_id=post_id,
+            body=body, expected_id=post_id,
         )
 
     def cancel_post(self, post_id: str) -> None:

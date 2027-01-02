@@ -389,8 +389,8 @@ class SocialsMcpTests(SimpleTestCase):
         self.http.assert_not_called()
 
     def test_directory_socials_only_selected_accounts_and_approved_posts(self):
-        for name, callback in (("MLAI", "https://chatgpt.com/connector/oauth/test"),
-                               ("Codex CLI", "http://127.0.0.1:1455/callback")):
+        for days, name, callback in ((2, "MLAI", "https://chatgpt.com/connector/oauth/test"),
+                                     (4, "Codex CLI", "http://127.0.0.1:1455/callback")):
             with self.subTest(name=name):
                 with patch.object(agent_connections, "companies_for_user") as companies:
                     screen = self.open_socials(name, callback, directory=True)
@@ -417,7 +417,7 @@ class SocialsMcpTests(SimpleTestCase):
                 for blocked in ("list_startups", "generate_article", "list_channels", "get_agent_account"):
                     self.assertTrue(self.rpc(blocked, {})["isError"])
                 self.http.assert_not_called()
-                payload = dict(self.body, videoUrl=VIDEO, requestId=str(uuid4()))
+                payload = dict(self.body, videoUrl=VIDEO, requestId=str(uuid4()), scheduledFor=instant(days))
                 first = self.call(WRITE, payload)
                 self.assertTrue(first["confirmed"])
                 self.assertEqual(first["account"]["owner"], "mlai")
@@ -708,7 +708,8 @@ class SocialsMcpTests(SimpleTestCase):
                     self.assertTrue(self.rpc(blocked, {})["isError"])
                 self.assertTrue(self.rpc(WRITE, dict(self.body, accountId="private"))["isError"])
                 self.assertTrue(self.rpc(WRITE, dict(self.body, confirmed=False))["isError"])
-                receipt = self.call(WRITE, dict(self.body, requestId=str(uuid4()), videoUrl=VIDEO))
+                receipt = self.call(WRITE, dict(self.body, requestId=str(uuid4()), videoUrl=VIDEO,
+                                                scheduledFor=instant(2 + len(self.provider.writes))))
                 self.assertTrue(receipt["confirmed"])
                 self.assertEqual(receipt["account"]["id"], "li")
                 posts = self.call(READ, self.window)["posts"]
@@ -832,11 +833,137 @@ class SocialsMcpTests(SimpleTestCase):
             self.connect(*range(len(rows)))
             self.assertEqual({tool["name"] for tool in self.rpc()["tools"]}, set(LIVE))
 
+    def morning(self):
+        # Use a future local morning, away from the moving ten-minute cut-off
+        # and still ahead of the HTTP adapter's independent real clock.
+        now = datetime.fromisoformat(instant(2)).astimezone(socials.MELBOURNE)
+        now = now.replace(hour=7, minute=0, second=0)
+        clock = self.enterContext(patch.object(socials, "datetime", wraps=datetime))
+        clock.now.side_effect = lambda tz: now.astimezone(tz)
+        self.window["start"] = now.date().isoformat()
+
+    def test_single_post_requires_an_approved_instant_and_explicit_emergency_for_extra_post(self):
+        self.morning()
+        self.open_socials(directory=True)
+        self.connect(0)
+        tools = {tool["name"]: tool["inputSchema"]["properties"] for tool in self.rpc()["tools"]}
+        self.assertEqual(tools[WRITE]["scheduledFor"]["format"], "date-time")
+        self.assertEqual(tools[WRITE]["emergency"]["type"], "boolean")
+        self.assertIn("next_available", str(tools[PREVIEW]["posts"]["items"]["properties"]["scheduledFor"]))
+        account, = self.call(READ, self.window)["accounts"]
+        slot = account["next_available_slot"]
+        self.assertIsNotNone(slot)
+        self.assertTrue(self.rpc(WRITE, dict(self.body, scheduledFor="next_available"))["isError"])
+        self.assertFalse(self.provider.writes)
+        first = self.call(WRITE, dict(self.body, scheduledFor=slot))
+        self.assertEqual(first["post"]["melbourne_time"], slot)
+        self.assertFalse(first["post"].get("emergency"))
+        later = (datetime.fromisoformat(slot) + timedelta(minutes=20)).isoformat()
+        extra = dict(self.body, requestId=str(uuid4()), scheduledFor=later, content="Emergency in the caption")
+        busy = self.rpc(WRITE, extra)
+        self.assertEqual(busy["structuredContent"]["error"], "day_occupied")
+        for invalid in (False, 1, "true", None):
+            self.assertTrue(self.rpc(WRITE, dict(extra, emergency=invalid))["isError"])
+        self.assertEqual(len(self.provider.writes), 1)
+        approved = dict(extra, emergency=True)
+        second = self.call(WRITE, approved)
+        self.assertIs(second["post"]["emergency"], True)
+        self.assertEqual(second, self.call(WRITE, approved))
+        queue = self.call(READ, self.window)
+        self.assertEqual(queue["posts"], [first["post"], second["post"]])
+        self.assertGreater(queue["accounts"][0]["next_available_slot"][:10], slot[:10])
+        self.assertEqual(len(self.provider.writes), 2)
+
+    def test_campaign_resolves_next_slots_per_account_and_never_moves_an_approved_time(self):
+        self.morning()
+        self.open_socials()
+        self.connect(0, 3)
+
+        def slots():
+            return {a["id"]: a["next_available_slot"] for a in self.call(READ, self.window)["accounts"]}
+
+        before = slots()
+        start = datetime.fromisoformat(before["li"])
+        for i in range(2):
+            at = (start + timedelta(days=i, minutes=30)).astimezone(socials.MELBOURNE)
+            self.call(WRITE, dict(self.body, requestId=str(uuid4()), scheduledFor=at.isoformat()))
+        expected = slots()
+        self.assertEqual(datetime.fromisoformat(expected["li"]).date(), start.date() + timedelta(days=2))
+        self.assertEqual(expected["fb"], before["fb"])
+        rows = [{"accountId": key, "scheduledFor": "next_available", "content": "New launch"} for key in ("li", "fb")]
+        plan = {"campaignId": str(uuid4()), "posts": rows}
+        preview = self.call(PREVIEW, plan)
+        self.assertEqual({r["accountId"]: r["melbourneTime"] for r in preview["posts"]}, expected)
+        for row in preview["posts"]:
+            self.assertIs(row["emergency"], False)
+            self.assertEqual(socials._instant(row["scheduledFor"]), socials._instant(row["melbourneTime"]))
+        self.assertEqual(len(self.provider.writes), 2)
+        self.call(WRITE, dict(self.body, scheduledFor=expected["li"], content="Other publisher"))
+        approval = {"confirmed": True, "previewId": preview["previewId"]}
+        self.assertTrue(self.rpc(CAMPAIGN, dict(approval, emergency=True))["isError"])
+        receipt = self.call(CAMPAIGN, approval)
+        self.assertFalse(receipt["confirmed"])
+        blocked, scheduled = receipt["outcomes"]
+        self.assertEqual(blocked["error"], "day_occupied")
+        self.assertEqual(scheduled["post"]["melbourne_time"], expected["fb"])
+        self.assertEqual(self.call(CAMPAIGN, approval), receipt)
+        self.assertEqual(len(self.provider.writes), 4)
+
+    def test_campaign_never_assumes_an_unavailable_calendar_is_empty(self):
+        self.open_socials()
+        self.connect(0)
+        self.provider.outage = "li"
+        account, = self.call(READ, self.window)["accounts"]
+        self.assertFalse(account["available"])
+        self.assertIsNone(account.get("next_available_slot"))
+        for when in ("next_available", instant()):
+            row = {"accountId": "li", "scheduledFor": when, "content": "Announcements"}
+            preview = self.rpc(PREVIEW, {"campaignId": str(uuid4()), "posts": [row]})
+            self.assertEqual(preview["structuredContent"]["error"], "unavailable")
+        self.assertFalse(self.provider.writes)
+
+    def test_campaign_emergency_is_previewed_and_approval_cannot_change_it(self):
+        self.open_socials()
+        self.connect(0)
+        self.call(WRITE, self.body)
+        row = {"accountId": "li", "scheduledFor": instant(), "content": "Earlier close"}
+        plan = {"campaignId": str(uuid4()), "posts": [row]}
+        rejected = self.rpc(PREVIEW, plan)
+        self.assertEqual(rejected["structuredContent"]["error"], "day_occupied")
+        for bad in (dict(row, emergency=True, scheduledFor="next_available"), dict(row, emergency=1),
+                    dict(row, emergency="true"), dict(row, emergency=None)):
+            self.assertTrue(self.rpc(PREVIEW, dict(plan, posts=[bad]))["isError"])
+        row["emergency"] = True
+        preview = self.call(PREVIEW, plan)
+        self.assertIs(preview["posts"][0]["emergency"], True)
+        self.assertIn("emergency", preview["approval"])
+        self.assertEqual(len(self.provider.writes), 1)
+        approval = {"confirmed": True, "previewId": preview["previewId"]}
+        self.assertTrue(self.rpc(CAMPAIGN, dict(approval, emergency=False))["isError"])
+        outcome, = self.call(CAMPAIGN, approval)["outcomes"]
+        self.assertIs(outcome["post"]["emergency"], True)
+        self.assertEqual(len(self.provider.writes), 2)
+
+    def test_campaign_repreview_recognises_its_own_approved_job(self):
+        self.open_socials()
+        self.connect(0)
+        row = {"accountId": "li", "scheduledFor": instant(), "content": "Community update"}
+        plan = {"campaignId": str(uuid4()), "posts": [row]}
+
+        def schedule():
+            preview = self.call(PREVIEW, plan)
+            return self.call(CAMPAIGN, {"confirmed": True, "previewId": preview["previewId"]})
+
+        first = schedule()
+        self.assertTrue(first["confirmed"])
+        self.assertEqual(schedule(), first)
+        self.assertEqual(len(self.provider.writes), 1)
+
     def test_calendar_pages_and_source_account_restriction(self):
         self.connect(0)
         for index in range(51):
             key = str(uuid4())
-            self.call(WRITE, dict(self.body, requestId=key, content=f"Event {index}"))
+            self.call(WRITE, dict(self.body, requestId=key, content=f"Event {index}", emergency=index > 0))
         page = self.call(READ, self.window)
         self.assertEqual(len(page["posts"]), 50)
         self.assertEqual(page["nextOffset"], 50)
