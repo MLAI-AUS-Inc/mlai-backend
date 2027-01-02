@@ -191,3 +191,29 @@ class AdminWrappedStateView(WrappedAdminView):
             code=body.get("code", ""), message=body.get("message", ""),
         )
         return Response({"request": wrapped.admin_request(row)})
+
+
+class AdminWrappedRooNotifyView(WrappedAdminView):
+    """Roo's "your Wrapped is ready" DM (``wrapped_roo_notify``). A dry run unless the body says ``"send": true``."""
+
+    # One request does at most this much sending; the rest is reported as deferred for the next press.
+    BUDGET_SECONDS = 20
+    LIMIT = 10
+
+    def post(self, request):
+        from . import wrapped_roo_notify as notify
+
+        body = _body(request)
+        send, emails, year = body.get("send", False), body.get("emails", []), body.get("year")
+        if type(send) is not bool:
+            raise wrapped._invalid("send must be true or false.")
+        if not isinstance(emails, list) or len(emails) > 100 or not all(isinstance(e, str) for e in emails):
+            raise wrapped._invalid("emails must be a list of at most 100 email addresses.")
+        if year is not None and (type(year) is not int or not 2025 <= year <= 2100):
+            raise wrapped._invalid("year must be a whole number from 2025.")
+        try:
+            result = notify.run(year=year, emails=emails, send=send, limit=self.LIMIT, actor=request.user,
+                                budget_seconds=self.BUDGET_SECONDS)
+        except notify.NotifyError as error:
+            return Response({"error": error.code, "detail": error.detail}, status=error.status)
+        return Response(result)
