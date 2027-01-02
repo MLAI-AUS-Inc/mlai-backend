@@ -38,17 +38,6 @@ _SENSITIVE_HEADERS = {
 _REDACTED = "[REDACTED]"
 
 
-class WrappedRequestFilter(logging.Filter):
-    """Keep capability URLs out of Django's own HTTP error messages."""
-
-    def filter(self, record):
-        request = getattr(record, "request", None)
-        if getattr(request, "path", "").startswith("/wrapped/"):
-            record.msg = "Wrapped share request returned HTTP %s"
-            record.args = (getattr(record, "status_code", "unknown"),)
-        return True
-
-
 def _env_float(name: str, default: float) -> float:
     """Parse a float env var, falling back to `default` on anything malformed."""
     raw = (os.getenv(name) or "").strip()
@@ -104,11 +93,6 @@ def _private_route(event):
                                  "/startups/connect/github", "/my-startup/website", "/my-startup/website/github",
                                  "/my-startup/website/repositories",
                                  "/cybertest/entry/github")):
-        return True
-    if path.startswith(("/wrapped/", "/api/v1/community-chat/wrapped/", "/api/v1/community-chat/admin/wrapped/")):
-        return True
-    if event.get("logger") in {"community_chat.wrapped", "community_chat.wrapped_media_intel",
-                               "community_chat.media_intel_shows"}:
         return True
     return path.rstrip("/") == "/mcp/grok-routine" or (
         path.startswith("/api/v1/agent-runtime/installations/") and

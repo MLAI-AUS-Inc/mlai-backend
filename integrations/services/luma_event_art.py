@@ -12,7 +12,7 @@ import requests
 from django.conf import settings
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-_ASSETS = Path(__file__).resolve().parents[2] / "community_chat" / "wrapped_art"
+_ASSETS = Path(__file__).resolve().parents[1] / "luma_art"
 _INK, _CREAM, _MINT = "#191619", "#fff7e1", "#00ffd7"
 _UPLOAD_API = "https://public-api.luma.com/v1/images/create-upload-url"
 _TIMEOUT = (2, 4)
