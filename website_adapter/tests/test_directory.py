@@ -1,6 +1,8 @@
 """Directory v1, exercised through both HTTP boundaries with synthetic, private evidence."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import datetime, timedelta
+import gzip
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
@@ -24,7 +26,8 @@ DECIDE = WEBSITE + "directory/"
 OPTIONS = dict(ROO_API_KEY=KEY, ARTICLES_DIRECTORY_V1_ENABLED=True, ARTICLES_DIRECTORY_EMPTY_ENABLED=True)
 
 
-def manifest(job, variant):
+def manifest(job, variant, pages=False):
+    """``pages``: each view has its page as well as its picture."""
     folder = f"website-adapter/{job['website']['id']}/{job['id']}/"
     views = []
     for name in VIEWS[variant]:
@@ -32,8 +35,14 @@ def manifest(job, variant):
             path = {"list": "/news", "article": "/news/one"}.get(name, "/")
             label = f"d-{digest([scope(job), path])[:14]}-{variant}-{name.replace('_', '-')}-{width}"
             views.append({"target": name, "path": path, "width": width, "state": "available",
-                          "assetId": f"{folder}{label}-aaaaaaaaaaaaaa.jpg", "sha256": "a" * 64})
+                          "assetId": f"{folder}{label}-aaaaaaaaaaaaaa.jpg", "sha256": "a" * 64,
+                          **({"snapshotId": f"{folder}{label}-bbbbbbbbbbbbbb.html.gz", "snapshotSha256": "b" * 64} if pages else {})})
     return {"variant": variant, "revision": job["request"][CAPABILITY]["revision"], "views": views}
+
+
+def addresses(previews):
+    """Every address that a screen can open, in order."""
+    return [view[kind] for preview in previews for view in preview["views"] for kind in ("url", "page") if kind in view]
 
 
 def scope(job):
@@ -141,6 +150,8 @@ class DirectoryIdentityTests(SimpleTestCase):
 
 
 class Fixture:
+    pages = False                       # Whether the worker kept the pages as well as their pictures.
+
     def setUp(self):
         self.written, self.worker = Written(), Worker()
         replacing = patch.object(publishing, "_written", return_value=self.written)
@@ -188,7 +199,7 @@ class Fixture:
         if kind == "existing":
             self.setup.update(state="live", approved={"by": self.user.pk}, contents="")
             self.setup["made"]["files"] = []
-        current, sample, empty = [manifest(job, name) for name in ("current", "sample", "empty")]
+        current, sample, empty = [manifest(job, name, self.pages) for name in ("current", "sample", "empty")]
         if missing:
             sample["views"][0]["assetId"] = "website-adapter/somebody-else/picture.jpg"
         proof = {"state": comparison, "checkedAt": timezone.now().isoformat(), "reason": "Test comparison"}
@@ -232,7 +243,7 @@ class Fixture:
         result = {**scope(job), "setupId": self.setup["id"], "setupDigest": "design", "methodDigest": digest(self.method),
                   "entry": self.entry, "articleId": str(self.article.pk), "version": self.article.version, "day": self.day,
                   "packageDigest": digest(job["request"]["articles"][0]),
-                  "articleUrl": ARTICLE, "articleDigest": "article", "preparedCommit": "c0", "previews": [manifest(job, "real")],
+                  "articleUrl": ARTICLE, "articleDigest": "article", "preparedCommit": "c0", "previews": [manifest(job, "real", self.pages)],
                   "articlePaths": [f["path"] for f in article["made"]["files"]]}
         self.assertEqual(self.worker.finish(job, "done", changes=[article], result={"directory": result}).status_code, 200)
 
@@ -285,6 +296,7 @@ class Decisions(Fixture, TestCase):
         self.assertFalse(waiting["canChange"])
         self.assertEqual(waiting["directory"]["access"], {"canManage": False, "canPublish": True, "blocker": ""})
         self.assertFalse(waiting["directory"]["actions"])
+        self.assertFalse({*addresses(waiting["directory"]["previews"])} & {*addresses(self.get()["previews"])}, "each has their own")
         manager = self.accept()
         self.assertIn(app.http.post(DECIDE, manager, format="json").status_code, (403, 404))
         self.send(PUBLISH, self.release("empty"), 202, app)
@@ -350,6 +362,36 @@ class Decisions(Fixture, TestCase):
             self.assertEqual(self.get()["previews"], [])
             self.send(DECIDE, {**saved, "requestId": str(uuid4())}, 409)
             self.assertEqual(self.send(DECIDE, saved, 200)["receipt"]["revision"], state["revision"])
+
+    def test_a_screen_that_asks_again_gets_the_same_addresses_for_an_hour(self):
+        """It asks every minute or sooner. A page with another address loads again, and jumps back to its top while they read."""
+        from founder_articles import built
+
+        def in_the_article():
+            seen = trying.seen(self.connection, str(self.article.pk), "v1")
+            return [page[width] for page in built.links(seen["pages"], seen["website"], user=self.user, company_id=self.company.pk) for width in ("computer", "phone")]
+
+        def opens(*links):
+            with patch("core.firebase_utils.download_storage_object_bytes", return_value=gzip.compress(b"<html><body>News</body></html>")):
+                return {self.app.http.get(link).status_code for link in links}
+
+        self.pages, began = True, time.time()
+        self.connect()
+        self.accept()
+        self.real()
+        reads = [lambda: self.get()["previews"], lambda: self.get(PUBLISH)["previews"], in_the_article]
+        website, publish, article = first = [read() for read in reads]
+        self.assertEqual(len(addresses(publish)), 2 * sum(len(preview["views"]) for preview in publish), "a picture and a page of each")
+        with patch("time.time", return_value=began + 59 * 60):
+            self.assertEqual([read() for read in reads], first)
+        with patch("time.time", return_value=began + 61 * 60):
+            later = [read() for read in reads]
+            self.assertFalse({*addresses(later[1]), *later[2]} & {*addresses(publish), *article})
+            self.assertEqual(opens(*addresses(publish), *article), {200}, "what is on the screen stays good for another hour")
+        for preview in (publish[-1], later[1][-1]):
+            for after, answer in ((-2, 200), (2, 410)):
+                with patch("time.time", return_value=datetime.fromisoformat(preview["expiresAt"]).timestamp() + after):
+                    self.assertEqual(opens(*addresses([preview])[:2]), {answer}, "the end that a screen reads is the true one")
 
     def test_feedback_is_one_private_replacement_and_invalidates_the_previous_review(self):
         self.connect()
