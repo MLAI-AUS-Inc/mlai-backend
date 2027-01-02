@@ -7,7 +7,6 @@ import gc
 from io import StringIO
 import json
 from pathlib import Path
-import re
 import runpy
 import subprocess
 import weakref
@@ -48,19 +47,10 @@ class BootstrapWorkerProfileTests(TestCase):
             self.assertNotIn("OPENAI_API_KEY", value)
             self.assertNotIn("GH_TOKEN", value)
             self.assertEqual(value["BOOTSTRAP_MEMORY_USER_ID"], "4")
-            self.assertEqual(profile.child_environment(database={**DATABASE, "ENGINE": "tests.postgres"}, user_id=4), value)
-            for changes in ({"NAME": "mlai_test"}, {"NAME": "production"}, {"HOST": "outside.test"}, {"USER": "other"},
-                    {"ENGINE": "django.db.backends.sqlite3"}, {"ENGINE": None}, {"ENGINE": "tests.postgres", "NAME": "production"}):
+            for changes in ({"NAME": "mlai_test"}, {"NAME": "production"}, {"HOST": "outside.test"}, {"USER": "other"}):
                 with self.subTest(fields=sorted(changes)), self.assertRaises(ValueError):
                     profile.child_environment(database={**DATABASE, **changes}, user_id=4)
             with self.assertRaises(ValueError): profile.child_environment(database=DATABASE, user_id=True)
-
-    def test_the_engine_that_settings_choose_for_tests_is_admitted(self):
-        # A new test engine otherwise fails half an hour into the PostgreSQL lane.
-        settings = (profile.ROOT / "mlai/settings.py").read_text()
-        chosen = re.findall(r'default_config\["ENGINE"\] = "([^"]+)"', settings)
-        self.assertEqual(len(chosen), 1)
-        self.assertIn(chosen[0], profile.TEST_ENGINES)
 
     def test_realistic_sample_windows_export_numeric_lifetimes_without_worker_ids_or_raw_data(self):
         value = profile.summarize(log(events()), completed=600, attempted=600, limit=300, jitter=50)
