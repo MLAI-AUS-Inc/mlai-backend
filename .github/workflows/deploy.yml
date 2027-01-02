@@ -1316,7 +1316,7 @@ jobs:
       run: python manage.py test content_factory.tests_hosting_retirement_database --noinput --verbosity 2
 
     - name: Verify private briefs, research reset and callback fences
-      run: python manage.py test content_factory.tests_research_workspace_database content_factory.tests_website_research_integration content_factory.tests_article_briefs content_factory.tests_research_flow content_factory.tests_reviewed_api content_factory.tests_reviewed_orders content_factory.tests_reviewed_lifecycle content_factory.tests_reviewed_concurrency content_factory.tests_company_billing_privacy --noinput --verbosity 2
+      run: python manage.py test content_factory.tests_research_workspace_database content_factory.tests_website_research_integration content_factory.tests_article_briefs content_factory.tests_research_flow content_factory.tests_reviewed_api content_factory.tests_idea_search content_factory.tests_reviewed_orders content_factory.tests_reviewed_lifecycle content_factory.tests_reviewed_concurrency content_factory.tests_company_billing_privacy --noinput --verbosity 2
 
     - name: Run bootstrap-budget PostgreSQL tests
       run: python manage.py test tests.test_articles_bootstrap_endpoint_budget --verbosity 2

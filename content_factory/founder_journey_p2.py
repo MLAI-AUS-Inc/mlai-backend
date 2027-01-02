@@ -53,7 +53,9 @@ def destination(organization, company_id, *, run_id=None, ask=None, item=None):
     if ask == "choose_research_topic" and run_id:
         return origin + "/my-startup/runs/" + quote(str(run_id), safe="") + "?" + urlencode(
             {"company_id": str(company_id), "topic_selection": "1"})
-    elif ask == "approve_join_request" or str(item or "").startswith("team:"):
+    if run_id and str(item or "").startswith("research:"):
+        return origin + "/my-startup/articles/ideas?" + urlencode({"company_id": str(company_id), "runId": str(run_id)})
+    if ask == "approve_join_request" or str(item or "").startswith("team:"):
         path = "team"
     elif (ask in {"authorize_github", "waiting_github_owner_approval", "choose_repository"}
           or str(item or "").startswith(("website:", "github-owner:"))):

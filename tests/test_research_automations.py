@@ -1400,7 +1400,7 @@ class ReminderPerformanceDigestTests(TestCase):
         self.assertIn("- Slipping Page — Visitors arrive but leave without engaging.", text)
         self.assertLess(
             text.index("Article performance"),
-            text.index("Here are today's top 3 article topics for digestlead.example.com."),
+            text.index("Here are today's 3 article ideas for digestlead.example.com."),
         )
 
         blocks = mock_dm.call_args.kwargs["blocks"]
@@ -1418,7 +1418,7 @@ class ReminderPerformanceDigestTests(TestCase):
     def test_plain_message_without_report_is_unchanged(self):
         message = _plain_topic_message(self.run, self.callback_data)
         self.assertTrue(
-            message.startswith("Here are today's top 3 article topics for digestlead.example.com.")
+            message.startswith("Here are today's 3 article ideas for digestlead.example.com.")
         )
 
     def test_email_html_places_performance_before_topics(self):
@@ -1470,7 +1470,7 @@ class ReminderPerformanceDigestTests(TestCase):
         )
         text = mock_dm.call_args.args[1]
         self.assertTrue(
-            text.startswith("Here are today's top 3 article topics for digestlead.example.com.")
+            text.startswith("Here are today's 3 article ideas for digestlead.example.com.")
         )
 
 

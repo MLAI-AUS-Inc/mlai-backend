@@ -84,61 +84,6 @@ def _bool_from_wire(value):
     return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _normalize_discovery_diagnostics(value):
-    if not isinstance(value, dict):
-        return {}
-
-    diagnostics = {}
-    for key, raw_value in value.items():
-        try:
-            diagnostics[str(key)] = int(raw_value)
-        except (TypeError, ValueError):
-            continue
-    return diagnostics
-
-
-def _format_discovery_diagnostics(diagnostics):
-    normalized = _normalize_discovery_diagnostics(diagnostics)
-    if not normalized:
-        return ""
-
-    seed_count = normalized.get("seed_count", 0)
-    competitor_count = normalized.get("competitor_count", 0)
-    seed_results = (
-        normalized.get("keyword_ideas_count", 0)
-        + normalized.get("keyword_suggestions_count", 0)
-        + normalized.get("related_keywords_count", 0)
-        + normalized.get("ai_question_count", 0)
-    )
-    competitor_candidates = normalized.get("competitor_candidate_count", 0)
-    relevance_rejections = (
-        normalized.get("keyword_relevance_rejected_count", 0)
-        + normalized.get("competitor_relevance_rejected_count", 0)
-    )
-    already_used = (
-        normalized.get("written_exclusion_count", 0)
-        + normalized.get("already_used_exclusion_count", 0)
-        + normalized.get("semantic_dedup_exclusion_count", 0)
-    )
-    remaining = normalized.get("remaining_opportunity_count", normalized.get("deduplicated_count", 0))
-
-    lines = []
-    if seed_count or competitor_count:
-        lines.append(
-            f"Checked {seed_count} seed keywords and {competitor_count} competitors."
-        )
-    if seed_results or competitor_candidates:
-        lines.append(
-            f"Found {seed_results} seed-derived candidates and {competitor_candidates} competitor candidates."
-        )
-    if relevance_rejections:
-        lines.append(f"Filtered out {relevance_rejections} candidates as irrelevant.")
-    if already_used:
-        lines.append(f"Excluded {already_used} candidates that were already used or too close to existing topics.")
-    lines.append(f"{remaining} viable topics remained.")
-    return "\n".join(lines)
-
-
 def _normalize_content_factory_domain(domain: str) -> str:
     if not domain:
         return ""
@@ -1337,8 +1282,8 @@ class ContentFactoryCallbackView(APIView):
         if options and notification_context:
             send_topic_selection(data)
         elif options:
-            self._tell_in_slack(job, data, f"Your article topics for *{domain}* are ready. "
-                                f"<{frontend_origin()}/my-startup/articles|Choose one in MLAI Chat> and we'll write it.")
+            self._tell_in_slack(job, data, f"Your article ideas for *{domain}* are ready. "
+                                f"<{frontend_origin()}/my-startup/articles|Pick one in MLAI Chat>. Nothing is written until you do.")
         return Response({
             'status': 'received',
             'message': 'Topic selection callback processed',
@@ -1464,6 +1409,7 @@ class ContentFactoryCallbackView(APIView):
         from content_factory.no_generic_stop import uncoded_failure_code
         from content_factory.startup_first_profile import is_first_topics
         from founder_articles.runs import marked
+        from founder_tools.my_startup.links import frontend_origin
         from integrations.services.article_generation import maybe_auto_refund_terminal_failure
         from integrations.services.notification_adapters import send_error
 
@@ -1501,22 +1447,20 @@ class ContentFactoryCallbackView(APIView):
             # An article may still come of a run that stopped. Its founder hears it once that is ruled out (unwritten).
             # Nobody waits for a startup's first topics, and we ask for them again.
             if workflow == 'auto_discovery' and error_code == 'NO_OPPORTUNITIES':
-                message = f"⚠️ *Research for {domain} didn't find viable topics yet*\n\n{error_message}"
-                diagnostics = _format_discovery_diagnostics(_normalize_discovery_diagnostics(data.get('diagnostics')))
-                if diagnostics:
-                    message += f"\n\n{diagnostics}"
+                message = (f"*Roo found no new ideas for {domain} this time.* "
+                           f"<{frontend_origin()}/my-startup/articles|See what you can do in MLAI Chat>.")
             elif workflow == 'auto_discovery':
                 # The worker's own words only where they say what to add (plan F7).
                 reason = error_message if error_code == 'VALIDATION_ERROR' else (
-                    "Something went wrong on our side. You can start the research again.")
-                message = f"❌ *Research failed for {domain}*\n\n{reason}"
+                    "Something went wrong on our side. You can try it again.")
+                message = f"*Roo couldn't find ideas for {domain} this time.* {reason}"
             else:
                 # Plan F7: never forward raw worker text (budget or usage
                 # instructions meant for us). Staff get the run's own alert.
                 message = (f"⚠️ *Roo couldn't finish this for {domain}.*\n\n"
                            "Our team has been told and will look at it. You don't need to do anything.")
             if auto_refunded and refund_points > 0:
-                message += f"\n\nYour {refund_points} Roo points were refunded automatically."
+                message += f" Your {refund_points} point{' is' if refund_points == 1 else 's are'} back."
             self._tell_in_slack(job, data, message)
 
         return Response({'status': 'received', 'message': 'Generation failed callback processed', 'job_id': job.job_id},
