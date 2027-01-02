@@ -108,6 +108,14 @@ def _locked(organization, *, create=False):
         yield config, roster
 
 
+@contextmanager
+def _seen(organization):
+    """What ``_locked`` yields, for a page that only shows. Nothing is held, so nothing may be saved."""
+    with transaction.atomic():
+        config = _config(organization)
+        yield config, _roster(config)
+
+
 def _save(config, roster):
     OrganizationContentConfig.objects.filter(pk=config.pk).update(pillar_strategy={**mapping(config.pillar_strategy), KEY: roster})
 

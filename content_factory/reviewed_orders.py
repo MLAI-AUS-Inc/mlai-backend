@@ -22,7 +22,7 @@ from workflow_runs.models import ContentFactoryRun
 
 from . import billing, first_article_entitlement as grants, service_capabilities
 from .article_briefs import BriefError
-from .article_briefs_store import locked_briefs
+from .article_briefs_store import locked_briefs, open_briefs
 from .company_billing import billing_user_for_organization
 from .contract import REVIEWED_REQUEST_SOURCE
 from .dispatch_models import ContentFactoryDispatchOutbox as Outbox
@@ -87,13 +87,13 @@ def _receipt(session, user, key, *, body_hash=None):
 
 def lookup(context, user, client_request_id):
     """Read an authorised order even after a flag rollback, edit or brief discard."""
-    with locked_briefs(context, user) as session:
+    with open_briefs(context, user) as session:
         return _receipt(session, user, client_request_id)
 
 
 def defaults(context, user):
     """Current values suitable for a new private brief. Does not create one."""
-    with locked_briefs(context, user) as session:
+    with open_briefs(context, user) as session:
         return brief_defaults(session)
 
 

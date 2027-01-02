@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import patch
 
-from django.db import connection, connections
+from django.db import OperationalError, connection, connections, transaction
 from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
 
@@ -19,6 +19,7 @@ from . import reviewed_orders as orders
 from . import tests_reviewed_lifecycle as lifecycle_fixtures
 from . import tests_reviewed_orders as fixtures
 from .article_briefs import BriefError, article_brief_service
+from .article_briefs_store import locked_briefs
 from .contract import REVIEWED_REQUEST_SOURCE
 from .dispatch_models import ContentFactoryDispatchOutbox as Outbox
 
@@ -73,6 +74,43 @@ class ReviewedConcurrencyTests(TransactionTestCase):
         self.assertEqual(conflict.status, 409)
         self.assertEqual(saved["revision"], 2)
         self.assertEqual(self.briefs.read(self.brief), saved)
+
+    def test_a_founder_can_look_while_other_work_holds_the_startup(self):
+        """A page never waits for a background job or another device. Saving still does."""
+        self.fund(40)
+        self.race_order(self.preview(None), ["one", "one"])
+        looks = {
+            "briefs": lambda context, user: article_brief_service(context, user).list(),
+            "brief": lambda context, user: article_brief_service(context, user).read(self.brief),
+            "defaults": orders.defaults,
+            "orders": lifecycle.receipts,
+            "pending": lifecycle.active_orders,
+            "order": lambda context, user: lifecycle.receipt(context, user, orders.lookup(context, user, "one")),
+            "library": lambda context, user: lifecycle.library(context, user, "", 1),
+        }
+
+        def save(context, user):
+            return article_brief_service(context, user).save(self.brief, 1, {"reviewTitle": "Herbs for a balcony"})
+
+        def elsewhere(task):
+            """Another connection, which gives up where it would have to wait."""
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '300ms'")
+                user = type(self.user).objects.get(pk=self.user.pk)
+                company = type(self.built.company).objects.get(pk=self.built.company.pk)
+                return task(FounderCompanyContext(company.profile, company, company.organization), user)
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with transaction.atomic(), locked_briefs(self.ctx, self.user, write=True):
+                for name, look in looks.items():
+                    with self.subTest(name):
+                        self.assertTrue(pool.submit(elsewhere, look).result(timeout=20))
+                with self.assertRaises(OperationalError):
+                    pool.submit(elsewhere, save).result(timeout=20)
+            self.assertEqual(pool.submit(elsewhere, save).result(timeout=20)["revision"], 2)
 
     def test_distinct_keys_on_one_paid_review_cannot_spend_twice(self):
         self.fund(40)
