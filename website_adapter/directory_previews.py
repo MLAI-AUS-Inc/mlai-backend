@@ -1,14 +1,15 @@
 """Private, renewable review grants, bound to this connection and the exact job manifest."""
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import logging
 import re
+import time
 from urllib.parse import quote
 
 from django.core import signing
+from django.core.cache import cache
 from django.http import HttpResponse
-from django.utils import timezone
 
 from . import directory_jobs as jobs, files
 from .directory_contract import CAPABILITY, VIEWS, WIDTHS, digest, public, same_place
@@ -16,7 +17,30 @@ from .models import WebsiteJob
 
 _IMAGE = "website-directory-picture-1"
 _DURATION = timedelta(hours=2)
+_SAME = timedelta(hours=1)              # An address stays the same for this long, so a screen that asks again doesn't load the page again.
 logger = logging.getLogger(__name__)
+
+
+class _AsOf(signing.TimestampSigner):
+    def __init__(self, moment, **how):
+        super().__init__(**how)
+        self.moment = moment
+
+    def timestamp(self):
+        return signing.b62_encode(self.moment)
+
+
+def sign(grant, salt, moment):
+    """``signing.dumps`` as of an earlier moment: the same page, person and moment always make the same address. Its age
+    counts from there when ``signing.loads`` reads it."""
+    return _AsOf(moment, salt=salt).sign_object(grant, compress=True)
+
+
+def moment_of(key, user, company_id):
+    """Since when the addresses that somebody has of a preview are good. Only this is kept, for an hour, and never an address:
+    each read makes them again from what is true now. So every address that we give has an hour left, or more."""
+    name = f"website_adapter:directory:{user.pk}:{company_id}:{key['previewId']}"
+    return cache.get_or_set(name, lambda: int(time.time()), _SAME.total_seconds())
 
 
 def _file(job, view, identity, extension, key, checksum):
@@ -66,7 +90,8 @@ def views(job, rev, *, user=None, company=None, real=False, kept_pages=None):
             continue
         identity = digest([str(job.pk), rev, manifest, result.get("articleId"), result.get("version"), result.get("day")])
         key = {"job": str(job.pk), "revision": rev, "previewId": identity}
-        expiry = timezone.now() + _DURATION
+        moment = moment_of(key, user, company.pk) if user and company else int(time.time())
+        expiry = datetime.fromtimestamp(moment, timezone.utc) + _DURATION
         preview = {"previewId": identity, "revision": rev, "variant": variant, "expiresAt": expiry.isoformat(), "views": []}
         if real:
             article = {"id": result["articleId"], "version": result["version"], "day": result["day"],
@@ -90,12 +115,11 @@ def views(job, rev, *, user=None, company=None, real=False, kept_pages=None):
                     "state": "available" if available else "missing", "assetId": digest([identity, target, width])}
             if available and user and company:
                 if picture:
-                    token = signing.dumps({"file": picture, "user": user.pk, "company": str(company.pk), "directory": key},
-                                          salt=_IMAGE, compress=True)
+                    token = sign({"file": picture, "user": user.pk, "company": str(company.pk), "directory": key}, _IMAGE, moment)
                     item["url"] = f"/api/v1/my-startup/website/directory/image/{quote(token, safe='')}/"
                 if snapshot:
                     from founder_articles import built
-                    item["page"] = built.directory_link(snapshot, key, width, public(destination.get("resolved")), [str(e.get("path") or "") for e in kept], user, company.pk)
+                    item["page"] = built.directory_link(snapshot, key, width, public(destination.get("resolved")), [str(e.get("path") or "") for e in kept], user, company.pk, moment)
             preview["views"].append(item)
         found.append(preview)
     return found

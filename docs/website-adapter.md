@@ -664,8 +664,12 @@ Use the server's offered action. `correct_source` is navigation only.
 `current`, `sample`, `empty` and `real` variants each have their own
 `previewId`, `revision`, `expiresAt` and per-target views at 390 and 1280.
 Each available view can supply a signed image `url`, a built `page`, or
-both. A new read renews the two-hour links. An expired, revoked or
-superseded link returns 410. Use only a real preview for the saved version
+both. A link is good for two hours. For the first hour every read gives the
+same links and the same `expiresAt`, so a screen that reads again keeps the
+page that it shows and the place where its reader is. The next read renews
+them, and those from before stay good for another hour. To load a page again
+after it failed, mount it anew with the link that it has. An expired, revoked
+or superseded link returns 410. Use only a real preview for the saved version
 and date when publishing an article.
 
 The private viewer sends `{source: "mlai-built", v: 1, ready: true}` to
