@@ -1887,12 +1887,15 @@ def _enrich_topic_candidates(
     declined_keyword_keys=None,
     coverage_memory=None,
     written_memory=None,
+    asked=False,
 ):
+    """What each topic is worth now. ``asked`` is for a search that a founder started: an old skip doesn't count there."""
     declined_keyword_keys = declined_keyword_keys or set()
     if written_memory is None:
         written_memory = _written_topic_memory(organization)
     if coverage_memory is None:
-        coverage_memory = build_topic_coverage_memory(organization)
+        coverage_memory = build_topic_coverage_memory(organization, skips=not asked)
+    passed_over = set() if asked else {KeywordStatus.SKIPPED}
     enriched = []
     for candidate in candidates:
         keyword_key = _normalize_keyword_memory(candidate.get("keyword"))
@@ -1914,16 +1917,17 @@ def _enrich_topic_candidates(
                 bool(
                     keyword
                     and (
-                        keyword.status in {KeywordStatus.IN_PROGRESS, KeywordStatus.SKIPPED}
-                        or (keyword.cooldown_until and keyword.cooldown_until > timezone.now())
+                        keyword.status in {KeywordStatus.IN_PROGRESS, *passed_over}
+                        or (not asked and keyword.cooldown_until and keyword.cooldown_until > timezone.now())
                     )
                 )
                 or bool(coverage_match)
             )
         )
+        status_now = keyword.status if keyword and not (asked and keyword.status == KeywordStatus.SKIPPED) else KeywordStatus.PENDING
         enriched_candidate = _apply_topic_coverage_to_candidate({
             **candidate,
-            "status": KeywordStatus.WRITTEN if already_written else (keyword.status if keyword else KeywordStatus.PENDING),
+            "status": KeywordStatus.WRITTEN if already_written else status_now,
             "alreadyWritten": already_written,
             "writtenArticle": _serialize_written_article(written_article) if written_article else None,
         }, coverage_match)
@@ -2119,8 +2123,12 @@ def _topic_candidates_from_runs(
     coverage_memory=None,
     written_memory=None,
     each_once=False,
+    all_results=False,
 ):
-    """The topics of these runs and of the research before them, best first. ``each_once`` leaves out what repeats another."""
+    """The topics of these runs and of the research before them, best first. ``each_once`` leaves out what repeats another.
+
+    ``all_results`` keeps the ones that few people search for, as the page of a search does.
+    """
     run_candidates = []
     island_order = {}
     preferred_source_run_id = None
@@ -2138,7 +2146,7 @@ def _topic_candidates_from_runs(
             quality_candidates = [
                 candidate
                 for candidate in candidates
-                if _topic_candidate_passes_dashboard_quality(candidate)
+                if all_results or _topic_candidate_passes_dashboard_quality(candidate)
             ]
             # Custom-topic research is an explicit, user-requested run: if every
             # researched candidate falls below the dashboard quality bar, still
@@ -7682,11 +7690,15 @@ def _topic_selection_candidates_for_source(organization, config, source_run_id):
     }
     # Resolve this run before keyword deduplication can replace its title and
     # source with a historical discovery. Current decline, coverage and keyword
-    # availability checks still apply to the saved candidates.
+    # availability checks still apply to the saved candidates. The results of a
+    # search that a founder started are the ones its own page offers.
+    from .island_research import topic_research_by_founder
+    asked = topic_research_by_founder(source)
     candidates = _enrich_topic_candidates(
         organization,
-        _topic_candidates_from_runs([source]),
+        _topic_candidates_from_runs([source], all_results=asked),
         declined_keyword_keys=declined,
+        asked=asked,
     )
     return _canonicalize_topic_candidate_ids(candidates, namespace="topic")
 
@@ -7893,6 +7905,7 @@ def start_article_generation(*, user, context, data, request_hash=None, notifica
         keyword=target_keyword or topic,
         title=selected_title or custom_title or topic,
         order=request_id,
+        skips=False,        # Whoever presses "write" asks for it, whatever they passed over before.
     )
     distinct_custom_task = False
     if coverage_match and custom_title and not selected_candidate and coverage_match.article:
@@ -7909,7 +7922,7 @@ def start_article_generation(*, user, context, data, request_hash=None, notifica
             if coverage_match.reason == AT_WORK
             else ("topic_written", "This topic has already been written about.")
             if written_article or coverage_match.reason == "written_article"
-            else ("topic_covered", "You skipped this topic, or one of your articles covers it.")
+            else ("topic_covered", "One of your articles covers this topic already.")
         )
         return Response(
             {

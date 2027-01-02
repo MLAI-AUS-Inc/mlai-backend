@@ -8356,6 +8356,9 @@
               "type": "null"
             }
           ]
+        },
+        "writeAnyway": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -8401,6 +8404,9 @@
         "clientRequestId": {
           "type": "string",
           "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+        },
+        "writeAnyway": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -8941,6 +8947,16 @@
           "type": "string",
           "minLength": 0,
           "maxLength": 32768
+        },
+        "searches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ArticleSearchEntryV1"
+          },
+          "maxItems": 5
+        },
+        "ideaOffer": {
+          "$ref": "#/$defs/ArticleIdeaOfferV1"
         }
       },
       "required": [
@@ -9052,6 +9068,698 @@
         "candidateId",
         "resultRevision",
         "dismiss"
+      ]
+    },
+    "ArticleIdeaSourceV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "article",
+                "legacy"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "title"
+      ]
+    },
+    "ArticleIdeaV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "candidateId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "resultRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "searches": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "months": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "maxItems": 6
+        },
+        "growth": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "direction": {
+                  "enum": [
+                    "up",
+                    "level",
+                    "down"
+                  ]
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              },
+              "required": [
+                "direction",
+                "text"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "competition": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "level": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 3
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              },
+              "required": [
+                "level",
+                "text"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "best": {
+          "type": "boolean"
+        },
+        "selectableNow": {
+          "type": "boolean"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "undo": {
+          "type": "boolean"
+        },
+        "article": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArticleIdeaSourceV1"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "foundAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "runId",
+        "candidateId",
+        "resultRevision",
+        "title",
+        "query",
+        "searches",
+        "months",
+        "growth",
+        "competition",
+        "best",
+        "selectableNow",
+        "note",
+        "undo",
+        "article"
+      ]
+    },
+    "ArticleSearchV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requestId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "briefId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "looking",
+            "ready",
+            "used",
+            "covered",
+            "unsearched",
+            "nothing",
+            "failed",
+            "stopped"
+          ]
+        },
+        "asked": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "enum": [
+                  "articles",
+                  "searches",
+                  "used",
+                  "ideas"
+                ]
+              },
+              "state": {
+                "enum": [
+                  "done",
+                  "now",
+                  "next"
+                ]
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "count": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "state",
+              "text",
+              "count"
+            ]
+          },
+          "maxItems": 4
+        },
+        "phrases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "searches": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "fate": {
+                "enum": [
+                  "found",
+                  "out",
+                  "best"
+                ]
+              }
+            },
+            "required": [
+              "text",
+              "searches",
+              "fate"
+            ]
+          },
+          "maxItems": 12
+        },
+        "ideas": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ArticleIdeaV1"
+          },
+          "maxItems": 8
+        },
+        "covered": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "query": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32768
+              },
+              "searches": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "article",
+                      "legacy"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32768
+              }
+            },
+            "required": [
+              "query",
+              "searches",
+              "kind",
+              "id",
+              "title"
+            ]
+          },
+          "maxItems": 3
+        },
+        "cost": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "foundAt": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "requestId",
+        "runId",
+        "briefId",
+        "state",
+        "asked",
+        "title",
+        "text",
+        "lines",
+        "phrases",
+        "ideas",
+        "covered",
+        "cost",
+        "foundAt"
+      ]
+    },
+    "ArticleSearchEntryV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requestId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "looking",
+            "ready",
+            "nothing"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "button": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "count": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 8
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "at": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "requestId",
+        "runId",
+        "state",
+        "title",
+        "text",
+        "button",
+        "count",
+        "at"
+      ]
+    },
+    "ArticleIdeaOfferV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "blocked": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "paused",
+                    "address",
+                    "review",
+                    "member"
+                  ]
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                }
+              },
+              "required": [
+                "kind",
+                "text"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "suggests": {
+          "type": "boolean"
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8
+              },
+              "points": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "short": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "count",
+              "points",
+              "text",
+              "short"
+            ]
+          },
+          "maxItems": 8
+        },
+        "usually": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "blocked",
+        "suggests",
+        "choices",
+        "usually"
+      ]
+    },
+    "ArticleSearchResponseV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "companyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "search": {
+          "$ref": "#/$defs/ArticleSearchV1"
+        }
+      },
+      "required": [
+        "version",
+        "companyId",
+        "search"
+      ]
+    },
+    "ArticleIdeasResponseV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "companyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "ideas": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ArticleIdeaV1"
+          },
+          "maxItems": 12
+        }
+      },
+      "required": [
+        "version",
+        "companyId",
+        "ideas"
       ]
     }
   }

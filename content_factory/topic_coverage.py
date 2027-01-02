@@ -92,6 +92,7 @@ class CoveredTopicRecord:
     reason: str
     article: Optional[WrittenArticle] = None
     keyword: Optional[ResearchedKeyword] = None
+    run_id: str = ""        # The run that wrote the article. A draft of our own has no row in ``article`` yet.
 
 
 @dataclass
@@ -219,6 +220,7 @@ def _record_for_text(
     reason: str,
     article: Optional[WrittenArticle] = None,
     keyword: Optional[ResearchedKeyword] = None,
+    run_id: str = "",
 ) -> Optional[CoveredTopicRecord]:
     normalized = normalize_topic_text(text)
     if not normalized:
@@ -233,6 +235,7 @@ def _record_for_text(
         reason=reason,
         article=article,
         keyword=keyword,
+        run_id=run_id,
     )
 
 
@@ -244,6 +247,7 @@ def _add_record(
     reason: str,
     article: Optional[WrittenArticle] = None,
     keyword: Optional[ResearchedKeyword] = None,
+    run_id: str = "",
 ) -> None:
     record = _record_for_text(
         text=text,
@@ -251,6 +255,7 @@ def _add_record(
         reason=reason,
         article=article,
         keyword=keyword,
+        run_id=run_id,
     )
     if record is None:
         return
@@ -278,21 +283,32 @@ def _asked_for(organization, articles):
         Q(run_id__in=rows) | Q(founder_article__isnull=False, **{f"result__{DRAFT_DELETED_AT_KEY}__isnull": True}))
     for run_id, *words in runs.values_list(
             "run_id", "run_request__topic", "run_request__target_keyword", "founder_article__document__title"):
-        yield rows.get(run_id), words
+        yield run_id, rows.get(run_id), words
+
+
+def _add_at_work(memory: Dict[str, Any], runs: Iterable) -> None:
+    for run in runs:
+        for text in _topic_text_candidates(run.run_request.get("topic"), run.run_request.get("target_keyword")):
+            _add_record(memory, text=text, source="article_run", reason=AT_WORK, run_id=run.run_id)
 
 
 def build_topic_coverage_memory(
-    organization, *, article_limit: Optional[int] = None, at_work: Iterable = ()
+    organization, *, article_limit: Optional[int] = None, at_work: Iterable = (), skips: bool = True
 ) -> Dict[str, Any]:
-    """The topics that this startup has an article about, or doesn't want, and those of the runs ``at_work``."""
+    """The topics that this startup has an article about, or doesn't want, and those of the runs ``at_work``.
+
+    Without ``skips`` only real articles count. A skip says "not this one" about a suggestion that we made. It says
+    nothing about a topic that the founder asks for themselves later, and it has no article to show them.
+    """
     memory: Dict[str, Any] = {"records": [], "exact": {}, "slugs": {}, "seen": set()}
 
     article_qs = WrittenArticle.objects.filter(organization=organization).order_by("-created_at")
     if article_limit is not None:
         article_qs = article_qs[:article_limit]
     articles = list(article_qs)
-    named = [(article, (article.primary_keyword, article.title, article.slug)) for article in articles]
-    for article, words in [*named, *_asked_for(organization, articles)]:
+    named = [(article.source_run_id or "", article, (article.primary_keyword, article.title, article.slug))
+             for article in articles]
+    for run_id, article, words in [*named, *_asked_for(organization, articles)]:
         for text in _topic_text_candidates(*words):
             _add_record(
                 memory,
@@ -300,11 +316,13 @@ def build_topic_coverage_memory(
                 source="written_article",
                 reason="written_article",
                 article=article,
+                run_id=run_id,
             )
 
+    used = [KeywordStatus.WRITTEN, KeywordStatus.SKIPPED] if skips else [KeywordStatus.WRITTEN]
     keyword_qs = (
         ResearchedKeyword.objects.filter(organization=organization)
-        .filter(Q(status__in=[KeywordStatus.WRITTEN, KeywordStatus.SKIPPED]) | Q(written_article_id__isnull=False))
+        .filter(Q(status__in=used) | Q(written_article_id__isnull=False))
         .select_related("written_article")
     )
     for keyword in keyword_qs:
@@ -322,11 +340,10 @@ def build_topic_coverage_memory(
                 reason=reason,
                 article=article,
                 keyword=keyword,
+                run_id=getattr(article, "source_run_id", "") or "",
             )
 
-    for run in at_work:
-        for text in _topic_text_candidates(run.run_request.get("topic"), run.run_request.get("target_keyword")):
-            _add_record(memory, text=text, source="article_run", reason=AT_WORK)
+    _add_at_work(memory, at_work)
 
     memory.pop("seen", None)
     # This memory is a snapshot for one bootstrap/request. Candidate lists and
@@ -387,6 +404,19 @@ def _others_at_work(organization, order: str) -> list:
     return [run for run in being_written(organization) if run.run_request.get("client_request_id") != order]
 
 
+def match_at_work(organization, *, keyword: str, title: str = "", order: str = "") -> Optional[CoveredTopicMatch]:
+    """The article about exactly this topic that is being written now, for another order than this one.
+
+    Whoever wants a second article about a topic may have it. Nobody gets the same article twice from two presses.
+    """
+    memory: Dict[str, Any] = {"records": [], "exact": {}, "slugs": {}, "seen": set()}
+    _add_at_work(memory, _others_at_work(organization, order))
+    for text in _topic_text_candidates(keyword, title):
+        if record := memory["exact"].get(normalize_topic_text(text)):
+            return CoveredTopicMatch(record=record, match_type="exact")
+    return None
+
+
 def match_covered_topic(
     *,
     keyword: str,
@@ -394,17 +424,19 @@ def match_covered_topic(
     memory: Optional[Dict[str, Any]] = None,
     organization=None,
     order: Optional[str] = None,
+    skips: bool = True,
 ) -> Optional[CoveredTopicMatch]:
     """What this startup has about a topic already, or why it doesn't want it.
 
     ``order`` is the request id of an order to write about the topic, or "" when it has none. The same topic isn't written
     about twice at a time, so articles that are at work count for it too. An order that is sent again after a lost answer
-    goes on with its own article.
+    goes on with its own article. ``skips`` is for a ``memory`` that is made here (``build_topic_coverage_memory``).
     """
     if memory is None:
         if organization is None:
             return None
-        memory = build_topic_coverage_memory(organization, at_work=() if order is None else _others_at_work(organization, order))
+        memory = build_topic_coverage_memory(
+            organization, at_work=() if order is None else _others_at_work(organization, order), skips=skips)
 
     candidate_texts = _topic_text_candidates(keyword, title)
     cache = memory.get("_match_cache")

@@ -11,6 +11,7 @@ raises one staff alert (``ask_waiting``), resolved when the ask clears.
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import asdict, fields
 from datetime import timedelta
 import hashlib
 import logging
@@ -178,7 +179,7 @@ def _company(organization):
 def _copy(event, state, organization):
     if event.startswith("your_turn"):
         value = {
-            "choose_research_topic": ("Your article topics are ready", "Choose one of your saved topics to start an article.", "Choose a topic"),
+            "choose_research_topic": ("Your article ideas are ready", "Nothing is written until you pick one.", "Pick one"),
             "authorize_github": ("MLAI needs access to your website on GitHub", "Give MLAI access on GitHub so we can keep going.", "Give access on GitHub"),
             "approve_join_request": ("Someone asked to join your team", "Review the request in MLAI.", "Review request"),
             "waiting_github_owner_approval": ("Your GitHub owner hasn't approved MLAI yet",
@@ -202,32 +203,29 @@ def _copy(event, state, organization):
 
 
 def _notice_extras(config, event, ask, state, link):
-    """The topic cards a notice carries (topic_choice_message).
+    """The ideas that a notice carries (topic_choice_message).
 
-    Topic notices list the three topics with their search trends, each linking
-    to the same choice page with that topic picked. They are saved with the
-    notice, so a retry sends exactly what the first attempt rendered.
+    It lists the first three with their searches, each linking to the page with
+    that idea picked. They are saved with the notice, so a retry sends exactly
+    what the first attempt rendered.
     """
     from .topic_choice_message import TOPIC_LIMIT, card_from_topic
     extras = {}
     try:
         if ask == "choose_research_topic":
             from urllib.parse import quote
-            from .discovery_handoff import pending_selection
-            selection = pending_selection(config)
-            if selection and (not state.get("run_id") or selection[0].run_id == state.get("run_id")):
-                topics = []
-                for index, choice in enumerate(selection[1][:TOPIC_LIMIT]):
-                    pick = link + ("&" if "?" in link else "?") + "topic=" + quote(str(choice.get("id") or ""), safe="")
-                    card = card_from_topic(choice, rank=index + 1, pick_url=pick)
-                    topics.append({"rank": card.rank, "title": card.title, "keyword": card.keyword,
-                                   "pick_url": card.pick_url, "volume_label": card.volume_label,
-                                   "trend_status": card.trend_status, "trend_percent": card.trend_percent,
-                                   "trend_period": card.trend_period, "trend_source": card.trend_source,
-                                   "history": list(card.history), "history_labels": list(card.history_labels),
-                                   "difficulty": card.difficulty, "why": card.why, "chart_url": card.chart_url})
+            from .discovery_handoff import pending_discovery
+            from .idea_search import asked_about, topics_to_tell
+            run = pending_discovery(config)
+            if run is not None and run.run_id == (state.get("run_id") or run.run_id):
+                ideas = topics_to_tell(config.organization, run)
+                pick = link + ("&" if "?" in link else "?") + "topic="
+                topics = [asdict(card_from_topic(idea, rank=rank, pick_url=pick + quote(idea["id"], safe="")))
+                          for rank, idea in enumerate(ideas[:TOPIC_LIMIT], 1)]
                 if topics:
-                    extras["topics"] = topics
+                    extras.update(topics=topics, ideas=len(ideas), asked=asked_about(run.run_request or {}),
+                                  all=projection.destination(config.organization, _company(config.organization).pk,
+                                                             run_id=run.run_id, item="research:"))
     except Exception:  # A missing extra must never stop the notice itself.
         logger.warning("founder_notice_extras_failed org=%s event=%s", config.organization_id, event, exc_info=True)
     return extras
@@ -293,6 +291,17 @@ def article_item_state(run):
     if not done and unwritten.over(run) and unwritten.points(run)["state"] != "pending":
         done, copy_id = True, "stopped"
     return {"state": "done" if done else "working", "ask": None, "copyId": copy_id, "run_id": run.run_id, "run": run}
+
+
+def _searches(config, *, now):
+    """The newest search for ideas when it ended without one. Whoever asked for it is told once, like for one with ideas."""
+    from .idea_search import ended_without_ideas
+    ended = ended_without_ideas(config, now=now)
+    if ended is None:
+        return {}
+    run, said = ended
+    return {"research:" + run.run_id: {"state": "done", "ask": None, "copyId": "no_ideas", "run_id": run.run_id,
+                                       "run": run, "said": said}}
 
 
 def _asks(config, *, now):
@@ -362,7 +371,8 @@ def observe(config, item, state, *, now, budget=None):
     notices = deepcopy(mapping(mapping(config.pillar_strategy).get("founder_notices")))
     last = notices.setdefault("last", {})
     previous = mapping(last.get(item))
-    event_kind = "your_turn" if state["state"] == "your_turn" else "article_stopped" if state.get("copyId") == "stopped" else None
+    event_kind = "your_turn" if state["state"] == "your_turn" else {
+        "stopped": "article_stopped", "no_ideas": "no_ideas"}.get(state.get("copyId"))
     same = (previous.get("state"), previous.get("ask"), previous.get("event")) == (state["state"], state.get("ask"), event_kind)
     reminders = bool(getattr(settings, "MY_STARTUP_TURN_REMINDERS_ENABLED", False))
     event = None
@@ -497,6 +507,11 @@ def _current(config, notice, *, now):
                         and may_notify(config, run, user, notice.get("channel"))) else None
     if notice["event"].startswith("your_turn"):
         return user if mapping(_asks(config, now=now).get(notice["item"])).get("ask") == notice.get("ask") else None
+    if notice["event"] == "no_ideas":
+        from workflow_runs.models import ContentFactoryRun
+        from .discovery_handoff import may_notify
+        run = ContentFactoryRun.objects.filter(organization=organization, run_id=notice.get("run_id")).first()
+        return user if run is not None and may_notify(config, run, user, notice.get("channel")) else None
     return user
 
 
@@ -513,44 +528,49 @@ def _checkpoint(config, row, notice):
 
 def _cards(notice):
     from .topic_choice_message import TopicCard
-    cards = []
-    for item in notice.get("topics") or []:
-        if isinstance(item, dict) and item.get("title"):
-            cards.append(TopicCard(
-                rank=int(item.get("rank") or len(cards) + 1), title=str(item["title"]), keyword=str(item.get("keyword") or ""),
-                pick_url=str(item.get("pick_url") or ""), volume_label=str(item.get("volume_label") or ""),
-                trend_status=str(item.get("trend_status") or "unknown"), trend_percent=item.get("trend_percent"),
-                trend_period=str(item.get("trend_period") or ""), trend_source=str(item.get("trend_source") or ""),
-                history=tuple(item.get("history") or ()), history_labels=tuple(item.get("history_labels") or ()),
-                difficulty=item.get("difficulty"), why=str(item.get("why") or ""), chart_url=str(item.get("chart_url") or "")))
-    return cards
+    known = {field.name for field in fields(TopicCard)}
+    return [TopicCard(**{"rank": index, "keyword": "", "pick_url": "", **{key: value for key, value in item.items() if key in known}})
+            for index, item in enumerate(notice.get("topics") or [], 1) if isinstance(item, dict) and item.get("title")]
 
 
-def _topic_intro(notice):
-    return "Here are your top 3 article topics, with how people are searching for them. Pick one and we'll write it."
+def _ideas_heading(notice, cards):
+    """"Your 3 ideas are ready", and in a reminder that they still wait."""
+    count = max(notice.get("ideas") or 0, len(cards))
+    state = "waiting for you" if str(notice.get("event") or "").startswith("your_turn_reminder") else "ready"
+    return f"Your {count} ideas are {state}" if count > 1 else f"Your idea is {state}"
+
+
+def _ideas_intro(notice, cards):
+    if notice.get("asked"):
+        return f"You asked about “{notice['asked']}”."
+    return "They fit your startup, and you haven’t written about them yet." if max(notice.get("ideas") or 0, len(cards)) > 1 else \
+        "It fits your startup, and you haven’t written about it yet."
+
+
+def _see_all(notice, cards):
+    count = max(notice.get("ideas") or 0, len(cards))
+    return (f"See all {count} ideas" if count > 1 else "See your idea"), notice.get("all") or notice["link"]
 
 
 def _email_payload(notice, address):
-    """One frozen Resend request, with topic cards when the notice has them."""
+    """One frozen Resend request, with the ideas when the notice has them."""
     from .topic_choice_message import render_email_html, render_text
     cards = _cards(notice)
-    text = notice["body"] + "\n\n" + notice["button"] + ": " + notice["link"]
-    content = ""
-    paragraphs = (notice["body"],)
+    subject, preheader, paragraphs, content = notice["subject"], notice["body"], (notice["body"],), ""
     action = (notice["button"], notice["link"])
+    text = f"{notice['body']}\n\n{action[0]}: {action[1]}"
     if cards:
-        text = render_text(cards, intro=_topic_intro(notice), footer="See all your topics: " + notice["link"])
-        content = render_email_html(cards, intro=_topic_intro(notice))
-        paragraphs, action = (), ("See all your topics", notice["link"])
+        subject, preheader, action = _ideas_heading(notice, cards), _ideas_intro(notice, cards), _see_all(notice, cards)
+        text = render_text(cards, intro=preheader, footer=f"{action[0]}: {action[1]}")
+        paragraphs, content = (), render_email_html(cards, intro=preheader)
     return {
         "from": _sender_address(),
         "to": [address],
-        "subject": "Pick your next article" if cards and not notice["subject"].startswith("Reminder") else
-                   ("Reminder: Pick your next article" if cards else notice["subject"]),
+        "subject": subject,
         "text": text,
         "html": render_transactional_email(
-            title="Pick your next article" if cards else notice["subject"],
-            preheader="Your top 3 article topics, with search trends." if cards else notice["body"],
+            title=subject,
+            preheader=preheader,
             paragraphs=paragraphs,
             content_html=content,
             action_label=action[0],
@@ -560,12 +580,15 @@ def _email_payload(notice, address):
 
 
 def _chat_text(notice):
-    """The MLAI Chat DM body (markdown), with topic cards when the notice has them."""
+    """The MLAI Chat DM body (markdown), with the ideas when the notice has them."""
     from .topic_choice_message import render_text
     cards = _cards(notice)
     if cards:
-        return render_text(cards, intro="**Pick your next article.** " + _topic_intro(notice), markdown=True,
-                           footer="[See all your topics](" + notice["link"] + ")")
+        label, link = _see_all(notice, cards)
+        return render_text(cards, intro=f"**{_ideas_heading(notice, cards)}.** {_ideas_intro(notice, cards)}", markdown=True,
+                           footer=f"[{label}]({link})")
+    if notice.get("event") == "no_ideas":
+        return f"**{notice['subject']}.** {notice['body']}\n\n[{notice['button']}]({notice['link']})"
     return notice["body"] + "\n\n[" + notice["button"] + "](" + notice["link"] + ")"
 
 
@@ -689,6 +712,7 @@ def run_transition_sweep(now=None, limit=None):
             runs = ContentFactoryRun.objects.filter(organization=config.organization, run_request__saved_article=True)
             states = {"article:" + run.run_id: article_item_state(run)
                       for run in runs.order_by("-created_at", "-pk")[:20] if not journeys.is_hidden_run(run)}
+            states.update(_searches(config, now=now))
             states.update(_asks(config, now=now))
             for item, record in mapping(mapping(mapping(config.pillar_strategy).get("founder_notices")).get("last")).items():
                 if mapping(record).get("state") == "your_turn":

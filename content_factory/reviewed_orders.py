@@ -233,13 +233,14 @@ class Admission:
     base: str
     intent: str
     binding: str
+    anyway: bool = False
 
 
-def _review(session, user, brief_id, revision, product, scope):
+def _review(session, user, brief_id, revision, product, scope, *, anyway=False):
     _writable(product)
     context = session._context
     org = context.organization
-    fields, versions = resolve_inputs(session, brief_id, revision, product, scope)
+    fields, versions = resolve_inputs(session, brief_id, revision, product, scope, anyway=anyway)
     base, intent = _intent(context, user, brief_id, revision, product, scope)
     first = product == "article" and _first_article(org)
     if product == "article":
@@ -249,8 +250,9 @@ def _review(session, user, brief_id, revision, product, scope):
     # Never embed content, payer identity or balance in the signed token.
     binding = digest([user.pk, str(org.pk), str(context.company.pk), context.role, org.domain,
                       intent, fields, versions, payer.pk, grant, first,
-                      {key: value for key, value in public.items() if key != "available"}])
-    return Admission(public, fields, payer, grant, first, versions, base, intent, binding)
+                      {key: value for key, value in public.items() if key != "available"},
+                      *(["write_anyway"] if anyway else [])])
+    return Admission(public, fields, payer, grant, first, versions, base, intent, binding, anyway)
 
 
 def _now():
@@ -261,10 +263,13 @@ def _expires(stamp):
     return datetime.fromtimestamp(stamp, dt_timezone.utc).isoformat()
 
 
-def quote(context, user, brief_id, expected_revision, product, scope):
-    """Price the exact saved action. Neither opening a review nor checking a balance orders work."""
+def quote(context, user, brief_id, expected_revision, product, scope, *, anyway=False):
+    """Price the exact saved action. Neither opening a review nor checking a balance orders work.
+
+    ``anyway`` is the founder's own choice to write about a topic that an article of theirs covers. The quote binds it.
+    """
     with locked_briefs(context, user, write=True) as session:
-        review = _review(session, user, brief_id, expected_revision, product, scope)
+        review = _review(session, user, brief_id, expected_revision, product, scope, anyway=anyway)
         expiry = _now() + QUOTE_SECONDS
         key = _token(expiry, review.binding)
         return {**review.public, "expiresAt": _expires(expiry), "quoteId": key}
@@ -372,7 +377,7 @@ def _reserve(session, user, review, key, body_hash, *, original_key=None):
         "quote": {k: v for k, v in review.public.items() if k != "available"},
         "body_hash": body_hash, "intent_base": review.base, "intent": review.intent,
         "accepted_at": timezone.now().isoformat(), "original_request_id": original_key,
-        "request_hash": digest(payload),
+        "request_hash": digest(payload), **({"write_anyway": True} if review.anyway else {}),
     }
     row.payload = {**row.payload, ORDER: metadata}
     row.save(update_fields=["payload", "updated_at"])
@@ -408,7 +413,7 @@ def _lock_accounts(session, user):
     return accounts[user.pk]
 
 
-def place(context, user, brief_id, expected_revision, product, scope, quote_id, client_request_id):
+def place(context, user, brief_id, expected_revision, product, scope, quote_id, client_request_id, *, anyway=False):
     """Recover the original command first, then recheck consent atomically with its debit and outbox."""
     body_hash = digest([str(brief_id), expected_revision, product, scope, quote_id])
     with locked_briefs(context, user) as session:
@@ -419,7 +424,7 @@ def place(context, user, brief_id, expected_revision, product, scope, quote_id, 
         prior = _receipt(session, user, client_request_id, body_hash=body_hash)
         if prior is not None:
             return prior
-        review = _review(session, user, brief_id, expected_revision, product, scope)
+        review = _review(session, user, brief_id, expected_revision, product, scope, anyway=anyway)
         _verify(review, quote_id)
         authorized = session._context
     _preflight(authorized, user, review)
@@ -428,7 +433,7 @@ def place(context, user, brief_id, expected_revision, product, scope, quote_id, 
         if prior is not None:
             return prior
         fresh = _lock_accounts(session, user)
-        review = _review(session, fresh, brief_id, expected_revision, product, scope)
+        review = _review(session, fresh, brief_id, expected_revision, product, scope, anyway=anyway)
         _verify(review, quote_id)
         row = _reserve(session, fresh, review, client_request_id, body_hash)
     row.refresh_from_db()

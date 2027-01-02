@@ -32,7 +32,9 @@ def _payment_active(row):
         if not grant or ledger.attempt_state(number) != "reserved":
             return False
     else:
-        grant = ledger.topics_retry if ledger.topics_released else ledger.topics
+        number, grant = ledger.search_for(ledger_id=request["roo_points_ledger_id"])
+        if number in ledger.searches_released:
+            return False
     return (grant and grant.user_id == meta["user_id"] and str(grant.pk) == request["roo_points_ledger_id"]
             and grant.reference_id == grants._reference(row.client_request_id))
 

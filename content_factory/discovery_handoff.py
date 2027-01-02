@@ -19,8 +19,9 @@ def selection_started(run):
 
 
 def pending_selection(config):
-    """Return the latest manual run only while its original choices can still be selected."""
+    """Return the latest manual run only while its page offers ideas that can still be picked, in the page's order."""
     from .founder_journey_alerts import is_automation_research, is_scheduler_run
+    from .idea_search import offered
     from .vibe_marketing_views import _topic_selection_candidates_for_source
 
     if research_paused(config):
@@ -30,8 +31,9 @@ def pending_selection(config):
     if (run is None or run.status != "awaiting_confirmation" or is_automation_research(run)
             or is_scheduler_run(run) or (run.run_request or {}).get("notification_context") or selection_started(run)):
         return None
-    choices = [candidate for candidate in _topic_selection_candidates_for_source(config.organization, config, run.run_id)
-               if candidate.get("sourceRunId") == run.run_id]
+    choices = offered(run, [
+        candidate for candidate in _topic_selection_candidates_for_source(config.organization, config, run.run_id)
+        if candidate.get("sourceRunId") == run.run_id])
     return (run, choices) if choices else None
 
 

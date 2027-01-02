@@ -319,10 +319,10 @@ class ReviewedOrdersTests(TestCase):
         self.assertEqual(sent["reviewed_research"]["competitors"], [])
 
     @override_settings(ARTICLES_FREE_FIRST_ARTICLE_ENABLED=True)
-    def test_free_empty_batch_has_one_fresh_explicit_rerun(self):
+    def test_an_empty_free_search_leaves_the_next_one_free(self):
         from .reviewed_lifecycle import settle_reviewed_research
         first = self.preview()
-        for number in (1, 2):
+        for number in (1, 2, 3):        # Three in thirty days is the account's limit.
             row = self.place(self.preview(), f"search-{number}")
             self.assertEqual(row.payload["request"]["roo_points_billing_status"], "entitled")
             self.worker.return_value.json = lambda: {"run_id": f"worker-{number}", "status": "queued"}

@@ -470,8 +470,11 @@ def _topic_cards(run: AutomationRun, data: dict[str, Any], *, confirmation_requi
 
 
 def _topic_intro(run: AutomationRun, data: dict[str, Any]) -> str:
+    from content_factory.topic_choice_message import TOPIC_LIMIT
+
     domain = data.get("domain") or run.automation.organization.domain
-    return f"Here are today's top 3 article topics for {domain}. Pick one and we'll write it."
+    count = min(len(_topic_options(data)), TOPIC_LIMIT)
+    return f"Here are today's {count} article ideas for {domain}." if count > 1 else f"Here is today's article idea for {domain}."
 
 
 def _plain_topic_message(
@@ -521,8 +524,8 @@ def _topic_email_html(
         )
     )
     return render_transactional_email(
-        title="Pick your next article",
-        preheader=f"Your top 3 article topics for {domain}, with search trends.",
+        title="Today’s article ideas",
+        preheader=f"Ideas for {domain}, and how many people search for them.",
         content_html=content,
         unsubscribe_url=_unsubscribe_url(run, channel),
     )
@@ -609,12 +612,12 @@ def _whatsapp_topic_analytics_content_sid() -> str:
 
 
 def _whatsapp_topic_title(card) -> str:
-    """A template title slot carrying the trend, since the template text is fixed.
+    """A template title slot carrying the numbers, since the template text is fixed.
 
-    The approved template only takes free-text variables, so the trend facts
-    ride inside each topic's slot: "Title (Rising ↑ +42%, 1.2k searches a month)".
+    The approved template only takes free-text variables, so they ride inside
+    each idea's slot: "Title (Growing, 1,240 searches a month)".
     """
-    facts = [fact for fact in (card.trend_label, card.volume_label) if fact]
+    facts = [fact for fact in (card.growth, card.volume_label) if fact]
     title = card.title[:110]
     return f"{title} ({', '.join(facts)})" if facts else title
 
@@ -657,7 +660,8 @@ def _topic_slack_blocks(
     from content_factory.topic_choice_message import render_slack_blocks
 
     blocks: list[dict[str, Any]] = _performance_slack_blocks(digest)
-    topic_blocks = render_slack_blocks(_topic_cards(run, data), intro=_topic_intro(run, data))
+    topic_blocks = render_slack_blocks(
+        _topic_cards(run, data), intro=_topic_intro(run, data), header="Today’s article ideas")
     # Keep the interactive approve values the Slack handler resolves.
     for block in topic_blocks:
         accessory = block.get("accessory") if isinstance(block, dict) else None
@@ -1144,7 +1148,7 @@ def send_topic_selection(data: dict[str, Any]) -> list[NotificationDelivery]:
                 confirmation_required=channel.channel_type == NotificationChannelType.EMAIL,
                 digest=digest,
             ),
-            "subject": f"Article topics for {run.automation.organization.domain}",
+            "subject": f"Article ideas for {run.automation.organization.domain}",
             "blocks": _topic_slack_blocks(run, data, channel, digest=digest),
             # Raw-HTML fallback used when no Customer.io template id is configured
             # (or when email goes via Resend).

@@ -91,7 +91,7 @@ web address next doesn't read it (`founder_tools.services._purge_org_marketing_d
 - Closing is for good and happens in the minute sweep, never while somebody looks. The points or the free article go back,
   the topic is free again, and the founder gets one letter that names the article. The status of the run stays as it is.
 - `last_word` is what a founder reads then, in every app, in the letter and in the chat: why there is no article, what became
-  of the points, and the way on. The topic is only given up when it was at fault ("Try another topic"), otherwise the same one
+  of the points, and the way on. The topic is only given up when it was at fault ("Try another idea"), otherwise the same one
   can be ordered again ("Try again"). While `ARTICLES_REQUIRE_CONNECTED_WEBSITE` keeps every article waiting for a website, the
   founder's card leads there instead. A run says it as `lastWord: {headline, body, button, runId}`. In a founder's journey it
   has no `state`, because the phone app writes "Done" above a step that is `done`. `next.runId`, like that `runId`, names the
