@@ -1,0 +1,73 @@
+{% load static %}<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f8f8f3">
+  <meta name="referrer" content="no-referrer">
+  <title>Camera · MLAI Wrapped</title>
+  <link rel="icon" href="/static/chat-face/v1/brand.png">
+  <link rel="stylesheet" href="/static/chat-face/v1/screen.css">
+  <link rel="stylesheet" href="{% static 'chat-face/v1/wrapped.css' %}">
+  <script type="module" src="{% static 'chat-face/v1/wrapped-camera.mjs' %}"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="/static/chat-face/v1/brand.png" alt="">MLAI Chat</div>
+    <nav><a href="https://mlai.au/support" target="_blank" rel="noopener noreferrer">Need help?</a></nav>
+  </header>
+  <main>
+    <section id="viewer" aria-label="Camera preview">
+      <div class="dot-grid"></div>
+      <div class="halo"></div>
+      <img class="roo" src="/static/chat-face/v1/roo.png" alt="Roo wearing pixel sunglasses">
+      <video id="camera-video" playsinline muted hidden></video>
+      <canvas hidden aria-label="Camera preview"></canvas>
+      <div id="cameraState"><i></i><span>Camera off</span></div>
+      <div id="corners" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      <button id="stop" type="button" hidden>Cancel</button>
+      <div id="cue" aria-hidden="true" hidden></div>
+    </section>
+    <section class="instructions">
+      <div class="eyebrow"><img src="/static/chat-face/v1/shades.svg" alt=""> MLAI Wrapped <span id="year"></span></div>
+      <div role="status" aria-live="polite" aria-atomic="true">
+        <h1 id="title">Checking your link…</h1>
+        <p id="body">Your camera is off.</p>
+      </div>
+      <noscript>Open your link in a browser with JavaScript and camera access.</noscript>
+      <div id="notice" hidden>
+        <button id="play-example" type="button" aria-haspopup="dialog">
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M3 1.5v13l11-6.5z"/></svg>
+          Play example <span>14 sec</span>
+        </button>
+        <p id="account">Only continue if this is your account, <strong><bdi id="member"></bdi></strong>.</p>
+        <p>After you turn and blink, your camera sends MLAI <strong id="count"></strong> shots to help check you’re a real person. We send one to our matching service to find you in event photos.</p>
+        <p>We automatically make your video from photos of you at MLAI events. It’s private by default.</p>
+      </div>
+      <ol id="steps" aria-label="Camera check steps" hidden>
+        <li>Look straight ahead</li>
+        <li>Turn your head</li>
+        <li>Blink on cue</li>
+      </ol>
+      <details id="privacy" hidden>
+        <summary>How we use your photos</summary>
+        <p>MLAI and our service providers process your Wrapped. We require Australian processing and storage for Wrapped. We prohibit training on your camera shots and face measurements.</p>
+        <p>We don’t save camera shots or a reusable face profile in the MLAI database. Our matching service must confirm it discarded your shot and face measurements before we make your video.</p>
+        <p>Your video may include group photos, your name, stats and badges. Sharing is off by default. Turn it on to create a public link. Anyone with the link can watch.</p>
+        <p>Deleting Wrapped in Chat disables the share page and queues files for deletion. Recent file links may work for up to 15 minutes. Original event photos, consent and audit records, and saved, posted or cached copies remain.</p>
+      </details>
+      <button id="action" type="button" hidden>Start camera &amp; make my Wrapped</button>
+    </section>
+  </main>
+  <dialog id="example" aria-labelledby="example-title">
+    <div>
+      <h2 id="example-title">An illustrated example</h2>
+      <button id="close-example" type="button">Close</button>
+    </div>
+    <video id="example-video" controls playsinline muted preload="none" aria-label="Alex’s illustrated 2026 MLAI event highlights"
+      poster="{% static 'chat-face/v1/wrapped-example.jpg' %}"
+      src="{% static 'chat-face/v1/wrapped-example.mp4' %}"></video>
+    <p>Your Wrapped uses real event photos. Playing this example leaves your camera off.</p>
+  </dialog>
+</body>
+</html>

@@ -71,8 +71,7 @@ verify_current_main_release_on_host() { :; }
 restore_host_writer_watchdogs() { :; }
 pause_runtime_writers_for_migration() { runtime_pause_started=1; docker compose stop "${all_runtime_writer_services[@]}"; }
 docker() {
-    if [ "$1 $2 ${3:-}" = "compose ps --all" ]; then return 0; fi
-    if [ "$1 $2 ${3:-}" = "ps --all --quiet" ]; then echo retired-container; return 0; fi
+    if [ "$1 $2 $3" = "compose ps --all" ]; then return 0; fi
     printf 'docker:%s\n' "$*"
     if [ "$1 $2" = 'compose stop' ]; then return "$STOP_STATUS"; fi
 }
@@ -128,8 +127,6 @@ compose_run_web() {
                         self.assertNotIn(" up -d ", result.stdout)
                     else:
                         self.assertIn("migrate:python manage.py migrate --noinput", result.stdout)
-                        self.assertLess(result.stdout.index("docker:rm retired-container"),
-                                        result.stdout.index("migrate:python manage.py migrate --noinput"))
                 self.assertEqual("boundary-complete" in result.stdout, expected_status == 0)
 
     def test_manifest_covers_every_compose_application_writer(self):

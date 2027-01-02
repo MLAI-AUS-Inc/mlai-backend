@@ -11,7 +11,9 @@ Use the existing Chat account bearer session (native) or account cookie (web).
 Cookie writes require the exact trusted origin bound to that session. Bootstrap
 and usage-reporter credentials cannot access this endpoint. The server rechecks
 active account, admission, session expiry/revocation, auth version and token
-rotation after locking the canonical account and session.
+rotation. A save does so after locking the canonical account and session. A read
+takes no lock: every page asks for it, and signing in can hold the account for
+several seconds.
 
 The outfit belongs to (`core.User`, trusted Volunteer community). The response
 `account_id` is the canonical **public UUID** `user.community_chat_profile_id`,
