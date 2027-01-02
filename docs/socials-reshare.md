@@ -11,6 +11,10 @@ Use the command for an explicitly authorised reshare. Only run production operat
 approval, with the normal backend release installed. Use the running `web` container, which
 has the existing restricted Socials keys. Keep credentials and private arguments out of logs.
 
+Both preparation and delivery check the Page’s [daily slot](socials-calendar.md#daily-slots).
+This command cannot override an occupied day. If the Page is already booked,
+schedule the reshare for a later free day in Chat once the original has published.
+
 ## Prepare before the original goes live
 
 1. Verify the personal profile and intended organisation in Chat and Zernio. Confirm the original

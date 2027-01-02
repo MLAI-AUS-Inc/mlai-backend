@@ -138,6 +138,7 @@ def _create_once(plan, page, client, reference):
     if not matches:
         target = {"platform": "linkedin", "accountId": page.id,
                   "platformOptions": {"organizationUrn": page.organization_urn, "reshareUrl": reference}}
+        socials.check_day(page, client, _now())
         plan.check_window()
         try:
             result = client._request("POST", "/posts", key=marker, body={
@@ -178,8 +179,10 @@ def _run(plan, dry_run, expected):
     personal = member.client()
     digest, status, _ = plan.source(member, page, personal)
     if dry_run:
-        if status != "scheduled" or page.client().find_posts(page.id, plan.marker(page)):
+        company = page.client()
+        if status != "scheduled" or company.find_posts(page.id, plan.marker(page)):
             raise CommandError("Source must be scheduled and have no existing Page job.")
+        socials.check_day(page, company, plan.scheduled)
         return {"status": "prepared", "digest": digest, "scheduled_for": socials._iso(plan.scheduled)}
     if not constant_time_compare(expected, digest):
         raise CommandError("Source or permissions changed after preparation.")
@@ -195,8 +198,9 @@ def _run(plan, dry_run, expected):
             or not plan.scheduled <= socials._instant(leg.get("publishedAt")) < plan.scheduled + WINDOW):
         raise CommandError("Original publication was not verified in the delivery window.")
     reference = _reference(leg, page)
-    post_id = _create_once(plan, page, company, reference)
-    status = _verify_page(plan, page, company, reference, post_id)
+    with socials.day_claim(page, _now()):
+        post_id = _create_once(plan, page, company, reference)
+        status = _verify_page(plan, page, company, reference, post_id)
     if status in ("publishing", "scheduled"):
         _wait_for_publication(company, post_id, plan, page)
         status = _verify_page(plan, page, company, reference, post_id)

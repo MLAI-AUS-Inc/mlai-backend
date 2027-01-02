@@ -104,6 +104,15 @@ class LinkedInReshareTests(SimpleTestCase):
                          {"organizationUrn": "urn:li:organization:12", "reshareUrl": self.urn})
         self.assertTrue(socials.destinations_for(self.user)["li"].owns(body))
 
+    def test_page_booking_after_dry_run_blocks_an_additional_reshare(self):
+        self.provider.posts["later"] = {
+            "id": "later", "status": "scheduled", "scheduledFor": WHEN,
+            "platforms": [{"platform": "linkedin", "accountId": "li", "status": "pending"}],
+        }
+        with self.assertRaises(CommandError):
+            self.publish()
+        self.assertFalse(self.provider.writes)
+
     def test_recovers_uncertain_create_by_signed_marker_and_strips_tracking(self):
         self.provider.lose_reply = True
         self.urn = "urn:li:activity:123456"
