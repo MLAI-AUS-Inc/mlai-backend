@@ -6,8 +6,9 @@ so the scanner can list their repositories and read one of them without asking
 the founder to connect GitHub a second time.
 
 Only the scanner's service key reaches this, and only for a live MLAI sign-in
-grant. Tokens are read-only and scoped to a single repository the founder's
-installations can see; they expire within an hour.
+grant, or for a paid check that its founder allowed to carry on alone
+(``carry_on``). Tokens are read-only and scoped to a single repository the
+founder's installations can see; they expire within an hour.
 """
 import re
 
@@ -17,7 +18,7 @@ from django.utils.crypto import salted_hmac
 
 from integrations.services import github_app
 from integrations import http_client
-from website_adapter import inventory
+from website_adapter import access, inventory
 
 from .cybertest_entry import EntryError
 
@@ -120,6 +121,44 @@ def read_token(identity, repository_id, full_name):
     except (github_app.GitHubAppTokenError, http_client.RequestException) as exc:
         raise EntryError("GITHUB_UNAVAILABLE", "GitHub access could not be confirmed. Please try again.", 503) from exc
     return {
+        "token": token.token,
+        "expires_at": token.expires_at.isoformat() if token.expires_at else None,
+    }
+
+
+def carry_on(binding):
+    """A read-only token for the project of a check whose founder isn't here.
+
+    Their own GitHub sign-in can't be asked. GitHub says instead whether MLAI's
+    app still reaches the project, and whether the person who started the check
+    may still read it. The answer looks like ``connection`` with this one project.
+    """
+    name, repository_id = binding["repository"], int(binding["repository_id"])
+    if not FULL_NAME.match(name) or name.endswith(("/.", "/..")):
+        raise EntryError("REPOSITORY_UNAVAILABLE", "This project is not available on GitHub.", 403)
+    budget = access.ReadBudget()
+    try:
+        token = github_app.create_installation_access_token(
+            installation_id=access.installation_of(name, repository_id),
+            repository=name, repository_id=repository_id,
+            permission_mode="read", contents_only=True, use_cache=False,
+        )
+        # The project keeps its number when it is renamed. This is its name today.
+        listed = access.listed(token.token, "installation/repositories", "repositories", budget=budget)
+        projects = [item for item in map(_repository, listed) if item]
+        if [item["repository_id"] for item in projects] != [str(repository_id)]:
+            raise access.NoAccess("The token opens another project")
+        project = {key: projects[0][key] for key in ("repository_id", "full_name", "private")}
+        login = access.may_read(token.token, project["full_name"], binding["github_actor_id"], budget=budget)
+    except (access.NoAccess, access.Unavailable, github_app.GitHubAppTokenError, http_client.RequestException) as exc:
+        refused = (exc.reason != "sign_in" if isinstance(exc, access.NoAccess)
+                   else getattr(exc, "status_code", None) in (403, 404, 422))
+        if refused:
+            raise EntryError("REPOSITORY_UNAVAILABLE", "GitHub no longer shares this project with the founder and MLAI.", 403) from exc
+        raise EntryError("GITHUB_UNAVAILABLE", "GitHub access could not be confirmed. Please try again.", 503) from exc
+    return {
+        "github": {"connected": True, "login": login, "github_user_id": binding["github_actor_id"],
+                   "repositories": [project]},
         "token": token.token,
         "expires_at": token.expires_at.isoformat() if token.expires_at else None,
     }

@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 from django.db import DatabaseError
 from django.test import SimpleTestCase, override_settings
 from django.core.cache import cache
@@ -12,6 +12,7 @@ from community_chat.roo_avatar.models import CommunityRooAvatar
 from community_chat.roo_avatar.policy import empty_outfit
 from community_chat.roo_avatar.portraits import portrait_url
 from roo.cybertest_entry import EntryError
+from roo import cybertest_access as roles
 from roo import cybertest_entry_views as views
 from roo.cybertest_checkout import _payer
 from roo import cybertest_checkout as checkout
@@ -66,7 +67,7 @@ class ProductionEntryViewTests(SimpleTestCase):
         session = SimpleNamespace(user=user, user_id=user.pk)
         company = SimpleNamespace(pk=COMPANY, name='Synthetic company', organization_id=None)
         with patch.object(views.CommunityChatAccountSession.objects, 'select_related') as sessions, \
-             patch.object(views.VibeRaisingCompany.objects, 'select_related') as companies, \
+             patch.object(roles.VibeRaisingCompany.objects, 'select_related') as companies, \
              patch.object(views, '_valid_session', return_value=True), \
              patch.object(views, '_validate_device_owner') as device, \
              patch.object(views, 'require_community_access') as access, \
@@ -91,7 +92,7 @@ class ProductionEntryViewTests(SimpleTestCase):
         session = SimpleNamespace(user=user, user_id=user.pk)
         company = SimpleNamespace(pk=COMPANY, name='New company', organization_id=None)
         with patch.object(views.CommunityChatAccountSession.objects, 'select_related') as sessions, \
-             patch.object(views.VibeRaisingCompany.objects, 'select_related') as companies, \
+             patch.object(roles.VibeRaisingCompany.objects, 'select_related') as companies, \
              patch.object(views, '_valid_session', return_value=True), \
              patch.object(views, '_validate_device_owner'), \
              patch.object(views, 'require_community_access'), \
@@ -137,6 +138,97 @@ class ProductionEntryViewTests(SimpleTestCase):
             rows.return_value.first.return_value = None
             with self.assertRaises(EntryError): views.workspace_for_company(company)
             self.assertEqual(create.call_args.kwargs['defaults']['created_by_id'], 'owner')
+
+
+@override_settings(CYBERTEST_MEMBER_READ_ENABLED=True)
+class TeammateTests(SimpleTestCase):
+    """A teammate reads another founder's checks. Only the owner can spend."""
+    def setUp(self):
+        self.user = SimpleNamespace(pk=7)
+        self.company = SimpleNamespace(pk=COMPANY, name='Shared company', organization_id=3, organization='org')
+        sessions = self.enterContext(patch.object(views.CommunityChatAccountSession.objects, 'select_related'))
+        sessions.return_value.filter.return_value.first.return_value = SimpleNamespace(user=self.user, user_id=7)
+        self.owned = self.enterContext(patch.object(roles.VibeRaisingCompany.objects, 'select_related')).return_value.filter
+        self.owned.return_value.first.return_value = None
+        self.shared = self.enterContext(patch.object(roles.membership, 'companies_for_user'))
+        self.shared.return_value.filter.return_value.first.return_value = self.company
+        for name in ('_check_company_rollout', '_valid_session', '_validate_device_owner', 'require_community_access'):
+            self.enterContext(patch.object(views, name))
+        self.enterContext(patch.object(views, 'general_access', return_value=True))
+        self.organization = self.enterContext(patch.object(views, 'user_may_use_organization', return_value=True))
+        self.workspace = self.enterContext(patch.object(views, 'workspace_for_company', return_value=WORKSPACE))
+
+    def refused(self):
+        with self.assertRaises(EntryError) as denied:
+            views.authorize('session', COMPANY)
+        self.assertEqual((denied.exception.code, denied.exception.status), ('COMPANY_UNAVAILABLE', 403))
+        self.workspace.assert_not_called()
+
+    def test_teammate_reads_and_never_sets_up_a_workspace(self):
+        self.assertEqual(views.authorize('session', COMPANY), {
+            'user_id': '7', 'company_id': COMPANY, 'workspace_id': WORKSPACE,
+            'company_name': 'Shared company', 'role': 'reader'})
+        self.shared.assert_called_once_with(self.user)
+        self.shared.return_value.filter.assert_called_once_with(pk=COMPANY)
+        self.organization.assert_called_once_with(self.user, 'org')
+        self.workspace.assert_called_once_with(self.company, provision=False)
+
+    def test_owner_keeps_everything_and_is_named_as_owner(self):
+        self.owned.return_value.first.return_value = self.company
+        result = views.authorize('session', COMPANY)
+        self.assertEqual(result['role'], 'owner')
+        self.assertTrue(result['workspace_provisioning'])
+        self.owned.assert_called_once_with(pk=COMPANY, profile__user=self.user)
+        self.shared.assert_not_called()
+        self.workspace.assert_called_once_with(self.company, provision=True)
+
+    def test_other_people_are_refused(self):
+        self.shared.return_value.filter.return_value.first.return_value = None
+        self.refused()
+
+    def test_teammate_of_a_withdrawn_organisation_is_refused(self):
+        self.organization.return_value = False
+        self.refused()
+
+    def test_switched_off_only_the_owner_enters_and_no_role_is_sent(self):
+        with self.settings(CYBERTEST_MEMBER_READ_ENABLED=False):
+            self.refused()
+            self.owned.return_value.first.return_value = self.company
+            self.assertNotIn('role', views.authorize('session', COMPANY))
+        self.shared.assert_not_called()
+
+    def test_a_teammate_cannot_reach_github_through_security(self):
+        from roo import cybertest_github as github
+        reader = dict(user_id='7', company_id=COMPANY, workspace_id=WORKSPACE, company_name='Shared', role='reader')
+        with self.settings(CYBERTEST_BILLING_API_KEY='k' * 32, CACHES={
+                'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}}), \
+             patch.object(views, 'authority') as authority, patch.object(github, 'connection') as listed, \
+             patch.object(github, 'read_token') as token:
+            authority.return_value.inspect.return_value = reader
+            for body in ({}, {'repository_id': '11', 'repository': 'acme/site'}):
+                response = views.GitHubView.as_view()(APIRequestFactory().post(
+                    '/entry/github/', {'grant': 'g' * 43, **body}, format='json', HTTP_X_CYBERTEST_KEY='k' * 32))
+                self.assertEqual((response.status_code, response.data['code']), (403, 'OWNER_REQUIRED'))
+            listed.assert_not_called()
+            token.assert_not_called()
+
+    def test_only_the_owner_can_be_asked_to_pay(self):
+        binding = {'mlai_user_id': '7', 'mlai_company_id': COMPANY, 'workspace_id': WORKSPACE}
+        with patch.object(roles.VibeRaisingCompany.objects, 'filter') as owned:
+            owned.return_value.exists.return_value = False
+            with self.assertRaises(CheckoutError) as denied:
+                roles.require_owner(binding)
+            self.assertEqual((denied.exception.code, denied.exception.status), ('OWNER_REQUIRED', 403))
+            owned.assert_called_once_with(pk=COMPANY, profile__user='7')
+            owned.return_value.exists.return_value = True
+            roles.require_owner(binding)
+            owned.reset_mock()
+            personal = str(uuid5(NAMESPACE_URL, 'personal'))
+            roles.require_owner({**binding, 'mlai_company_id': personal, 'workspace_id': personal})
+            roles.require_owner({'workspace_id': WORKSPACE})
+            with self.settings(CYBERTEST_MEMBER_READ_ENABLED=False):
+                roles.require_owner(binding)
+            owned.assert_not_called()
 
 
 @override_settings(DEBUG=True, CYBERTEST_ENTRY_LOCAL_ENABLED=True,

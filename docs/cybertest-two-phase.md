@@ -41,6 +41,10 @@ checkout. The purchase contract's version 1 price fields remain part of the
 canonical binding and cannot be used to display the payable price. Basic
 execution plans may be up to 1.5 MB.
 
+With `CYBERTEST_MEMBER_READ_ENABLED=true`, a new company quote is refused with
+403 `OWNER_REQUIRED` when its payer does not own the startup. A teammate only
+reads; see [who may open a startup's checks](cybertest-production.md#who-may-open-a-startups-checks).
+
 Checks of a repository in `CYBERTEST_FREE_REPOSITORY_IDS` (GitHub repository
 IDs; by default MLAI's mlai-au, mlai-backend, mlai-chat, content-factory and
 valley-backend) are free for company workspaces. The sponsored quote records
@@ -125,6 +129,72 @@ after eight days (`security_open_payments`). It logs
 `CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID`, once a week for each payment until it
 closes. The scan service's log has the reason it could not settle. The alert
 changes no receipt and no points.
+
+## A check that carries on after its founder has left
+
+A check of a big project takes hours, because the AI has a daily limit. The scan
+service reads the project with the founder's own sign-in, and that lasts one
+hour. Without more, a big check waits until they come back.
+
+With `CYBERTEST_CARRY_ON_ALONE_ENABLED=true`, a founder can let their check
+finish without them. Three things have to agree:
+
+1. The scan service asks for it: the quote's `basic-source-v3` plan has
+   `continuesAlone: true`.
+2. The offer says it: the quote saves `continues_alone: true` in
+   `pricing_snapshot`, and Chat shows the founder what it means before they pay.
+3. The founder confirms it: Chat sends `continues_alone: true` with the
+   confirmation. A page that does not know the term leaves it out. The receipt
+   then says `false`, and the check waits for its founder.
+
+Only then can the scan service post `{"audit_id": ...}` to
+`/api/v1/points/cybertest/quotes/{checkout_id}/carry-on/` with
+`X-Cybertest-Key`. It names no person and no project. Both come from the
+receipt. The answer has:
+
+- `identity`: the payer, startup and workspace, as at sign-in.
+- `github`: the payer's GitHub account and this one project, in the shape of
+  `connection` at sign-in. The project has the name it has on GitHub today.
+- `token` and `expires_at`: a read-only GitHub token for this one project. It
+  ends within an hour. A longer check asks again.
+
+Every request checks again that the receipt is open, that the payer still has
+Chat access and still owns the startup and its workspace, that MLAI's GitHub app
+still reaches the project, and that the payer's GitHub account may still read it.
+The receipt and the payer are checked a second time after GitHub has answered.
+
+| Status | Code | What the scan service does |
+| --- | --- | --- |
+| 503 | `CARRY_ON_UNAVAILABLE` | Wait for the founder. The switch is off. |
+| 409 | `CHECK_CLOSED` | Wait for the founder. They did not confirm it, the receipt is settled, or the seven days are over. |
+| 403 | any | Wait for the founder. They, MLAI's app or the startup lost a right. |
+| 503 | `GITHUB_UNAVAILABLE` | Try again later. |
+| 429 | none | Try again later. One receipt gets 20 requests an hour. |
+
+Access ends when the receipt is settled, and at the latest seven days after the
+quote's `expires_at`. A free check settles when it pauses, so its receipt cannot
+show when the report is ready or the founder stopped it. The scan service
+therefore always posts `{"audit_id": ...}` to `.../carry-on/end/` when a check
+ends or is stopped. That turns the term on the receipt to `false`, works with the
+switch off as well, and can be sent again. A founder can also end the access by
+removing MLAI's app from the project on GitHub. Each loan logs
+`cybertest_project_lent` with the receipt ID.
+
+When the answer above is "wait for the founder", the scan service posts
+`{"audit_id": ..., "needs_founder": true}` to the same address. Chat told the
+founder that they can leave, so they then get one private message that the check
+needs them. It uses the outbox and the switch of the "report is ready" message
+(`CYBERTEST_COMPLETION_NOTICES_ENABLED`), and is dropped if the check has ended
+by the time it is sent. Like that message, it does not reach personal reviews.
+
+A check can also end before it is finished, for example after the seven days or
+when its AI budget is used up. The scan service then posts
+`{"audit_id": ..., "ended_early": true}`, and the founder gets one message that
+says so, unless the receipt shows a full report. So a founder who was told that
+they can leave hears exactly once how it went, unless they stop the check.
+
+The default is off. Turn it on when both Chat and the scan service know the term.
+Turning it off stops every further loan at once.
 
 ## Recovering a purchase
 
@@ -242,6 +312,11 @@ in native history.
 
 New Basic plans use `basic-source-v2` and store one `backendAnswer` of
 `yes`, `no` or `unsure`. Version 1 plans retain their original schema.
+`basic-source-v3` is accepted too. It stands for newer rules on which files are
+read and how they are split, and it adds `continuesAlone`, `true` or `false`
+([a check that carries on after its founder has left](#a-check-that-carries-on-after-its-founder-has-left)).
+A plan name that the backend does not know is refused, so accept a new name here
+before the scan service sends it.
 Basic recovery accepts an optional `backend_answer`. A changed answer cancels
 only an unaccepted quote. An approved check that has not started returns 409
 `BACKEND_ANSWER_LOCKED` and keeps its original scope. A started check is

@@ -41,7 +41,7 @@ class PersonalReviewTests(SimpleTestCase):
 
     @override_settings(CYBERTEST_PHASED_SCANS_ENABLED=True)
     def test_personal_workspace_uses_only_authenticated_member_and_checks_membership(self):
-        user = SimpleNamespace(community_chat_profile_id=uuid4())
+        user = SimpleNamespace(pk=19, community_chat_profile_id=uuid4())
         session = SimpleNamespace(user=user, user_id=19)
         with (
             patch.object(personal, "local_origin"),

@@ -10,6 +10,17 @@ from .cybertest_policy import CheckoutError
 # files need roughly 600 KB. Kept under the scanner history's 2 MB request limit.
 BASIC_PLAN_BYTES = 1_500_000
 
+# The name of a basic plan says which files the scan service reads and how it
+# splits them. A check carries on under the name it was bought with, so a new
+# set of reading rules gets a new name and the old names stay valid.
+# v2 added the founder's answer about a separate back end. v3 also says whether
+# the check may carry on after the founder has left.
+BASIC_PLANS = {
+    'basic-source-v1': set(),
+    'basic-source-v2': {'backendAnswer'},
+    'basic-source-v3': {'backendAnswer', 'continuesAlone'},
+}
+
 
 def public_purchase_scope(snapshot, *, price=None):
     """Return customer-reviewable scope, never internal model or runner settings.
@@ -49,17 +60,17 @@ def execution_plan(value, contract):
         'algorithm', 'contract', 'commitSha', 'sourceManifestSha256', 'scope', 'route', 'model',
         'pricing', 'execution', 'workload', 'checks'}
     require(isinstance(value, dict))
-    upgrade = value.get('algorithm') == 'incremental-upgrade-v1'
-    basic_v2 = value.get('algorithm') == 'basic-source-v2'
-    if basic_v2:
-        common.add('backendAnswer')
-        require(value.get('backendAnswer') in ('yes', 'no', 'unsure'))
-    require(set(value) == common | ({'parentAuditId', 'baseEvidenceSha256', 'baseReportSha256',
+    algorithm = value.get('algorithm')
+    upgrade = algorithm == 'incremental-upgrade-v1'
+    require(upgrade or isinstance(algorithm, str) and algorithm in BASIC_PLANS)
+    terms = set() if upgrade else BASIC_PLANS[algorithm]
+    require('backendAnswer' not in terms or value.get('backendAnswer') in ('yes', 'no', 'unsure'))
+    require('continuesAlone' not in terms or isinstance(value.get('continuesAlone'), bool))
+    require(set(value) == common | terms | ({'parentAuditId', 'baseEvidenceSha256', 'baseReportSha256',
                                    'policy', 'runtimeTargets', 'sourceChecks', 'coverage'} if upgrade
                                   else {'contextSha256', 'batchRanges'}))
     normalized = purchase_contract(contract)
-    require(normalized['phase'] == ('upgrade' if upgrade else 'basic')
-            and value['algorithm'] in ('incremental-upgrade-v1', 'basic-source-v1', 'basic-source-v2'))
+    require(normalized['phase'] == ('upgrade' if upgrade else 'basic'))
     require(purchase_contract(value['contract']) == normalized)
     require(value['commitSha'] == normalized['commitSha'] and value['sourceManifestSha256'] == normalized['sourceManifestSha256'])
     require(isinstance(value['checks'], list) and all(isinstance(c, dict) and isinstance(c.get('id'), str) for c in value['checks'])

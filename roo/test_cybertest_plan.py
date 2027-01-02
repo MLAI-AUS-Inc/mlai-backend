@@ -81,11 +81,23 @@ class ExecutionPlanTests(unittest.TestCase):
             self.assertEqual(execution_plan(value, value['contract']), value)
         self.assertEqual(len(ids), 3)
         for change in ({'algorithm': 'basic-source-v2'}, {'algorithm': 'basic-source-v3'},
+                       {'algorithm': 'basic-source-v2', 'backendAnswer': 'yes', 'continuesAlone': True},
                        {'backendAnswer': 'yes'}, {'algorithm': 'basic-source-v2', 'backendAnswer': True},
                        {'algorithm': 'basic-source-v2', 'backendAnswer': 'some free text'}):
             with self.subTest(change=change), self.assertRaises(CheckoutError):
                 execution_plan({**original, **change}, original['contract'])
         self.assertEqual(execution_plan(original, original['contract']), original)
+
+    def test_v3_also_says_whether_the_check_may_carry_on_alone(self):
+        from roo.cybertest_plan import execution_plan
+        for alone in (True, False):
+            value = {**plan(), 'algorithm': 'basic-source-v3', 'backendAnswer': 'no', 'continuesAlone': alone}
+            self.assertEqual(execution_plan(value, value['contract']), value)
+        for change in ({'continuesAlone': None}, {'continuesAlone': 'yes'}, {'continuesAlone': 1},
+                       {'backendAnswer': None}, {'algorithm': 'basic-source-v4'}, {'algorithm': ['basic-source-v3']},
+                       {'algorithm': 'incremental-upgrade-v1'}, {'readsMore': True}):
+            with self.subTest(change=change), self.assertRaises(CheckoutError):
+                execution_plan({**value, **change}, value['contract'])
 
     def normalize(self, value):
         from roo import cybertest_plan

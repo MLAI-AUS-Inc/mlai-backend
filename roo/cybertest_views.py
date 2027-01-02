@@ -156,7 +156,7 @@ class PreviewView(AccountView):
 
 class ConfirmView(AccountView):
     def post(self,request):
-        data=_body(request,['expected_points','checkout_id','binding_sha256'])
+        data=_body(request,['expected_points','checkout_id','binding_sha256','continues_alone'])
         quote_id,token=_handoff(request.COOKIES.get(COOKIE))
         # Cookies are shared by tabs. Consent must match the quote displayed in
         # the submitting page, not a newer handoff captured in a different tab.
@@ -168,7 +168,8 @@ class ConfirmView(AccountView):
         except ValueError as exc:
             raise CheckoutError('BILLING_UNAVAILABLE','The checkout destination is not configured.',503) from exc
         result=checkout.confirm(quote_id,token,request.user,expected_points=data.get('expected_points'),
-                                native_scope=getattr(request, 'native_security_scope', None))
+                                native_scope=getattr(request, 'native_security_scope', None),
+                                continues_alone=data.get('continues_alone'))
         return Response({**result,'return_url':f'{destination}{prefix}/?billing_return={quote_id}'})
 
 class FailedSettlementView(ServiceView):

@@ -19,9 +19,9 @@ from community_chat.models import CommunityChatAccountSession
 from community_chat.my_startup_views import MyStartupAccess
 from community_chat.onboarding import require_community_access
 from community_chat.roo_avatar.services import saved_portrait
-from founder_tools.models import VibeRaisingCompany
 from founder_tools.services import user_may_use_organization
-from .cybertest_entry import EntryAuthority, EntryError
+from .cybertest_access import company_access, readable_companies, teammates_may_read
+from .cybertest_entry import OWNER, READER, EntryAuthority, EntryError
 from .cybertest_models import CybertestCompanyBinding
 from .cybertest_paths import base_path
 from .cybertest_production_config import production_entry_settings
@@ -145,10 +145,16 @@ def _check_company_rollout(company_id):
         raise EntryError('COMPANY_UNAVAILABLE', 'This company is not enabled for the test workspace.', 403)
 
 def dashboard_security_companies(user, companies):
-    """Preview allowed entry for owner rows, without creating bindings or sessions."""
+    """Preview allowed entry, without creating bindings or sessions.
+
+    An owner may enter before the first visit. A teammate may enter once there is
+    a workspace to read.
+    """
+    owned = {company.pk for company in companies if company.profile_id and company.profile.user_id == user.pk}
+    allowed = owned | readable_companies(user, [company.pk for company in companies if company.pk not in owned])
     eligible = set()
     for company in companies:
-        if not company.profile_id or company.profile.user_id != user.pk:
+        if company.pk not in allowed:
             continue
         try:
             _check_company_rollout(str(company.pk))
@@ -165,7 +171,7 @@ def dashboard_security_companies(user, companies):
             existing.add(key)
             if active and verified is not None:
                 usable.add(key)
-        return usable | (eligible - existing if general_access() else set())
+        return usable | ((eligible & owned) - existing if general_access() else set())
     return eligible
 
 
@@ -175,15 +181,22 @@ def authorize(session_id, company_id, *, provision=True):
     if not _valid_session(session, timezone.now()):
         raise EntryError('ACCESS_REVOKED', 'Your MLAI session expired. Sign in again.', 401)
     _validate_device_owner(session)
-    require_community_access(session.user)
-    company = VibeRaisingCompany.objects.select_related('organization').filter(
-        pk=company_id, profile__user=session.user).first()
-    if not company or (company.organization_id and not user_may_use_organization(session.user, company.organization)):
+    return company_identity(session.user, company_id, provision=provision)
+
+
+def company_identity(user, company_id, *, provision=True):
+    """What this person may do in one startup's checks now. The caller knows who they are."""
+    require_community_access(user)
+    company, role = company_access(user, company_id)
+    if not company or (company.organization_id and not user_may_use_organization(user, company.organization)):
         raise EntryError('COMPANY_UNAVAILABLE', 'This company is unavailable.', 403)
+    # Only an owner's visit may set up a workspace. A teammate reads what is there.
+    provision = provision and role == OWNER
     workspace_id = workspace_for_company(company, provision=provision)
-    result = dict(user_id=str(session.user_id), company_id=str(company.pk),
+    result = dict(user_id=str(user.pk), company_id=str(company.pk),
                   workspace_id=workspace_id, company_name=company.name)
     if provision and general_access(): result['workspace_provisioning'] = True
+    if teammates_may_read(): result['role'] = role
     return result
 
 
@@ -311,6 +324,8 @@ class GitHubView(EntryErrors, ServiceView):
         import hashlib
         service = authority()
         actor = service.inspect(data["grant"])
+        if actor.get('role') == READER:
+            raise EntryError('OWNER_REQUIRED', "Only the startup's owner can choose its code.", 403)
         identity = {**actor,
                     "github_selection_key": "cybertest:github:" + hashlib.sha256(data["grant"].encode()).hexdigest()}
         if 'repository_id' in data:

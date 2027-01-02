@@ -1,4 +1,4 @@
-"""A durable, private Chat notification for a completed security report."""
+"""Durable, private Chat notifications about a security check: its report is ready, it needs its founder, or it ended early."""
 import hashlib
 import logging
 import time
@@ -25,6 +25,15 @@ from .cybertest_policy import CheckoutError
 logger = logging.getLogger(__name__)
 EVENT_TYPE = 'cybertest_report_ready'
 PREFIX = 'security-report-ready:'
+WAITING_TYPE = 'cybertest_check_waiting'
+ENDED_TYPE = 'cybertest_check_ended'
+NOTICES = {
+    EVENT_TYPE: (PREFIX, 'Your security review is ready.', 'Open your report'),
+    WAITING_TYPE: ('security-check-waiting:', 'Your security check is paused and needs you. It could not carry on by itself.',
+                   'Open the check'),
+    ENDED_TYPE: ('security-check-ended:', 'Your security check ended before it was finished. '
+                 'Any unused points come back by themselves.', 'See how far it got'),
+}
 LEASE = timedelta(minutes=10)
 RETRY_WINDOW = timedelta(days=2)
 # A Chat direct message holds nine people: the sender and eight devices.
@@ -54,12 +63,13 @@ def receipt_allowed(receipt):
     return not staging or receipt.binding.get('mlai_company_id') in settings.CYBERTEST_STAGING_COMPANY_IDS
 
 
-def enqueue(receipt):
-    """Create one outbox row per root after trusted history acknowledged full delivery."""
+def enqueue(receipt, kind=EVENT_TYPE):
+    """Create one outbox row of each kind per root. A report is ready only after
+    trusted history acknowledged full delivery."""
     if not receipt_allowed(receipt):
         return {'status': 'disabled'}
     ContentFactoryCallbackEvent.objects.get_or_create(
-        event_id=PREFIX + str(receipt.audit_id), defaults={'event_type': EVENT_TYPE})
+        event_id=NOTICES[kind][0] + str(receipt.audit_id), defaults={'event_type': kind})
     return {'status': 'queued'}
 
 
@@ -111,10 +121,20 @@ def recipient(audit_id):
     return (str(company.pk), devices) if devices else None
 
 
+def _out_of_date(row, audit_id):
+    """A check that ended in the meantime needs nobody any more."""
+    if row.event_type != WAITING_TYPE:
+        return False
+    from .cybertest_continuation import unfinished
+    receipt = CybertestCheckout.objects.filter(audit_id=audit_id).first()
+    return receipt is None or not unfinished(receipt)
+
+
 def send_claimed(row, claim):
-    audit_id = UUID(row.event_id.removeprefix(PREFIX))
+    prefix, text, action = NOTICES[row.event_type]
+    audit_id = UUID(row.event_id.removeprefix(prefix))
     target = recipient(audit_id)
-    if target is None:
+    if target is None or _out_of_date(row, audit_id):
         return 'skipped'
     company_id, devices = target
     notice_id = hashlib.sha256(row.event_id.encode()).hexdigest()
@@ -127,7 +147,7 @@ def send_claimed(row, claim):
     event = native_crypto.sign_event(
         transport.notifier_key(**options), kind=9, created_at=int(row.created_at.timestamp()),
         tags=[['h', str(UUID(channel))], ['mlai-security-report', notice_id]] + [['p', key] for key in devices],
-        content=f'Your security review is ready.\n\n[Open your report]({link})')
+        content=f'{text}\n\n[{action}]({link})')
     if row.job_id and row.job_id != event['id']:
         return 'skipped'
     if not claim.filter(job_id=row.job_id).update(job_id=event['id']):
@@ -143,7 +163,7 @@ def drain():
     if not enabled():
         return {'status': 'disabled'}
     now = timezone.now()
-    pending = ContentFactoryCallbackEvent.objects.filter(event_type=EVENT_TYPE, processed_at__isnull=True)
+    pending = ContentFactoryCallbackEvent.objects.filter(event_type__in=NOTICES, processed_at__isnull=True)
     due = pending.filter(Q(claimed_at__isnull=True) | Q(claimed_at__lt=now-LEASE))
     deadline = time.monotonic() + 20
     rows = list(due.order_by('created_at', 'pk')[:10])

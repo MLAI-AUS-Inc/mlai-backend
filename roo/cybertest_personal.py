@@ -43,14 +43,19 @@ def personal_identity(session_id, subject):
         _validate_device_owner(session)
     except InvalidAccountSession as exc:
         raise EntryError("ACCESS_REVOKED", "Sign in again to open your review.", 401) from exc
-    require_community_access(session.user)
-    workspace = workspace_id(session.user.community_chat_profile_id)
+    return member_identity(session.user, subject)
+
+
+def member_identity(user, subject):
+    """A member's own workspace, while their account may use MLAI Chat."""
+    require_community_access(user)
+    workspace = workspace_id(user.community_chat_profile_id)
     if subject != workspace:
         raise EntryError("ACCESS_REVOKED", "This workspace is unavailable.", 403)
     # The subject field is shared with the existing checkout protocol. There is
     # no startup record and the personal grant has a separate cache namespace.
     return dict(
-        user_id=str(session.user_id),
+        user_id=str(user.pk),
         company_id=workspace,
         workspace_id=workspace,
         company_name="My security reviews",

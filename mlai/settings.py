@@ -3113,6 +3113,15 @@ CYBERTEST_PHASED_SCANS_ENABLED = _env_is_true('CYBERTEST_PHASED_SCANS_ENABLED', 
 # Turn it on only after the scanner that retries the double-check is live. A check
 # that is already settled keeps the rule it was settled under.
 CYBERTEST_CHARGE_NEEDS_DOUBLE_CHECK_ENABLED = _env_is_true('CYBERTEST_CHARGE_NEEDS_DOUBLE_CHECK_ENABLED', False)
+# On, every active member of a startup may read its security checks and mark items.
+# Starting, carrying on, stopping and paying stay with the owner. Turn it on only
+# after the scanner that understands the role in an identity is live.
+CYBERTEST_MEMBER_READ_ENABLED = _env_is_true('CYBERTEST_MEMBER_READ_ENABLED', False)
+# On, a paid check whose founder agreed to it may read its one project after they
+# have left, until its report is ready or for seven days. Off, no new check offers
+# that and the scanner gets no access without a founder. Turn it on when both Chat
+# and the scanner know the term.
+CYBERTEST_CARRY_ON_ALONE_ENABLED = _env_is_true('CYBERTEST_CARRY_ON_ALONE_ENABLED', False)
 CYBERTEST_LIVE_BILLING_ENABLED = False
 CYBERTEST_BILLING_API_KEY = os.getenv('CYBERTEST_BILLING_API_KEY', '').strip()
 CYBERTEST_APP_ORIGIN = os.getenv('CYBERTEST_APP_ORIGIN', '').strip()

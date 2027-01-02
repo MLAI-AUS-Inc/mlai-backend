@@ -910,6 +910,13 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "CYBERTEST_CARRY_ON_ALONE_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Stops the scanner from reading a founder's project after they have left. It stays as the way to switch that access off at once."
+    },
+    {
       "name": "CYBERTEST_CHARGE_NEEDS_DOUBLE_CHECK_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -946,6 +953,13 @@
       "default": "(unset)",
       "owner": "platform",
       "expiry": "2027-02-28"
+    },
+    {
+      "name": "CYBERTEST_MEMBER_READ_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31",
+      "reason": "Active members of a startup may read its security checks, while starting and paying stay with the owner. Off until the scanner and Chat that understand the role are live; delete the switch once it is on."
     },
     {
       "name": "CYBERTEST_PERSISTENT_BINDINGS_ENABLED",

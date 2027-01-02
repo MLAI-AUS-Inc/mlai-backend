@@ -75,6 +75,30 @@ class EntryTests(unittest.TestCase):
         self.identity['workspace_id'] = '30000000-0000-4000-8000-000000000001'
         with self.assertRaises(EntryError): self.authority.inspect(grant)
 
+    def test_role_reaches_the_scanner_and_a_new_role_needs_a_new_sign_in(self):
+        self.identity['role'] = 'reader'
+        result = self.redeem(self.issue())
+        self.assertEqual(result['role'], 'reader')
+        self.assertEqual(self.authority.inspect(result['grant'])['role'], 'reader')
+        self.identity['role'] = 'owner'
+        with self.assertRaises(EntryError) as denied:
+            self.authority.inspect(result['grant'])
+        self.assertEqual(denied.exception.code, 'ACCESS_CHANGED')
+        for role in ('admin', True, ''):
+            self.identity['role'] = role
+            with self.subTest(role=role), self.assertRaises(EntryError) as denied:
+                self.issue()
+            self.assertEqual(denied.exception.code, 'ENTRY_UNAVAILABLE')
+
+    def test_switching_roles_on_or_off_keeps_an_owner_signed_in(self):
+        before = self.redeem(self.issue())
+        self.assertNotIn('role', before)
+        self.identity['role'] = 'owner'
+        self.assertEqual(self.authority.inspect(before['grant'])['role'], 'owner')
+        during = self.redeem(self.issue())
+        self.identity.pop('role')
+        self.assertNotIn('role', self.authority.inspect(during['grant']))
+
     def test_concurrent_redemption_has_one_winner(self):
         code = self.issue()
         def exchange(_):

@@ -1,14 +1,28 @@
 """Company mapping acceptance; disposable database only."""
+import base64
+import hashlib
+import secrets
 import uuid
+from datetime import timedelta
+from unittest.mock import patch
+
 from django.test import TestCase, override_settings
 from django.db import IntegrityError, transaction
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
+from community_chat.models import CommunityChatAccountSession
 from core.models import User
-from founder_tools.models import VibeRaisingProfile, VibeRaisingCompany
-from roo.cybertest_models import CybertestCompanyBinding
+from founder_tools import membership
+from founder_tools.models import StartupMembership, VibeRaisingProfile, VibeRaisingCompany
+from organizations.models import Organization
+from roo import cybertest_checkout as checkout
+from roo import cybertest_entry_views as views
+from roo.cybertest_models import CybertestCheckout, CybertestCompanyBinding
 from roo.cybertest_entry_views import workspace_for_company
-from roo.cybertest_entry import EntryError
+from roo.cybertest_entry import EntryAuthority, EntryError
+from roo.cybertest_policy import CheckoutError
+from roo.test_cybertest_delivery import basic
+from roo.test_cybertest_entry import Cache
 
 class CompanyBindingTests(TestCase):
     def setUp(self):
@@ -93,3 +107,96 @@ class CompanyBindingTests(TestCase):
         row.refresh_from_db()
         self.assertFalse(row.is_active)
         self.assertEqual(row.workspace_id, self.workspace)
+
+
+@override_settings(
+    CYBERTEST_ENTRY_PRODUCTION_ENABLED=True, CYBERTEST_PRODUCTION_ALL_COMPANIES=True,
+    CYBERTEST_PERSISTENT_BINDINGS_ENABLED=True, CYBERTEST_BILLING_MODE='test',
+    CYBERTEST_PHASED_SCANS_ENABLED=True, CYBERTEST_MEMBER_READ_ENABLED=True)
+class TeammateAccessTests(TestCase):
+    """Saved memberships decide who may open another founder's security checks."""
+
+    def setUp(self):
+        for name in ('local_origin', 'require_community_access'):
+            self.enterContext(patch.object(views, name))
+        self.owner, self.teammate, self.outsider = (
+            User.objects.create_user(email=f'{name}@shared.example.invalid') for name in ('owner', 'teammate', 'outsider'))
+        self.company = VibeRaisingCompany.objects.create(
+            name='Shared', profile=VibeRaisingProfile.objects.create(user=self.owner),
+            organization=Organization.objects.create(name='Shared', domain='shared.example.invalid'),
+            membership_policy=VibeRaisingCompany.SHARED_ACCESS)
+        for person in (self.owner, self.teammate):
+            membership.admit(self.company, person, source='request', actor=self.owner)
+
+    def session(self, user):
+        later = timezone.now() + timedelta(hours=2)
+        return str(CommunityChatAccountSession.objects.create(
+            user=user, public_key=secrets.token_hex(32), installation_id=uuid.uuid4(), client_id='mlai-chat-web',
+            origin='https://chat.mlai.au', platform='web', access_token_hash=secrets.token_hex(32),
+            refresh_token_hash=secrets.token_hex(32), auth_version=user.auth_version,
+            access_expires_at=later, expires_at=later).pk)
+
+    def enter(self, user):
+        return views.authorize(self.session(user), str(self.company.pk))
+
+    def refused(self, user, code='COMPANY_UNAVAILABLE'):
+        with self.assertRaises(EntryError) as denied:
+            self.enter(user)
+        self.assertEqual(denied.exception.code, code)
+
+    def test_teammate_reads_the_workspace_that_the_owner_set_up(self):
+        self.refused(self.teammate, 'COMPANY_UNMAPPED')
+        self.assertFalse(CybertestCompanyBinding.objects.exists())
+        self.assertFalse(views.dashboard_security_companies(self.teammate, [self.company]))
+        owner = self.enter(self.owner)
+        self.assertEqual((owner['role'], owner['workspace_provisioning']), ('owner', True))
+        reader = self.enter(self.teammate)
+        self.assertEqual((reader['role'], reader['workspace_id']), ('reader', owner['workspace_id']))
+        self.assertNotIn('workspace_provisioning', reader)
+        self.assertEqual(views.dashboard_security_companies(self.teammate, [self.company]), {self.company.pk})
+
+    def test_founder_of_another_startup_is_always_refused(self):
+        self.enter(self.owner)
+        other = VibeRaisingCompany.objects.create(
+            name='Other', profile=VibeRaisingProfile.objects.create(user=self.outsider))
+        self.assertEqual(views.authorize(self.session(self.outsider), str(other.pk))['role'], 'owner')
+        self.refused(self.outsider)
+        self.assertEqual(
+            views.dashboard_security_companies(self.outsider, [self.company, other]), {other.pk})
+
+    def test_removed_teammate_is_refused_on_the_next_request(self):
+        self.enter(self.owner)
+        authority, verifier, state = EntryAuthority(Cache(), views.authorize), 'v' * 43, 's' * 43
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
+        code = authority.issue(
+            self.session(self.teammate), str(self.teammate.pk), str(self.company.pk), state, challenge)
+        grant = authority.exchange(code, state, verifier)['grant']
+        self.assertEqual(authority.inspect(grant)['role'], 'reader')
+        StartupMembership.objects.filter(user=self.teammate).update(removed_at=timezone.now())
+        with self.assertRaises(EntryError) as denied:
+            authority.inspect(grant)
+        self.assertEqual(denied.exception.code, 'COMPANY_UNAVAILABLE')
+
+    def test_closed_startup_and_switched_off_reading_refuse_a_teammate(self):
+        self.enter(self.owner)
+        with self.settings(CYBERTEST_MEMBER_READ_ENABLED=False):
+            self.refused(self.teammate)
+        self.assertEqual(self.enter(self.teammate)['role'], 'reader')
+        VibeRaisingCompany.objects.filter(pk=self.company.pk).update(closed_at=timezone.now())
+        self.refused(self.teammate)
+
+    def test_teammate_never_gets_a_price(self):
+        workspace = self.enter(self.owner)['workspace_id']
+
+        def quote(payer):
+            return checkout.create_quote(uuid.uuid4(), secrets.token_urlsafe(32), {
+                'github_actor_id': '123', 'repository_id': '456', 'workspace_id': workspace,
+                'repository': 'fixture/project', 'scope': 'all', 'mlai_user_id': str(payer.pk),
+                'mlai_company_id': str(self.company.pk),
+                'purchase': {**basic(), 'commitSha': 'c' * 40, 'sourceManifestSha256': 'd' * 64}})
+
+        with self.assertRaises(CheckoutError) as denied:
+            quote(self.teammate)
+        self.assertEqual(denied.exception.code, 'OWNER_REQUIRED')
+        self.assertFalse(CybertestCheckout.objects.exists())
+        self.assertEqual(quote(self.owner)['status'], 'quoted')
