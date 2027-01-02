@@ -315,6 +315,13 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "ARTICLES_OWN_PICTURES_ORGANIZATIONS",
+      "default": "",
+      "owner": "platform",
+      "expiry": "2027-03-31",
+      "reason": "Rollout of article pictures in each startup's own style; then it is on for everybody and the switch goes."
+    },
+    {
       "name": "ARTICLES_QUICK_ANSWERS_ORGANIZATIONS",
       "default": "",
       "owner": "platform",
