@@ -207,6 +207,15 @@ def _covered(org, rows):
     return list(once.values())[:_MOST_COVERED]
 
 
+def _answered(covered, *, named=False):
+    """That articles of theirs answer it already. That people search for it is only said with a number that shows it."""
+    names = [f"“{pair['title']}”" for pair in covered[:2]] if named else []
+    articles = " ".join(("article" if len(covered) == 1 else "articles", *filter(None, [" and ".join(names)])))
+    answer = f"your {articles} already {'answers' if len(covered) == 1 else 'answer'}"
+    return f"People do search for this, and {answer} them." if any(pair["searches"] for pair in covered) else \
+        f"{answer[0].upper()}{answer[1:]} this."
+
+
 # ------------------------------------------------------------------ One search
 
 def asked_about(request):
@@ -236,7 +245,7 @@ def _cost(receipt):
             "pending": f"Your {points} {verb} on the way back."}.get(settlement, f"This search cost {points}.")
 
 
-def _title_and_text(state, *, asked, own, place, ideas, run, receipt, waited):
+def _title_and_text(state, *, asked, own, place, ideas, covered, run, receipt, waited):
     """The one heading of the page and the sentence under it."""
     about = f"“{asked}”" if asked else ""
     if state == "looking":
@@ -256,8 +265,7 @@ def _title_and_text(state, *, asked, own, place, ideas, run, receipt, waited):
         return "You’ve been through these ideas", "You wrote about them or passed on them. Roo can look for new ones."
     if state == "covered":
         if own:
-            return ("You’ve already written about this", "People do search for this, and your articles already answer "
-                    "them. A second one would compete with your own.")
+            return "You’ve already written about this", f"{_answered(covered)} A second one would compete with your own."
         return ("You’ve already written about these", "Your articles already cover everything Roo found. "
                 "Try it with an idea of your own.")
     if state == "unsearched":
@@ -333,8 +341,8 @@ def _page(context, user, config, *, row=None, run_id=None):
     covered = _covered(org, [*opened["results"], *opened["leftOut"]]) if opened else []
     state = _state(run, receipt, opened, ideas, covered)
     asked, own = asked_about(request), bool(_words(str(request.get("custom_topic_keyword") or "")[:_TEXT]))
-    title, text = _title_and_text(state, asked=asked, own=own and bool(asked), place=_in(request), ideas=ideas, run=run,
-                                  receipt=receipt, waited=waited)
+    title, text = _title_and_text(state, asked=asked, own=own and bool(asked), place=_in(request), ideas=ideas,
+                                  covered=covered, run=run, receipt=receipt, waited=waited)
     looking, over = state == "looking", state not in ("looking", "ready")
     return {
         "requestId": receipt["clientRequestId"] if receipt else None, "runId": run.run_id if run else None,
@@ -495,9 +503,7 @@ def ended_without_ideas(config, *, now):
         return None
     about, text = f" about “{page['asked']}”" if page["asked"] else "", page["text"]
     if page["state"] == "covered":
-        names = [f"“{pair['title']}”" for pair in page["covered"][:2]]
-        text = (f"People do search for this, and your article {names[0]} already answers them." if len(names) == 1 else
-                f"People do search for this, and your articles {' and '.join(names)} already answer them.")
+        text = _answered(page["covered"], named=True)
     return run, (f"No new ideas{about} this time", " ".join(filter(None, (text, page["cost"]))), "See what you can do")
 
 

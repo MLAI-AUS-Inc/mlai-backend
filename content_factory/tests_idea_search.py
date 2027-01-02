@@ -214,10 +214,29 @@ class NothingToPickTests(SearchCase):
         self.done(self.handed_over(self.start()), IDEAS[:1], report={"found": 196, "used": 79, "covered": [
             {"query": "herbs shade loving", "searches": 900}, {"query": "something nobody wrote about", "searches": 5000}]})
         page = self.page()
-        self.assertEqual((page["state"], page["title"]), ("covered", "You’ve already written about this"))
+        self.assertEqual((page["state"], page["title"], page["text"]), (
+            "covered", "You’ve already written about this", "People do search for this, and your article already answers them. "
+            "A second one would compete with your own."))
         self.assertEqual(page["covered"], [{"query": "herbs shade loving", "searches": 900, "kind": "legacy",
                                             "id": str(article.pk), "title": "Herbs in the shade of a tree"}])
         self.assertEqual((page["ideas"], page["cost"]), ([], "Your 4 points are back."))
+
+    def test_an_article_that_says_it_in_other_words_is_found_by_its_title(self):
+        """The search compares meanings. By words alone, nothing connects these two."""
+        trees, balcony = self.written("Herbs in the shade of a tree", "shade loving herbs"), self.written("A dark balcony in bloom", "")
+        run = self.handed_over(self.start())
+        for searches, text in ((None, "Your articles already answer this. A second one would compete with your own."),
+                               (70, "People do search for this, and your articles already answer them. "
+                                    "A second one would compete with your own.")):
+            with self.subTest(text):
+                self.done(run, None, status="failed", error_code="NO_OPPORTUNITIES", report={"found": 3, "used": 3, "covered": [
+                    {"query": "what grows without sun", "searches": searches, "article": trees.title},
+                    {"query": "window box without light", "searches": None, "article": balcony.title},
+                    {"query": "moss lawn", "searches": 20, "article": "An article that is gone"}]})
+                page = self.page()
+                self.assertEqual([(pair["query"], pair["title"]) for pair in page["covered"]], [
+                    ("what grows without sun", trees.title), ("window box without light", balcony.title)])
+                self.assertEqual((page["state"], page["text"]), ("covered", text))
 
     def test_some_new_ideas_and_one_line_about_what_was_left_out(self):
         self.written("Herbs in the shade of a tree", "shade loving herbs")

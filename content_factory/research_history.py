@@ -187,10 +187,13 @@ def delivered_rows(run, *, now):
 
 
 def _left_out(run):
-    """Searches that the run passed over itself, because an article covers them. Checked again like its ideas."""
+    """Searches that the run passed over itself, because an article covers them. Checked again like its ideas.
+
+    The run also names the article, which it knows by its meaning. Words alone wouldn't find it again.
+    """
     told = run.result.get("idea_search") if isinstance(run.result, dict) else None
     rows = told.get("covered") if isinstance(told, dict) else None
-    return [{"query": row["query"][:500], "title": row["query"][:500], "reason": "", "observation": {
+    return [{"query": row["query"][:500], "title": str(row.get("article") or row["query"])[:500], "reason": "", "observation": {
         "kind": "estimate", "value": row["searches"]} if type(row.get("searches")) is int else {}}
         for row in (rows if isinstance(rows, list) else ())[:20]
         if isinstance(row, dict) and isinstance(row.get("query"), str) and row["query"].strip()]
