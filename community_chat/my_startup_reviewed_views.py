@@ -111,7 +111,9 @@ class ReviewedWorkspaceView(_ResearchAccess):
             org = session._context.organization
             address = profile.get("address", org.domain) if organization_has_website(org) else ""
             site_issue = ""
-            options = "application/vnd.mlai.article-options+json" in request.headers.get("Accept", "")
+            accepted = request.headers.get("Accept", "")
+            ideas = "application/vnd.mlai.article-ideas+json" in accepted
+            options = ideas or "application/vnd.mlai.article-options+json" in accepted
             if options:
                 try:
                     require_site_for_writing(session._config, first=_first_article(org))
@@ -152,6 +154,13 @@ class ReviewedWorkspaceView(_ResearchAccess):
                          needsSiteReview=bool(profile.get("blocked")))
             if not extra["canStartResearch"]:
                 hint = "Search paused" if not research_enabled else "Review your website address"
+        if ideas:
+            from content_factory import idea_search
+            from content_factory.reviewed_inputs import can_suggest
+            extra.update(searches=idea_search.under_way(ctx, user), ideaOffer=idea_search.offer(
+                ctx, user, suggests=can_suggest(profile), blocked=(
+                    "member" if not founder else "paused" if not research_enabled else "address" if not address
+                    else "review" if profile.get("blocked") else None)))
         return _result(self.company, briefs=briefs, defaults=defaults, receipts=receipts, **extra,
                        canResearch=founder and (options or research_enabled), firstSuggestion=first,
                        library=life.library(ctx, user, "", 1), enabled=enabled, canUseOneOff=one_off,
@@ -178,7 +187,7 @@ class ReviewedQuoteView(_ResearchAccess):
         _require_orders()
         data = _input(request, "ReviewedQuoteRequestV1")
         value = quote(self.context(), request.user, str(brief_id), data["expectedRevision"],
-                      data["product"], data["scope"])
+                      data["product"], data["scope"], anyway=data.get("writeAnyway") is True)
         return _result(self.company, quote=value)
 
 
@@ -192,7 +201,7 @@ class ReviewedOrderView(_ResearchAccess):
         data = _input(request, "ReviewedOrderRequestV1", command=True)
         ctx, user = self.context(), request.user
         row = place(ctx, user, str(brief_id), data["expectedRevision"], data["product"],
-                    data["scope"], data["quoteId"], data["clientRequestId"])
+                    data["scope"], data["quoteId"], data["clientRequestId"], anyway=data.get("writeAnyway") is True)
         row.refresh_from_db()
         return _result(self.company, receipt=receipt(ctx, user, row))
 
@@ -207,6 +216,31 @@ class ReviewedReceiptView(_ResearchAccess):
 
         ctx, user = self.context(), request.user
         return _result(self.company, receipt=receipt(ctx, user, _lookup(ctx, user, request_id)))
+
+
+class ArticleSearchView(_ResearchAccess):
+    """One search for ideas, by the founder's own order or by its run: what Roo is doing, then what it found."""
+
+    allow_receipt_recovery = True
+
+    def get(self, request, request_id=None, run_id=None):
+        from content_factory.idea_search import search_page
+
+        ctx, user = self.context(), request.user
+        row = _lookup(ctx, user, request_id) if request_id else None
+        page = search_page(ctx, user, row=row, run_id=run_id)
+        if page is None:
+            raise NotFound()
+        return _result(self.company, search=page)
+
+
+class ArticleIdeasView(_ResearchAccess):
+    """Every idea that an earlier search found and that can still be picked, each once. It starts no search."""
+
+    def get(self, request):
+        from content_factory.idea_search import waiting_ideas
+
+        return _result(self.company, ideas=waiting_ideas(self.context(), request.user))
 
 
 class ReviewedControlView(_ResearchAccess):

@@ -21,13 +21,16 @@ from .tests_reviewed_orders import CUSTOM, SETTINGS
 
 
 @override_settings(**SETTINGS)
-class ReviewedApiTests(TestCase):
+class ReviewedApiCase(TestCase):
+    """A founder with one saved idea and 30 points, and a worker double that takes every order."""
     call = flow.ResearchFlowTests.call
 
     def setUp(self):
         self.factory = APIRequestFactory()
         self.built = make_new_journey_org()
         self.company = self.built.company
+        self.built.organization.seed_keywords = ["balcony gardening"]
+        self.built.organization.save(update_fields=["seed_keywords"])
         self.enterContext(patch.object(StartupScopedThrottle, "allow_request", return_value=True))
         self.enterContext(patch("content_factory.vibe_marketing_views._lookup_content_factory_dispatch_by_key",
                                 return_value=("not_received", {})))
@@ -45,6 +48,8 @@ class ReviewedApiTests(TestCase):
     def open(self):
         return self.call("get", "article-workspace/", contract="ReviewedWorkspaceV1")
 
+
+class ReviewedApiTests(ReviewedApiCase):
     def test_paused_orders_preserve_private_work_and_history_for_options_clients(self):
         self.factory.defaults["HTTP_ACCEPT"] = "application/json, application/vnd.mlai.article-options+json"
         with patch("content_factory.service_capabilities.reviewed_start_enabled", return_value=False):

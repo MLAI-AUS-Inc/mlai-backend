@@ -1,5 +1,7 @@
 """Read-only Dashboard facts for the signed-in founder. No workspace setup."""
 
+import logging
+
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
 from rest_framework.exceptions import ValidationError
@@ -14,6 +16,8 @@ from founder_tools.services import read_founder_profile as read_profile
 from founder_tools.website_address import parse
 
 from .onboarding import account_admission
+
+logger = logging.getLogger(__name__)
 
 
 def reporting_timezone(organization):
@@ -121,7 +125,21 @@ def _current_site(config, payload, *, baseline_domain=None):
                 and (baseline_domain is None or baseline_domain == scope["domain"]))
 
 
-def task_summary(company):
+def _idea_search(company, user):
+    """Roo looking for ideas, or the ideas that wait to be picked. Never in the way of the rest of the Dashboard."""
+    from content_factory.idea_search import under_way
+    from founder_tools.models import VibeRaisingProfile
+    from founder_tools.services import FounderCompanyContext
+    try:
+        profile = VibeRaisingProfile.objects.filter(user=user).first()
+        found = under_way(FounderCompanyContext(profile=profile, company=company, organization=company.organization), user)
+    except Exception:
+        logger.warning("startup_dashboard_idea_search_unavailable company=%s", company.pk, exc_info=True)
+        return None
+    return found[0] if found else None
+
+
+def task_summary(company, user=None):
     """Selected-company hints only. Never invoke marketing setup or return a full campaign."""
     from content_factory.discovery_handoff import pending_selection
     from content_factory.vibe_marketing_views import _baseline_is_fresh, _latest_baseline_snapshot
@@ -141,6 +159,7 @@ def task_summary(company):
             result["pendingTopicSelection"] = {
                 "runId": str(run.run_id), "candidates": [{"id": str(candidates[0]["id"])}],
             }
+    result["ideaSearch"] = _idea_search(company, user) if user is not None else None
     snapshot = _latest_baseline_snapshot(company.organization)
     if (snapshot and snapshot.collected_at and _current_site(
             config, getattr(snapshot, "raw_payload", None), baseline_domain=snapshot.domain)):
