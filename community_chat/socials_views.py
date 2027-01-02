@@ -57,6 +57,8 @@ class SocialsCalendarView(SocialsPostView):
 
     def get(self, request):
         params = request.query_params
+        if "next_slot" in params:
+            return Response(socials.slot_for(request.user, params.get("next_slot")))
         result = socials.calendar(request.user, params.get("start"), params.get("end"),
                                   include_x=params.get("include_x") == "1",
                                   include_youtube=params.get("include_youtube") == "1")

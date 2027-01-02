@@ -6,25 +6,25 @@ import json
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import unquote, urlsplit
-from uuid import UUID
-from zoneinfo import ZoneInfo
+from uuid import UUID, uuid4
 
 from django.conf import settings
 from django.core import signing
-from django.core.cache import cache
+from django.core.cache import cache, caches
+from django.core.cache.backends.redis import RedisCache
 from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator
 from django.utils.crypto import constant_time_compare, salted_hmac
 
 from .admin_access import AdminError, require_mlai_admin
+from .socials_slots import HORIZON, LEAD, MELBOURNE, first_free, midnight, occupied_days
 from .socials_zernio import MEDIA_CDN, ZernioClient, ZernioError, tiktok_options, youtube_options
 
 logger = logging.getLogger(__name__)
-MELBOURNE = ZoneInfo("Australia/Melbourne")
-LEAD = timedelta(minutes=10)
 MAX_CONFIGURED = 32
 RESOURCE = re.compile(r"[A-Za-z0-9_-]{1,100}")
 PLATFORMS = {"linkedin": "linkedin.com", "instagram": "instagram.com",
@@ -33,6 +33,9 @@ PUBLIC_URL = URLValidator(schemes=["https"])
 _MEDIA_SALT = "community_chat.socials.media.v1"
 
 ERRORS = {
+    "day_occupied": (409, "This account already has a post on that Melbourne day. Choose the next available slot. "
+                          "Only use Emergency if the publisher explicitly requests an extra post."),
+    "no_slot": (409, "No free daily slot in the next 180 days. Check the calendar."),
     "connection_conflict": (409, "Check your existing connection or contact MLAI to review the account."),
     "conflict": (409, "The schedule changed. Refresh and review this post before editing."),
     "invalid": (400, "Check the post, media, destination and time. Choose 10 minutes to 180 days ahead."),
@@ -238,7 +241,7 @@ def _instant(value):
 def _when(value):
     at = _instant(value)
     now = datetime.now(timezone.utc)
-    if not now + LEAD <= at <= now + timedelta(days=180) or at.microsecond:
+    if not now + LEAD <= at <= now + HORIZON or at.microsecond:
         raise CalendarError()
     return at
 
@@ -253,7 +256,7 @@ def _window(start, end):
         last = date.fromisoformat(_text(end, 10))
         if not 1 <= (last - first).days <= 42 or not 2000 <= first.year <= 2100:
             raise CalendarError()
-        return tuple(datetime.combine(day, time.min, MELBOURNE).astimezone(timezone.utc) for day in (first, last))
+        return midnight(first), midnight(last)
     except ValueError:
         raise CalendarError() from None
 
@@ -377,6 +380,11 @@ def _snapshot(grant, post, *, calendar_read=False):
         status = state
     media = _media(post)
     details = {"media_type": media[0]} if media else {}
+    metadata = post.get("metadata") or {}
+    if not isinstance(metadata, dict):
+        raise CalendarError("conflict")
+    if metadata.get("mlaiEmergency") is True:
+        details["emergency"] = True
     supported = media is not None and (grant.platform not in ("instagram", "tiktok") or bool(media))
     try:
         if grant.platform == "youtube":
@@ -430,7 +438,7 @@ def _snapshot(grant, post, *, calendar_read=False):
         # Optional display fields such as username differ between list and detail.
         "revision": _sign(post["id"], post.get("externalId"), _iso(_instant(post.get("updatedAt"))),
                           state, actual.isoformat(), content, media, leg.get("id"), target, options,
-                          common.isoformat()),
+                          common.isoformat(), *((metadata,) if metadata else ())),
         "url": _permalink(leg.get("platformPostUrl"), grant.platform) if status == "published" else None,
         **details,
     }
@@ -464,6 +472,95 @@ def reuse_media(accounts, reference):
         raise CalendarError("unavailable") from None
 
 
+def _busy(grant, rows, **exclude):
+    try:
+        return occupied_days(rows, grant.id, _instant, **exclude)
+    except (CalendarError, TypeError, ValueError, OverflowError):
+        raise CalendarError("unavailable") from None
+
+
+def next_slot(grant, *, client=None):
+    """Search full local days in bounded pages without reserving or publishing anything."""
+    if not grant.can_publish:
+        raise AdminError()
+    now = datetime.now(timezone.utc)
+    day = now.astimezone(MELBOURNE).date()
+    last = (now + HORIZON).astimezone(MELBOURNE).date()
+    try:
+        if client is None:
+            client = grant.client()
+        while day <= last:
+            following = min(day + timedelta(days=42), last + timedelta(days=1))
+            start, end = midnight(day), midnight(following)
+            rows = client.list_posts(grant.id, _iso(start), _iso(end))
+            target = first_free(grant.platform, _busy(grant, rows), start, end, datetime.now(timezone.utc))
+            if target:
+                return target
+            day = following
+    except ZernioError as exc:
+        raise CalendarError("rate_limited" if exc.code == "rate_limited" else "unavailable") from None
+    raise CalendarError("no_slot")
+
+
+def slot_for(user, account_id):
+    """Recommend an exact time for one authorised editor selection."""
+    key = _identifier(account_id)
+    grant = destinations_for(user).get(key)
+    if not grant:
+        raise AdminError()
+    target = next_slot(grant)
+    if destinations_for(user).get(key) != grant:
+        raise AdminError()
+    return {"scheduled_for": _iso(target), "melbourne_time": target.astimezone(MELBOURNE).isoformat()}
+
+
+def check_day(grant, client, target, *, exclude_id=None, marker=None):
+    """Count scheduled, in-flight, published and ambiguous jobs, regardless of publisher."""
+    day = target.astimezone(MELBOURNE).date()
+    rows = client.list_posts(grant.id, _iso(midnight(day)), _iso(midnight(day + timedelta(days=1))))
+    if day in _busy(grant, rows, exclude_id=exclude_id, marker=marker):
+        raise CalendarError("day_occupied")
+
+
+@contextmanager
+def day_claim(grant, target):
+    """Serialize a fresh queue read and write across API workers for this destination/day."""
+    day = target.astimezone(MELBOURNE).date()
+    key = "socials:day:" + _sign(grant.platform, grant.id, day.isoformat())
+    backend = caches["default"]
+    token = uuid4().hex
+    lock = None
+    try:
+        if isinstance(backend, RedisCache):
+            # Use redis-py's owner-checked release, including across worker timeouts.
+            name = backend.make_and_validate_key(key)
+            lock = backend._cache.get_client(name, write=True).lock(name, timeout=180, blocking=False)
+            acquired = lock.acquire()
+        else:
+            # The test/development cache is process-local.
+            acquired = cache.add(key, token, timeout=180)
+    except Exception:
+        raise CalendarError("unavailable") from None
+    if not acquired:
+        raise CalendarError("conflict")
+    try:
+        yield
+    except CalendarError as exc:
+        if exc.code == "unverified":
+            # An in-flight provider write could still appear. Let the lease expire.
+            acquired = False
+        raise
+    finally:
+        if acquired:
+            try:
+                if lock is not None:
+                    lock.release()
+                elif cache.get(key) == token:
+                    cache.delete(key)
+            except Exception:
+                logger.warning("Socials day lease will expire automatically")
+
+
 def _load(grant, start, end):
     account = {"id": grant.id, "label": grant.label, "platform": grant.platform,
                "owner": "mlai" if grant.owner == "mlai" else "personal",
@@ -480,6 +577,9 @@ def _load(grant, start, end):
                 if row["id"] in posts and posts[row["id"]] != row:
                     raise CalendarError("conflict")
                 posts[row["id"]] = row
+        if grant.can_publish:
+            slot = first_free(grant.platform, _busy(grant, rows), start, end, datetime.now(timezone.utc))
+            account["next_available_slot"] = slot.astimezone(MELBOURNE).isoformat() if slot else None
         account.update(available=True, can_publish=grant.can_publish)
         if grant.platform in ("instagram", "tiktok"):
             account["username"] = grant.username.removeprefix("@")
@@ -539,7 +639,7 @@ def _matches_created_media(expected, actual):
     return source is not None and actual == (expected[0], f"{MEDIA_CDN}/media/{source[1]}")
 
 
-def _verify(grant, client, post_id, target, marker, content, media, expected_options, *, moving=False):
+def _verify(grant, client, post_id, target, marker, content, media, expected_options, *, moving=False, emergency=False):
     try:
         raw = client.get_post(post_id)
         row = _snapshot(grant, raw)
@@ -554,6 +654,7 @@ def _verify(grant, client, post_id, target, marker, content, media, expected_opt
         )):
             raise CalendarError("unverified")
         if (row["id"] == post_id and raw["externalId"] == marker and row["can_edit"]
+                and row.get("emergency", False) is emergency
                 and _instant(row["scheduled_for"]) == target and not raw.get("warnings")
                 and row["content"] == content
                 and (_media(raw) == media if moving else _matches_created_media(media, _media(raw)))):
@@ -566,7 +667,9 @@ def _verify(grant, client, post_id, target, marker, content, media, expected_opt
 def prepare(grant, data, *, preview=False):
     """Apply the identical option, time and media rules before approval and creation."""
     target = _when(data.get("scheduled_for"))
-    allowed = {"account_id", "scheduled_for", "request_id", "content", "image_url", "video_url"}
+    if type(data.get("emergency", False)) is not bool:
+        raise CalendarError()
+    allowed = {"account_id", "scheduled_for", "request_id", "content", "image_url", "video_url", "emergency"}
     if grant.platform == "youtube":
         allowed.add("youtube_title")
     if grant.platform == "instagram":
@@ -646,47 +749,58 @@ def _create(user, grant, data, *, before_create=None, claim_create=None):
     client = grant.client()
     # Stable request IDs protect retries beyond the provider's short idempotency window.
     existing = client.find_posts(grant.id, marker)
-    # Provider preflight can span multiple pages. Check again before writing.
-    require_mlai_admin(user)
-    if before_create is not None:
-        before_create()
+    emergency = data.get("emergency", False)
+
+    def recheck():
+        require_mlai_admin(user)
+        if before_create is not None:
+            before_create()
+
+    recheck()
     if len(existing) > 1:
         raise CalendarError("conflict")
     if existing:
-        return _verify(grant, client, existing[0].get("id"), target, marker, content, media, expected_options)
-    if claim_create is not None:
-        claim_create()
-    try:
-        result = client.create_post(
-            account_id=grant.id, platform=grant.platform, content=content,
-            image_url=media[1] if media and media[0] == "image" else None,
-            youtube_title=data.get("youtube_title"), photo_description=expected_options.get("description"),
-            video_url=media[1] if media and media[0] == "video" else None, duration_seconds=data.get("duration_seconds"),
-            collaborators=expected_options.get("collaborators"), reshare_url=expected_options.get("reshareUrl"),
-            first_comment=expected_options.get("firstComment"), user_tags=expected_options.get("userTags"),
-            organization_urn=grant.organization_urn, scheduled_for=_iso(target),
-            external_id=marker, idempotency_key=marker,
-            page_id=grant.facebook_page_id if grant.platform == "facebook" else None,
-            audience=data.get("audience"), consent=data.get("consent"), own_brand=data.get("own_brand"),
-        )
-    except ZernioError as exc:
-        if exc.code in ("invalid", "unauthorized", "rate_limited", "conflict"):
-            raise
+        # An identical retry must confirm its original job even on an occupied day.
+        return _verify(grant, client, existing[0].get("id"), target, marker, content, media,
+                       expected_options, emergency=emergency)
+    with day_claim(grant, target):
+        if not emergency:
+            check_day(grant, client, target)
+            recheck()
+        _when(data["scheduled_for"])
+        if claim_create is not None:
+            claim_create()
         try:
-            candidates = client.find_posts(grant.id, marker)
-        except ZernioError:
-            candidates = []
-        if len(candidates) != 1:
-            raise CalendarError("unverified") from None
-        result = candidates[0]
-    if result.get("warnings"):
-        raise CalendarError("unverified")
-    return _verify(grant, client, result.get("id"), target, marker, content, media, expected_options)
+            result = client.create_post(
+                account_id=grant.id, platform=grant.platform, content=content, emergency=emergency,
+                image_url=media[1] if media and media[0] == "image" else None,
+                youtube_title=data.get("youtube_title"), photo_description=expected_options.get("description"),
+                video_url=media[1] if media and media[0] == "video" else None, duration_seconds=data.get("duration_seconds"),
+                collaborators=expected_options.get("collaborators"), reshare_url=expected_options.get("reshareUrl"),
+                first_comment=expected_options.get("firstComment"), user_tags=expected_options.get("userTags"),
+                organization_urn=grant.organization_urn, scheduled_for=_iso(target),
+                external_id=marker, idempotency_key=marker,
+                page_id=grant.facebook_page_id if grant.platform == "facebook" else None,
+                audience=data.get("audience"), consent=data.get("consent"), own_brand=data.get("own_brand"),
+            )
+        except ZernioError as exc:
+            if exc.code in ("invalid", "unauthorized", "rate_limited", "conflict", "limits_unavailable"):
+                raise
+            try:
+                candidates = client.find_posts(grant.id, marker)
+            except ZernioError:
+                candidates = []
+            if len(candidates) != 1:
+                raise CalendarError("unverified") from None
+            result = candidates[0]
+        if result.get("warnings"):
+            raise CalendarError("unverified")
+        return _verify(grant, client, result.get("id"), target, marker, content, media, expected_options, emergency=emergency)
 
 
 def _change(user, grant, post_id, data, cancel):
-    allowed = {"account_id", "revision"} if cancel else {"account_id", "revision", "scheduled_for"}
-    if data.keys() - allowed:
+    allowed = {"account_id", "revision"} if cancel else {"account_id", "revision", "scheduled_for", "emergency"}
+    if data.keys() - allowed or type(data.get("emergency", False)) is not bool:
         raise CalendarError()
     client = grant.client()
     raw = client.get_post(post_id)
@@ -694,13 +808,15 @@ def _change(user, grant, post_id, data, cancel):
     if (before["id"] != post_id or not before["can_edit"]
             or not constant_time_compare(before["revision"], _text(data.get("revision"), 128))):
         raise CalendarError("conflict")
-    target = None if cancel else _when(data.get("scheduled_for"))
+
     require_mlai_admin(user)
-    # Competing edits of the same revision cannot both pass the preflight.
-    # Expire the claim rather than releasing another worker's claim on timeout.
-    if not cache.add("socials:edit:" + before["revision"], True, timeout=60):
-        raise CalendarError("conflict")
+
+    def claim_revision():
+        if not cache.add("socials:edit:" + before["revision"], True, timeout=60):
+            raise CalendarError("conflict")
+
     if cancel:
+        claim_revision()
         try:
             client.cancel_post(post_id)
         except ZernioError as exc:
@@ -717,15 +833,26 @@ def _change(user, grant, post_id, data, cancel):
             if exc.code == "not_found":
                 return {"confirmed": True}
         raise CalendarError("unverified")
-    try:
-        result = client.reschedule_post(post_id, _iso(target))
-        if result.get("warnings"):
-            raise CalendarError("unverified")
-    except ZernioError as exc:
-        if exc.code in ("invalid", "conflict", "not_found", "rate_limited", "unauthorized"):
-            raise
-    return _verify(grant, client, post_id, target, raw["externalId"], before["content"], _media(raw),
-                   raw["platforms"][0].get("platformOptions") or {}, moving=True)
+    target = _when(data.get("scheduled_for"))
+    emergency = data.get("emergency", False)
+    metadata = None
+    if emergency != before.get("emergency", False):
+        metadata = {**(raw.get("metadata") or {}), "mlaiEmergency": emergency}
+    with day_claim(grant, target):
+        if not emergency:
+            check_day(grant, client, target, exclude_id=post_id)
+            require_mlai_admin(user)
+        _when(data["scheduled_for"])
+        claim_revision()
+        try:
+            result = client.reschedule_post(post_id, _iso(target), metadata=metadata)
+            if result.get("warnings"):
+                raise CalendarError("unverified")
+        except ZernioError as exc:
+            if exc.code in ("invalid", "conflict", "not_found", "rate_limited", "unauthorized"):
+                raise
+        return _verify(grant, client, post_id, target, raw["externalId"], before["content"], _media(raw),
+                       raw["platforms"][0].get("platformOptions") or {}, moving=True, emergency=emergency)
 
 
 def write(user, data, *, post_id=None, cancel=False, selection=None, before_create=None, claim_create=None):
@@ -753,4 +880,5 @@ def write(user, data, *, post_id=None, cancel=False, selection=None, before_crea
         outcome = exc.code
         raise
     finally:
-        logger.info("socials.%s actor=%s account=%s outcome=%s", action, user.pk, _sign(grant.id)[:12], outcome)
+        logger.info("socials.%s actor=%s account=%s outcome=%s emergency=%s", action, user.pk,
+                    _sign(grant.id)[:12], outcome, data.get("emergency") is True)

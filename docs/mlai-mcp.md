@@ -327,6 +327,10 @@ A committee member could ask their AI to prepare a post like this.
    Melbourne days. The end date is excluded. Follow `nextOffset` using
    `offset` until null. Check for duplicates and the intended owner, label and
    platform. An unavailable account has an unknown schedule.
+   For “next available”, start with today in Melbourne and use each selected
+   account's `next_available_slot`. Show that exact local time for approval.
+   A null slot means no eligible recommendation in this window. Check later
+   windows up to the 180-day limit.
 2. Show the user the exact post and options. After approval, call
    `schedule_social_post` once for each destination. Pass `accountId`, a fresh
    UUID `requestId`, `scheduledFor` with an explicit UTC offset, `content`
@@ -338,6 +342,31 @@ A committee member could ask their AI to prepare a post like this.
    before retrying and reuse the original UUID and inputs. Use Chat for changes
    or cancellation.
 
+### Daily slots and emergencies
+
+Each live platform account has one regular post per Melbourne calendar day.
+Shared MLAI accounts and the publisher’s own profiles have separate queues.
+The [Socials calendar](socials-calendar.md) selects a recommended local time
+by platform and weekday. If today and tomorrow are occupied, the next slot
+is the following day at that platform's recommended time, provided it is
+free. If today's time has passed or is less than ten minutes away, skip it.
+An explicit time on a free day is also supported.
+
+For a single post, `scheduledFor` always requires the exact approved time.
+Only campaign preview can resolve `"scheduledFor": "next_available"`.
+A preview does not reserve a slot. A competing post can fill the day before
+approval. If a write returns `day_occupied`, read the calendar again and
+obtain approval for a new time. A `no_slot` result means no recommended slot
+was found within the scheduling horizon. Never fall back to immediate posting.
+
+Only set `"emergency": true` on an individual post or campaign row when
+the user explicitly marks that post as an emergency and approves the extra
+post at a specific time. An occupied day, an urgent-sounding caption or the
+word “emergency” inside a post gives no such permission. The flag bypasses
+only the daily limit. It cannot be combined with `next_available`. All
+account, timing, media and consent checks still apply. Keep the flag
+unchanged on retries and check for `emergency: true` in the returned post.
+
 ### Campaign approval
 
 For a campaign, keep the calendar check above and replace the individual
@@ -347,14 +376,17 @@ authorise adding the owner's personal accounts to an MLAI campaign.
 
 1. Pass a fresh UUID `campaignId`, top-level `files` if needed and 1–12
    `posts` to `preview_social_campaign`. Each row needs one distinct
-   `accountId`, an offset-aware `scheduledFor`, caption and applicable options.
+   `accountId`, a `scheduledFor` value, caption and applicable options.
+   Provide either an offset-aware timestamp or `"next_available"`. For the
+   latter, the preview resolves a concrete time independently for that row.
    Choose at most one of `fileIndex`, `mediaRef`, `imageUrl`, `videoUrl` and
    `reshareUrl`. The same zero-based index can serve multiple accounts. The
    client supplies the actual attachments. Never paste a file path, download
    URL, credential or base64 string into a caption or a tool argument.
-2. Show each account, owner, handle, caption, UTC and Melbourne time, attachment,
-   conversion and options. Show the numbered image previews and play the original
-   video in the client. For a remote asset show the exact source already supplied
+2. Show each account, owner, handle, caption, UTC and Melbourne time,
+   `emergency` status, attachment, conversion and options. Show the numbered
+   image previews and play the original video in the client. For a remote
+   asset show the exact source already supplied
    by the publisher. If the user cannot review the media, stop. The preview
    performs provider reads but no upload or scheduling. Edit through a new preview.
 3. Obtain explicit approval of the whole list, including public transfer.
@@ -377,12 +409,12 @@ authorise adding the owner's personal accounts to an MLAI campaign.
 
 The following example uses a single approved graphic that the host supplies as
 the first element of `files`. The rows below are the `posts` value only.
-Use real selected IDs and future times returned by the user.
+Use real selected IDs and review each resolved time before approval.
 
 ```json
 [
-  {"accountId":"li_demo","scheduledFor":"2027-01-08T09:00:00+11:00","content":"Join our open day","firstComment":"Registration details at https://example.org/open-day","fileIndex":0},
-  {"accountId":"ig_demo","scheduledFor":"2027-01-08T10:15:00+11:00","content":"See you at open day","fileIndex":0}
+  {"accountId":"li_demo","scheduledFor":"next_available","content":"Join our open day","firstComment":"Registration details at https://example.org/open-day","fileIndex":0},
+  {"accountId":"ig_demo","scheduledFor":"next_available","content":"See you at open day","fileIndex":0}
 ]
 ```
 

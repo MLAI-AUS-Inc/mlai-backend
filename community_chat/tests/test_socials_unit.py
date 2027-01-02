@@ -3,7 +3,7 @@
 import json
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
@@ -87,7 +87,13 @@ class MockProvider:
             for job in self.posts.values():
                 if job["platforms"][0]["accountId"] != account:
                     continue
-                if "externalId" in filters and job["externalId"] != filters["externalId"][0]:
+                if "externalId" in filters and job.get("externalId") != filters["externalId"][0]:
+                    continue
+                at = job["platforms"][0].get("scheduledFor") or job.get("scheduledFor")
+                if at and "fromDate" in filters and not (
+                    datetime.fromisoformat(filters["fromDate"][0]) <= datetime.fromisoformat(at)
+                    < datetime.fromisoformat(filters["toDate"][0])
+                ):
                     continue
                 row = deepcopy(job)
                 row["platforms"][0]["username"] = "list-only-decoration"
@@ -116,7 +122,7 @@ class MockProvider:
             if self.drop_media:
                 self.posts[key]["mediaItems"] = []
         elif method == "PATCH":
-            assert list(body) == ["scheduledFor"]
+            assert "scheduledFor" in body and body.keys() <= {"scheduledFor", "metadata"}
             if not self.ignore_move:
                 self.posts[key].update(body)
                 if self.per_target_time and not self.freeze_destination:
@@ -182,6 +188,191 @@ class SocialCalendarTests(SimpleTestCase):
             self.assertNotIn("socials_mcp_url", self.call())
         self.user = VIEWER
         self.assertIn("socials_mcp_url", self.call())
+
+    def test_next_slot_skips_published_today_and_queued_tomorrow_for_this_account_only(self):
+        # 7 am Monday in January in Melbourne. Both UTC and local dates matter.
+        now = datetime(2027, 1, 3, 20, tzinfo=timezone.utc)
+        with patch.object(socials, "datetime", wraps=datetime) as clock:
+            clock.now.side_effect = lambda zone: now.astimezone(zone)
+            self.assertEqual(self.call(window={"next_slot": "li"})["melbourne_time"],
+                             "2027-01-04T09:00:00+11:00")
+            for day in (4, 5):
+                self.provider.posts[f"hidden-{day}"] = {
+                    "id": f"hidden-{day}", "content": "unrelated private caption",
+                    "status": "scheduled" if day == 5 else "published",
+                    "scheduledFor": f"2027-01-0{day}T06:00:00+11:00",
+                    "platforms": [{"accountId": "li", "status": "pending" if day == 5 else "published"}],
+                }
+            expected = self.call(window={"next_slot": "li"})
+            self.assertEqual(expected, {"scheduled_for": "2027-01-05T22:00:00Z",
+                                        "melbourne_time": "2027-01-06T09:00:00+11:00"})
+            result = self.call(window={"start": "2027-01-04", "end": "2027-01-07"})
+            self.assertEqual(result["posts"], [])
+            self.assertNotIn("private caption", str(result))
+            slots = {a["id"]: a["next_available_slot"] for a in result["accounts"]}
+            self.assertEqual(slots["li"], expected["melbourne_time"])
+            self.assertEqual(slots["ig"], "2027-01-04T20:00:00+11:00")
+            self.assertEqual(self.call(dict(self.payload, scheduled_for="2027-01-04T21:00:00+11:00"),
+                                       expect=409)["error"], "day_occupied")
+            self.assertFalse(self.provider.writes)
+
+    def test_slot_search_skips_missed_peak_pages_and_exhaustion(self):
+        now = datetime(2027, 1, 4, 8, 51, tzinfo=socials.MELBOURNE)
+        with patch.object(socials, "datetime", wraps=datetime) as clock:
+            clock.now.side_effect = lambda zone: now.astimezone(zone)
+            self.assertEqual(self.call(window={"next_slot": "li"})["melbourne_time"],
+                             "2027-01-05T09:00:00+11:00")
+            for index in range(1, 181):
+                at = (now + timedelta(days=index)).isoformat()
+                self.provider.posts[str(index)] = {
+                    "id": str(index), "status": "scheduled", "scheduledFor": at,
+                    "platforms": [{"accountId": "li", "status": "pending"}],
+                }
+                if index == 41:
+                    self.assertEqual(self.call(window={"next_slot": "li"})["melbourne_time"],
+                                     "2027-02-15T09:00:00+11:00")
+            self.assertEqual(self.call(window={"next_slot": "li"}, expect=409)["error"], "no_slot")
+            self.assertFalse(self.provider.writes)
+
+    def test_slot_request_fails_closed_for_other_owner_unknown_queue_and_bad_identity(self):
+        self.user = EDITOR
+        self.call(window={"next_slot": "private"}, expect=403)
+        self.provider.outage = "li"
+        self.call(window={"next_slot": "li"}, expect=503)
+        self.provider.outage = ""
+        self.provider.bad_identity = "li"
+        self.call(window={"next_slot": "li"}, expect=503)
+        self.provider.bad_identity = ""
+        self.provider.posts["bad"] = {"id": "bad", "status": "scheduled",
+                                      "platforms": [{"accountId": "li", "status": "pending"}]}
+        self.call(window={"next_slot": "li"}, expect=503)
+        self.call(self.payload, expect=503)
+        self.assertFalse(self.provider.writes)
+
+    def test_local_dst_boundary_and_different_utc_days(self):
+        from community_chat.socials_slots import PEAK_HOURS, first_free, midnight
+
+        self.assertEqual(set(PEAK_HOURS), set(socials.PLATFORMS))
+        for day, hours, offset in (("2027-04-04", 25, 10), ("2027-10-03", 23, 11)):
+            start = datetime.fromisoformat(day).date()
+            a, b = midnight(start), midnight(start + timedelta(days=1))
+            self.assertEqual(b - a, timedelta(hours=hours))
+            peak = first_free("instagram", set(), a, b, a)
+            self.assertEqual(peak.hour, 20 - offset)
+            self.assertEqual(peak.astimezone(socials.MELBOURNE).date(), start)
+            self.assertIsNone(first_free("instagram", {start}, a, b, a))
+            self.assertEqual(first_free("instagram", set(), a, b, peak - socials.LEAD), peak)
+            self.assertIsNone(first_free("instagram", set(), a, b, peak - socials.LEAD + timedelta(seconds=1)))
+        day = self.today + timedelta(days=4)
+        start = midnight(day)
+        self.call(dict(self.payload, scheduled_for=start.isoformat()))
+        extra = dict(self.payload, request_id=str(uuid4()))
+        self.call(dict(extra, scheduled_for=(start + timedelta(hours=20)).isoformat()), expect=409)
+        self.call(dict(extra, scheduled_for=midnight(day + timedelta(days=1)).isoformat()))
+
+    def test_emergency_is_explicit_verified_and_does_not_authorise_further_posts(self):
+        original = self.call(self.payload)["post"]
+        self.user = EDITOR
+        duplicate = dict(self.payload, request_id=str(uuid4()), content="Emergency in caption")
+        for flag in ("true", "false", 1, 0, None, [], {}):
+            self.call(dict(duplicate, emergency=flag), expect=400)
+        self.assertEqual(self.call(duplicate, expect=409)["error"], "day_occupied")
+        self.call(dict(duplicate, emergency=False), expect=409)
+        alert = dict(duplicate, emergency=True)
+        second = self.call(alert)["post"]
+        self.assertTrue(second["emergency"])
+        self.assertEqual(self.provider.posts[second["id"]]["metadata"], {"mlaiEmergency": True})
+        self.assertEqual(self.call(alert)["post"], second)
+        self.assertEqual(self.call(self.payload)["post"], original)
+        self.call(duplicate, expect=503)
+        self.cancel(original)
+        self.call(dict(self.payload, request_id=str(uuid4())), expect=409)
+        self.assertEqual(len(self.provider.writes), 3)
+        self.provider.posts[second["id"]]["metadata"].clear()
+        self.assertEqual(self.call(alert, expect=503)["error"], "unverified")
+        self.cancel(second, expect=409)
+
+    def test_move_requires_fresh_override_and_releases_old_day(self):
+        first = self.call(self.payload)["post"]
+        second = self.call(dict(self.payload, request_id=str(uuid4()), scheduled_for=instant(5)))["post"]
+        raw = self.provider.posts[second["id"]]
+        raw["metadata"] = {"unrelated": "keep me"}
+        second = next(p for p in self.call()["posts"] if p["id"] == second["id"])
+        self.assertNotIn("keep me", str(second))
+        change = {"revision": second["revision"], "account_id": "li", "scheduled_for": instant()}
+        route = second["id"] + "/move/"
+        self.call(dict(change, emergency=1), action=route, expect=400)
+        self.assertEqual(self.call(change, action=route, expect=409)["error"], "day_occupied")
+        moved = self.call(dict(change, emergency=True), action=route)["post"]
+        self.assertTrue(moved["emergency"])
+        self.assertEqual(raw["metadata"], {"unrelated": "keep me", "mlaiEmergency": True})
+        self.move(moved, days=4, expect=409)
+        self.call(dict(self.payload, request_id=str(uuid4()), scheduled_for=instant(5)))
+        self.cancel(first)
+        restored = self.move(moved, days=4)["post"]
+        self.assertFalse(restored.get("emergency"))
+        self.assertEqual(raw["metadata"]["unrelated"], "keep me")
+
+    def test_concurrent_claim_blocks_create_and_move_and_allows_independent_destination(self):
+        grant = socials._configured_destinations()["li"]
+        other = self.call(dict(self.payload, scheduled_for=instant(5)))["post"]
+        with socials.day_claim(grant, socials._instant(instant())):
+            self.call(dict(self.payload, request_id=str(uuid4())), expect=409)
+            self.move(other, days=4, expect=409)
+            self.call(dict(self.payload, account_id="ig", image_url=JPEG))
+        self.move(other, days=4)
+        self.assertEqual(len(self.provider.writes), 3)
+
+    def test_shared_lease_rejects_a_busy_day_and_holds_uncertain_writes(self):
+        backend = Mock(spec=socials.RedisCache)
+        backend.make_and_validate_key.return_value = "scoped-day"
+        client = backend._cache.get_client.return_value
+        lock = client.lock.return_value
+        with patch.object(socials, "caches", {"default": backend}):
+            lock.acquire.return_value = False
+            self.call(self.payload, expect=409)
+            backend._cache.get_client.assert_called_once_with("scoped-day", write=True)
+            client.lock.assert_called_once_with("scoped-day", timeout=180, blocking=False)
+            lock.release.assert_not_called()
+            lock.acquire.side_effect = TimeoutError()
+            self.call(self.payload, expect=503)
+            self.assertFalse(self.provider.writes)
+            lock.acquire.side_effect = None
+            lock.acquire.return_value = True
+            self.call(self.payload)
+            lock.release.assert_called_once_with()
+            self.provider.warn = True
+            next_day = dict(self.payload, request_id=str(uuid4()), scheduled_for=instant(5))
+            self.assertEqual(self.call(next_day, expect=503)["error"], "unverified")
+            lock.release.assert_called_once_with()
+
+    def test_permissions_are_rechecked_after_the_day_lookup(self):
+        original = self.call(self.payload)["post"]
+        with patch("community_chat.admin_access.is_mlai_admin_user", return_value=True) as active:
+            def revoke(*args, **kwargs):
+                active.return_value = False
+                return []
+
+            with patch.object(socials.ZernioClient, "list_posts", side_effect=revoke):
+                self.call(dict(self.payload, request_id=str(uuid4()), scheduled_for=instant(5)), expect=403)
+                active.return_value = True
+                self.move(original, days=5, expect=403)
+                active.return_value = True
+                self.call(window={"next_slot": "li"}, expect=403)
+        self.assertEqual(len(self.provider.writes), 1)
+
+    def test_provider_overrides_failed_jobs_and_personal_separation(self):
+        data = dict(self.payload, account_id="ig", image_url=JPEG)
+        self.provider.posts["external"] = {
+            "id": "external", "status": "scheduled", "scheduledFor": instant(6),
+            "platforms": [{"accountId": "ig", "status": "pending", "scheduledFor": instant()}],
+        }
+        self.call(data, expect=409)
+        self.call(dict(data, account_id="private"))
+        self.call(dict(data, scheduled_for=instant(6), request_id=str(uuid4())))
+        self.provider.posts["external"]["status"] = "failed"
+        self.provider.posts["external"]["platforms"][0]["status"] = "failed"
+        self.call(data)
 
     def test_both_directions_move_then_cancel_preserves_ids_for_both_networks(self):
         for account in ("li", "ig"):

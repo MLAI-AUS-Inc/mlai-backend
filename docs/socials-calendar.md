@@ -22,6 +22,53 @@ The native schedulers are separate. Jobs created there or
 directly in Zernio are outside this calendar. A confirmed schedule means the job
 was read back from Zernio and was still editable. Delivery can still fail later.
 
+## Daily slots
+
+Each platform account has one regular post per Melbourne calendar day, shared
+across all publishers. A personal profile has its own schedule. Existing bookings
+stay in place, even on dates with several posts.
+
+**Next available** finds the first free day whose recommended time is at least
+ten minutes away. For example, if Instagram has posts today and tomorrow,
+the composer suggests the day after tomorrow at Instagram’s time. LinkedIn can
+still use today if its time is ahead and its queue is empty. Selecting another
+account looks up a fresh time. Publishers can choose a specific time on a free
+day. No post is sent by looking up a slot.
+
+| Melbourne hour | Mon | Tue | Wed | Thu | Fri | Sat | Sun |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Facebook | 19 | 19 | 19 | 18 | 18 | 10 | 19 |
+| Instagram | 20 | 20 | 20 | 20 | 18 | 19 | 20 |
+| LinkedIn | 09 | 09 | 09 | 09 | 09 | 09 | 19 |
+| TikTok | 19 | 19 | 21 | 09 | 09 | 14 | 19 |
+| X | 20 | 19 | 19 | 19 | 19 | 20 | 20 |
+| YouTube | 20 | 20 | 19 | 19 | 16 | 19 | 19 |
+
+These are starting recommendations. The first five rows adapt
+[Sprout Social’s Australian windows](https://sproutsocial.com/insights/best-times-to-post-on-social-media-australia/)
+to the same local clock hours year-round. YouTube uses
+[Buffer’s Shorts research](https://buffer.com/resources/best-time-to-post-on-youtube/).
+The [policy table](../community_chat/socials_slots.py) follows Melbourne daylight
+saving. Review it against the account’s own engagement data when available.
+No analytics access is required.
+
+The server checks the live Zernio queue again under a shared destination and
+date lock before creating or moving a post. It counts scheduled, publishing,
+published and uncertain jobs, including emergencies and jobs hidden from the
+calendar for the same account. Drafts, cancelled and failed deliveries do not
+occupy a slot. Moving a job excludes itself, and cancelling frees the date.
+External schedulers and direct provider edits cannot be locked by Chat.
+No recommendation is a reservation. On a conflict, review the new time before
+resubmitting. A failed lookup never triggers immediate publication.
+
+Only an explicit **Emergency** selection can add another post on a busy day.
+Send the boolean `emergency: true` on that create or move. This does not bypass
+publishing permissions, media checks, review, lead time or TikTok consent.
+The scheduler stores `mlaiEmergency` in private job metadata, separate from
+the caption. Chat verifies it from the provider and exposes `emergency: true`
+on marked posts. A new move needs a fresh selection to retain emergency status.
+Use the [MCP approval workflow](mlai-mcp.md#daily-slots-and-emergencies) for AI scheduling.
+
 ## Committee access
 
 Use **Admin → Users and teams** to grant or withdraw an MLAI admin or committee
@@ -202,6 +249,7 @@ an older deployment cannot silently drop fields and create a text-only job.
 | Method and relative path | Request | Successful response |
 | --- | --- | --- |
 | `GET ?start=YYYY-MM-DD&end=YYYY-MM-DD&include_x=1&include_youtube=1` | 1–42 Melbourne calendar days, start inclusive and end exclusive | `accounts`, `posts`, `checked_at` and optional `personal_connections` with network and available or pending status |
+| `GET ?next_slot=ACCOUNT_ID` | One authorised publisher account, up to 180 days ahead | `scheduled_for` (UTC) and `melbourne_time` (same instant with local offset) |
 | `POST personal/connect/` | `platform`, `confirm_cost: true` | Private, short-lived `auth_url` for this member only |
 | `POST personal/complete/` | `platform` | `status` of `pending`, `expired` or `connected` |
 | `POST` at the base path | `account_id`, `request_id` (UUID), `content`, `scheduled_for`, optional `image_url` for X, LinkedIn and Facebook, required for Instagram and TikTok | `confirmed: true` and `post` |
@@ -212,13 +260,18 @@ an older deployment cannot silently drop fields and create a text-only job.
 | `POST {post_id}/move/` | `account_id`, `revision`, `scheduled_for` | `confirmed: true` and `post` |
 | `POST {post_id}/cancel/` | `account_id`, `revision` | `confirmed: true` after deletion and a subsequent provider 404 |
 
+Each available, writable account includes `next_available_slot` as a Melbourne
+ISO timestamp or null when no recommendation falls in the requested period.
+The dedicated next-slot lookup returns 409 `no_slot` when the horizon is full.
+An occupied create or move returns 409 `day_occupied` without changing the queue.
+
 Use one destination per job. For scheduled posts the profile is identified
 by the destination. Zernio can return a null top-level `profileId` and repeat
 the effective time on the destination. A conflicting profile blocks access.
 A different destination time makes the job read-only.
 
 Send an ISO 8601 time with an explicit offset or
-`Z`, whole seconds, 10 minutes to 180 days ahead. Responses use UTC. LinkedIn
+`Z`, whole seconds, 10 minutes to 180 days ahead. Job timestamps use UTC. LinkedIn
 supports 1–3,000 characters with one optional photo or video. A LinkedIn `first_comment` (up to 1,000 characters) goes out immediately after publication. A LinkedIn
 organisation can instead share an existing published post with `reshare_url`
 and optional commentary. Supply a LinkedIn post link or a share, ugcPost or
@@ -309,9 +362,9 @@ Use an approved preview origin such as `https://media.zernio.com`. On a provider
 host change, review the exact origin in the API, web composer, Caddy and smoke
 tests together. Do not broaden the site policy to wildcard storage domains.
 
-Reuse copies only the video, caption and time. Review each destination and use
+Reuse copies the video and caption and suggests a fresh time for the destination. Review each destination and use
 a fresh request ID for the new job. Confirm the exact video and platform
-options on readback. Moving the job must preserve the original media and options.
+options on readback. Moving the job preserves the original media and network options.
 
 ### Other networks
 
