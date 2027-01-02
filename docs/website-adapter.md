@@ -598,6 +598,8 @@ The server checks the accepting manager, the manager who confirmed an
 uncertain destination, and the current publisher before authorising new
 writes. If a manager leaves, another current manager can review the same
 private evidence. Reconnects and transfers require a fresh destination check.
+A reconnect may replace a publication that is already merged and only waits
+for its host to show the page. One that is not in the branch yet comes first.
 Existing drafts and the branch ledger stay intact. Withdrawal of the reviewed
 page or article retires that release. Historical observations alone cannot
 promote the current destination to verified.
