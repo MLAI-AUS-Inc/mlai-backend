@@ -21,6 +21,7 @@ from rest_framework.views import APIView
 
 from founder_tools.my_startup.links import marketing_delivery_url
 
+from content_factory import article_pictures
 from content_factory.article_system import resolve_article_system
 from content_factory.authors import org_config_author_payload
 from content_factory.article_voice import article_voice_for_dispatch
@@ -340,6 +341,8 @@ class ContentFactoryOrgConfigView(APIView):
         response_data.update(org_config_author_payload(config))
         # Read-only fallback for runs whose payload predates the voice; CF cannot write it back.
         response_data["article_voice"] = article_voice_for_dispatch(getattr(config, "pillar_strategy", None))
+        # How the pictures of this startup look (docs/website-adapter.md). None for one whose pictures are ordered the older way.
+        response_data["article_pictures"] = article_pictures.for_writer(org)
         response_data.update(catalog_payload(config.pillar_strategy if config else {}))
         return Response(response_data, status=status.HTTP_200_OK)
 

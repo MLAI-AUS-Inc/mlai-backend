@@ -2994,6 +2994,9 @@ ARTICLES_QUICK_ANSWERS_ORGANIZATIONS = article_organization_ids(
 ARTICLES_COMPONENTS_ORGANIZATIONS = component_organizations(
     os.getenv("ARTICLES_COMPONENTS_ORGANIZATIONS", "")
 )
+# Whose article pictures get a look and scenes of their own (content_factory/article_pictures.py): "automatic" for everybody, or a
+# list. Only for the rollout: it goes by 31 March 2027, and then everybody has it.
+ARTICLES_OWN_PICTURES_ORGANIZATIONS = component_organizations(os.getenv("ARTICLES_OWN_PICTURES_ORGANIZATIONS", ""))
 # The same for every article, also one that is paid with points. Off until the newest apps no longer offer the button.
 ARTICLES_REQUIRE_CONNECTED_WEBSITE = _env_is_true("ARTICLES_REQUIRE_CONNECTED_WEBSITE", False)
 # Pulse: Chat DM + email when a monthly update draft is ready or needs the founder.

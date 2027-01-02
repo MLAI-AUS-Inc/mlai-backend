@@ -117,7 +117,8 @@ DISCOVERY_RECONCILIATION_SINCE = "CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE
 NIGHTLY_RECONCILIATION_SINCE = "CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_SINCE"
 # What connecting websites and checking articles may cost in one day (website_adapter). With 0 both wait until it is raised.
 ADAPTER_DAILY_USD = "WEBSITE_ADAPTER_DAILY_USD"
-ARTICLE_ORGANIZATIONS = ("ARTICLES_DIRECTORY_ORGANIZATIONS", "ARTICLES_QUICK_ANSWERS_ORGANIZATIONS", "ARTICLES_COMPONENTS_ORGANIZATIONS")
+ARTICLE_ORGANIZATIONS = ("ARTICLES_DIRECTORY_ORGANIZATIONS", "ARTICLES_QUICK_ANSWERS_ORGANIZATIONS", "ARTICLES_COMPONENTS_ORGANIZATIONS",
+                         "ARTICLES_OWN_PICTURES_ORGANIZATIONS")
 ORGANIZATION_ID = re.compile(r"[1-9][0-9]{0,18}")
 KEYS = (ADAPTER_DAILY_USD, *FLAG_KEYS, *COUNT_KEYS, *POSITIVE_KEYS, ALERTS_SINCE, WORKSHOP_WINDOWS,
         ONBOARDING_LAUNCHED_AT, INVITE_RESOLVE_RATE, DISCOVERY_RECONCILIATION_SINCE, NIGHTLY_RECONCILIATION_SINCE,
@@ -186,7 +187,7 @@ def validate_single(key: str, value: str, *, optional: bool = False) -> None:
         if not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,2})?", value):
             raise ValueError(f"{key} must be an amount of dollars, 0 or more")
     elif key in ARTICLE_ORGANIZATIONS:
-        components = key == "ARTICLES_COMPONENTS_ORGANIZATIONS"
+        components = key in ("ARTICLES_COMPONENTS_ORGANIZATIONS", "ARTICLES_OWN_PICTURES_ORGANIZATIONS")
         parse = component_organizations if components else article_organization_ids
         if value != "disabled" and not parse(value):
             modes = "automatic or disabled" if components else "disabled"

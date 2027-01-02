@@ -1031,6 +1031,7 @@ jobs:
           content_factory.tests_free_baseline_reservations \
           content_factory.tests_p3_dispatch_identity_boundary \
           content_factory.tests_p3_improvements \
+          content_factory.tests_article_pictures \
           roo.tests_startup_checkout_return \
           content_factory.tests_p2_runs \
           content_factory.tests_p2_staff \
@@ -1859,6 +1860,7 @@ jobs:
         ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE: ${{ vars.ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE || '' }}
         ARTICLES_QUICK_ANSWERS_ORGANIZATIONS: ${{ vars.ARTICLES_QUICK_ANSWERS_ORGANIZATIONS || '' }}
         ARTICLES_COMPONENTS_ORGANIZATIONS: ${{ vars.ARTICLES_COMPONENTS_ORGANIZATIONS || '' }}
+        ARTICLES_OWN_PICTURES_ORGANIZATIONS: ${{ vars.ARTICLES_OWN_PICTURES_ORGANIZATIONS || '' }}
         ARTICLES_REQUIRE_CONNECTED_WEBSITE: ${{ vars.ARTICLES_REQUIRE_CONNECTED_WEBSITE || '' }}
         ARTICLES_FAILURE_POLICY_V2_ENABLED: ${{ vars.ARTICLES_FAILURE_POLICY_V2_ENABLED || '' }}
         ARTICLES_SELF_HEAL_POLICY_ENABLED: ${{ vars.ARTICLES_SELF_HEAL_POLICY_ENABLED || '' }}
