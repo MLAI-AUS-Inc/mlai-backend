@@ -103,7 +103,7 @@ def line(copy_id, *, run=None, outcome=None):
     shared = {"copyId": copy_id, "runId": run_id, "supportCode": None}
     if copy_id == "stopped":
         free = _still_free(run, outcome or {})
-        kind, label = ("write_first_article", "Write my first article · free") if free else ("write_article", "Try another topic")
+        kind, label = ("write_first_article", "Write my first article · free") if free else ("write_article", "Try another idea")
         return {**shared, "stage": "done", "state": "done", "headline": "We couldn't write this one",
                 "body": "Your free article is still waiting for you." if free else _points_line(outcome or {}),
                 # With a run, "write an article" means that one again (founder_articles.unwritten). Here it is about another topic.
