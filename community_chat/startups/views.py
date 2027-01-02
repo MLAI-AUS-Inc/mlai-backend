@@ -21,6 +21,7 @@ from founder_tools.services import get_or_create_founder_profile, user_may_use_o
 from founder_tools.views import FounderToolsCompanyView, FounderToolsActiveCompanyView
 from integrations.api_views_connectors import ConnectorSourcesStatusView
 from integrations.services.external_connectors import ConnectorConfigurationError
+from startup_updates.evidence_outline import attach_evidence_outlines
 from startup_updates.models import MonthlyUpdateDraft
 from startup_updates.monthly_groups import requested_month
 from vibe_raising import views as founder
@@ -153,9 +154,7 @@ class UpdatesView(ChatStartupAccess, founder.VibeRaisingMonthlyUpdateView):
             return Response({"updates": [], "nextOffset": None})
         drafts = MonthlyUpdateDraft.objects.filter(organization=self.company.organization).exclude(
             current_revision__isnull=True, published_revision__isnull=True,
-        ).select_related(
-            "organization", "current_revision__snapshot", "published_revision__snapshot"
-        )
+        ).select_related("organization", "current_revision", "published_revision")
         month = requested_month(request.query_params.get("month"))
         if month:
             drafts = drafts.filter(month=month)
@@ -165,6 +164,7 @@ class UpdatesView(ChatStartupAccess, founder.VibeRaisingMonthlyUpdateView):
         except (ValueError, TypeError, DjangoValidationError):
             raise ValidationError({"offset": "Use a nonnegative integer."})
         rows = list(drafts[offset:offset + 51])
+        attach_evidence_outlines(rows[:50])
         payload = {"updates": [update_payload(row, user=request.user) for row in rows[:50]],
                    "nextOffset": offset + 50 if len(rows) > 50 else None}
         if request.query_params.get("dashboard") == "1" and offset == 0:

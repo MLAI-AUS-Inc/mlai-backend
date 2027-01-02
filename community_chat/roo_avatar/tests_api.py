@@ -3,13 +3,13 @@
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from threading import Barrier
+from threading import Barrier, Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.cache.backends.locmem import LocMemCache
-from django.db import close_old_connections, connection
+from django.db import close_old_connections, connection, transaction
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -479,3 +479,37 @@ class RooAvatarConcurrencyTests(TransactionTestCase):
             Ledger.objects.filter(user=user, reference_type="ROO_WARDROBE").count(), 1
         )
         self.assertEqual(CommunityRooAvatar.objects.filter(user=user).count(), 1)
+
+    def test_the_picture_does_not_wait_for_the_members_record(self):
+        if connection.vendor != "postgresql":
+            self.skipTest("Row-lock concurrency requires PostgreSQL")
+        user = get_user_model().objects.create_user(email="held-avatar@example.test")
+        session = credentials_for(user).session
+        VolunteerMemberState.objects.create(
+            user=user, community=COMMUNITY, historical_microroo=threshold(2) * MICROROO
+        )
+        held, answered = Event(), Event()
+
+        def hold():
+            """Signing in keeps this row while it talks to the relay."""
+            close_old_connections()
+            try:
+                with transaction.atomic():
+                    get_user_model().objects.select_for_update().get(pk=user.pk)
+                    held.set()
+                    answered.wait(timeout=10)
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            holding = pool.submit(hold)
+            self.assertTrue(held.wait(timeout=10))
+            try:
+                with transaction.atomic(), connection.cursor() as cursor:
+                    cursor.execute("SET LOCAL lock_timeout = '2s'")
+                    picture = read_avatar(authenticated_session=session)
+            finally:
+                answered.set()
+            holding.result(timeout=10)
+        self.assertEqual(picture["current_level"], 2)
+        self.assertEqual(picture["account_id"], str(user.community_chat_profile_id))

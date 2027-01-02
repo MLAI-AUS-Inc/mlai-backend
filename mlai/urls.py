@@ -51,6 +51,8 @@ urlpatterns = [
     path('api/v1/points/', include('roo.urls')),
     path('api/v1/org-memory/', include('org_memory.urls')),
     path('api/v1/community-chat/', include('community_chat.urls')),
+    # Public MLAI Wrapped share pages; chat.mlai.au proxies /wrapped/* here.
+    path('wrapped/', include('community_chat.wrapped_public_urls')),
     path('api/v1/crm/webhooks/', include('crm.urls_webhooks')),
     path('api/v1/crm/preferences/', include('crm.urls_preferences')),
     path('api/v1/mentoring/feedback/', include('mentoring.feedback_urls')),

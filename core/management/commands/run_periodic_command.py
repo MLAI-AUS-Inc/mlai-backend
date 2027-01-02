@@ -20,7 +20,7 @@ class Command(BaseCommand):
             choices=(
                 "run_scheduled_discovery", "schedule_memory_work", "reconcile_event_discounts", "reconcile_shop",
                 "send_startup_invitation_batch", "run_managed_channel_tick", "dispatch_studio_sales_email",
-                "reconcile_community_optins", "reconcile_chat_account_bans",
+                "reconcile_community_optins", "reconcile_chat_account_bans", "process_wrapped",
             ),
         )
         parser.add_argument("--poll-seconds", type=int, default=60)
