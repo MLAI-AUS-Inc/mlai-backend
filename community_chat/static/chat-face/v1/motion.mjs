@@ -105,7 +105,7 @@ export class MotionCheck {
     }
   }
 
-  update(face, now, multiple = false) {
+  update(face, now, multiple = false, holdHint = null) {
     if (this.stage === 4) return this.instruction;
     if (
       (this.lastSeen !== null && now - this.lastSeen > 650) ||
@@ -126,6 +126,12 @@ export class MotionCheck {
       return face.width < 0.085 ? "Come a little closer" : "Centre your face";
     }
     this.lastSeen = now;
+    // A tracked face can be outside the capture range. Interrupt the hold,
+    // not tracking. Discard a stale hint if the challenge just reset.
+    if (holdHint && this.stage !== 0) {
+      this.since = null;
+      return holdHint;
+    }
     const offset = face.yaw - this.baseline;
     if (this.stage === 0) {
       this.hold(Math.abs(face.yaw) < 0.11 && face.open, now, 520);

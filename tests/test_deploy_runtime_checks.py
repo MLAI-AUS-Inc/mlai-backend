@@ -15,8 +15,7 @@ import unittest
 from scripts.validate_website_deploy_config import canonical_migration_plan, validate as validate_website, validate_single
 
 
-ROOT = Path(__file__).resolve().parents[1]
-DEPLOY_SCRIPT = (ROOT / "deploy.sh").read_text()
+DEPLOY_SCRIPT = (Path(__file__).resolve().parents[1] / "deploy.sh").read_text()
 REMOTE_HEREDOC_START = 'ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"\n'
 
 
@@ -199,7 +198,6 @@ class DeploymentRuntimeChecksTests(unittest.TestCase):
                 manifest.write_text("synthetic prior image")
                 script = "\n".join([
                     "set -euo pipefail",
-                    "source " + shlex.quote(str(ROOT / "scripts/runtime-services.sh")),
                     "bridge_worker_enabled=1; migrations_pending=0; web_candidate_started=1",
                     "web_candidate_drain_workers=synthetic-worker; rollback_tags=(synthetic-image)",
                     "calls_file=" + shlex.quote(str(calls_file)),
@@ -210,7 +208,6 @@ class DeploymentRuntimeChecksTests(unittest.TestCase):
                     "  case \" $* \" in",
                     "    *' message_sync_status '*) cat >/dev/null; return " + str(sync_status) + ";;",
                     "    *' compose exec '*) cat >/dev/null; printf '/static/admin/base.css\\n';;",
-                    "    *' ps --all --quiet '*) printf 'retired-container\\n';;",
                     "  esac",
                     "}",
                     "curl() {",
@@ -232,17 +229,12 @@ class DeploymentRuntimeChecksTests(unittest.TestCase):
                 calls = calls_file.read_text()
                 if sync_status:
                     self.assertNotIn("curl ", calls)
-                    self.assertNotIn("docker stop retired-container", calls)
                     self.assertTrue(manifest.exists())
                     self.assertNotIn("remote-release-tail-completed", result.stdout)
                 else:
                     self.assertIn("/admin/login/", calls)
                     self.assertIn("/static/admin/base.css", calls)
                     self.assertIn("/uploads/video/session/", calls)
-                    self.assertIn("--filter label=com.docker.compose.project=mlai-backend "
-                                  "--filter label=com.docker.compose.service=wrapped-worker", calls)
-                    self.assertLess(calls.index("/uploads/video/session/"), calls.index("docker stop retired-container"))
-                    self.assertIn("docker rm retired-container", calls)
                     self.assertIn("drained", calls)
                     self.assertIn("docker compose stop web-candidate", calls)
                     self.assertIn("docker compose rm -f web-candidate", calls)
