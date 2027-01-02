@@ -9,14 +9,14 @@ from unittest.mock import Mock, patch
 class DiscoveryTopicSelectionTests(TestCase):
     """A reviewed source run survives keyword deduplication without bypassing availability."""
 
-    def resolve(self, *, declined=False, keyword_status=None, source_exists=True, requested_source="fresh-discovery"):
+    def resolve(self, *, declined=False, keyword_status=None, source_exists=True, requested_source="fresh-discovery", request=None):
         from contextlib import ExitStack
         from content_factory import vibe_marketing_views as views
 
         organization = SimpleNamespace(pk=7, domain="fixture.example")
         source = SimpleNamespace(
             run_id="fresh-discovery", workflow="auto_discovery", status="awaiting_confirmation",
-            run_request={}, result={"topic_candidates": [{
+            run_request=request or {}, result={"topic_candidates": [{
                 "id": "0", "keyword": "team workflows", "title": "A fresh workflow guide",
                 "volume": 1000, "difficulty": 10, "difficulty_source": "dataforseo_labs",
                 "opportunityScore": 100,
@@ -58,10 +58,14 @@ class DiscoveryTopicSelectionTests(TestCase):
     def test_declined_topic_remains_unavailable(self):
         self.assertIsNone(self.resolve(declined=True))
 
-    def test_active_skipped_or_written_keyword_remains_unavailable(self):
-        for state in ("in_progress", "skipped", "written"):
+    def test_active_or_written_keyword_remains_unavailable(self):
+        for state in ("in_progress", "written"):
             with self.subTest(state=state):
                 self.assertIsNone(self.resolve(keyword_status=state))
+
+    def test_an_earlier_skip_counts_only_in_research_that_nobody_asked_for(self):
+        self.assertIsNotNone(self.resolve(keyword_status="skipped"))
+        self.assertIsNone(self.resolve(keyword_status="skipped", request={"client_request_id": "automation-research:1"}))
 
     def test_missing_or_other_tenant_source_cannot_fall_back_to_historical_topic(self):
         self.assertIsNone(self.resolve(source_exists=False))

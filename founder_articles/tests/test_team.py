@@ -430,9 +430,9 @@ class RefusedPressTests(_Pressed):
                                                 primary_keyword="How to pick a street tree")
         press = partial(self.press, self.guest, customTitle="How to pick a street tree")
         self.assertIn("You have an article about this", self.said(press(), 400, "topic_written"))
-        with mock.patch.object(views, "match_covered_topic", return_value=SimpleNamespace(article=None, reason="skipped")), \
+        with mock.patch.object(views, "match_covered_topic", return_value=SimpleNamespace(article=None, reason="asked")), \
                 mock.patch.object(views, "_serialize_topic_coverage_match", return_value={}):
-            self.assertIn("skipped", self.said(press(), 400, "topic_covered"))
+            self.assertIn("already covers this", self.said(press(), 400, "topic_covered"))
         self.assertEqual((self.sent, WrittenArticle.objects.get()), ([], written))
 
     def test_an_order_whose_points_came_back_starts_with_a_new_press(self):

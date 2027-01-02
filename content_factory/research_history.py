@@ -16,6 +16,7 @@ from founder_articles.runs import being_written
 from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun
 
+from .island_research import topic_research_by_founder
 from .models import KeywordStatus, ResearchedKeyword, TopicFeedback
 from .research_delivery import (
     DELIVERY_KEY, DISCOVERY_ORIGINS, POLICY, VERSION, classify_delivery, unresolved, visible_results,
@@ -100,8 +101,12 @@ def _run_results(run, *, now):
     return rows
 
 
-def _availability(org, rows, *, now):
-    """Recheck saved results against live coverage, work in progress, cooldowns and dismissals."""
+def _availability(org, rows, *, now, asked=False):
+    """Recheck saved results against live coverage, work in progress, cooldowns and dismissals.
+
+    ``asked`` is for the results of a search that a founder started. Passing over a suggestion once, also long ago,
+    doesn't block what they ask for now. Only what they dismiss, an article that covers it and one at work do.
+    """
     if not rows:
         return []
     keys = {normalize_topic_feedback_keyword(item["query"]) for item in rows}
@@ -111,7 +116,7 @@ def _availability(org, rows, *, now):
     keywords = {item.keyword_normalized: item for item in ResearchedKeyword.objects.filter(
         organization=org, keyword_normalized__in=keys,
     )}
-    memory = build_topic_coverage_memory(org, at_work=being_written(org))
+    memory = build_topic_coverage_memory(org, at_work=being_written(org), skips=not asked)
     result = []
     for row in rows:
         key = normalize_topic_feedback_keyword(row["query"])
@@ -122,15 +127,16 @@ def _availability(org, rows, *, now):
             reason = "dismissed"
         elif (match and match.reason == AT_WORK) or (keyword and keyword.status == KeywordStatus.IN_PROGRESS):
             reason = "in_progress"
-        elif keyword and keyword.status == KeywordStatus.SKIPPED:
+        elif keyword and keyword.status == KeywordStatus.SKIPPED and not asked:
             reason = "skipped"
         elif match or (keyword and (keyword.status == KeywordStatus.WRITTEN or keyword.written_article_id)):
             reason = "already_covered"
-        elif keyword and keyword.cooldown_until and keyword.cooldown_until > now:
+        elif keyword and keyword.cooldown_until and keyword.cooldown_until > now and not asked:
             reason = "cooldown"
         elif row.get("inScope") is False or row.get("reason") == "out_of_scope":
             reason = "out_of_scope"
-        result.append({**row, "selectableNow": reason is None,
+        # ``covered`` stays on the server: it knows the article that idea_search names.
+        result.append({**row, "selectableNow": reason is None, "covered": match,
                        **({"deliveryReason": row["reason"], "reason": reason} if reason else {})})
     return result
 
@@ -148,8 +154,53 @@ def delivered_runs(org, config):
     )
 
 
-def research_run(context, run_id, *, selected_id=None):
-    """Open an exact run by ID. Do not limit history to the latest dashboard results."""
+def shown_delivery(snapshot):
+    """The frozen delivery, counting the ideas that came with a number, as a founder can count them on the page.
+
+    ``qualifying`` decides what a search costs, so it leaves out an idea that an earlier search found already. On the
+    page that read as "None of the 3 ideas come with search numbers", right above three numbers.
+    """
+    delivery, measured = snapshot["delivery"], sum(
+        (row.get("observation") or {}).get("kind") == "estimate" for row in snapshot["results"])
+    if not delivery.get("classificationFrozen") or not measured:
+        return delivery
+    return {**delivery, "qualifying": measured, "state": "complete" if measured == delivery["requested"] else "partial"}
+
+
+def delivered_rows(run, *, now):
+    """What one run delivered, before it is checked against what happened since. None while that isn't certain."""
+    snapshot = run.result.get(DELIVERY_KEY) if isinstance(run.result, dict) else None
+    if snapshot:
+        return [{**item, "market": snapshot["market"]} for item in snapshot["results"]]
+    if (run.run_request or {}).get("settlement_policy") == POLICY:
+        # The delivery path owns classification. A read cannot decide what
+        # was available earlier or release a pending grant.
+        return None
+    rows = _run_results(run, now=now)
+    # Historical callbacks may still replace the option at a particular
+    # position. A content revision prevents an old selection from silently
+    # accepting a different title, query or evidence under that ID.
+    for row in rows or ():
+        encoded = json.dumps(row, ensure_ascii=False, sort_keys=True).encode()
+        row["resultRevision"] = int(sha256(encoded).hexdigest()[:13], 16) + 1
+    return rows
+
+
+def _left_out(run):
+    """Searches that the run passed over itself, because an article covers them. Checked again like its ideas."""
+    told = run.result.get("idea_search") if isinstance(run.result, dict) else None
+    rows = told.get("covered") if isinstance(told, dict) else None
+    return [{"query": row["query"][:500], "title": row["query"][:500], "reason": "", "observation": {
+        "kind": "estimate", "value": row["searches"]} if type(row.get("searches")) is int else {}}
+        for row in (rows if isinstance(rows, list) else ())[:20]
+        if isinstance(row, dict) and isinstance(row.get("query"), str) and row["query"].strip()]
+
+
+def open_run(context, run_id, *, selected_id=None, left_out=False):
+    """``research_run`` for the server itself: every result with all that is known about it, and the run.
+
+    With ``left_out`` also the searches that the run passed over because an article covers them.
+    """
     # A legacy article invitation does not include access to discovery.
     if getattr(context, "role", "owner") != "owner":
         return None
@@ -158,37 +209,33 @@ def research_run(context, run_id, *, selected_id=None):
     run = _runs(org).filter(run_id=run_id).first()
     if run is None:
         return None
-    base = {"version": VERSION, "runId": run.run_id, "results": [], "delivery": None}
+    base = {"version": VERSION, "runId": run.run_id, "results": [], "delivery": None, "run": run, "leftOut": []}
     if research_paused(config) or not current_research_runs(_runs(org).filter(pk=run.pk), config).exists():
         return {**base, "state": "retired"}
+    now, asked = timezone.now(), topic_research_by_founder(run)
+    passed = _left_out(run) if left_out and run.status in (*DELIVERED, "failed") else []
     snapshot = run.result.get(DELIVERY_KEY) if isinstance(run.result, dict) else None
     if run.status not in DELIVERED and not snapshot:
-        return {**base, "state": run.status}
-    now = timezone.now()
+        return {**base, "state": run.status, "leftOut": _availability(org, passed, now=now, asked=asked)}
     if snapshot:
-        rows = [{**item, "market": snapshot["market"]} for item in snapshot["results"]]
-        base["delivery"] = snapshot["delivery"]
-    elif (run.run_request or {}).get("settlement_policy") == POLICY:
-        # The delivery path owns classification. A read cannot decide what
-        # was available earlier or release a pending grant.
-        return {**base, "state": "unresolved"}
-    else:
-        rows = _run_results(run, now=now)
-        # Historical callbacks may still replace the option at a particular
-        # position. A content revision prevents an old selection from silently
-        # accepting a different title, query or evidence under that ID.
-        for row in rows or ():
-            encoded = json.dumps(row, ensure_ascii=False, sort_keys=True).encode()
-            row["resultRevision"] = int(sha256(encoded).hexdigest()[:13], 16) + 1
+        base["delivery"] = shown_delivery(snapshot)
+    rows = delivered_rows(run, now=now)
     if rows is None:
         return {**base, "state": "unresolved"}
-    current = _availability(org, rows, now=now)
-    visible = visible_results(current, selected_id=selected_id)
+    current = _availability(org, [*rows, *passed], now=now, asked=asked)
+    return {**base, "state": run.status if run.status in DELIVERED else "completed",
+            "results": visible_results(current[:len(rows)], selected_id=selected_id), "leftOut": current[len(rows):]}
+
+
+def research_run(context, run_id, *, selected_id=None):
+    """Open an exact run by ID. Do not limit history to the latest dashboard results."""
+    opened = open_run(context, run_id, selected_id=selected_id)
+    if opened is None:
+        return None
     fields = ("runId", "candidateId", "resultRevision", "query", "title", "origin", "observation",
               "difficulty", "selectableAtDelivery", "qualifiesAtDelivery", "selectableNow", "reason", "deliveryReason")
-    return {**base, "state": run.status if run.status in DELIVERED else "completed", "results": [
-        {key: row[key] for key in fields if key in row} for row in visible
-    ]}
+    return {**{key: value for key, value in opened.items() if key not in ("run", "leftOut")},
+            "results": [{key: row[key] for key in fields if key in row} for row in opened["results"]]}
 
 
 def resolve_result(results, selection):
@@ -262,7 +309,7 @@ def freeze_delivery(run, *, scope):
         rows = _run_results(saved, now=now)
         if rows is None:
             return pending
-        available = _availability(org, rows, now=now)
+        available = _availability(org, rows, now=now, asked=True)
         for row in available:
             row["selectableAtDelivery"] = row["selectableNow"]
         snapshot = classify_delivery(

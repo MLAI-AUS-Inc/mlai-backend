@@ -81,10 +81,10 @@ class DeliveryTests(unittest.TestCase):
                      [idea("one", inScope=False)], [idea("one", origin="carryover")]):
             receipt = classify(rows)["delivery"]
             self.assertEqual(settlement_action(receipt), "refund_pending")
-            self.assertEqual(settlement_action(receipt, free_attempt=1), "rerun_available")
-            self.assertEqual(settlement_action(receipt, free_attempt=2), "exhausted")
+            for attempt in (1, 2, 3):       # A free search stays free until one finds something new.
+                self.assertEqual(settlement_action(receipt, free_attempt=attempt), "rerun_available")
             with self.assertRaises(ValueError):
-                settlement_action(receipt, free_attempt=3)
+                settlement_action(receipt, free_attempt=0)
         self.assertEqual(classify([idea("one", observation=None)])["delivery"]["state"], "suggestions_only")
         for incomplete in (None, {}, [None], [idea("one", runId="other")], [idea("one")] * 2):
             receipt = classify(incomplete)["delivery"]

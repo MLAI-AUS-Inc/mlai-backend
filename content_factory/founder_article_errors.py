@@ -15,7 +15,7 @@ REASON_COPY = {
     "topic_changed": ("Choose the topic again", "It changed after the page was opened. Choose it again from your topics.", "Choose a topic"),
     "topic_written": ("You have an article about this", "Choose another topic, or describe a different idea.", "Choose a topic"),
     "topic_at_work": ("This article is being written", "You can see it under Your articles. Choose another topic, or describe a different idea.", "Choose a topic"),
-    "topic_covered": ("Choose another topic", "This topic was skipped, or one of your articles covers it. Choose another one, or describe a different idea.", "Choose a topic"),
+    "topic_covered": ("Choose another topic", "One of your articles already covers this. Choose another one, or describe a different idea.", "Choose a topic"),
     "invalid_audience": ("Check your audience", "Describe who this article is for, then try again.", "Review audience"),
     "audience_by_owner": ("Choose a saved audience", "Only the startup owner can add an audience. Choose one of the saved ones.", "Review audience"),
     "next_step_by_owner": ("Choose another audience", "This audience needs a next step, and only the startup owner can add one. Choose another audience, or ask the owner.", "Review audience"),

@@ -10,10 +10,10 @@ whose globally unique idempotency key names the organisation and the step::
     content_factory:first_article:org:{org}:attempt:{n}           reserved, n is 1 or 2
     content_factory:first_article:org:{org}:attempt:{n}:released  released (terminal)
     content_factory:first_article:org:{org}:consumed              consumed (terminal, one per org)
-    content_factory:first_article:org:{org}:topics                the free first topic batch
     content_factory:first_article:org:{org}:consumed:again        delivered once more, after the first was given back
-    content_factory:first_article:org:{org}:topics:released       that batch never started
-    content_factory:first_article:org:{org}:topics:retry          its one free re-run
+    content_factory:first_article:org:{org}:topics                the free first search for article ideas
+    content_factory:first_article:org:{org}:topics:retry          its second try, then topics:3, topics:4 and so on
+    content_factory:first_article:org:{org}:{search}:released     that try found nothing new, or never ran
 
 An attempt's reference_id is the ledger reference of its original request id,
 so a replay or transport retry finds the same row, and a consumed or released
@@ -51,7 +51,8 @@ BILLING_STATUS = "entitled"
 DESCRIPTION = "Free first article"
 ATTEMPTS_ALLOWED = 2
 # Per account email, across startups: one live (reserved or consumed) free
-# article and three reservations in any outcome per rolling 30 days.
+# article and three reservations in any outcome per rolling 30 days. The same
+# holds for the free search: one that found something, and three tries.
 ACCOUNT_WINDOW = timedelta(days=30)
 ACCOUNT_ACTIVE_LIMIT = 1
 ACCOUNT_RESERVATION_LIMIT = 3
@@ -86,11 +87,22 @@ STOPPED_STATUSES = frozenset({"completed", "failed", "cancelled", "denied", "blo
 FAILED_STATUSES = frozenset({"failed", "cancelled", "denied"})
 
 _KEY_PREFIX = "content_factory:first_article:org:"
-_KEY = re.compile(r"^content_factory:first_article:org:(\d+):(attempt:(\d+)(:released)?|consumed(?::again)?|topics(:released|:retry)?)$")
+_KEY = re.compile(r"^content_factory:first_article:org:(\d+):(attempt:(\d+)(:released)?|consumed(?::again)?"
+                  r"|(topics(?::retry|:[1-9]\d*)?)(:released)?)$")
+_SEARCH_KEY = re.compile(r":topics(?::retry|:[1-9]\d*)?$")
 
 
 def _key(organization_id, suffix: str) -> str:
     return f"{_KEY_PREFIX}{int(organization_id)}:{suffix}"
+
+
+def _search_suffix(number: int) -> str:
+    """The name of a startup's n-th try of the free search. The first two are from when there were only two."""
+    return {1: "topics", 2: "topics:retry"}.get(number) or f"topics:{number}"
+
+
+def _search_number(suffix: str) -> int:
+    return {"topics": 1, "topics:retry": 2}.get(suffix) or int(suffix.rpartition(":")[2])
 
 
 def _reference(client_request_id) -> str:
@@ -117,9 +129,19 @@ class _Rows:
     released: set = field(default_factory=set)
     consumed: object = None
     returned: object = None         # The attempt that was used and given back: its website takes no articles.
-    topics: object = None
-    topics_released: bool = False
-    topics_retry: object = None
+    searches: dict = field(default_factory=dict)            # Each try of the free search, by its number.
+    searches_released: set = field(default_factory=set)
+
+    def search_for(self, *, reference: str = "", ledger_id=None):
+        """Return (number, row) for the free search of this request or ledger row, else (None, None)."""
+        return next(((number, row) for number, row in sorted(self.searches.items())
+                     if (ledger_id is None or str(row.pk) == str(ledger_id))
+                     and (not reference or row.reference_id == reference)), (None, None))
+
+    @property
+    def search_open(self) -> bool:
+        """Whether a try of the free search is under way or found something. One that was given back is neither."""
+        return any(number not in self.searches_released for number in self.searches)
 
     @property
     def tries(self) -> int:
@@ -153,12 +175,10 @@ def _rows(organization_id) -> _Rows:
                 rows.attempts[number] = row
         elif step.startswith("consumed"):
             used[step] = row
-        elif step == "topics":
-            rows.topics = row
-        elif step == "topics:released":
-            rows.topics_released = True
-        elif step == "topics:retry":
-            rows.topics_retry = row
+        elif match.group(6):
+            rows.searches_released.add(_search_number(match.group(5)))
+        else:
+            rows.searches[_search_number(match.group(5))] = row
     rows.consumed = used.get("consumed")
     if rows.consumed is not None:
         number, attempt = rows.attempt_for_reference(rows.consumed.reference_id)
@@ -297,7 +317,7 @@ def _account_limited(user, *, topics: bool, now, organization=None, assume_relea
     rows = _account_rows(user, now=now, organization=organization)
     keys = {row.idempotency_key for row in rows}
     if topics:
-        grants = [row for row in rows if (row.idempotency_key or "").endswith((":topics", ":topics:retry"))]
+        grants = [row for row in rows if _SEARCH_KEY.search(row.idempotency_key or "")]
     else:
         grants = [row for row in rows if re.search(r":attempt:\d+$", row.idempotency_key or "")]
     from roo.models import Ledger
@@ -449,7 +469,7 @@ def _established(organization, config, *, count_website: bool) -> bool:
 
 
 def _topic_batch_free(organization, user, rows: _Rows, *, now, established: bool) -> bool:
-    if established or (rows.topics is not None and (not rows.topics_released or rows.topics_retry is not None)):
+    if established or rows.search_open:
         return False
     return not _account_limited(user, topics=True, now=now, organization=organization)
 
@@ -769,19 +789,18 @@ def topic_batch_quote_free(organization, user, client_request_id) -> bool:
     if not free_first_article_enabled() or organization is None or not getattr(organization, "pk", None):
         return False
     rows = _rows(organization.pk)
-    reference = _reference(client_request_id)
-    if rows.topics is not None and rows.topics.reference_id == reference:
-        return not rows.topics_released
-    if rows.topics_retry is not None and rows.topics_retry.reference_id == reference:
-        return True
+    number, _row = rows.search_for(reference=_reference(client_request_id))
+    if number is not None:
+        return number not in rows.searches_released
     return entitlement_state(organization, user)["topic_batch_free"]
 
 
 def grant_topic_batch(*, organization, user, client_request_id, requested_topic_count):
-    """Grant the free first topic batch (up to four topics, once, plus one free re-run).
+    """Grant the free first search for article ideas (up to four of them).
 
-    Call inside the topic charge transaction so the row rolls back with it.
-    Returns the grant row, or None when the batch is not free.
+    It is free until a search found something new: one that found nothing, or failed, is given back and the next one is
+    free too, within the account's limits. Call inside the topic charge transaction so the row rolls back with it.
+    Returns the grant row, or None when the search is not free.
     """
     try:
         count = int(requested_topic_count)
@@ -793,29 +812,28 @@ def grant_topic_batch(*, organization, user, client_request_id, requested_topic_
     with transaction.atomic():
         _lock(organization.pk, user)
         rows = _rows(organization.pk)
-        if rows.topics is not None and rows.topics.reference_id == reference:
-            # A replay keeps its grant; a released batch is re-run under a new request.
-            return None if rows.topics_released else rows.topics
-        if rows.topics_retry is not None and rows.topics_retry.reference_id == reference:
-            return rows.topics_retry
+        number, existing = rows.search_for(reference=reference)
+        if existing is not None:
+            # A replay keeps its grant; one that was given back is re-run under a new request.
+            return None if number in rows.searches_released else existing
         if not entitlement_state(organization, user)["topic_batch_free"]:
             return None
-        suffix = "topics" if rows.topics is None else "topics:retry"
+        suffix = _search_suffix(max(rows.searches, default=0) + 1)
         row = _write(organization_id=organization.pk, suffix=suffix, user=user, reference_id=reference)
     logger.info("first_article_topic_batch_granted org_id=%s grant=%s ledger_id=%s", organization.pk, suffix, row.pk)
     return row
 
 
 def release_topic_batch(*, client_request_id, organization=None) -> bool:
-    """Record that the free first topic batch never ran, allowing one free re-run."""
+    """Give back a free search that found nothing new or never ran: the next one is free again."""
     from roo.models import Ledger
     reference = _reference(client_request_id)
     grants = Ledger.objects.filter(reference_type=REFERENCE_TYPE, reference_id=reference,
-        idempotency_key__endswith=":topics")
+                                   idempotency_key__contains=":topics")
     organization_id = _organization_id(organization)
     if organization_id is not None:
-        grants = grants.filter(idempotency_key=_key(organization_id, "topics"))
-    grant = grants.first()
+        grants = grants.filter(idempotency_key__startswith=_key(organization_id, "topics"))
+    grant = next((row for row in grants if _SEARCH_KEY.search(row.idempotency_key or "")), None)
     match = _KEY.match(getattr(grant, "idempotency_key", "") or "")
     if grant is None or match is None:
         return False
@@ -823,10 +841,12 @@ def release_topic_batch(*, client_request_id, organization=None) -> bool:
     with transaction.atomic():
         Ledger.objects.select_for_update().filter(pk=grant.pk).first()
         rows = _rows(organization_id)
-        if rows.topics_released or rows.topics is None or rows.topics.pk != grant.pk:
+        number, _row = rows.search_for(ledger_id=grant.pk)
+        if number is None or number in rows.searches_released:
             return False
-        _write(organization_id=organization_id, suffix="topics:released", user=grant.user, reference_id=reference)
-    logger.info("first_article_topic_batch_released org_id=%s", organization_id)
+        _write(organization_id=organization_id, suffix=f"{_search_suffix(number)}:released", user=grant.user,
+               reference_id=reference)
+    logger.info("first_article_topic_batch_released org_id=%s number=%s", organization_id, number)
     return True
 
 
@@ -840,9 +860,9 @@ def entitled_authorization(*, domain, action, ledger) -> dict:
 def topic_batch_stamp(organization) -> Optional[dict]:
     """The billing stamp for another try of the free first batch that never ran, or None without a first try.
 
-    It stands on the grant of the first try. The free re-run stays with the founder.
+    It stands on the grant of the first try. The founder's own free search stays theirs.
     """
-    grant = _rows(organization.pk).topics
+    grant = _rows(organization.pk).searches.get(1)
     return entitled_authorization(domain=organization.domain, action="topic_discovery", ledger=grant) if grant else None
 
 

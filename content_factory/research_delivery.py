@@ -197,11 +197,10 @@ def settlement_action(delivery, *, free_attempt=None):
         return "pending"
     if free_attempt is None:
         return "retained" if count else "refund_pending"
-    if type(free_attempt) is not int or free_attempt not in (1, 2) or requested > 4:
+    if type(free_attempt) is not int or free_attempt < 1 or requested > 4:
         raise ValueError("Use the original free grant attempt.")
-    if count:
-        return "consumed"
-    return "rerun_available" if free_attempt == 1 else "exhausted"
+    # The free search is used up by the first one that finds something new. Until then it stays free.
+    return "consumed" if count else "rerun_available"
 
 
 def reviewed_discovery_inputs(scope, *, profile, audience=None, catalog_version=None, theme=None):
