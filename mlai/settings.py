@@ -442,6 +442,10 @@ if default_config.get('ENGINE') == 'django.db.backends.sqlite3':
     sqlite_options = default_config.setdefault('OPTIONS', {})
     sqlite_options.setdefault('timeout', SQLITE_TIMEOUT_SECONDS)
 
+# Only the test command flushes archived tables between test cases.
+if sys.argv[1:2] == ["test"] and default_config.get("ENGINE") == "django.db.backends.postgresql":
+    default_config["ENGINE"] = "tests.postgres"
+
 DATABASES = {
     'default': default_config
 }
