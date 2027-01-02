@@ -1,0 +1,95 @@
+{
+  "package": "django-oauth-toolkit",
+  "version": "3.4.1",
+  "migration_target": "oauth2_provider.0022_refreshtoken_token_family_index",
+  "migrations": [
+    {
+      "name": "0001_initial",
+      "sha256": "e94081f5ebe0e4e72b3ef3cf68befeff5becb79be887cb9e51b174cad37374fc"
+    },
+    {
+      "name": "0002_auto_20190406_1805",
+      "sha256": "5f410f5788726f0b1799b8f0b38cb37942c8cfde60099579d9bdfc10a33e5bc4"
+    },
+    {
+      "name": "0003_auto_20201211_1314",
+      "sha256": "6b0036bea4e086af73b5c2059bec46909d0106e532d4414f52fddb0c98265741"
+    },
+    {
+      "name": "0004_auto_20200902_2022",
+      "sha256": "db5ce7798b511e37bfb521fbfd3763a8a6d2efc82b463c88517cdf7a95dc2854"
+    },
+    {
+      "name": "0005_auto_20211222_2352",
+      "sha256": "e11fbec64cca63dfc766fb7eb8479769c277cb79aba3e84fbf9b07ea55ec4756"
+    },
+    {
+      "name": "0006_alter_application_client_secret",
+      "sha256": "e188e786a6eb19ce89d9456f8adbe49fb2cdc225abd90f299f521394e0f5e3c0"
+    },
+    {
+      "name": "0007_application_post_logout_redirect_uris",
+      "sha256": "fd40c19a1d55b1f4e60403d85963ea375f2b59a1ff30c7a27e90d7c343909573"
+    },
+    {
+      "name": "0008_alter_accesstoken_token",
+      "sha256": "dc185583a7b98f93f00b4c50c3a435d5fde79f0a9973d0140a7f4f8ad93b8c24"
+    },
+    {
+      "name": "0009_add_hash_client_secret",
+      "sha256": "06c37bff71399f683c0eced349894184be82507462fba2db6231285752e7dd05"
+    },
+    {
+      "name": "0010_application_allowed_origins",
+      "sha256": "414213631b43f23b4a01b1ce313d0173b1ee43e7ef080b6c47ed50c9adf5cf31"
+    },
+    {
+      "name": "0011_refreshtoken_token_family",
+      "sha256": "b2d83f87680ebef1b6dadf7e39772fdb5926b1c9205be6b2481445258f4a094b"
+    },
+    {
+      "name": "0012_add_token_checksum",
+      "sha256": "c235bb0ac86f47b9ab01c1f39d82101eec80b851587c5ce3e93890b461c8bf06"
+    },
+    {
+      "name": "0013_alter_application_authorization_grant_type_device",
+      "sha256": "8b26274a23588ca9d99abf89cc56c318d5979e4203fc2629cfa092009746d607"
+    },
+    {
+      "name": "0014_alter_help_text",
+      "sha256": "98089577a6daefb20d05e79b2186d0fc10fd086ca1722ad305a33b6a01d8ba9a"
+    },
+    {
+      "name": "0015_refreshtoken_token_checksum",
+      "sha256": "8bff17c0e4b39167ce2824243eba64ffc6fabe3a6d7a6698bf060f97be680caf"
+    },
+    {
+      "name": "0016_alter_devicegrant_scope",
+      "sha256": "d3829517abfc4bea6d03eaf086a3397401d18ed7636c4cb8b5768ac3cfee59cd"
+    },
+    {
+      "name": "0017_application_dcr_created",
+      "sha256": "ac99ba0b6a74f2738921931f4a9f9e29315f217b3d87b9d608da1fb3a34a8e2c"
+    },
+    {
+      "name": "0018_resource_indicators",
+      "sha256": "ba2adac9466069c9eb4cf56067a8a6d1bbc567ebb9fcf140d3e97f90edb6da02"
+    },
+    {
+      "name": "0019_application_registration_source",
+      "sha256": "b45dd81d89ebf535454fbbf8f98856c9d1aad1d7ce524edbbcb2c895333da091"
+    },
+    {
+      "name": "0020_cimd_application_fields",
+      "sha256": "f98636915773d34baacfc3a19656a94e70cc7c6e114c02969c00e017ec4ea6a9"
+    },
+    {
+      "name": "0021_translatable_field_labels",
+      "sha256": "b7798ca7f6b78117e5a57971a1b4a76431a8cbe174910c5fe88d60e4cee099d2"
+    },
+    {
+      "name": "0022_refreshtoken_token_family_index",
+      "sha256": "a0f8c91c1ad9acd61db35334cbffea2c916d0abdb135847eef63bf6a0a78e7f4"
+    }
+  ]
+}

@@ -33,6 +33,7 @@ urlpatterns = [
     path('healthz/ready', health_ready, name='health_ready'),
     path('admin/', admin.site.urls),
     path('api/v1/auth/', include('core.urls')),
+    path('api/v1/auth/', include('unified_auth.urls')),
     path('api/v1/hackathons/esafety/', include('esafety.urls')),
     path('api/v1/hackathons/watt-the-hack/sim/', include('hackathons.watt_the_hack.urls')),
     path('api/v1/hackathons/', include('core.urls_hackathons')),
