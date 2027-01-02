@@ -17,6 +17,9 @@ from scripts.check_worker_memory_smoke import require_ci, FIELDS, CANARY
 ROOT = Path(__file__).resolve().parents[1]
 REQUESTS = 1200
 MAX_LOG_BYTES = 2 * 1024 * 1024
+# `manage.py test` puts PostgreSQL behind tests/postgres, which only changes how
+# tables are emptied between tests. It's the same disposable database.
+TEST_ENGINES = frozenset({"django.db.backends.postgresql", "tests.postgres"})
 
 
 def memory_ceiling_bytes():
@@ -45,7 +48,7 @@ def child_environment(*, database, user_id):
     """Admit only the existing synthetic loopback PostgreSQL test database."""
     temporary = require_ci()
     if (os.environ.get("ARTICLES_BOOTSTRAP_MEMORY_CI") != "1" or
-            database.get("ENGINE") != "django.db.backends.postgresql" or database.get("NAME") != "test_mlai_test" or
+            database.get("ENGINE") not in TEST_ENGINES or database.get("NAME") != "test_mlai_test" or
             database.get("HOST") != "127.0.0.1" or str(database.get("PORT")) != "5432" or
             database.get("USER") != "mlai" or database.get("PASSWORD") != "mlai_test_password" or
             type(user_id) is not int or user_id <= 0 or
